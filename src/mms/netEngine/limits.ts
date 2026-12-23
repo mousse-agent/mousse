@@ -48,8 +48,7 @@ export interface EngineLimits {
   /** The least time a result lookup is given, however little of the call's own deadline is left. */
   resultWaitFloorMs: number
   /**
-   * How long the Hub waits for an engine pairing to open a thread's private stream (`bridge.hub.attach`), and for
-   * each page of a large answer it fetches.
+   * How long the Hub waits for an engine pairing to answer a call, and for each page of a large answer it fetches.
    */
   hubRoutedDeadlineMs: number
   /** How often this profile's own delegation is checked for renewal while the engine is on. */
@@ -107,9 +106,9 @@ export interface EngineLimits {
    */
   botStreamsPerConnection: number
   /**
-   * Control streams (`mousse.hello`: the hello, pairing back and the reverse-access exchange, open as long as the
-   * connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot places, so a
-   * connection's own hello never holds a call's place. At most the helper's own control places (4).
+   * Control streams (`mousse.hello`: the hello, pairing back, and the reverse-access exchange, which alone stays open
+   * as long as the connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot
+   * places, so none of them holds a call's place. At most the helper's own control places (4).
    */
   controlStreamsPerConnection: number
   /**
@@ -168,7 +167,7 @@ export interface EngineLimits {
   joinDeadlineMs: number
   /** How long the other direction of a pairing may take to come up once the joiner asked for it (`pairback`). */
   pairbackDeadlineMs: number
-  /** How long "Use another computer" waits for its check that the computer answers (`join.probe`). */
+  /** How long adding a computer by its link waits for the check that the computer answers (`join.probe`). */
   joinProbeDeadlineMs: number
   /** The wait before a pairing step that failed (a grant not saved, a pairback not answered) is tried again. */
   pairingRetryMs: number
@@ -244,33 +243,19 @@ export interface EngineLimits {
   /** How many times the Plus state and the removals are asked for at hello before the app waits for an event. */
   plusReadTries: number
   /**
-   * How long a request to use the other computer of a one-way pairing waits for its owner to press Allow or Not now
-   * ("Use <name> from here…"); past it the row says it expired and the other computer's prompt closes.
+   * How long an ask for more access on another computer waits for its owner to answer: long enough to walk there.
+   * Past it both computers say it expired and the prompt closes.
    */
   accessAskMs: number
-  /** The least time between two such requests from this computer to one other computer. */
-  accessAskGapMs: number
+  /** How long an end here (Remove, Stop) waits for the other computer to say it heard, before the connection closes. */
+  accessHeardMs: number
+  /** How often a removed device that was offline is tried again, to tell it that it was removed. */
+  tellRemovedMs: number
   /**
-   * The least time between two Allow prompts one other computer can raise here by asking: a request sooner than this
-   * after the last one is dropped without a prompt.
+   * The least time between two prompts one other computer can raise here by asking: an ask sooner than this after
+   * the last prompt is shown when the time is up.
    */
   accessPromptGapMs: number
-  /**
-   * How long a request id another computer sent is remembered, so a repeat of it never prompts again. Far longer
-   * than a request lives (`accessAskMs`); a request is never repeated after it ends.
-   */
-  accessSeenMs: number
-  /**
-   * The most request ids remembered per other computer within `accessSeenMs`: while that many are held, a new
-   * request is dropped without a prompt, so none is forgotten early. Above what one computer asking no sooner than
-   * `accessAskGapMs` can send in that time.
-   */
-  accessSeenIds: number
-  /**
-   * How long after a grant's role could not be made to follow its device's level (`grant.set_role` failed) it is
-   * tried again, while the row says the change is not applied.
-   */
-  roleRetryMs: number
   /** Most `grant.set_role` tries in one go when the grant changed in between (`revision_conflict`). */
   roleEditTries: number
 }
@@ -372,12 +357,10 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   relayReadTries: 5,
   plusReadRetryMs: 1_000,
   plusReadTries: 5,
-  accessAskMs: 2 * 60_000,
-  accessAskGapMs: 30_000,
+  accessAskMs: 10 * 60_000,
+  accessHeardMs: 1_000,
+  tellRemovedMs: 60_000,
   accessPromptGapMs: 20_000,
-  accessSeenMs: 60 * 60_000,
-  accessSeenIds: 256,
-  roleRetryMs: 15_000,
   roleEditTries: 3
 })
 
@@ -465,11 +448,9 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   plusReadRetryMs: 'MOUSSE_NET_ENGINE_PLUS_READ_RETRY_MS',
   plusReadTries: 'MOUSSE_NET_ENGINE_PLUS_READ_TRIES',
   accessAskMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_MS',
-  accessAskGapMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS',
+  accessHeardMs: 'MOUSSE_NET_ENGINE_ACCESS_HEARD_MS',
+  tellRemovedMs: 'MOUSSE_NET_ENGINE_TELL_REMOVED_MS',
   accessPromptGapMs: 'MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS',
-  accessSeenMs: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_MS',
-  accessSeenIds: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS',
-  roleRetryMs: 'MOUSSE_NET_ENGINE_ROLE_RETRY_MS',
   roleEditTries: 'MOUSSE_NET_ENGINE_ROLE_EDIT_TRIES'
 })
 

@@ -112,10 +112,10 @@ describe('gitCancellationScope', () => {
     const ran = await running
     // The operation ended, so a stopped turn ends; the repository stays locked.
     expect(ran.error?.code).toBe('ABORT_ERR')
-    await expect(acquireRepositoryLease(identity, { retryDelayMs: 5, maxWaitMs: 300 })).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
+    await expect(acquireRepositoryLease(identity, { maxWaitMs: 300 })).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
     lingering = false
-    const lease = await acquireRepositoryLease(identity, { retryDelayMs: 5, maxWaitMs: 5_000 })
-    expect(lease.release()).toBe(true)
+    const lease = await acquireRepositoryLease(identity, { maxWaitMs: 5_000 })
+    lease.release()
   }, 30_000)
 
   it.skipIf(process.platform === 'win32')("keeps watching a stopped POSIX command's process past the limit, says so, and lets the repository go once it ends", async () => {
@@ -135,10 +135,10 @@ describe('gitCancellationScope', () => {
     // The watch starts once the stop's look at the process list is done, which can take a while on a busy machine.
     await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.stringContaining('until it ends or Mousse restarts'), expect.anything()), { timeout: 10_000 })
     // Past the limit it is still held, and still watched.
-    await expect(acquireRepositoryLease(identity, { retryDelayMs: 5, maxWaitMs: 300 })).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
+    await expect(acquireRepositoryLease(identity, { maxWaitMs: 300 })).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
     lingering = false
-    const lease = await acquireRepositoryLease(identity, { retryDelayMs: 5, maxWaitMs: 5_000 })
-    expect(lease.release()).toBe(true)
+    const lease = await acquireRepositoryLease(identity, { maxWaitMs: 5_000 })
+    lease.release()
   }, 30_000)
 })
 

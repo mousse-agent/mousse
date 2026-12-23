@@ -1,3 +1,4 @@
+import { fencedBlocks } from '../../shared/chatOnly'
 import { providerTtsMaxChars } from '../../shared/readAloud'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
@@ -53,15 +54,20 @@ export function earlyOpening(tail: string): string | null {
   return null
 }
 
+/** The start of a numbered list item. */
+const NUMBERED_ITEM_RE = /^ {0,3}\d{1,9}[.)]\s/m
+
 /**
  * Where the block after the last blank line outside a code fence starts in `markdown`, or -1. An
  * indented line after the blank line may continue a list item, so it does not start a block.
  */
 function lastBlockBoundary(markdown: string): number {
   let boundary = -1
-  for (const match of markdown.matchAll(/\n[ \t]*\n(?=\S)/g)) {
-    const fences = markdown.slice(0, match.index).match(/^\s{0,3}(`{3,}|~{3,})/gm)?.length ?? 0
-    if (fences % 2 === 0) boundary = match.index + match[0].length
+  const fences = fencedBlocks(markdown)
+  // Items all written as "1." are numbered by their list, so such a list is read as one block.
+  const breaks = NUMBERED_ITEM_RE.test(markdown) ? /\n[ \t]*\n(?=\S)(?!1(?:[.)](?:\s|$)|$))/g : /\n[ \t]*\n(?=\S)/g
+  for (const match of markdown.matchAll(breaks)) {
+    if (!fences.some((fence) => fence.start <= match.index && match.index < fence.bodyEnd)) boundary = match.index + match[0].length
   }
   return boundary
 }
@@ -101,15 +107,14 @@ function trailingTableStart(markdown: string): number {
 
 /** Avoids speaking an unclosed code fence, unfinished table, inline code span, link/image, or parenthetical. */
 function safeStreamingSlice(markdown: string): string {
-  const fences = markdown.match(/^\s{0,3}(`{3,}|~{3,})/gm)?.length ?? 0
-  if (fences % 2 === 1) {
-    const lastFence = Math.max(markdown.lastIndexOf('```'), markdown.lastIndexOf('~~~'))
-    return lastFence >= 0 ? markdown.slice(0, lastFence) : ''
-  }
+  const lastFence = fencedBlocks(markdown).at(-1)
+  if (lastFence && !lastFence.closed) return markdown.slice(0, lastFence.start)
   const tableStart = trailingTableStart(markdown)
   if (tableStart >= 0) return markdown.slice(0, tableStart)
   const lineBreak = markdown.lastIndexOf('\n')
   const tail = markdown.slice(lineBreak + 1)
+  // A new line with only a number so far may be the next item, not more of the line above.
+  if (lineBreak >= 0 && /^[\s>]*\d{1,9}(?:[.)]\s*)?$/.test(tail)) return markdown.slice(0, lineBreak)
   if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) {
     const prevStart = markdown.lastIndexOf('\n', lineBreak - 1) + 1
     if (tail.trim() || markdown.slice(prevStart, lineBreak).includes('|')) return markdown.slice(0, prevStart)
@@ -215,6 +220,8 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   let emittedText = ''
   /** Last human-written prose spoken so far, for deduplicating synthetic references across blocks. */
   let lastHumanProse = ''
+  /** A numbered list was read in an earlier block, so a list starting at 2 goes on with it. */
+  let listContinues = false
   /** Length of `markdown` at the last parse. */
   let parsedTo = 0
   let finished = false
@@ -263,11 +270,12 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   const emitFrom = (raw: string, flush: boolean): void => {
     const safe = flush ? raw : safeStreamingSlice(raw)
     if (!safe.trim()) return
-    if (lockedEnglish === undefined) lockedEnglish = looksEnglish(safe)
+    if (lockedEnglish === undefined && /\p{L}/u.test(safe)) lockedEnglish = looksEnglish(safe)
     const sentences = markdownToSpeechSentences(safe, {
       english: lockedEnglish,
       capabilities,
-      previousSpokenText: lastHumanProse
+      previousSpokenText: lastHumanProse,
+      listContinues
     })
     const complete = flush ? sentences.length : sentences.length - 1
     let text = ''
@@ -318,6 +326,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       output.enqueue({ text: piece, pauseAfter: sentence.pauseAfter, spans })
     }
     if (flush && latestHumanProse) lastHumanProse = latestHumanProse
+    if (flush && NUMBERED_ITEM_RE.test(raw)) listContinues = true
     if (!spokenAny && !isProvider && !sentences[0]?.synthetic) {
       const opening = earlyOpening(text.slice(emittedText.length).trimStart())
       if (opening) {
@@ -351,7 +360,8 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         const probeSentences = markdownToSpeechSentences(blockRaw, {
           english: lockedEnglish ?? looksEnglish(blockRaw),
           capabilities,
-          previousSpokenText: lastHumanProse
+          previousSpokenText: lastHumanProse,
+          listContinues
         })
         // Keep synthetic-only blocks buffered so consecutive rich blocks coalesce into one reference.
         const onlySynthetic = probeSentences.length > 0 && probeSentences.every((sentence) => sentence.synthetic)

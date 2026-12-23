@@ -16,7 +16,7 @@ it('delivers a maximum-size browser picture across the real RPC link in order an
       controls: new TabControls(),
       input: vi.fn(),
       list: async () => [{ id: 'tab-a', threadId: 'home', title: 'Report', url: 'https://example.org/private',
-        loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 }],
+        loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 }],
       owns: (_botId, threadId) => threadId === 'home',
       capture: async (threadId, tabId) => ({ threadId, tabId, width: 1024, height: 768, documentVersion: 1, data, mimeType: 'image/jpeg' })
     }
@@ -80,7 +80,7 @@ it('binds takeover to a live connection and rejects old frames after reconnect o
   await expect(send(held.epoch)).resolves.toEqual(held)
   expect(input).toHaveBeenCalledWith('home', 'a', 1, { kind: 'text', text: 'hello' }, expect.any(AbortSignal))
   await expect(act('release', initial.epoch)).rejects.toMatchObject({ code: 'conflict' })
-  await f.restartCaller()
+  await f.reconnect()
   const fresh = await view()
   expect(fresh.held).toBe(false)
   await expect(send(held.epoch)).rejects.toMatchObject({ code: 'conflict' })

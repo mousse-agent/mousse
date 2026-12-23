@@ -36,7 +36,8 @@ export const IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   'permission_ask',
   // A bot's hosted file tools that only read.
   'files_read',
-  'files_list'
+  'files_list',
+  'group_memory_read'
 ])
 
 /** Tools with side effects. Listed for documentation; any unknown tool is also non-idempotent. */
@@ -63,6 +64,7 @@ export const NON_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   // Start, stop or hold background work of the thread (issue #1605).
   'monitor_start',
   'background_run',
+  'background_extend',
   'background_stop',
   'keep_working',
   // A bot's hosted file write.
@@ -82,10 +84,7 @@ export function isIdempotentTool(
   // A ledger row an older build wrote may name a tool by its old name.
   name = canonicalToolName(name)
   if (IDEMPOTENT_TOOLS.has(name)) return true
-  if (name === 'browser_tabs') {
-    const operation = args && typeof args === 'object' ? (args as { operation?: unknown }).operation : 'new'
-    return operation === undefined || operation === 'list'
-  }
+  if (name === 'browser_tabs') return !!args && typeof args === 'object' && (args as { close?: unknown }).close === undefined
   if (NON_IDEMPOTENT_TOOLS.has(name)) return false
   return mcpAnnotations?.readOnlyHint === true
 }
@@ -148,8 +147,6 @@ export function stopCost(call: { toolName: string; kind?: string; command?: stri
     const tool = canonicalToolName(served.tool)
     if (WAIT_TOOL_NAMES.has(tool)) return 'waits'
     if (STOP_WAITS_FOR.has(tool)) return 'acts'
-    // Tabs are only listed when the arguments say so.
-    if (tool === 'browser_tabs') return (call.input as { operation?: unknown } | undefined)?.operation === 'list' ? 'reads' : 'acts'
     return isIdempotentTool(tool, undefined, call.input) ? 'reads' : 'acts'
   }
   switch (call.kind) {

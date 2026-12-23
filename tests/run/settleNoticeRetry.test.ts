@@ -5,7 +5,8 @@
  *
  * Inputs: the queue refuses once then takes it, or refuses for a long time then recovers; the notice reaches the queue
  * another way meanwhile; the work ends while a needs-input notice waits to be tried again; the service stops while a
- * retry waits; a notice about a thread on another computer, whose reply is kept for the retry.
+ * retry waits; a notice about a thread on another computer, whose reply is kept for the retry; the read that would expire
+ * a watch fails (#3768).
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,6 +17,7 @@ import type { RemoteWatchReads } from '../../src/mms/orchestrator/remoteSettleFo
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
+import type { RunRecord } from '../../src/mms/run/types'
 
 const SENDER = 'sender-thread'
 const TARGET = 'target-thread'
@@ -96,6 +98,19 @@ describe('a settle notice whose delivery failed is tried again', () => {
     expect(deliver).toHaveBeenCalledTimes(3)
     // Every try carries the same notice.
     expect(new Set(deliver.mock.calls.map(([, notice]) => (notice as PlannedSettleNotice).text)).size).toBe(1)
+  })
+
+  it('a watch whose expiry could not be read is expired once the database answers again', async () => {
+    const running = { runId: 'target-run', status: 'running' } as RunRecord
+    const { service: s } = make(vi.fn(), { target: { getRun: () => running, continuationOf: () => undefined, queueRun: () => undefined, queueItemForRun: () => undefined, queueItem: () => undefined, activeRun: () => running } })
+    const { watch } = s.watches.create({ messageKey: 'expiring', watcherThreadId: SENDER, watcherRunId: 'sender-run', watcherStopGeneration: 0, targetThreadId: TARGET, runId: 'target-run', ttlMs: 60_000 })
+    s.start()
+    const read = vi.spyOn(s.watches, 'listActive').mockImplementation(() => { throw new Error('disk I/O error') })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(read).toHaveBeenCalled()
+    read.mockRestore()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(s.watches.get(watch.watchId)).toMatchObject({ state: 'expired' })
   })
 
   it('keeps trying at the capped wait until a queue that was down a long time takes the notice', async () => {
@@ -183,11 +198,14 @@ describe('a settle notice whose delivery failed is tried again', () => {
     })
     const { service: s } = make(deliver)
     endedWatch(s)
+    // The open database keeps a timer of its own.
+    const before = vi.getTimerCount()
     s.start()
     expect(s.pendingRetries()).toHaveLength(1)
+    expect(vi.getTimerCount()).toBeGreaterThan(before)
     s.stop()
     expect(s.pendingRetries()).toEqual([])
-    expect(vi.getTimerCount()).toBe(0)
+    expect(vi.getTimerCount()).toBe(before)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(deliver).toHaveBeenCalledTimes(1)
   })
@@ -215,5 +233,46 @@ describe('a settle notice whose delivery failed is tried again', () => {
     expect(retried.text).toContain('Built on the laptop.')
     expect(retried.item).toMatchObject({ event: 'ended', status: 'completed', runId })
     expect(s.watches.get(watch.watchId)).toMatchObject({ endNotice: 'sent' })
+  })
+
+  describe('a message sent into a reply on another computer', () => {
+    /** A watch on the message's own run there, `own`, with that computer's answers. */
+    const watching = (reads: RemoteWatchReads) => {
+      const deliver = vi.fn<SettleNoticeHost['deliver']>()
+      const { service: s } = make(deliver, { remote: { reads: () => reads, launched: () => ({ computer: 'Laptop', title: 'Build' }), sentHops: () => 1, needsInputRecheckMs: 1_000 } })
+      const { watch } = s.watches.create({ messageKey: `m-${++seq}`, watcherThreadId: SENDER, watcherRunId: 'sender-run', watcherStopGeneration: 0, targetNode: 'laptop-node', targetThreadId: TARGET, runId: 'own', ttlMs: 60_000 })
+      s.start()
+      return { deliver, service: s, watch, notices: () => deliver.mock.calls.map((call) => (call[1] as PlannedSettleNotice).item) }
+    }
+
+    it('tells of the reply that read it, also when many later messages joined that reply', async () => {
+      const reply = { runId: 'reply', threadId: TARGET, status: 'completed', ordinal: 1, outcome: { agentHops: 0 } }
+      // Each message that joined is a run of its own, so the newest 30 leave the reply out.
+      const joined = Array.from({ length: 30 }, (_, i) => ({ runId: i ? `later-${i}` : 'own', threadId: TARGET, status: 'cancelled', ordinal: 40 - i, outcome: { interruptedBy: 'user', joinedRunId: 'reply' } }))
+      const w = watching({
+        readThread: async (_target, method, params) => method === 'runs.list' ? { runs: joined } : method === 'runs.get' ? { run: (params as { runId: string }).runId === 'reply' ? reply : null } : { items: [] },
+        follow: async () => ({ status: 'finished', run: { runId: 'reply', status: 'completed' }, resultText: 'Built with it.' }) as never
+      })
+      await vi.waitFor(() => expect(w.deliver).toHaveBeenCalledTimes(1))
+      expect(w.notices()).toEqual([expect.objectContaining({ event: 'ended', status: 'completed', runId: 'reply' })])
+      expect((w.deliver.mock.calls[0]![1] as PlannedSettleNotice).text).toContain('Built with it.')
+    })
+
+    it('tells once that the reply asks something before it read the message', async () => {
+      const run = (runId: string, status: string, ordinal: number) => ({ runId, threadId: TARGET, status, ordinal, outcome: null })
+      const w = watching({
+        readThread: async (_target, method) => method === 'runs.list'
+          ? { runs: [run('own', 'queued', 2), run('reply', 'running', 1)] }
+          : method === 'queue.list' ? { items: [{ id: 'q1', runId: 'own', intent: 'steer', state: 'steering', steerRunId: 'reply' }] } : { run: null },
+        follow: async () => ({ status: 'needs_input', run: { runId: 'own', status: 'queued' }, needsInput: { requests: 1 } }) as never
+      })
+      // The message is found first, and asked about a round later.
+      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.waitFor(() => expect(w.deliver).toHaveBeenCalledTimes(1))
+      expect(w.notices()).toEqual([expect.objectContaining({ event: 'needs_input', runId: 'reply' })])
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(w.deliver).toHaveBeenCalledTimes(1)
+      expect(w.service.watches.get(w.watch.watchId)).toMatchObject({ state: 'active', runId: 'own' })
+    })
   })
 })

@@ -10,7 +10,7 @@
  *   `provider-continuation`, `resume` and `resume_now` (the continue turn after a
  *   usage-limit pause: the task is the paused run's), `restart` (the turn that carries on work a restart cut off), `goal` (a turn Mousse starts for the thread's goal), `steer-late` and `steer-followup` (a steer that
  *   missed its turn), `lease-race`, `queue` (a legacy queue item without a source), `schedule`,
- *   `workflow-observer`, `protocol`, `cli-steer`, `protocol-steer` and local actions (undo, restore).
+ *   `workflow-observer`, `protocol`, `protocol-steer` and local actions (undo, restore).
  */
 export const FOLLOW_UP_SOURCES: ReadonlySet<string> = new Set(['gui', 'cli', 'remote', 'internal'])
 
@@ -40,6 +40,14 @@ export const FENCED_SOURCES: ReadonlySet<string> = new Set([
   'goal',
   'restart'
 ])
+
+/**
+ * Sources of turns that only carry on the thread's earlier work, so whoever that work is for, the turn is theirs: a
+ * notice, a provider's own continuation, and the turn after a usage-limit pause or a restart. Narrower than
+ * `FENCED_SOURCES`: a `goal` is a person's own (only a person sets one), and a `steer-late` can be a person's words. A
+ * source that is not named here says nothing about whose work it is.
+ */
+export const CARRIES_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation', 'resume', 'resume_now', 'restart'])
 
 /** Whether work with this `source` is subject to the Stop fence. */
 export function isFencedSource(source: string | null | undefined): boolean {
@@ -76,9 +84,11 @@ const JOIN_SOURCES: ReadonlySet<string> = new Set(['provider-continuation', 'wak
  * subagent's takeaway. A turn that only continues work (`continue`: the resume after a usage-limit pause, a Continue
  * after a restart or an approval, `run.continuationOf`) or that Mousse starts to deliver something (`join`: a wake with a
  * subagent's result, a late or unread steer, a provider's own continuation, a goal's next turn, a settle notice) leaves
- * them for that message.
+ * them for that message. A steer its turn never read (`steer`, `steer-late`) is that message only when a person typed it
+ * (`typed`), never as an agent's note or a notice.
  */
-export function transferModeOf(source: string | undefined, run: { continuationOf?: string } = {}): 'submit' | 'continue' | 'join' {
+export function transferModeOf(source: string | undefined, run: { continuationOf?: string; typed?: boolean } = {}): 'submit' | 'continue' | 'join' {
+  if (source === 'steer' || source === 'steer-late') return run.typed ? 'submit' : 'join'
   if (JOIN_SOURCES.has(source ?? '')) return 'join'
   // A Continue after a restart or an approval carries on the run it continues, whoever pressed it.
   if (source === 'resume' || source === 'resume_now' || run.continuationOf) return 'continue'

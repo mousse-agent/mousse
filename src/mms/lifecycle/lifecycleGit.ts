@@ -39,9 +39,9 @@ export async function verifiedRefTransactionAsync(cwd: string, commands: string,
   const prepare = `start\n${commands}prepare\n`
   const command = ['update-ref', '--no-deref', '--stdin', ...(message ? ['--create-reflog', '-m', message] : [])]
   const args = await withoutRepoProgramsAsync(cwd, command, { stdin: prepare + 'commit\n' })
-  const env = gitEnvFor(repoProgramEnv({ ...process.env, ...await gitDirectoryEnvAsync(cwd) }))
+  const env = repoProgramEnv({ ...process.env, ...await gitDirectoryEnvAsync(cwd) })
   return new Promise((resolve, reject) => {
-    const child = timeGitChild(() => spawnGit(gitFile(), args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }))
+    const child = timeGitChild(() => spawnGit(gitFile(), args, { cwd, env: gitEnvFor(env), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }))
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
     let verified: boolean | undefined
     let failure: unknown
@@ -139,11 +139,6 @@ export async function readDirectLifecycleRefAsync(cwd: string, ref: string): Pro
   const sha = row.split('\0')[1]
   if (!sha || !/^[a-f0-9]{40,64}$/.test(sha) || /^0+$/.test(sha)) throw new Error(`Existing resource reference is malformed or unreadable: ${ref}`)
   return sha
-}
-/** Whether Git exits 0 for a question it answers by its status alone (`merge-base --is-ancestor`, `cat-file -e`). */
-export async function gitSucceeds(cwd: string, args: string[]): Promise<boolean> {
-  const argv = await withoutRepoProgramsAsync(cwd, args)
-  return (await runGitProcess(argv, { cwd, env: repoProgramEnv() })).status === 0
 }
 
 /** What reading one ref found: its commit, absent (`sha` unset), or why it can't be read. */

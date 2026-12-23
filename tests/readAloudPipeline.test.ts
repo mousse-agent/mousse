@@ -391,6 +391,46 @@ describe('streaming speaker', () => {
     ])
   })
 
+  // What a list can hold: tight and loose items, nested lists both ways, more items than fingers, code between and
+  // inside items, numbers the reply gives by itself, items that already say their place, another script.
+  const CODE = "There's a code snippet in chat for your reference."
+  const LISTS: Array<[name: string, markdown: string, spoken: string]> = [
+    ['numbered items', 'Do this:\n\n1. Open the door.\n2. Close it\n3. Lock it.\n\nThat is all.', 'Do this. First, Open the door. Second, Close it. Third, Lock it. That is all.'],
+    ['a list right under its first line', 'Here are the steps:\n1. Open the front door, then wait.\n2. Close it.', 'Here are the steps. First, Open the front door, then wait. Second, Close it.'],
+    ['blank lines between items', '1. Open the door.\n\n2. Close it.\n\n3. Lock it.', 'First, Open the door. Second, Close it. Third, Lock it.'],
+    ['every item written as 1', '1. Open the door.\n\n1. Close it.\n\n1. Lock it.\n\nDone.', 'First, Open the door. Second, Close it. Third, Lock it. Done.'],
+    ['numbers with a bracket', '1) Open the door.\n2) Close it.', 'First, Open the door. Second, Close it.'],
+    ['bullets', 'You need:\n\n- Two eggs\n- Some milk\n* * *\n+ A pan', 'You need. Two eggs. Some milk. A pan.'],
+    ['a list in a numbered item', '1. Set it up.\n   1. Open settings.\n   2. Pick a voice.\n      - Any will do.\n2. Start talking.', 'First, Set it up. Open settings. Pick a voice. Any will do. Second, Start talking.'],
+    ['numbers in a bullet', '- In the morning:\n  1. Wake up.\n  2. Eat.\n- At night, sleep.', 'In the morning. First, Wake up. Second, Eat. At night, sleep.'],
+    ['a long list', Array.from({ length: 23 }, (_, index) => `${index + 1}. Do it.`).join('\n'), 'First, Do it. Second, Do it. Third, Do it. Fourth, Do it. Fifth, Do it. Sixth, Do it. Seventh, Do it. Eighth, Do it. Ninth, Do it. Tenth, Do it. Eleventh, Do it. Twelfth, Do it. Thirteenth, Do it. Fourteenth, Do it. Fifteenth, Do it. Sixteenth, Do it. Seventeenth, Do it. Eighteenth, Do it. Nineteenth, Do it. Twentieth, Do it. Twenty-first, Do it. Twenty-second, Do it. Twenty-third, Do it.'],
+    ['code between items', '1. Install it.\n\n```sh\n1. not said\n```\n\n2. Start it.', `First, Install it. ${CODE} Second, Start it.`],
+    ['code in an item', '1. Install it:\n\n   ```sh\n   npm ci\n   ```\n\n2. Start it.', `First, Install it. ${CODE} Second, Start it.`],
+    ['an item that is only code', '1. Install it.\n2. ```sh\n   npm start\n   ```\n3. Open it.', `First, Install it. ${CODE} Third, Open it.`],
+    ['items that say their own place', '1. First, open the door.\n2. **Second**, close it.\n3. Finally, lock it.', 'First, open the door. Second, close it. Third, Finally, lock it.'],
+    ['an answer that is a number', '42. Want another one?', 'forty-two. Want another one?'],
+    ['a small number as the answer', '7. That is how many days there are.', 'seven. That is how many days there are.'],
+    ['a number alone', '42.', 'forty-two.'],
+    ['a year', 'When was it?\n\n2024. It was a good year.', 'When was it? two thousand twenty-four. It was a good year.'],
+    ['numbers in a sentence', 'It took 3.5 hours, not 2. Version 1.5 is out.', 'It took three point five hours, not two. Version one point five is out.'],
+    ['a list in another script', '1. Откройте дверь.\n2. Закройте её.', 'Откройте дверь. Закройте её.']
+  ]
+  it.each(LISTS)('reads a list the way it is said, whole or cut anywhere: %s', async (_name, markdown, spoken) => {
+    expect(markdownToSpeechText(markdown)).toBe(spoken)
+    for (const size of [1, 2, 3, 4, 5, 7, 11, markdown.length]) {
+      const { pieces } = await streamReply(markdown, size)
+      expect(pieces.map((piece) => piece.text).join(' '), `${size} at a time`).toBe(spoken)
+    }
+  })
+
+  it('leaves a longer fence open until its own closing line, however the reply is cut', async () => {
+    const reply = 'Before.\n\n````md\nInside one.\n\n```sh\nInside two.\n\nInside three.\n```\n\nInside four.\n````\n\nAfter.'
+    for (let size = 1; size <= reply.length; size++) {
+      const { pieces } = await streamReply(reply, size)
+      expect(pieces.map((piece) => piece.text), `${size} at a time`).toEqual(['Before.', "There's a code snippet in chat for your reference.", 'After.'])
+    }
+  })
+
   it('speaks every word once, in order, with each piece carrying its pause', async () => {
     const replies = [
       'Sure. The cache was stale, so I cleared it. Then the build ran again. It passed on the first try. The tests took two minutes. Nothing else changed.\n\nWant the logs?',

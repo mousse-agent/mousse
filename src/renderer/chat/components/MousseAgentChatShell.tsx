@@ -3,11 +3,13 @@ import type { ReactNode } from 'react'
 import type { UIMessage, ChatStatus } from 'ai'
 import { isTurnActivePhase } from '../../../shared/types'
 import { useAppStore } from '../../stores/appStore'
+import { useOfflineComputerName } from '../../lib/computers'
 import { X } from '../../lib/icons'
 import { PromptUndoProvider } from '../../components/PromptUndoControls'
 import { useSubagentCardModels } from '../../hooks/useSubagentCards'
 import { AgentChat } from './agent-elements/agent-chat'
 import { watchComposerStackHeight } from './agent-elements/composer-stack-height'
+import { PillRoomProvider, useNewPillRoom } from './agent-elements/composer-pill-room'
 import { WorkspaceRecoveryBanner } from './WorkspaceRecoveryBanner'
 import { ForkedReviewsContext, SubagentCardsContext, SubagentInheritedProviderContext } from './agent-elements/tools/subagent-cards-context'
 import { useSubagents } from '../../hooks/useSubagents'
@@ -100,15 +102,16 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
     const wait = threadId ? state.turnStates[threadId]?.steerWait : undefined
     return wait?.reason.kind === 'turn_end' ? 'turn_end' : wait?.reason.kind === 'tool'
   })
+  const offlineComputer = useOfflineComputerName(useAppStore(state => (threadId ? state.threads.find(thread => thread.id === threadId) : undefined)))
   const startedAt = turnStartedAt ?? startingSince
   const turnProgress = useMemo<TurnProgressState>(
-    () => ({ phase: turnPhase, step: turnStep, stopping, threadId, startedAt, updatedAt: turnUpdatedAt, steerHeld }),
-    [turnPhase, turnStep, stopping, threadId, startedAt, turnUpdatedAt, steerHeld]
+    () => ({ phase: turnPhase, step: turnStep, stopping, threadId, startedAt, updatedAt: turnUpdatedAt, steerHeld, offlineComputer }),
+    [turnPhase, turnStep, stopping, threadId, startedAt, turnUpdatedAt, steerHeld, offlineComputer]
   )
   return <TurnProgressContext.Provider value={turnProgress}>{children}</TurnProgressContext.Provider>
 }
 
-/** The Steer block's wait line and Interrupt & send (`SteerWaitLine`): only what reads it renders when the wait changes. */
+/** The Steer block's wait line and Send now (`SteerWaitLine`): only what reads it renders when the wait changes. */
 function SteerWaitProvider({ threadId, children }: { threadId?: string | null; children: ReactNode }) {
   const wait = useAppStore(state => (threadId ? state.turnStates[threadId]?.steerWait : undefined))
   const value = useMemo<SteerWaitContextValue>(() => ({ threadId, ...(wait ? { wait } : {}) }), [threadId, wait])
@@ -233,7 +236,9 @@ export function MousseAgentChatShell({
   onStopRef.current = onStop
   const stableOnSend = useCallback((message: { role: 'user'; content: string }) => onSendRef.current(message), [])
   const stableOnStop = useCallback(() => onStopRef.current(), [])
+  const pillRoom = useNewPillRoom()
   return (
+    <PillRoomProvider value={pillRoom}>
     <MousseComposerContext.Provider value={composer}>
       {/* A thread's undo starts over in another profile. Without a thread (the warm start's chat) there is none, and the
           window learning its profile does not mount the transcript again (which would scroll it back to its end). */}
@@ -276,5 +281,6 @@ export function MousseAgentChatShell({
       </QuickActionApprovalContext.Provider>
       </PromptUndoProvider>
     </MousseComposerContext.Provider>
+    </PillRoomProvider>
   )
 }

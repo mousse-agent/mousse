@@ -1,4 +1,4 @@
-import { botMessageKeyOfRow } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_ROW_PREFIX, botMessageKeyOfRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { THREAD_MESSAGE_KEY_PREFIX } from '../../../shared/bots/personal/jobs'
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
@@ -39,10 +39,13 @@ export function noticeClass(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey
   return row.idempotencyKey.startsWith('botmsg:') ? 'botmsg' : 'acting'
 }
 
-/** Bot messages can show their own replies live even though they run on the notices side. */
+/**
+ * Bot messages can show their own replies live even though they run on the notices side; an answer to a chat Group never
+ * does, as it is the Group's.
+ */
 export function hiddenChatActivity(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): boolean {
   const kind = noticeClass(row)
-  return kind !== undefined && kind !== 'botmsg'
+  return kind !== undefined && (kind !== 'botmsg' || isGroupTurnKey(row.idempotencyKey))
 }
 
 /** A notice that starts before the others that wait: a thread the bot started waits on it. */
@@ -59,18 +62,48 @@ export const CHAT_REPLY_WAIT_MS = 5_000
  * for a thread's message (`threadMessageTurnOfRow`, whose row carries none either) the turn it started. That
  * turn answers it while it is queued or running, and when it ended done while its reply still waits for its final
  * message (`CHAT_REPLY_WAIT_MS`), unless `readerId` took it in itself (a notice its batch merged). One parked on a wall
- * or a question shows as before, so its question stays in view. The owner's side and the notices' side run side by side
+ * or a question shows as before, so its question stays in view. Words said while a question is open are their own turn's
+ * too, before it is queued (`BotStore.holdSpoken`). The owner's side and the notices' side run side by side
  * (`ChatSide`): without this, a notice turn that starts while the owner's turn runs reads the owner's message as
  * unanswered and acts on it too, and the other way round.
  */
-export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now'>, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
-  const rowId = row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : ''
-  const key = row.activationId ? undefined : botMessageKeyOfRow(rowId)
-  const id = row.activationId ?? (key ? store.activationByKey(key)?.id : threadMessageTurnOfRow(rowId))
+export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now' | 'spokenWaitsFor'>, botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
+  const id = turnOfRow(store, row)
   if (!id || id === readerId) return false
+  // Said while a question was open: its own turn, not queued yet, reads it.
+  if (store.spokenWaitsFor(botId, id)) return true
   const turn = store.activation(id)
   if (!turn || turn.lane !== 'chat' || !stillAnswering(store, turn)) return false
   return !(store.dispatch(readerId, 1)?.prompt.merged ?? []).includes(id)
+}
+
+const chatRowId = (row: { sourceKey: string }): string => row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : ''
+
+/** The turn a chat row belongs to: the one that wrote it, or for a message from another bot or a thread the one it started. */
+function turnOfRow(store: Pick<BotStore, 'activationByKey'>, row: { activationId?: string | null; sourceKey: string }): string | undefined {
+  if (row.activationId) return row.activationId
+  const rowId = chatRowId(row)
+  const key = botMessageKeyOfRow(rowId)
+  return key ? store.activationByKey(key)?.id : threadMessageTurnOfRow(rowId)
+}
+
+/**
+ * Whether a chat row holds words from outside that no turn of the bot's wrote: another bot's or a thread's message, or
+ * Mousse's line on a thread or a pull request, whose title others may write. Only the recent chat shows its words
+ * (`chatRowFromOutside` counts it there); every other part of a pack names it without them (`outsidePointer`).
+ */
+export function outsideChatRow(row: { activationId?: string | null; sourceKey: string; external: boolean }): boolean {
+  return !row.activationId && (row.external || chatRowId(row).startsWith(BOT_MESSAGE_ROW_PREFIX))
+}
+
+/**
+ * Whether a chat row a turn's pack hands it counts as outside (`BotActivationRow.readOutside`): an `outsideChatRow`, unless
+ * the turn that a message started does not count itself.
+ */
+export function chatRowFromOutside(store: Pick<BotStore, 'activation' | 'activationByKey'>, row: { activationId?: string | null; sourceKey: string; external: boolean }): boolean {
+  if (!outsideChatRow(row)) return false
+  const id = turnOfRow(store, row)
+  return !id || store.activation(id)?.readOutside !== false
 }
 
 function stillAnswering(store: Pick<BotStore, 'lastMainDispatch' | 'message' | 'now'>, turn: BotActivationRow): boolean {

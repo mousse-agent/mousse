@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -73,15 +73,27 @@ it('keeps interrupted native responses inert even when the complete fence was st
 
 it('admits visible assistant references and denies user-crafted, hidden, cross-thread and cross-profile references', async () => {
   const { main, thread } = await fixture()
+  const chart = 'https://pictures.example/chart.png'
+  const shown = { ...source, html: `<main>Costs</main><img src="${chart}"><a href="https://pictures.example/unsubscribe">Stop</a>` }
   vi.spyOn(main.claudeSubscription, 'chat').mockImplementation(async (input) => {
-    input.onText(fence(source))
-    return fence(source)
+    input.onText(fence(shown))
+    return fence(shown)
   })
   await main.orchestrator.send({ content: 'Illustrate costs', mode: 'agent' }, false, {
     threadId: thread.id
   })
   const ref = reference(main, thread.id)
   const params = { threadId: thread.id, appletId: ref.appletId, revisionId: ref.revisionId }
+  // Its pictures from the web: only an address its own source shows as one is ever fetched.
+  const file = join(main.homeDir, 'chart.png')
+  writeFileSync(file, 'picture bytes')
+  const fetched = vi.spyOn(main.webPictures, 'get').mockResolvedValue({ path: file, size: 13, mimeType: 'image/png' })
+  expect(await request(main, 'applets.picture', { ...params, src: chart, offset: 8, length: 5 })).toEqual({
+    mimeType: 'image/png', size: 13, offset: 8, data: Buffer.from('bytes').toString('base64')
+  })
+  for (const src of ['https://pictures.example/unsubscribe', `${chart}?typed=secret`, 'https://evil.example/x.png'])
+    await expect(request(main, 'applets.picture', { ...params, src })).rejects.toThrow('no such picture')
+  expect(fetched.mock.calls).toEqual([[{ kind: 'thread', id: thread.id }, chart]])
   expect(await request(main, 'applets.state.save', { ...params, state: { slider: 25 } })).toEqual({
     saved: true
   })
@@ -122,16 +134,41 @@ it('admits visible assistant references and denies user-crafted, hidden, cross-t
     'applets.get',
     'applets.state.get',
     'applets.state.save',
-    'applets.export'
+    'applets.export',
+    'applets.picture'
   ]) {
     await expect(
       request(main, method, {
         ...params,
         ...(method === 'applets.state.save' ? { state: {} } : {}),
-        ...(method === 'applets.export' ? { format: 'html' } : {})
+        ...(method === 'applets.export' ? { format: 'html' } : {}),
+        ...(method === 'applets.picture' ? { src: chart } : {})
       })
     ).rejects.toThrow('not available')
   }
+})
+
+it('a reply publishes up to ten applets, and the eleventh is refused with the number', async () => {
+  const { main, thread } = await fixture()
+  const orchestrator = main.orchestrator as unknown as { completeAppTurn: (turn: unknown, input: { onPublishApplet?: (value: unknown) => unknown }) => Promise<unknown> }
+  const complete = orchestrator.completeAppTurn.bind(orchestrator)
+  let publish: ((value: unknown) => unknown) | undefined
+  vi.spyOn(orchestrator, 'completeAppTurn').mockImplementation(async (turn, input) => {
+    publish = input.onPublishApplet
+    return complete(turn, input)
+  })
+  const refusals: string[] = []
+  vi.spyOn(main.claudeSubscription, 'chat').mockImplementation(async (input) => {
+    for (let index = 1; index <= 11; index += 1) {
+      try { publish!({ ...source, title: `Calculator ${index}` }) } catch (error) { refusals.push((error as Error).message) }
+    }
+    input.onText('Eleven asked for')
+    return 'Eleven asked for'
+  })
+  await main.orchestrator.send({ content: 'Make many', mode: 'agent' }, false, { threadId: thread.id })
+  expect(refusals).toEqual(['A response holds at most 10 applets.'])
+  const parts = main.threads.loadThreadData(thread.id).messages.flatMap((message) => message.presentationParts ?? [])
+  expect(parts.filter((part) => part.type === 'applet')).toHaveLength(10)
 })
 
 it('forks applets with isolated state, survives source deletion, and serves side chats', async () => {

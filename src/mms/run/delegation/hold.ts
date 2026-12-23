@@ -1,4 +1,5 @@
 import { Delegations, DELEGATION_RESULT_MAX_CHARS, childResult } from '../Delegations'
+import { ContextTransfers } from '../handoff/Transfers'
 import { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'
 import {
@@ -12,7 +13,8 @@ import {
 } from '../types'
 import type { SubagentHoldReason } from '../../../shared/subagents'
 import { BOT_WORK_ROW_SQL } from './botWork'
-import { DIRECT_FORK_ROW_SQL } from './forkedSubagent'
+import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation, shareReviewReply } from './forkedSubagent'
+import { isRemoteStandIn } from './remoteSubagents'
 import { FOLLOW_UP_SOURCES } from './sources'
 
 /**
@@ -77,13 +79,14 @@ const EXECUTING: ReadonlySet<string> = new Set(['starting', 'running', 'finalizi
  * run, else its latest. Ordinal alone would be wrong: Resume now runs a pause's continuation ahead of messages queued
  * during the pause, so a held message can be older than the run that works.
  */
-export function pickCurrentRun<R extends Pick<RunRecord, 'status' | 'ordinal'>>(runs: readonly R[]): R | undefined {
+export function pickCurrentRun<R extends Pick<RunRecord, 'status' | 'ordinal'> & Partial<Pick<RunRecord, 'outcome'>>>(runs: readonly R[]): R | undefined {
   const by = (match: (run: R) => boolean, newest: boolean) =>
     runs.filter(match).reduce<R | undefined>((pick, run) => (!pick || (newest ? run.ordinal > pick.ordinal : run.ordinal < pick.ordinal) ? run : pick), undefined)
   return (
     by((run) => EXECUTING.has(run.status), false) ??
     by((run) => run.status === 'paused', false) ??
     by((run) => !TERMINAL_RUN_STATUSES.has(run.status), false) ??
+    by((run) => !run.outcome?.joinedRunId, true) ??
     by(() => true, true)
   )
 }
@@ -101,7 +104,7 @@ export function currentRun(store: RunStore, threadId: string): RunRecord | null 
     )
     .get(threadId, ...TERMINAL_LIST)
   if (typeof live?.run_id === 'string') return store.getRun(live.run_id)
-  return store.listRuns(threadId, { limit: 1 })[0] ?? null
+  return store.latestRun(threadId) ?? store.listRuns(threadId, { limit: 1 })[0] ?? null
 }
 
 /**
@@ -238,8 +241,8 @@ const RESULT_SOURCES: ReadonlySet<string> = new Set([
   // So is the turn that carries on the work a restart cut off (SPEC §12.9).
   'restart',
   ...FOLLOW_UP_SOURCES
-  // Not sources, consistent with `FOLLOW_UP_SOURCES`: `cli-steer` and `protocol-steer` are steers a
-  // client sent to a live turn (they join it and have no run of their own to answer), and
+  // Not sources, consistent with `FOLLOW_UP_SOURCES`: `protocol-steer` is a steer a
+  // client sent to a live turn (it joins it and has no run of its own to answer), and
   // `lease-race`, `queue`, `schedule`, `workflow-observer`, `protocol` and local actions are not a
   // person asking the subagent something or a notice it answers.
 ])
@@ -262,11 +265,13 @@ export function isResultRun(run: RunRecord, ownRunId: string): boolean {
  * (issue #142): the turn that reads their results, after later tasks' runs, is how that task ends. So does a task
  * whose thread was woken once the next task's run was made (`WAKE_SOURCES`): work it left running (a Claude
  * background helper, a monitor, a background command) told the subagent it ended, and the turn that answers that
- * notice, even one Claude folded into the next task's turn, is how the task ends.
+ * notice, even one Claude folded into the next task's turn, is how the task ends. A task on another computer publishes
+ * what that computer sent, which its own run holds, never another turn of its stand-in here.
  */
 export function latestResultRun(store: RunStore, delegation: Pick<DelegationRecord, 'childThreadId' | 'childRunId'>): RunRecord | null {
   const runs = store.listRuns(delegation.childThreadId)
   const own = runs.find((run) => run.runId === delegation.childRunId)
+  if (own && isRemoteStandIn(store, delegation.childThreadId)) return isResultRun(own, own.runId) ? own : null
   const nextTask = own ? nextTaskOrdinal(store, delegation.childThreadId, own.ordinal) : undefined
   const part = own && nextTask !== undefined ? runs.filter((run) => run.ordinal >= own.ordinal && run.ordinal < nextTask) : undefined
   const wokenLater = nextTask !== undefined && runs.some((run) => run.ordinal > nextTask && WAKE_SOURCES.has(run.source))
@@ -295,12 +300,14 @@ function startedSubagents(store: RunStore, threadId: string, runs: readonly RunR
 }
 
 /**
- * A run another thread's agent can wait on: a message an agent sent (`mcp`), or the run that continues
- * one (the resume after a usage-limit pause). Outside a subagent, only these and a person's send from another
+ * A run another thread's agent can wait on: a message an agent sent (`mcp`), a run such a message joined, or the run
+ * that continues one (the resume after a usage-limit pause). Outside a subagent, only these and a person's send from another
  * computer keep their final text (`recordRunResultText`): a person's turns here and a schedule's are not retained.
  */
-function waitableRun(store: RunStore, run: Pick<RunRecord, 'source' | 'outcome'>, depth = 0): boolean {
+function waitableRun(store: RunStore, run: Pick<RunRecord, 'threadId' | 'runId' | 'source' | 'outcome'>, depth = 0): boolean {
   if (run.source === 'mcp' || run.outcome?.sentByAgent) return true
+  // A run an agent's message joined: its sender waits for this reply, whoever started it.
+  if (store.agentMessageJoined(run.threadId, run.runId)) return true
   const earlier = run.outcome?.continuationOf
   if (!earlier || depth >= 5) return false
   const continued = store.getRun(earlier)
@@ -412,7 +419,7 @@ function deliveryFailureResult(row: InboxRecord, run: RunRecord | null): Delegat
  * run (`latestResultRun`, `isResultRun`): its text, else its error, else `NO_FINAL_MESSAGE`, with the
  * outcome of that run. If a notice the child was waiting on could not be delivered (an exhausted row newer than the
  * task), the task publishes `failed` with that error instead, so the parent hears. A cancelled
- * delegation is never published.
+ * delegation is never published. A direct review's reply is shared with its parent here too (`shareReviewReply`).
  *
  * This replaces the immediate publication in a run's terminal write. It runs on every change of
  * what the predicate reads (`RunStore.settleHold`): a run of the child ending, an inbox row of it
@@ -444,6 +451,14 @@ export function settleWaitingDelegations(store: RunStore, childThreadId: string)
           ? resultOf(store, source)
           : ({ runStatus: 'failed', error: 'The subagent has no finished run.' } satisfies DelegationResult)
       published.push(delegations.publish(delegation, result))
+      if (source && isDirectForkDelegation(delegation.delegationId) && result.runStatus === 'completed' && result.text && result.text !== NO_FINAL_MESSAGE)
+        shareReviewReply(new ContextTransfers(store), {
+          parentThreadId: delegation.parentThreadId,
+          childThreadId,
+          sourceRunOrdinal: source.ordinal,
+          text: result.text,
+          model: delegation.model
+        })
     }
     return published
   })

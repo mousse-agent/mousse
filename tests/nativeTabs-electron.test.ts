@@ -30,6 +30,10 @@ it('scopes the panel to the bound profile and thread, and shows one live tab at 
   await runFixture('tests/fixtures/native-tabs/host.ts', ['run'])
 }, 20000)
 
+it('opens links in tabs, offers a page menu and hands picked elements to the chat, never on a page someone else controls', async () => {
+  await runFixture('tests/fixtures/native-tabs/browsing.ts', ['run'])
+}, 20000)
+
 it('opens a live native page through MMS before there is any desktop window', async () => {
   const { MousseMainService } = await import('../src/mms/MousseMainService')
   const { MmsProtocolServer } = await import('../src/mms/protocol/server')
@@ -39,7 +43,7 @@ it('opens a live native page through MMS before there is any desktop window', as
   const { default: sharp } = await import('sharp')
   const root = mkdtempSync(join(tmpdir(), 'native-host-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   const site = createServer((_req, res) => {
@@ -66,7 +70,7 @@ it('opens a live native page through MMS before there is any desktop window', as
     try {
       await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
       await expect(mms.browserHost.whenReconciled()).resolves.toEqual([])
-      const tab = await mms.browserHost.openTab(thread.id, { url })
+      const tab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url })
       await vi.waitFor(async () => {
         expect(await mms.browserHost.listTabs()).toMatchObject([{ id: tab.id, threadId: thread.id, url, title: 'Background document', loading: false }])
       }, { timeout: 4000 })
@@ -114,7 +118,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
   const { randomUUID } = await import('node:crypto')
   const root = mkdtempSync(join(tmpdir(), 'native-input-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   const site = createServer((req, res) => {
@@ -184,7 +188,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       const agent = mms.agentBrowser
       const caller = { runId: 'test-agent', threadId: hiddenThread.id }
       const signal = new AbortController().signal
-      const hiddenTab = await agent.open(caller, url, signal)
+      const { tab: hiddenTab } = await agent.open(caller, url, { signal })
       let version = 0
       await vi.waitFor(async () => {
         const live = await readTab(hiddenTab.id)
@@ -195,7 +199,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       }, { timeout: 5000 })
 
       // A newer tab must not displace the agent's target for a remote viewer.
-      await mms.browserHost.openTab(hiddenThread.id)
+      await mms.browserHost.openTab(hiddenThread.id, { openedBy: 'agent' })
       const { botBrowserView, botBrowserControl } = await import('../src/mms/bridge/remote/botBrowser')
       const { createRemoteBrowserFrameAssembler } = await import('../src/shared/bots/personal/remoteBrowser')
       const source: import('../src/mms/bridge/remote/botBrowser').BotBrowserSource = {
@@ -304,7 +308,7 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
   const { createInterface } = await import('node:readline')
   const root = mkdtempSync(join(tmpdir(), 'native-takeover-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   const site = createServer((_req, res) => {
@@ -353,18 +357,18 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
     }
     try {
       await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
-      // A person's own tab nobody controls takes their clicks at once: opening and showing it grants or blocks nothing.
+      // A person's own tab nobody controls takes their clicks at once, and the first makes it theirs until they hand it back.
       const mine = mms.threads.createThread('Desktop browsing')
       const opened = await desk('open', { threadId: mine.id })
       const mineAt = { threadId: mine.id, tabId: opened.selectedId }
       await desk('navigate', { ...mineAt, url })
       await vi.waitFor(async () => expect((await desk('view', mineAt)).title).toBe('clicks:0'), { timeout: 5000 })
       await desk('place', { threadId: mine.id })
-      expect(await desk('click', mineAt)).toMatchObject({ control: null, locked: false, title: 'clicks:1' })
+      expect(await desk('click', mineAt)).toMatchObject({ control: { holder: 'you' }, locked: false, title: 'clicks:1' })
       const agent = mms.agentBrowser
       const caller = { runId: 'run-takeover', threadId: thread.id }
       const signal = new AbortController().signal
-      const tab = await agent.open(caller, url, signal)
+      const { tab } = await agent.open(caller, url, { signal })
       const at = { threadId: thread.id, tabId: tab.id }
       await vi.waitFor(async () => expect((await mms.browserHost.listTabs()).find((t) => t.id === tab.id)?.title).toBe('clicks:0'), { timeout: 5000 })
 
@@ -440,11 +444,11 @@ it('reads only the kind of the focused field, raises its generation on each chan
   await runFixture('tests/fixtures/native-tabs/focus.ts', ['run'])
 }, 20000)
 
-it('never saves a download or picks a device, keeps a closed tab closed, caps agent tabs and erases a gone bot\'s or thread\'s data', async () => {
+it('never saves a download or picks a device, keeps a closed tab closed, keeps a page that asks to stay, limits what pages open and erases a gone bot\'s or thread\'s data', async () => {
   await runFixture('tests/fixtures/native-tabs/guards.ts', ['run'])
 }, 40000)
 
-it('reads bounded visible page text in an isolated world without inputs or passwords, and reports pending slow navigation separately', async () => {
+it('reads bounded visible page text and what its fields hold in an isolated world, and reports pending slow navigation separately', async () => {
   const { MousseMainService } = await import('../src/mms/MousseMainService')
   const { MmsProtocolServer } = await import('../src/mms/protocol/server')
   const { createServer } = await import('node:http')
@@ -453,7 +457,7 @@ it('reads bounded visible page text in an isolated world without inputs or passw
   const { BROWSER_HOST_MAX_PAGE_TEXT_CHARS, BROWSER_HOST_MAX_TITLE_LENGTH } = await import('../src/shared/browserHostTransport')
   const root = mkdtempSync(join(tmpdir(), 'native-observe-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   let slowRes: import('node:http').ServerResponse | undefined
@@ -483,9 +487,12 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       <input id="pw" type="password" value="pw-secret-999">
       <input id="txt" type="text" value="text-secret-888">
       <input id="mail" type="email" value="email-secret@example.test">
-      <textarea id="note">textarea-secret-777</textarea>
-      <select id="sel"><option selected>select-secret-666</option></select>
+      <textarea id="note">textarea-secret-777
+  second  line</textarea>
+      <select id="sel"><option>Other size</option><option selected label="Shown size">select-secret-666</option></select>
       <div contenteditable="true">editable-secret-555</div>
+      <label><input type="checkbox" checked>Gift wrap</label><label><input type="checkbox">Insurance</label>
+      <input type="hidden" value="hidden-input-secret"><input class="gone" value="display-none-input-secret">
       <div class="gone">display-none-secret</div>
       <div class="inv">visibility-hidden-secret</div>
       <div class="zero">opacity-zero-secret</div>
@@ -517,7 +524,7 @@ it('reads bounded visible page text in an isolated world without inputs or passw
     child.stderr.on('data', data => { stderr += data })
     try {
       await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
-      const tab = await mms.browserHost.openTab(thread.id, { url: `${base}/` })
+      const tab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/` })
       await vi.waitFor(async () => {
         const listed = await mms.browserHost.listTabs()
         expect(listed).toMatchObject([{ id: tab.id, url: `${base}/`, loading: false }])
@@ -539,13 +546,13 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       expect(page.text).toContain('Visible summary line')
       expect(page.text).toContain('Password label')
       expect(page.text).toContain('Continue')
+      expect(page.text).toContain('Password label [pw-secret-999] [text-secret-888] [email-secret@example.test] [textarea-secret-777\n  second  line] [Shown size]\neditable-secret-555\n[x] Gift wrap')
+      expect(page.text).toContain('[ ] Insurance')
       for (const secret of [
-        'pw-secret-999',
-        'text-secret-888',
-        'email-secret@example.test',
-        'textarea-secret-777',
+        'Other size',
         'select-secret-666',
-        'editable-secret-555',
+        'hidden-input-secret',
+        'display-none-input-secret',
         'display-none-secret',
         'visibility-hidden-secret',
         'opacity-zero-secret',
@@ -557,7 +564,7 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       }
 
       // Closed <details> keeps only its first <summary>, and opening reveals its body.
-      const detailsTab = await mms.browserHost.openTab(thread.id, { url: `${base}/details` })
+      const detailsTab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/details` })
       await vi.waitFor(async () => {
         expect((await mms.browserHost.listTabs()).find((entry) => entry.id === detailsTab.id)?.loading).toBe(false)
       }, { timeout: 5000 })
@@ -574,7 +581,7 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       }, { timeout: 5000 })
 
       // Truncation bound is enforced.
-      const longTab = await mms.browserHost.openTab(thread.id, { url: `${base}/long` })
+      const longTab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/long` })
       await vi.waitFor(async () => {
         expect((await mms.browserHost.listTabs()).find((entry) => entry.id === longTab.id)?.loading).toBe(false)
       }, { timeout: 5000 })

@@ -7,17 +7,17 @@ import {
   clearPendingQueue,
   completeClaim,
   demoteSteerItems,
-  drainNextNormal,
   editQueuedMessage,
   dropSteerItems,
   enqueueMessage,
   holdQueueAfterStop,
-  isQueueHeldByStop,
+  insertQueuedMessage,
   listClaimedQueue,
   listPendingQueue,
   listVisibleQueue,
+  listTurnMessages,
+  markSentNow,
   mergeSettleNotice,
-  markWaitingForLease,
   normalizeQueuedMessages,
   promoteQueuedMessageToSteer,
   QueueConflictError,
@@ -26,6 +26,7 @@ import {
   releaseClaim,
   releaseStopHold,
   removeQueuedMessage,
+  reorderByHand,
   reorderQueuedMessages
 } from '../src/mms/queue/ThreadMessageQueue'
 
@@ -71,31 +72,6 @@ describe('ThreadMessageQueue domain', () => {
     expect(normalizeQueuedMessages(items, 't1').find((item) => item.id === internal.id)?.internal).toBe(true)
   })
 
-  it('keeps the lease-wait mark on a pending message through a save, and drops it once claimed or held by a Stop', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'behind the lease', waitsForLease: true }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'queued later' }).items
-    const [behind, later] = listPendingQueue(items)
-    expect(behind?.waitsForLease).toBe(true)
-    expect(later).not.toHaveProperty('waitsForLease')
-    const saved = normalizeQueuedMessages(JSON.parse(JSON.stringify(items)), 't1')
-    expect(saved.map((item) => item.waitsForLease)).toEqual([true, undefined])
-    // A steer never waits for the lease, and a malformed mark is dropped.
-    expect(enqueueMessage([], { threadId: 't1', content: 'steer', intent: 'steer', waitsForLease: true }).item).not.toHaveProperty('waitsForLease')
-    expect(normalizeQueuedMessages([{ ...behind!, waitsForLease: 'yes' as unknown as true }], 't1')[0]).not.toHaveProperty('waitsForLease')
-
-    const claimed = claimNextNormal(saved, { ownerPid: 1, ownerToken: 'tok' })
-    expect(claimed.claimed?.content).toBe('behind the lease')
-    expect(claimed.claimed).not.toHaveProperty('waitsForLease')
-    expect(normalizeQueuedMessages([{ ...behind!, state: 'claimed', claim: { ownerPid: 1, ownerToken: 'tok', claimedAt: new Date().toISOString() } }], 't1')[0]).not.toHaveProperty('waitsForLease')
-
-    const held = holdQueueAfterStop(saved)
-    expect(held.map((item) => [item.heldAfterStop, item.waitsForLease])).toEqual([[true, undefined], [true, undefined]])
-    // Marking later: only a pending normal message the Stop did not hold.
-    const marked = markWaitingForLease(saved, new Set([later!.id]))
-    expect(marked.map((item) => item.waitsForLease)).toEqual([true, true])
-    expect(markWaitingForLease(held, new Set([later!.id]))).toBe(held)
-  })
-
   it('validates reorder and remove', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'a' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'b' }).items
@@ -103,6 +79,10 @@ describe('ThreadMessageQueue domain', () => {
     const ids = listPendingQueue(items).map((i) => i.id)
     items = reorderQueuedMessages(items, [ids[2], ids[0], ids[1]])
     expect(listPendingQueue(items).map((i) => i.content)).toEqual(['c', 'a', 'b'])
+
+    // Two that share a place, as a steer and a waiting message can, still take the given order.
+    const shared = items.map((item) => ({ ...item, order: item.id === ids[1] ? 1 : 0 }))
+    for (const order of [ids, [...ids].reverse()]) expect(listPendingQueue(reorderQueuedMessages(shared, order)).map((i) => i.id)).toEqual(order)
 
     expect(() => reorderQueuedMessages(items, [ids[0]])).toThrow(QueueValidationError)
     expect(() => reorderQueuedMessages(items, [...ids, 'nope'])).toThrow(QueueValidationError)
@@ -112,7 +92,7 @@ describe('ThreadMessageQueue domain', () => {
     expect(listPendingQueue(removed.items).map((i) => i.content)).toEqual(['c', 'b'])
   })
 
-  it('promotes to steer and drains only normal items', () => {
+  it('promotes to steer, and dropping the steer leaves the normal items', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'normal-1' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'normal-2' }).items
     const firstId = listPendingQueue(items)[0].id
@@ -120,9 +100,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoted.items
     expect(promoted.item.intent).toBe('steer')
     items = dropSteerItems(items, [firstId])
-    const drained = drainNextNormal(items)
-    expect(drained.next?.content).toBe('normal-2')
-    expect(drainNextNormal(drained.items).next).toBeNull()
+    expect(listPendingQueue(items).map((item) => item.content)).toEqual(['normal-2'])
   })
 
   it('drops only the named steer items: an empty list drops none', () => {
@@ -140,7 +118,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoteQueuedMessageToSteer(items, items[0].id).items
     const recovered = demoteSteerItems(items)
     expect(recovered[0]).toMatchObject({ intent: 'normal', state: 'pending' })
-    expect(drainNextNormal(recovered).next?.content).toBe('late guidance')
+    expect(listPendingQueue(recovered)[0]?.content).toBe('late guidance')
   })
 
   it('claims, releases, and completes while preserving FIFO order', () => {
@@ -263,19 +241,6 @@ describe('ThreadMessageQueue domain', () => {
     expect(releaseClaim(malformed, claimed.claimed!.id).released?.state).toBe('pending')
   })
 
-  it('drainNextNormal preserves claimed items when there is no next pending', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'held' }).items
-    items = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 't'
-    }).items
-    const drained = drainNextNormal(items)
-    expect(drained.next).toBeNull()
-    expect(drained.items).toHaveLength(1)
-    expect(drained.items[0].state).toBe('claimed')
-    expect(drained.items[0].content).toBe('held')
-  })
-
   it('never silently demotes recognized claimed state during normalization', () => {
     const raw = [
       {
@@ -325,6 +290,11 @@ describe('ThreadMessageQueue domain', () => {
     for (const body of [{ head: -1, tail: 2 }, { head: 1.5, tail: 2 }, { head: 1 }, 'head', null])
       expect(normalizeQueuedMessages([{ ...base, origin: { kind: 'agent', threadId: 'sender', runId: 'run-s', title: 7, body } }], 't1')[0].origin)
         .toEqual({ kind: 'agent', threadId: 'sender', runId: 'run-s' })
+
+    // A sender on another computer, with what that computer says of a webhook.
+    const from = { node: 'nod_far', thread: 'far', run: 'run-f', title: 'Planner', webhookRooted: true as const }
+    const elsewhere = enqueueMessage([], { threadId: 't1', content: 'x', source: 'mcp', origin: { kind: 'agent', from, hops: 1 } }).items
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(elsewhere)), 't1')[0].origin).toEqual({ kind: 'agent', from, hops: 1 })
   })
 
   // A bot's message waits in the queue as any agent's does, and runs with the bot it names and that bot's face.
@@ -441,6 +411,13 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(editQueuedMessage([owned], first.id, { content: 'x' }).item.runId).toBe('run-queued')
     })
 
+    it('ends a Send now when an agent replaces the text, not when a person edits it', () => {
+      const { items, first } = seed()
+      const sent = markSentNow(items, first.id)
+      expect(editQueuedMessage(sent, first.id, { content: 'new words', origin: agent, dropRun: true }).item).not.toHaveProperty('sentNow')
+      expect(editQueuedMessage(sent, first.id, { content: 'new words' }).item.sentNow).toBe(true)
+    })
+
     it('a null origin makes the message a person\'s again, keeps the mode limit, and drops the run made for the agent message', () => {
       const { items, first } = seed()
       const agentOwned = editQueuedMessage([{ ...first, runId: 'run-queued' }, items[1]], first.id, { origin: agent, permissionMode: 'ask' }).items
@@ -489,21 +466,32 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       const steering = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a' }).items
       const held = holdQueueAfterStop(steering)
       expect(listPendingQueue(held).map((item) => item.heldAfterStop)).toEqual([true, true])
-      expect(isQueueHeldByStop(held)).toBe(true)
       // Nothing else changes, so a client's revision still matches.
       expect(queueRevision(held)).toBe(queueRevision(steering))
       const loaded = normalizeQueuedMessages(JSON.parse(JSON.stringify(held)), 't1')
-      expect(isQueueHeldByStop(loaded)).toBe(true)
+      expect(listPendingQueue(loaded).map((item) => item.heldAfterStop)).toEqual([true, true])
       // A steer the Stop hands back stays held.
       const demoted = demoteSteerItems(loaded, [first.id], { toFront: true }).find((item) => item.id === first.id)
       expect(demoted).toMatchObject({ state: 'pending', heldAfterStop: true })
       const released = releaseStopHold(loaded)
-      expect(isQueueHeldByStop(released)).toBe(false)
       expect(released.some((item) => 'heldAfterStop' in item)).toBe(false)
-      expect(isQueueHeldByStop(normalizeQueuedMessages(JSON.parse(JSON.stringify(steering)), 't1'))).toBe(false)
       // Unchanged queues are returned as they are.
       expect(holdQueueAfterStop(held)).toBe(held)
       expect(releaseStopHold(steering)).toBe(steering)
+    })
+
+    it('marks the message a turn has claimed too, which keeps it as it is given back, and runs what it held last once lifted', () => {
+      const { items, first } = seed()
+      const { items: claimed } = claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' })
+      const held = holdQueueAfterStop(claimed)
+      expect(held.find((item) => item.id === first.id)).toMatchObject({ state: 'claimed', heldAfterStop: true })
+      const { released } = releaseClaim(held, first.id, { ownerToken: 'tok' })
+      expect(released).toMatchObject({ state: 'pending', heldAfterStop: true })
+
+      const since = enqueueMessage(releaseClaim(held, first.id).items, { threadId: 't1', content: 'since' }).items
+      expect(listTurnMessages(since).map((item) => item.content)).toEqual(['since'])
+      expect(listTurnMessages(releaseStopHold(since))[0]!.content).toBe('since')
+      expect(listTurnMessages(releaseStopHold(since))).toHaveLength(3)
     })
   })
 
@@ -571,11 +559,31 @@ describe('DESIGN.md queue invariants', () => {
       return item
     })
     expect(listVisibleQueue(items).map((item) => item.content)).toEqual([
+      'claimed-steer-user',
       'pending-user',
       'steering-user',
-      'claimed-steer-user',
       'uncertain-user'
     ])
+  })
+
+  it('a held settle notice is not among the messages that start a turn, wherever it waits', () => {
+    const notice = mergeSettleNotice([], {
+      threadId: 't1',
+      item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
+      text: 'notice', hops: 1, held: true
+    }).items
+    expect(listTurnMessages(notice)).toEqual([])
+    const items = enqueueMessage(enqueueMessage(notice, { threadId: 't1', content: 'first' }).items, { threadId: 't1', content: 'second' }).items
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['first', 'second'])
+    expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' }).claimed?.content).toBe('first')
+  })
+
+  it('a message a Stop holds is passed over: what was queued since goes first', () => {
+    const held = holdQueueAfterStop(enqueueMessage([], { threadId: 't1', content: 'held' }).items)
+    expect(claimNextNormal(held, { ownerPid: 1, ownerToken: 'tok' }).claimed).toBeNull()
+    const items = enqueueMessage(held, { threadId: 't1', content: 'since' }).items
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['since'])
+    expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' }).claimed?.content).toBe('since')
   })
 
   it('mergeSettleNotice creates and merges internal items hidden from listVisibleQueue', () => {
@@ -584,6 +592,7 @@ describe('DESIGN.md queue invariants', () => {
       item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
       text: 'first notice',
       hops: 1,
+      runId: 'sender-1',
       held: false
     })
     expect(first.item.internal).toBe(true)
@@ -593,10 +602,14 @@ describe('DESIGN.md queue invariants', () => {
       item: { watchId: 'w2', threadId: 't3', runId: 'r2', event: 'ended', status: 'completed', title: 'Third', cut: false },
       text: 'second notice',
       hops: 1,
+      runId: 'sender-2',
       held: false
     })
     expect(second.item.internal).toBe(true)
     expect(second.item.settleNotice).toHaveLength(2)
+    // Its turn carries on every run the messages came from.
+    expect(second.item.settleRuns).toEqual(['sender-1', 'sender-2'])
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(second.items)), 't1')[0]!.settleRuns).toEqual(['sender-1', 'sender-2'])
     expect(listVisibleQueue(second.items)).toEqual([])
   })
 
@@ -619,5 +632,116 @@ describe('DESIGN.md queue invariants', () => {
     ])
     expect(items.find((item) => item.content === 'claimed-0')).toMatchObject({ state: 'claimed', order: claimed.claimed!.order })
     expect(new Set(items.map((item) => item.order)).size).toBe(items.length)
+  })
+})
+
+describe("agents' messages go ahead of people's", () => {
+  type Queue = QueuedMessage[]
+  const add = (items: Queue, content: string, input: Partial<Parameters<typeof enqueueMessage>[1]> = {}): Queue => enqueueMessage(items, { threadId: 't1', content, ...input }).items
+  /** An agent's message: `Q…` was sent to wait its turn (`queue: true`), any other goes first. */
+  const agent = (items: Queue, content: string, input: Partial<Parameters<typeof enqueueMessage>[1]> = {}): Queue => add(items, content, { source: 'mcp', ...(content.startsWith('Q') ? {} : { agentFirst: true }), ...input })
+  const people = (...contents: string[]): Queue => contents.reduce((items, content) => add(items, content), [] as Queue)
+  const idOf = (items: Queue, content: string): string => items.find((item) => item.content === content)!.id
+  const order = (items: Queue): string[] => {
+    // Every order below holds for the queue as it is saved, and no two messages share a place by accident of time.
+    const saved = normalizeQueuedMessages(JSON.parse(JSON.stringify(items)), 't1')
+    return listPendingQueue(saved).map((item) => item.content)
+  }
+  const move = (items: Queue, ...contents: string[]): Queue => reorderByHand(items, contents.map((content) => idOf(items, content)))
+  /** Send now on a message that waits: it goes first. */
+  const sendNow = (items: Queue, content: string): Queue =>
+    markSentNow(move(items, content, ...listPendingQueue(items).map((item) => item.content).filter((other) => other !== content)), idOf(items, content))
+  /** The next turn takes its message. */
+  const start = (items: Queue): Queue => claimNextNormal(items, { ownerPid: 1, ownerToken: 'turn' }).items
+  /** A steer of the running reply `run-1`, as its send saves it. */
+  const steer = (items: Queue, content: string, from: 'person' | 'agent'): Queue =>
+    insertQueuedMessage(items, enqueueMessage([], { threadId: 't1', content, intent: 'steer', steerRunId: 'run-1', ...(from === 'agent' ? { agentFirst: true } : {}) }).item).items
+
+  it.each<[string, () => Queue, string[]]>([
+    ['one goes ahead of all a person queued', () => agent(people('p1', 'p2'), 'A'), ['A', 'p1', 'p2']],
+    ['several keep the order they were sent', () => agent(agent(agent(people('p1', 'p2'), 'A'), 'B'), 'C'), ['A', 'B', 'C', 'p1', 'p2']],
+    ['what a person queues later goes behind', () => add(agent(people('p1'), 'A'), 'p2'), ['A', 'p1', 'p2']],
+    ['queue: true keeps its place at the back, and holds no later one back', () => agent(add(agent(people('p1'), 'Q'), 'p2'), 'A'), ['A', 'p1', 'Q', 'p2']],
+    ['only queue: true messages: they stay in line', () => agent(agent(people('p1'), 'Q1'), 'Q2'), ['p1', 'Q1', 'Q2']],
+    ['the continue message of a paused run stays first', () => agent(agent(add(people('p1'), 'continue', { atFront: true, continuationOfRunId: 'r1' }), 'A'), 'B'), ['continue', 'A', 'B', 'p1']],
+    ['a pause that comes later still continues first', () => add(agent(people('p1'), 'A'), 'continue', { atFront: true, continuationOfRunId: 'r1' }), ['continue', 'A', 'p1']],
+    ["a person's late steer goes behind them, and ahead of the rest", () => add(agent(people('p1'), 'A'), 'late', { source: 'steer-late', atFront: true }), ['A', 'late', 'p1']],
+    ["and one goes ahead of a person's late steer", () => agent(add(people('p1'), 'late', { source: 'steer-late', atFront: true }), 'A'), ['A', 'late', 'p1']],
+    ['what a person sent with Send now stays first', () => agent(agent(sendNow(people('p1', 'p2'), 'p2'), 'A'), 'B'), ['p2', 'A', 'B', 'p1']],
+    ['a turn that starts takes the first', () => agent(start(agent(agent(people('p1'), 'A'), 'B')), 'C'), ['B', 'C', 'p1']]
+  ])('%s', (_what, queue, expected) => {
+    expect(order(queue())).toEqual(expected)
+  })
+
+  it.each<[string, () => Queue, string[]]>([
+    ["what a person put ahead of an agent's message stays ahead, and later ones follow that message", () => {
+      const items = agent(people('p1', 'p2', 'p3'), 'A')
+      return agent(move(items, 'p3', 'A', 'p1', 'p2'), 'B')
+    }, ['p3', 'A', 'B', 'p1', 'p2']],
+    ['an agent\'s message they moved to the end stays there, and later ones still go first', () => {
+      const items = agent(people('p1', 'p2', 'p3'), 'A')
+      return agent(move(items, 'p1', 'p2', 'p3', 'A'), 'B')
+    }, ['B', 'p1', 'p2', 'p3', 'A']],
+    ['two neighbours swapped: the person\'s message was moved up', () => agent(move(agent(people('p1'), 'A'), 'p1', 'A'), 'B'), ['p1', 'A', 'B']],
+    ["people's messages they put in another order keep it", () => agent(move(people('p1', 'p2', 'p3'), 'p3', 'p1', 'p2'), 'A'), ['A', 'p3', 'p1', 'p2']]
+  ])('moved by hand: %s', (_what, queue, expected) => {
+    expect(order(queue())).toEqual(expected)
+  })
+
+  it('one a person rewrote is theirs: it keeps its place, and the next agent message goes ahead of it', () => {
+    const items = agent(people('p1'), 'A')
+    const edited = editQueuedMessage(items, idOf(items, 'A'), { content: 'mine now', origin: null }).items
+    expect(order(edited)).toEqual(['mine now', 'p1'])
+    expect(order(agent(edited, 'B'))).toEqual(['B', 'mine now', 'p1'])
+  })
+
+  it('one that joins a reply goes ahead of the steers that wait for it, and a later steer goes behind them all', () => {
+    let items = steer(steer(people('p1'), 's1', 'person'), 's2', 'person')
+    items = steer(steer(steer(items, 'A', 'agent'), 'B', 'agent'), 'C', 'agent')
+    items = steer(items, 's3', 'person')
+    // `p1` is for a turn of its own: its place among the steers of this reply says nothing.
+    expect(order(items).filter((content) => content !== 'p1')).toEqual(['A', 'B', 'C', 's1', 's2', 's3'])
+    expect(order(items)).toContain('p1')
+  })
+
+  it('a steer goes behind an agent\'s message that waits, so the next one that joins is ahead of that steer', () => {
+    // `p1` left the queue, so `p2` and `A` have later places than the first one a steer asks for.
+    let items = agent(start(start(people('p0', 'p1', 'p2', 'p3'))), 'A')
+    items = steer(items, 's1', 'person')
+    items = steer(items, 'B', 'agent')
+    expect(order(items)).toEqual(['A', 'B', 's1', 'p2', 'p3'])
+  })
+
+  it('one that comes after the provider took a steer shows behind that steer', () => {
+    let items = steer(people('p1'), 'A', 'agent')
+    items = items.map((item) => (item.content === 'A' ? { ...item, state: 'claimed' as const, claim: { ownerPid: 1, ownerToken: 'x', claimedAt: '2026-01-01T00:00:00.000Z' } } : item))
+    expect(listVisibleQueue(steer(items, 'B', 'agent')).map((item) => item.content)).toEqual(['A', 'B', 'p1'])
+  })
+
+  it('a reply that ends unread hands them back in that order, behind the agents\' messages already first', () => {
+    let items = agent(people('p1', 'p2'), 'waits')
+    items = steer(steer(items, 's1', 'person'), 'A', 'agent')
+    expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['waits', 'A', 's1', 'p1', 'p2'])
+  })
+
+  it('what a person sent with Send now goes ahead of them all when the turn it was to join cannot start', () => {
+    // Only a first message marked so passes one kept for Retry.
+    let items = steer(steer(sendNow(agent(people('p1', 'p2'), 'waits'), 'p2'), 's1', 'person'), 'A', 'agent')
+    items = markSentNow(items, idOf(items, 's1'))
+    expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['s1', 'p2', 'waits', 'A', 'p1'])
+  })
+
+  it('a steer handed back goes ahead of what a person put first by hand, and leaves that order alone', () => {
+    let items = move(agent(people('p1', 'p2'), 'A'), 'p2', 'A', 'p1')
+    items = steer(items, 's1', 'person')
+    expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['s1', 'p2', 'A', 'p1'])
+  })
+
+  it('a Stop holds them like the rest, and one sent since is not held back by it', () => {
+    const held = holdQueueAfterStop(agent(people('p1'), 'A'))
+    const items = agent(held, 'B')
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['B'])
+    expect(order(items)).toEqual(['B', 'A', 'p1'])
+    expect(order(releaseStopHold(items))).toEqual(['B', 'A', 'p1'])
   })
 })

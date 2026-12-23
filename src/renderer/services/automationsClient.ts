@@ -1,7 +1,7 @@
-import type { AttentionAnswer, AutomationIndex, ManagerTurn } from '../../shared/automations'
+import type { AutomationIndex, ManagerTurn } from '../../shared/automations'
 import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
 import type { PlatformRequestApi } from '../../shared/platform'
-import type { ScheduledJob, QuestionAnswerOutcome } from '../../shared/types'
+import type { ScheduledJob } from '../../shared/types'
 
 export interface AutomationsClient {
   /** Every automation of the bound profile in one read-only list (`automations.list`). */
@@ -76,31 +76,5 @@ export function createAutomationsClient(transport: PlatformRequestApi): Automati
     undo: async (runId) => (await transport.request<{ runId?: string }>('automations.inbox.undo', runId ? { runId } : {})).runId,
     calibrate: async (runId, kind) => (await transport.request<{ note?: TuningNote }>('automations.inbox.calibrate', { runId, kind })).note,
     removeTuning: async (noteId) => { await transport.request('automations.tuning.remove', { noteId }) }
-  }
-}
-
-/** What answering in place needs from the app: the thread's permission request answer and the platform requests. */
-export interface AnswerPorts {
-  transport: PlatformRequestApi
-  answerQuestions(requestId: string, answers: Record<string, string>, threadId: string): Promise<QuestionAnswerOutcome>
-}
-
-/**
- * Answers an open ask from Needs you with the same daemon method its own surface uses: the thread's permission request,
- * the workflow step's approval or the bot's ask. Throws what the person should read when
- * the ask was answered elsewhere first or is gone.
- */
-export async function answerAttention(answer: AttentionAnswer, allow: boolean, ports: AnswerPorts): Promise<void> {
-  switch (answer.kind) {
-    case 'thread_approval': {
-      const outcome = await ports.answerQuestions(answer.requestId, { [answer.questionId]: allow ? answer.allow : answer.deny }, answer.threadId)
-      if (!outcome.ok) throw new Error(outcome.reason === 'already_answered' ? 'It was already answered.' : 'This request was closed.')
-      return
-    }
-    case 'workflow_approval':
-      await ports.transport.request('workflowRuns.approve', { runId: answer.runId, approvalId: answer.approvalId, nodeId: answer.nodeId, instanceKey: answer.instanceKey, attempt: answer.attempt, approved: allow })
-      return
-    case 'bot_ask':
-      await ports.transport.request('bots.asks.answer', { botId: answer.botId, askId: answer.askId, answer: allow ? 'allow' : 'not_now' })
   }
 }

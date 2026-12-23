@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isTurnActivePhase } from '../../../shared/types'
 import { computersCount, rolloutTargets, type RolloutRow } from '../../../shared/updateRollout'
-import { rolloutActions, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
+import { rolloutActions, rowReason, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import { computerUpdateRows, computersUsingThis, oneWayNodes, type ComputerUpdateRow } from '../../lib/updateEverywhere'
 import { useComputersStore } from '../../lib/computers'
 import type { Device } from '../../lib/netDevices'
@@ -210,7 +210,8 @@ function RolloutComputerRows({ version, plan, live }: { version: string; plan?: 
         const current = byNode.get(row.node)
         const skipped = row.state === 'blocked'
         const seconds = current?.installAt === undefined ? undefined : secondsUntilUpdate(current.installAt, now)
-        const detail = current?.phase === 'failed' ? current.error : skipped ? row.detail ?? row.how : undefined
+        const reason = current && rowReason(current)
+        const detail = skipped ? row.detail ?? row.how : undefined
         return (
           <li key={row.node} className="rollout-row" data-tone={current && rowTone(current)} title={detail}>
             <span className="rollout-row-name">{row.name}</span>
@@ -219,6 +220,7 @@ function RolloutComputerRows({ version, plan, live }: { version: string; plan?: 
                 : seconds !== undefined && seconds > 0 ? <span role="timer" aria-label={`${seconds} seconds until update`}>{seconds}s</span>
                 : <span>{rolloutConfirmStatus(row.plan, current, seconds)}</span>}
             </span>
+            {reason && <span className="rollout-row-reason">{reason}</span>}
           </li>
         )
       })}

@@ -1,35 +1,27 @@
 import { create } from 'zustand'
-import { providerTtsMaxChars, type LocalTtsModelId, type LocalTtsModelStatus, type ReadAloudSelection } from '../../shared/readAloud'
+import { showChatOnly } from '../../shared/chatOnly'
+import type { LocalTtsModelId, LocalTtsModelStatus, ReadAloudSelection } from '../../shared/readAloud'
 import type { AudioLevels } from '../speech/audioLevels'
-import { speakOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { speechRoute, type ReadAloudRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage } from '../utils/voiceErrors'
-import { disposeLocalEngine, speakWithLocalModel } from './localEngine'
+import { disposeLocalEngine } from './localEngine'
 import { PauseGate, transitionReadAloud, type ReadAloudEvent, type ReadAloudStatus, type SpeakOptions } from './playback'
-import { speakWithProvider } from './providerEngine'
 import { loadReadAloudSelection, saveReadAloudSelection } from './selection'
+import { speak as speakMessage, type SpokenMessage } from './speak'
 import {
-  hasSpeechAttachments,
-  markdownToSpeechChunks,
   markdownToSpeechText,
   speechCapabilitiesFor,
-  unmentionedAttachmentReferences,
   type SpeechAttachments,
   type SpeechHighlightCue,
   type SpeechSurface
 } from './speechText'
 
-export type { ReadAloudStatus } from './playback'
-
-interface PendingRead {
+interface PendingRead extends SpokenMessage {
   key: string
-  text: string
   threadId: string | null
   botId: string | null
-  surface?: SpeechSurface
-  attachments?: SpeechAttachments
 }
 
 export interface ReadAloudOptions {
@@ -208,7 +200,9 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       set({ highlightKey: key })
     },
 
-    toggle: (key, markdown, options) => {
+    toggle: (key, written, options) => {
+      // The person asked for the whole message: its `chat-only` text is read as the rest is, on another computer too.
+      const markdown = showChatOnly(written)
       const state = get()
       if (state.activeKey === key && state.status !== 'idle') {
         endSession()
@@ -220,45 +214,19 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       const botId = options?.botId ?? null
       const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
       const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
-      const { selection } = get()
-      const capabilities = speechCapabilitiesFor(targetNode ? { source: 'remote', node: targetNode } : selection)
-      const text = markdownToSpeechText(markdown, { surface, attachments, capabilities })
-      if (!text) {
+      const route = speechRoute(targetNode, get().selection)
+      const message: SpokenMessage = { markdown, surface, attachments }
+      if (!markdownToSpeechText(markdown, { surface, attachments, capabilities: speechCapabilitiesFor(route) })) {
         endSession()
         showError(key, 'There is nothing to read aloud in this message')
         return
       }
-      if (targetNode) {
-        const route: ReadAloudRoute = { source: 'remote', node: targetNode }
-        let remoteMarkdown = markdown
-        if (surface === 'document') {
-          remoteMarkdown = markdownToSpeechText(markdown, { surface: 'document', attachments, capabilities })
-        } else if (hasSpeechAttachments(attachments)) {
-          const refText = unmentionedAttachmentReferences(markdown, attachments, 'chat')
-          if (refText) remoteMarkdown = markdown.trim() ? `${markdown}\n\n${refText}` : refText
-        }
-        beginSession(key, threadId, botId, route, (speakOpts) => speakOnRemoteComputer(targetNode, remoteMarkdown, speakOpts), undefined, options?.speed)
-        return
-      }
-      if (!selection) {
+      if (!route) {
         endSession()
-        set({ pickerOpen: true, pending: { key, text: markdown, threadId, botId, surface, attachments } })
+        set({ pickerOpen: true, pending: { key, threadId, botId, ...message } })
         return
       }
-      beginSession(key, threadId, botId, selection, (speakOpts) => {
-        if (selection.source === 'local') {
-          return speakWithLocalModel(selection.modelId, markdown, speakOpts, { surface, attachments })
-        }
-        const chunks = markdownToSpeechChunks(markdown, {
-          surface,
-          attachments,
-          capabilities,
-          maxChars: providerTtsMaxChars(selection.providerId, selection.modelId),
-          fastStart: false,
-          packAcrossBlocks: true
-        })
-        return speakWithProvider(selection.providerId, selection.modelId, chunks, speakOpts)
-      }, undefined, options?.speed)
+      beginSession(key, threadId, botId, route, (speakOpts) => speakMessage(route, message, speakOpts), undefined, options?.speed)
     },
 
     startStreaming: (key, threadId, speak, lifecycle) => {
@@ -308,21 +276,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       get().setSelection(selection)
       set({ pickerOpen: false, pending: null })
       if (!pending) return
-      const capabilities = speechCapabilitiesFor(selection)
-      beginSession(pending.key, pending.threadId, pending.botId, selection, (speakOpts) => {
-        if (selection.source === 'local') {
-          return speakWithLocalModel(selection.modelId, pending.text, speakOpts, { surface: pending.surface, attachments: pending.attachments })
-        }
-        const chunks = markdownToSpeechChunks(pending.text, {
-          surface: pending.surface,
-          attachments: pending.attachments,
-          capabilities,
-          maxChars: providerTtsMaxChars(selection.providerId, selection.modelId),
-          fastStart: false,
-          packAcrossBlocks: true
-        })
-        return speakWithProvider(selection.providerId, selection.modelId, chunks, speakOpts)
-      })
+      beginSession(pending.key, pending.threadId, pending.botId, selection, (speakOpts) => speakMessage(selection, pending, speakOpts))
     },
 
     setSelection: (selection) => {

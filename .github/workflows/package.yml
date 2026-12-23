@@ -1,7 +1,7 @@
 name: Package
 
-# Builds the Windows and Linux installers and CLIs, and the macOS disk images and update zips, for one
-# version, on x64 and arm64. Called by the nightly and stable release workflows, which publish
+# Builds the Windows and Linux installers and CLIs, on x64 and arm64, and the macOS disk image and update zip,
+# for Apple silicon only, for one version. Called by the nightly and stable release workflows, which publish
 # the uploaded artifacts. Each architecture packages on a runner of its own architecture: the
 # build packages the Electron and the native modules npm installed there.
 on:
@@ -21,13 +21,13 @@ on:
         type: string
         required: false
         default: '["app-x64","cli-x64","app-arm64","cli-arm64"]'
-      mac-arches:
-        description: JSON array of macOS architectures to build (arm64, x64), or [] to skip
-        type: string
+      mac:
+        description: Build the macOS app (Apple silicon)
+        type: boolean
         required: false
-        default: '["arm64","x64"]'
+        default: true
       mac-feed:
-        description: Build the combined macOS update feed artifact in this workflow call
+        description: Build the macOS update feed artifact in this workflow call
         type: boolean
         required: false
         default: true
@@ -371,18 +371,13 @@ jobs:
           path: upload/*
 
   mac:
-    name: Package macOS (${{ matrix.arch }})
-    if: inputs.mac-arches != '[]'
-    # Each architecture builds on its own runner: the build packages the Electron that
-    # npm installed, which matches the runner.
-    strategy:
-      matrix:
-        # Keep the matrix non-empty when the job is skipped; `if` prevents any runner from starting.
-        arch: ${{ fromJSON(inputs.mac-arches == '[]' && '["arm64"]' || inputs.mac-arches) }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 45
+    name: Package macOS (arm64)
+    if: inputs.mac
+    # Releases carry the Apple silicon app only; an Intel Mac builds its own from source (docs/releases.md).
+    runs-on: macos-15
+    timeout-minutes: 60
     env:
-      ARCH: ${{ matrix.arch }}
+      ARCH: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -400,13 +395,11 @@ jobs:
         run: cp resources/nightly/icon.png resources/
       # Read aloud's voice engine (native/voice-engine) and the network helper (mousse-net at
       # native/net-helper/ENGINE_COMMIT) are Rust; the packaging script builds them and fails without them.
-      # ONNX Runtime has no prebuilt libraries for Intel macOS, which reads aloud on WebAssembly instead.
       - name: Install the Rust toolchain for the voice engine and the network helper
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           rustup default 1.96.0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: matrix.arch == 'arm64'
         with:
           path: |
             ~/.cargo/registry/index
@@ -458,14 +451,30 @@ jobs:
       - name: Check the package carries the input helper
         run: test -x release/mac*/Mousse.app/Contents/Resources/input-helper/mousse-input
       - name: Check the package carries the voice engine
-        if: matrix.arch == 'arm64'
         run: test -x release/mac*/Mousse.app/Contents/Resources/voice-engine/mousse-voice
       # The release helper of the engine commit the app pins (phase1b.desktop-builds).
       - name: Check the package carries the network helper of the pinned engine commit
         run: node scripts/check-packaged-net-helper.mjs "$(echo release/mac*/Mousse.app)"
-      # In-app updates download the zip (and only its changed blocks, from the .blockmap). Each architecture's
-      # latest-mac.yml goes to the mac-feed job, which joins both into the one feed the release carries; it is
-      # not a release file itself, so its artifact is not named mousse-*.
+      - name: Check the network helper signing identity and minimal entitlements
+        run: |
+          helper="$(echo release/mac*/Mousse.app)/Contents/Resources/net-helper/mousse-helper"
+          info=$(codesign -dv --verbose=4 "$helper" 2>&1)
+          echo "$info"
+          # Pinned to preserve existing Developer ID "Mousse Net" legacy Keychain ACLs across updates.
+          echo "$info" | grep -q '^Identifier=mousse-helper$'
+          ents=$(codesign -d --entitlements - --xml "$helper" 2>&1 || true)
+          echo "$ents"
+          for banned in allow-jit allow-unsigned-executable-memory disable-library-validation device.audio-input device.camera; do
+            if echo "$ents" | grep -q "$banned"; then
+              echo "mousse-helper unexpectedly carries entitlement: $banned"
+              exit 1
+            fi
+          done
+      # On this Mac rather than one of its own: Macs are hard to get. After the packaging, so no test touches the app.
+      - uses: ./.github/actions/mac-checks
+      # In-app updates download the zip (and only its changed blocks, from the .blockmap). latest-mac.yml goes to
+      # the mac-feed job, which writes the feed the release carries; it is not a release file itself, so its
+      # artifact is not named mousse-*.
       - name: Collect the release files
         run: |
           mkdir upload feed
@@ -476,20 +485,19 @@ jobs:
           node scripts/mac-update-feed.mjs to-json release/latest-mac.yml "feed/mac-feed-$ARCH.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mousse-mac-${{ matrix.arch }}
+          name: mousse-mac-arm64
           if-no-files-found: error
           path: upload/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mac-feed-${{ matrix.arch }}
+          name: mac-feed-arm64
           if-no-files-found: error
           path: feed/*
 
-  # The in-app updater reads latest-mac.yml on stable releases and nightly-mac.yml on nightlies, one feed
-  # naming both architectures' zips.
+  # The in-app updater reads latest-mac.yml on stable releases and nightly-mac.yml on nightlies.
   mac-feed:
     name: macOS update feed
-    if: inputs.mac-feed
+    if: inputs.mac && inputs.mac-feed
     needs: mac
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -504,14 +512,13 @@ jobs:
           node-version: '24.20.0'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mac-feed-*
+          name: mac-feed-arm64
           path: feed
-          merge-multiple: true
-      - name: Join the architectures' feeds
+      - name: Write the feed
         run: |
           mkdir upload
           channel=latest; case "$VERSION" in *-nightly.*) channel=nightly ;; esac
-          node scripts/mac-update-feed.mjs merge "upload/$channel-mac.yml" feed/*.json
+          node scripts/mac-update-feed.mjs release "upload/$channel-mac.yml" feed/mac-feed-arm64.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mousse-mac-feed

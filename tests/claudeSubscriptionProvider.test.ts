@@ -1,6 +1,6 @@
 import { approvalWorker } from './support/approvalWorker'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -17,6 +17,7 @@ import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
 import { parseModelCatalog, type ModelCatalog } from '../src/shared/modelCatalog'
 import { fakeDelivery } from './support/deliveryControl'
+import { saveClaudeSession, savedClaudeSession } from './support/claudeSessions'
 
 /** No catalog models: a test that checks older models passes its own made-up catalog. */
 const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
@@ -67,7 +68,8 @@ function fixture(
     questions,
     runAuth,
     setLaunch: (next: { args?: string[]; env?: Record<string, string> }) => { launch = { binaryPath: binary, ...next } },
-    settings: () => JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'))
+    settings: () => JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8')),
+    session: (threadId = 'thread') => savedClaudeSession(directory, threadId)
   }
 }
 /** A single request on `claude:cli`, as the runner sends it (`ClaudeSubscriptionProviderService.oneShotTransport`). */
@@ -149,10 +151,7 @@ describe('Claude Subscription native provider', () => {
       }
     })
     saveKey('original-fixture-key')
-    writeFileSync(f.settingsPath, JSON.stringify({
-      ...f.settings(),
-      sessions: { thread: { sessionId: 'vendor-session', cwd: f.home, headEntryId: history } }
-    }))
+    saveClaudeSession(dirname(f.settingsPath), 'thread', { sessionId: 'vendor-session', cwd: f.home, headEntryId: history })
     const service = f.openService()
     try {
       const send = service.chat({ ...chatInput(f.home), headEntryId: history, history })
@@ -167,7 +166,7 @@ describe('Claude Subscription native provider', () => {
       const transcript: unknown[] = []
       for await (const message of prompt as AsyncIterable<unknown>) transcript.push(message)
       expect(JSON.stringify(transcript)).toContain(history)
-      expect(f.settings().sessions.thread).toMatchObject({
+      expect(f.session()).toMatchObject({
         sessionId: 'replacement-session',
         credentialIdentity: expect.any(String)
       })
@@ -299,7 +298,7 @@ describe('Claude Subscription native provider', () => {
       },
       result
     ]
-    const { service, home, settings } = fixture((input) => {
+    const { service, home, settings, session } = fixture((input) => {
       inputs.push(input)
       return fakeQuery(events)
     })
@@ -310,7 +309,7 @@ describe('Claude Subscription native provider', () => {
     expect(onTool).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'start', toolName: 'Read' })
     )
-    expect(settings().sessions.thread.headEntryId).toBeUndefined()
+    expect(session().headEntryId).toBeUndefined()
     service.commitConversation('thread', 'canonical history')
     await service.chat({ ...chatInput(home), headEntryId: 'canonical history', history: 'canonical history' })
     expect(inputs[1].options.resume).toBe('vendor-session')
@@ -335,7 +334,7 @@ describe('Claude Subscription native provider', () => {
   it('/compact resumes the saved session with the focus, returns a checkpoint without mutating settings mid-flight, and adopts rotated sessionId via priorCheckpoint', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
     const boundary = { type: 'system', subtype: 'compact_boundary', session_id: 'compacted-session', compact_metadata: { trigger: 'manual', pre_tokens: 1000 } }
-    const { service, home, settings } = fixture((input) => {
+    const { service, home, session } = fixture((input) => {
       inputs.push(input)
       return fakeQuery(input.prompt === '/compact keep the test names' ? [boundary, { ...result, session_id: 'compacted-session' }] : [result])
     })
@@ -352,7 +351,7 @@ describe('Claude Subscription native provider', () => {
     expect(inputs[1].options.resume).toBe('vendor-session')
     expect(inputs[1].options.model).toBe('sonnet')
     // Settings file is NOT mutated mid-flight; RunEngine publishes the replacement sessionId atomically.
-    expect(settings().sessions.thread.sessionId).toBe('vendor-session')
+    expect(session().sessionId).toBe('vendor-session')
     const denied = await inputs[1].options.canUseTool!('Bash', {}, { signal, suggestions: [], toolUseID: 'x' } as never)
     expect(denied.behavior).toBe('deny')
     // Next turn adopts the published replacement sessionId via priorCheckpoint.
@@ -375,10 +374,9 @@ describe('Claude Subscription native provider', () => {
     await f.service.chat(chatInput(f.home))
     f.service.commitConversation('thread', history)
     await f.service.stop()
-    const state = f.settings()
     if (binding === 'legacy') {
-      delete state.sessions.thread.credentialIdentity
-      writeFileSync(f.settingsPath, JSON.stringify(state))
+      const { credentialIdentity: _unbound, ...session } = f.session()
+      saveClaudeSession(dirname(f.settingsPath), 'thread', session)
     }
     const service = f.openService()
     try {
@@ -459,7 +457,7 @@ describe('Claude Subscription native provider', () => {
   })
   it('a one-shot runs one turn with no tools and no saved session, and returns the answer', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const { service, settings, setLaunch, home } = fixture((input) => {
+    const { service, session, setLaunch, home } = fixture((input) => {
       inputs.push(input)
       return fakeQuery([{ type: 'stream_event', event: {} }, { ...result, result: 'Login redirect fix' }])
     })
@@ -506,7 +504,7 @@ describe('Claude Subscription native provider', () => {
     expect(denied.behavior).toBe('deny')
     expect(onActivity).toHaveBeenCalledTimes(2)
     // No thread session is recorded for it.
-    expect(settings().sessions ?? {}).toEqual({})
+    expect(session()).toBeUndefined()
   })
   it('a single request reads the sign-in as last checked: it never waits for a check that is due', async () => {
     const query = vi.fn(() => fakeQuery([{ ...result, result: 'Login redirect fix' }]))
@@ -742,25 +740,84 @@ describe('Claude Subscription native provider', () => {
       }
     }, 30_000)
   })
+  it('a turn writes its own thread\'s session only, and a damaged one starts over with the history', async () => {
+    const inputs: Array<{ options: Options; prompt: unknown }> = []
+    const f = fixture((input) => { inputs.push(input); return fakeQuery([result]) })
+    const directory = join(dirname(f.settingsPath), 'sessions')
+    await f.service.chat({ ...chatInput(f.home), threadId: 'other' })
+    f.service.commitConversation('other', 'other history')
+    const [otherFile] = readdirSync(directory)
+    const before = [otherFile!, '../settings.json'].map((name) => statSync(join(directory, name), { bigint: true }).ino)
+    await f.service.chat(chatInput(f.home))
+    f.service.commitConversation('thread', 'history')
+    expect([otherFile!, '../settings.json'].map((name) => statSync(join(directory, name), { bigint: true }).ino)).toEqual(before)
+    expect(readdirSync(directory)).toHaveLength(2)
+
+    const own = join(directory, readdirSync(directory).find((name) => name !== otherFile)!)
+    const record = JSON.parse(readFileSync(own, 'utf8')) as { threadId: string; session: Record<string, unknown> }
+    expect(record.session).toMatchObject({ sessionId: 'vendor-session', headEntryId: 'history' })
+    const history = 'what the thread said before'
+    // Cut short, or whole JSON that is not a session: fields a turn, a cut and the usage count read.
+    const damaged = ['{"threadId":', ...[{ turns: {} }, { turns: [null] }, { sessionId: 7 }, { cwd: null }, { fork: { from: 'a' } }, { usageBaseline: { sessionId: 'vendor-session' } }]
+      .map((wrong) => JSON.stringify({ ...record, session: { ...record.session, ...wrong } }))]
+    for (const content of damaged) {
+      writeFileSync(own, content)
+      inputs.length = 0
+      const again = f.openService()
+      await expect(again.chat({ ...chatInput(f.home), headEntryId: 'history', history }), content).resolves.toBeDefined()
+      expect(inputs.map((input) => input.options.resume), content).toEqual([undefined])
+      const sent: unknown[] = []
+      for await (const message of inputs[0]!.prompt as AsyncIterable<unknown>) sent.push(message)
+      expect(JSON.stringify(sent), content).toContain(history)
+      await again.stop()
+    }
+    // The other thread's session, and the same record undamaged, are continued.
+    writeFileSync(own, JSON.stringify(record))
+    inputs.length = 0
+    const again = f.openService()
+    await again.chat({ ...chatInput(f.home), headEntryId: 'history', history })
+    await again.chat({ ...chatInput(f.home), threadId: 'other', headEntryId: 'other history', history: 'other history' })
+    expect(inputs.map((input) => input.options.resume)).toEqual(['vendor-session', 'vendor-session'])
+    await again.stop()
+  })
+  it('a session file that cannot be written fails its turn before anything is sent, and the next turn continues the session', async () => {
+    const inputs: Array<{ options: Options; prompt: unknown }> = []
+    const f = fixture((input) => { inputs.push(input); return fakeQuery([result]) })
+    const directory = join(dirname(f.settingsPath), 'sessions')
+    await f.service.chat(chatInput(f.home))
+    f.service.commitConversation('thread', 'history')
+    // A file where the folder was: nothing can be written in it, on any system.
+    renameSync(directory, `${directory}.away`)
+    writeFileSync(directory, '')
+    await expect(f.service.chat({ ...chatInput(f.home), headEntryId: 'history', history: 'history' })).rejects.toThrow(/EEXIST|ENOTDIR/)
+    expect(inputs).toHaveLength(1)
+    rmSync(directory)
+    renameSync(`${directory}.away`, directory)
+    await f.service.chat({ ...chatInput(f.home), headEntryId: 'history', history: 'history' })
+    expect(inputs.map((input) => input.options.resume)).toEqual([undefined, 'vendor-session'])
+    await f.service.stop()
+  })
   it('resumes a saved session only on the instance that created it', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const { service, home, settings } = fixture((input) => {
+    const { service, home, settings, session } = fixture((input) => {
       inputs.push(input)
       return fakeQuery([result])
     })
     await service.chat({ ...chatInput(home), instanceId: 'claude' })
-    expect(settings().sessions.thread).toMatchObject({ sessionId: 'vendor-session', instanceId: 'claude' })
-    const { credentialIdentity } = settings().sessions.thread
+    expect(session()).toMatchObject({ sessionId: 'vendor-session', instanceId: 'claude' })
+    const { credentialIdentity } = session()
     service.commitConversation('thread', 'history')
     // Another instance never resumes this instance's session.
     await service.chat({ ...chatInput(home), instanceId: 'claude-work', headEntryId: 'history', history: 'history' })
     expect(inputs[1].options.resume).toBeUndefined()
-    expect(settings().sessions.thread.instanceId).toBe('claude-work')
+    expect(session().instanceId).toBe('claude-work')
 
     // A credential-bound session with no instance field belongs to the default instance.
     const directory = join(home, 'providers', 'claude-subscription')
-    const legacy = (session: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-      writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...settings(), ...extra, sessions: { thread: session } }))
+    const legacy = (session: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+      writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...settings(), ...extra }))
+      saveClaudeSession(directory, 'thread', session)
+    }
     legacy({ sessionId: 'old-session', cwd: home, model: 'sonnet', headEntryId: 'history', credentialIdentity })
     const reloaded = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
       launchConfig: () => ({ binaryPath: join(home, 'claude') }),
@@ -841,7 +898,7 @@ describe('Claude Subscription native provider', () => {
     const { service, home, questions } = fixture((input) => {
       const q = fakeQuery()
       q[Symbol.asyncIterator] = async function* () {
-        decisions.push(await input.options.canUseTool!('ToolSearch', { query: 'select:mcp__mousse__delegate_task' }, { signal: new AbortController().signal, toolUseID: 'tool' } as never))
+        decisions.push(await input.options.canUseTool!('ToolSearch', { query: 'select:mcp__mousse__delegate_task' }, { signal: new AbortController().signal, toolUseID: 'tool', decisionReasonType: 'rule' } as never))
         yield result as never
       }
       return q
@@ -858,30 +915,13 @@ describe('Claude Subscription native provider', () => {
     expect(decisions[1]).toMatchObject({ behavior: 'deny' })
     expect(asked).toHaveBeenCalledOnce()
   })
-  it('asks only for calls bypass mode escalates, with Claude Code\'s plan-mode tools off', async () => {
-    let decision: unknown
-    let tool = 'Bash'
+  it('runs with Claude Code\'s plan-mode tools off', async () => {
     const inputs: Options[] = []
-    const { service, home, questions } = fixture((input) => {
+    const { service, home } = fixture((input) => {
       inputs.push(input.options)
-      const q = fakeQuery()
-      q[Symbol.asyncIterator] = async function* () {
-        decision = await input.options.canUseTool!(tool, { command: 'rm file' }, {
-          signal: new AbortController().signal,
-          toolUseID: 'tool'
-        } as never)
-        yield result as never
-      }
-      return q
-    })
-    const asked = vi.fn()
-    questions.on('pending', ({ requestId }) => {
-      asked()
-      questions.submitAnswers(requestId, { permission: 'reject' }, { kind: 'user' })
+      return fakeQuery([result])
     })
     await service.chat(chatInput(home))
-    expect(decision).toMatchObject({ behavior: 'deny' })
-    expect(asked).toHaveBeenCalledOnce()
     expect(inputs[0].disallowedTools).toEqual(expect.arrayContaining(['EnterPlanMode', 'ExitPlanMode']))
   })
   describe('permission modes', () => {
@@ -962,6 +1002,208 @@ describe('Claude Subscription native provider', () => {
       ])
     })
 
+    describe('a call Claude Code asks about although it bypasses permissions', () => {
+      const command = { command: 'rm -f $S/*.png' }
+      /** What Claude Code 2.1.354 sends for its own check on that command (`claudeFullAccessAsk.test.ts` has the rest). */
+      const ownCheck = {
+        decisionReason: 'Dangerous rm operation on possibly-empty variable path: $S/*.png in `rm -f $S/*.png`',
+        decisionReasonType: 'safetyCheck',
+        decisionReasonCode: 'wide_removal',
+        suppressAlwaysAllowRule: true
+      }
+      /** The same check in a long command: Claude Code sends this whether or not a rule of the user matched as well. */
+      const unclear = { ...ownCheck, decisionReasonType: 'subcommandResults' }
+
+      /** One call of a turn in `mode`; a card is answered `answer`. `settings` is the user's own Claude settings file. */
+      async function call(mode: 'ask' | 'accept_edits' | 'auto' | 'full', facts: Record<string, unknown>, options: { tool?: string; answer?: 'allow' | 'reject'; settings?: string; input?: Record<string, unknown>; aborted?: boolean; frames?: object[]; launch?: string[] } = {}) {
+        let decision: unknown
+        let hook: unknown
+        const { service, home, questions, setLaunch } = fixture((input) => {
+          const q = fakeQuery()
+          q[Symbol.asyncIterator] = async function* () {
+            // What Claude Code says about itself before the call.
+            for (const frame of options.frames ?? []) yield { type: 'system', session_id: 'vendor-session', ...frame } as never
+            hook = await input.options.hooks!.PreToolUse![0].hooks[0]({ hook_event_name: 'PreToolUse', tool_use_id: 'tool', tool_name: options.tool ?? 'Bash', tool_input: command } as never, 'tool', { signal: new AbortController().signal })
+            decision = await input.options.canUseTool!(options.tool ?? 'Bash', command, { signal: options.aborted ? AbortSignal.abort() : new AbortController().signal, toolUseID: 'tool', ...facts } as never)
+            yield result as never
+          }
+          return q
+        })
+        const cards: Array<{ prompt: string; reason?: string }> = []
+        const request = questions.requestAnswers.bind(questions)
+        vi.spyOn(questions, 'requestAnswers').mockImplementation((asked, threadId, extra) => {
+          cards.push({ prompt: asked[0].prompt, reason: extra?.approval?.reason })
+          return request(asked, threadId, extra)
+        })
+        questions.on('pending', ({ requestId }) => questions.submitAnswers(requestId, { permission: options.answer ?? 'reject' }, { kind: 'user' }))
+        if (options.settings !== undefined) writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), options.settings)
+        if (options.launch) setLaunch({ args: options.launch })
+        await service.chat({ ...chatInput(home, mode), ...options.input } as never)
+        hooks.push(hook)
+        return { decision, cards }
+      }
+      /** What Mousse's own hook answered to the calls of `call`, in order. */
+      const hooks: unknown[] = []
+
+      it('runs under Full access with its input unchanged and no card, and asks in every other mode', async () => {
+        expect(await call('full', ownCheck)).toEqual({ decision: { behavior: 'allow', updatedInput: command }, cards: [] })
+        for (const mode of ['auto', 'accept_edits', 'ask'] as const) {
+          const { decision, cards } = await call(mode, ownCheck)
+          expect(decision, mode).toMatchObject({ behavior: 'deny' })
+          expect(cards, mode).toEqual([{ prompt: expect.stringMatching(/^Allow Claude Code to run a command \(Bash\)\?/), reason: expect.stringContaining('Dangerous rm operation') }])
+        }
+      })
+
+      it('runs under Full access also when its own check is about something else than a removal, and asks in every other mode', async () => {
+        const unread = { decisionReason: "Claude Code can't be sure it read this command the way the shell will", decisionReasonType: 'safetyCheck', suppressAlwaysAllowRule: true }
+        expect(await call('full', unread)).toEqual({ decision: { behavior: 'allow', updatedInput: command }, cards: [] })
+        for (const mode of ['auto', 'accept_edits', 'ask'] as const) expect((await call(mode, unread)).cards, mode).toHaveLength(1)
+      })
+
+      it('asks when a rule of the user\'s refuses files, which Claude Code\'s own check hides', async () => {
+        const settings = JSON.stringify({ permissions: { deny: ['Read(./.env)'] } })
+        const { decision, cards } = await call('full', ownCheck, { settings })
+        expect(decision).toMatchObject({ behavior: 'deny' })
+        expect(cards).toHaveLength(1)
+        // The launch argument may hold it as well, under either of its names.
+        for (const name of ['disallowedTools', 'disallowed-tools']) expect((await call('full', ownCheck, { settings: '{}', launch: [`--${name}=WebSearch,Read(./.env)`] })).cards, name).toHaveLength(1)
+        expect((await call('full', ownCheck, { settings: '{}', launch: ['--disallowedTools=WebSearch'] })).cards).toEqual([])
+      })
+
+      it('still asks a person when the user\'s own rule or hook is behind it, and says so', async () => {
+        for (const [facts, says] of [
+          [{ decisionReasonType: 'rule' }, 'One of your own Claude Code rules asks about this'],
+          [{ ...ownCheck, matchedAskRule: { source: 'userSettings', toolName: 'Bash' } }, 'One of your own Claude Code rules asks about this'],
+          [{ decisionReasonType: 'hook', decisionReason: 'look first' }, 'One of your own Claude Code hooks asks about this']
+        ] as const) {
+          const refused = await call('full', facts)
+          expect(refused.decision, says).toMatchObject({ behavior: 'deny' })
+          // A reason keeps the request for a person, with no "always".
+          expect(refused.cards, says).toEqual([{ prompt: expect.stringContaining(`${says}, so it asks in Full access too.\nAllow Claude Code to run a command (Bash)?`), reason: expect.stringContaining(says) }])
+          expect((await call('full', facts, { answer: 'allow' })).decision, says).toEqual({ behavior: 'allow', updatedInput: command })
+        }
+      })
+
+      it('decides a call that does not say who asks by the user\'s settings, and asks when they cannot be read', async () => {
+        expect((await call('full', unclear)).cards).toEqual([])
+        expect((await call('full', unclear, { settings: JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }) })).cards).toEqual([])
+        for (const settings of [JSON.stringify({ permissions: { ask: ['Bash(ls:*)'] } }), 'not json']) {
+          const { decision, cards } = await call('full', unclear, { settings })
+          expect(decision, settings).toMatchObject({ behavior: 'deny' })
+          expect(cards.map((card) => card.reason), settings).toEqual([expect.stringContaining('does not say whether one of your own rules, hooks or settings is why')])
+        }
+      })
+
+      it('asks when a hook of the user\'s could be asking about the same call, which Claude Code then does not say', async () => {
+        const hook = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'check' }] }] } })
+        for (const facts of [ownCheck, unclear]) {
+          const { decision, cards } = await call('full', facts, { settings: hook })
+          expect(decision).toMatchObject({ behavior: 'deny' })
+          expect(cards).toHaveLength(1)
+        }
+        // The launch argument --settings may hold it as well.
+        writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), '{}')
+        expect((await call('full', ownCheck, { launch: [`--settings=${hook}`] })).cards).toHaveLength(1)
+        expect((await call('full', ownCheck, { launch: ['--settings={}'] })).cards).toEqual([])
+      })
+
+      it('asks for a read outside the working folder that the user\'s settings block, also beside its own check', async () => {
+        const blocked = { blockedPath: '/elsewhere/secret.txt', decisionReasonType: 'safetyCheck', decisionReasonCode: 'outside_reads_blocked', suppressAlwaysAllowRule: true }
+        const { decision, cards } = await call('full', blocked)
+        expect(decision).toMatchObject({ behavior: 'deny' })
+        expect(cards).toEqual([{ prompt: expect.stringMatching(/^One of your Claude Code settings, or your organization's, asks about this/), reason: expect.any(String) }])
+        // Beside its own check Claude Code names only that check, without its reason; the setting tells the rest.
+        const { decisionReason: _hidden, ...beside } = ownCheck
+        for (const settings of ['{}', JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } })])
+          expect((await call('full', beside, { settings })).cards, settings).toHaveLength(1)
+      })
+
+      it('asks for a reason it does not know, and leaves one line that names it', async () => {
+        const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        try {
+          expect((await call('full', { ...ownCheck, decisionReasonCode: 'something_new' })).cards).toHaveLength(1)
+          // An ordinary command in a Claude Code that does not bypass permissions, and does not say so.
+          expect((await call('full', { blockedPath: '/work/made.txt' })).cards).toHaveLength(1)
+          const lines = warned.mock.calls.filter(([text]) => String(text).includes('a reason Mousse does not know'))
+          expect(lines.map(([, said]) => said)).toEqual([
+            { threadId: 'thread', tool: 'Bash', type: 'safetyCheck', code: 'something_new' },
+            { threadId: 'thread', tool: 'Bash', type: 'undefined', code: 'undefined' }
+          ])
+          warned.mockClear()
+          await call('full', ownCheck)
+          await call('full', { decisionReasonType: 'rule' })
+          expect(warned.mock.calls.filter(([text]) => String(text).includes('a reason Mousse does not know'))).toEqual([])
+        } finally {
+          warned.mockRestore()
+        }
+      })
+
+      it('asks as Auto-accept edits does when Claude Code says it does not bypass permissions', async () => {
+        const init = (permissionMode?: string) => ({ subtype: 'init', ...(permissionMode ? { permissionMode } : {}) })
+        const refused = [{ prompt: expect.stringMatching(/^Claude Code does not allow Full access here: .*\nAllow Claude Code to run a command \(Bash\)\?/), reason: expect.stringContaining('does not allow Full access here') }]
+        for (const frames of [[init('default')], [init('bypassPermissions'), { subtype: 'status', status: null, permissionMode: 'default' }]]) {
+          hooks.length = 0
+          // Also for a call it would run while it bypasses, and Mousse's own hook asks for every command.
+          for (const facts of [ownCheck, { blockedPath: '/work/made.txt' }]) expect(await call('full', facts, { frames })).toEqual({ decision: { behavior: 'deny', message: 'Permission rejected' }, cards: refused })
+          expect(hooks).toEqual([0, 1].map(() => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } })))
+          expect(await call('full', { blockedPath: '/work/x' }, { frames, tool: 'Read' })).toMatchObject({ decision: { behavior: 'allow' }, cards: [] })
+        }
+        // It bypasses them, or does not say: nothing changes.
+        for (const frames of [[init('bypassPermissions')], [init()]]) {
+          hooks.length = 0
+          expect((await call('full', ownCheck, { frames })).cards).toEqual([])
+          expect(hooks).toEqual([{}])
+        }
+      })
+
+      it('runs an MCP tool that says it needs a person, unless a hook of the user\'s could be asking', async () => {
+        const facts = { requiresUserInteraction: true, suppressAlwaysAllowRule: true }
+        expect(await call('full', facts, { tool: 'mcp__srv__tool' })).toEqual({ decision: { behavior: 'allow', updatedInput: command }, cards: [] })
+        const hooked = await call('full', facts, { tool: 'mcp__srv__tool', settings: JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'check' }] }] } }) })
+        expect(hooked.cards).toHaveLength(1)
+        // Not when Claude Code names another reason with it.
+        writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), '{}')
+        expect((await call('full', { ...facts, decisionReasonType: 'other', decisionReasonCode: 'org_ask_ceiling' }, { tool: 'mcp__srv__tool' })).cards).toHaveLength(1)
+      })
+
+      it('asks in a turn that asked for Full access while the user\'s settings forbid bypassing permissions', async () => {
+        const limit = JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } })
+        for (const options of [{ settings: limit }, { settings: '{}', launch: [`--settings=${limit}`] }]) {
+          const { decision, cards } = await call('full', ownCheck, options)
+          expect(decision).toMatchObject({ behavior: 'deny' })
+          expect(cards).toHaveLength(1)
+        }
+      })
+
+      it('changes nothing for a cancelled call, a read-only child or a run that asks nobody', async () => {
+        expect(await call('full', ownCheck, { aborted: true })).toEqual({ decision: { behavior: 'deny', message: 'Turn cancelled' }, cards: [] })
+        const child = await call('full', ownCheck, { input: { child: { readOnly: true } } })
+        expect(child).toMatchObject({ decision: { behavior: 'deny' }, cards: [] })
+        const never = await call('full', ownCheck, { input: { approvals: 'never' } })
+        expect(never).toMatchObject({ decision: { behavior: 'deny' }, cards: [] })
+      })
+
+      it('still asks the user Claude Code\'s own questions', async () => {
+        const asked = vi.fn()
+        let decision: unknown
+        const { service, home, questions } = fixture((input) => {
+          const q = fakeQuery()
+          q[Symbol.asyncIterator] = async function* () {
+            decision = await input.options.canUseTool!('AskUserQuestion', { questions: [{ question: 'Which one?', options: [{ label: 'A' }, { label: 'B' }] }] }, { signal: new AbortController().signal, requiresUserInteraction: true } as never)
+            yield result as never
+          }
+          return q
+        })
+        questions.on('pending', ({ requestId }) => {
+          asked()
+          questions.submitAnswers(requestId, { 0: 'B' }, { kind: 'user' })
+        })
+        await service.chat(chatInput(home))
+        expect(asked).toHaveBeenCalledOnce()
+        expect(decision).toMatchObject({ behavior: 'allow', updatedInput: { answers: { 'Which one?': 'B' } } })
+      })
+    })
+
     describe('"Always for this thread"', () => {
       /** Binds the question service to a Run Engine that runs the test's thread (`thread`) as a profile does. */
       async function bind(questions: UserQuestionService, initialMode: 'ask' | 'accept_edits' | 'full', initialApprovals: 'ask' | 'grants') {
@@ -1030,12 +1272,13 @@ describe('Claude Subscription native provider', () => {
         }
       })
 
-      it('offers no "always" on Claude Code\'s own safety prompt under Full access, and a rule made under Ask does not answer it', async () => {
+      it('offers no "always" on a call the user\'s own Claude rule asks about under Full access, and a rule made under Ask does not answer it', async () => {
         const decisions: string[] = []
+        let facts = {}
         const { service, home, questions } = fixture((input) => {
           const q = fakeQuery()
           q[Symbol.asyncIterator] = async function* () {
-            decisions.push((await input.options.canUseTool!('Bash', { command: 'npm test' }, { signal: new AbortController().signal } as never)).behavior)
+            decisions.push((await input.options.canUseTool!('Bash', { command: 'npm test' }, { signal: new AbortController().signal, ...facts } as never)).behavior)
             yield result as never
           }
           return q
@@ -1051,13 +1294,14 @@ describe('Claude Subscription native provider', () => {
           await service.chat(chatInput(home, 'ask'))
           expect(decisions).toEqual(['allow'])
           expect(engine.approvals.listRules('thread')).toHaveLength(1)
-          // ...and later the thread runs under Full access, where only Claude Code's own check can still ask.
+          // ...and later the thread runs under Full access, where the user's own ask rule still asks.
           state.permissionMode = 'full'
           state.approvals = 'grants'
+          facts = { decisionReasonType: 'rule' }
           await service.chat(chatInput(home, 'full'))
           expect(decisions).toEqual(['allow', 'deny'])
           expect(prompts).toHaveLength(2)
-          expect(prompts[1]!.prompt).toMatch(/^Claude Code asks even in Full access: its own safety check\./)
+          expect(prompts[1]!.prompt).toMatch(/^One of your own Claude Code rules asks about this, so it asks in Full access too\./)
           expect(prompts[1]!.options).toEqual(['allow', 'reject'])
         } finally {
           await close()
@@ -1084,7 +1328,7 @@ describe('Claude Subscription native provider', () => {
     await first
   })
   it('does not persist successful-looking sessions after stop', async () => {
-    const { service, home, settings } = fixture(() => {
+    const { service, home, session } = fixture(() => {
       const q = fakeQuery()
       q[Symbol.asyncIterator] = async function* () {
         service.stop()
@@ -1093,7 +1337,7 @@ describe('Claude Subscription native provider', () => {
       return q
     })
     await expect(service.chat(chatInput(home))).rejects.toThrow()
-    expect(settings().sessions).toBeUndefined()
+    expect(session()).toBeUndefined()
   })
   it('cancels a pending permission question on turn abort', async () => {
     const controller = new AbortController()
@@ -1109,13 +1353,13 @@ describe('Claude Subscription native provider', () => {
       return q
     })
     questions.on('pending', () => controller.abort())
-    await expect(service.chat({ ...chatInput(home), signal: controller.signal })).rejects.toThrow()
+    await expect(service.chat({ ...chatInput(home, 'ask'), signal: controller.signal })).rejects.toThrow()
     expect(decision).toMatchObject({ behavior: 'deny' })
     expect(questions.listAllPending()).toEqual([])
   })
 
   it('fences a late authentication response after stop', async () => {
-    const { home, settings } = fixture(() => fakeQuery())
+    const { home, session } = fixture(() => fakeQuery())
     let finish!: (value: string) => void
     const query = vi.fn(() => fakeQuery([result]))
     const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
@@ -1132,10 +1376,10 @@ describe('Claude Subscription native provider', () => {
     finish(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     await expect(turn).rejects.toThrow()
     expect(query).not.toHaveBeenCalled()
-    expect(settings().sessions).toBeUndefined()
+    expect(session()).toBeUndefined()
   })
   it('disconnects and dismisses pending permissions during logout', async () => {
-    const { service, home, questions, settings } = fixture((input) => {
+    const { service, home, questions, settings, session } = fixture((input) => {
       const q = fakeQuery()
       q[Symbol.asyncIterator] = async function* () {
         await input.options.canUseTool!('Bash', { command: 'touch file' }, {
@@ -1149,11 +1393,11 @@ describe('Claude Subscription native provider', () => {
     questions.on('pending', () => {
       loggedOut = service.logout()
     })
-    await expect(service.chat(chatInput(home))).rejects.toThrow()
+    await expect(service.chat(chatInput(home, 'ask'))).rejects.toThrow()
     await loggedOut
     expect(questions.listAllPending()).toEqual([])
     // The service drops its sessions; the signed-out flag is the gateway's (and its mirror's), never written here.
-    expect(settings()).toMatchObject({ sessions: {} })
+    expect(session()).toBeUndefined()
     expect(settings().cliDisconnected).toBeUndefined()
   })
   it('interrupts and resumes steering exactly once without replaying the original request', async () => {
@@ -1437,14 +1681,14 @@ it("hides the thread's secrets in its own tools' results before Claude Code keep
 })
 
 it('reports the vendor OAuth refresh lock as recoverable without committing a session', async () => {
-  const { service, home, settings } = fixture(() => fakeQuery([{
+  const { service, home, session } = fixture(() => fakeQuery([{
     ...result, subtype: 'error_during_execution', is_error: true,
     errors: ['Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh.']
   }]))
   await expect(service.chat(chatInput(home))).rejects.toMatchObject({
     code: 'claude_subscription_auth_refresh_busy', errorInfo: { category: 'unavailable', retryable: true }
   })
-  expect(settings().sessions?.thread).toBeUndefined()
+  expect(session()).toBeUndefined()
 })
 
 describe('a plan usage limit (one-shot query)', () => {

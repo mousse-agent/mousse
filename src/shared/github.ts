@@ -28,21 +28,8 @@ export interface GitHubCloneRepositoryInput {
   destination: string
 }
 
-export interface GitHubProjectSummary {
-  id: string
-  name: string
-  path: string
-  createdAt: string
-  order: number
-}
-
-export interface GitHubCloneRepositoryResult {
-  project: GitHubProjectSummary
-}
-
 export interface GitHubApi {
   status(): Promise<GitHubAvailability>
   createRepository(input: GitHubCreateRepositoryInput): Promise<GitHubCreateRepositoryResult>
   chooseCloneDestination(): Promise<string | null>
-  cloneRepository(input: GitHubCloneRepositoryInput): Promise<GitHubCloneRepositoryResult>
 }

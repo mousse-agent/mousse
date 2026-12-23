@@ -39,7 +39,6 @@ import {
   isOwnerLive,
   PROCESS_INSTANCE_ID
 } from '../queue/processLiveness'
-import { createLeaseToken } from '../queue/ThreadExecutionLease'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
@@ -354,7 +353,7 @@ function newRunClaim(occurrenceKey: string): ScheduledJobRunClaim {
   return {
     pid: process.pid,
     processInstanceId: PROCESS_INSTANCE_ID,
-    token: createLeaseToken(),
+    token: uuidv4(),
     claimedAt: now,
     heartbeatAt: now,
     occurrenceKey
@@ -523,7 +522,7 @@ export class ScheduledJobStore {
       createThread: input.createThread,
       selection: input.selection,
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
-      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}), ...(input.bot.device ? { device: { ...input.bot.device } } : {}) } } : {}),
+      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}), ...(input.bot.device ? { device: { ...input.bot.device } } : {}) } } : {}),
       workspace: input.workspace,
       permissionMode,
       permissionCeiling,

@@ -11,12 +11,14 @@ import { MOUSSE_BUILTIN_TOOL_IDS } from './integrations'
 import type { ChatMode } from './types'
 import type { ModelOverride } from './providerInstances'
 import { getSkillIdFromMode } from './chatMode'
-import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionMode } from './permissionMode'
+import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionLimits, type PermissionMode } from './permissionMode'
+import type { HarnessCaps } from './harness/types'
 import type { OwnerAddressRecord } from './ownerAddress'
 import { normalizeBranchPrefix, type BranchNamingMode } from './mousseBranches'
 import type { ShortcutOverrides } from './commands'
 import { DEFAULT_FONT_CHOICE, normalizeFontChoice, type FontChoice } from './fontSettings'
 import { normalizeUserThemes, type UserTheme } from './themes/userThemes'
+import type { VoiceModel } from './voiceModels'
 
 /** Color themes only — acrylic is a separate appearance toggle. */
 export type ThemeId =
@@ -611,6 +613,13 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
+  /**
+   * Which permission modes the agent can run in, for a composer that has this listing but not the instance's snapshot:
+   * a chat on another computer. Absent from a computer on an older version.
+   */
+  caps?: Pick<HarnessCaps, 'toolControl' | 'autoPermissionMode'>
+  /** What limits those modes on its computer now, when something does. */
+  permissionLimits?: PermissionLimits
 }
 
 /**
@@ -667,6 +676,8 @@ export interface SettingsOptions {
   themes: ThemeOption[]
   accentColors: AccentColorOption[]
   llmProviders: LlmProviderOption[]
+  /** The online voice models those providers offer. Absent from a daemon that predates them. */
+  voiceModels?: VoiceModel[]
   agentTypes: AgentTypeOption[]
   /**
    * The bot model choices (`botModel`): the listing narrowed to the ready instances and models that

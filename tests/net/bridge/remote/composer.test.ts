@@ -179,7 +179,7 @@ describe('remote composer methods', () => {
     // A v1 caller reaches the handler only after the dispatcher verified it as the owner in the signed roster.
     await call(api, 'orchestrator.send', { threadId: 't', content: 'from my phone' })
     // An engine pairing is not on this method's allowlist; if it ever reached it, it would not be the person.
-    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, role: 'owner', grant: 'g', endpoint: 'e' }
+    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, grant: 'g', endpoint: 'e' }
     await call(api, 'orchestrator.send', { threadId: 't2', content: 'from a pairing' }, engine as unknown as typeof phone)
     expect(verified).toEqual([true, false])
   })
@@ -526,6 +526,22 @@ describe('remote composer methods on a real profile', () => {
     await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBe(true)
     expect(goal).toHaveBeenCalledWith(thread.id)
+  })
+
+  it('says a Stop held a message in the list a phone reads after its change, as in the snapshot and the updates', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Held')
+    const session = mms.orchestrator.getOrCreateSession(thread.id)
+    session.turnAdmitted = true
+    const item = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
+    const list = () => backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })
+    expect(await list()).toEqual({ items: [expect.not.objectContaining({ heldAfterStop: true })] })
+    ;(mms.orchestrator as unknown as { holdQueueAfterStop: (session: unknown) => void }).holdQueueAfterStop(session)
+    const held = [{ id: item.id, heldAfterStop: true }]
+    expect((backend.snapshot(thread.id) as { queue: unknown[] }).queue).toMatchObject(held)
+    expect(await list()).toMatchObject({ items: held })
+    session.turnAdmitted = false
   })
 
   it('hides internal system notice steers, late notices, and settle notices from snapshot, queue.list, and queue-updated events', async () => {

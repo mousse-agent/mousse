@@ -22,10 +22,7 @@ export interface InstallationPaths {
   readonly mousseConf: string
   readonly authJson: string
   readonly ownerJson: string
-  readonly runtimeJson: string
   readonly unixSocket: string
-  readonly stopRequestJson: string
-  readonly pidFile: string
   readonly providersDir: string
   readonly repositoriesDir: string
   readonly browserBinariesDir: string
@@ -77,10 +74,7 @@ export function createInstallationPaths(homeDir: string): InstallationPaths {
     mousseConf: join(canonicalHome, 'mousse.conf'),
     authJson: join(canonicalHome, 'auth.json'),
     ownerJson: join(canonicalHome, 'mms.owner.json'),
-    runtimeJson: join(canonicalHome, 'mms.runtime.json'),
     unixSocket: unixSocketPath(canonicalHome),
-    stopRequestJson: join(canonicalHome, 'mms.stop.request.json'),
-    pidFile: join(canonicalHome, 'mms.pid'),
     providersDir: join(canonicalHome, 'providers'),
     repositoriesDir: join(canonicalHome, 'repositories'),
     browserBinariesDir: join(canonicalHome, 'browser-binaries'),
@@ -133,16 +127,4 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
     lineEditsDb: join(root, 'line-edits.db')
   }
   return Object.freeze(paths)
-}
-
-export function assertInstallationHome(paths: InstallationPaths, candidate: string): string {
-  const canonical = canonicalizeHome(candidate)
-  const same =
-    process.platform === 'win32'
-      ? canonical.toLowerCase() === paths.homeDir.toLowerCase()
-      : canonical === paths.homeDir
-  if (!same) {
-    throw new ProfilePathError('Path is not the installation home', { home: paths.homeDir, path: canonical })
-  }
-  return paths.homeDir
 }

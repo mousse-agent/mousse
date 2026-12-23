@@ -32,7 +32,7 @@ const mousse = {
     }),
     'no-native-process-start': selectorRule({
       'Literal[value=/CreateProcess/], TemplateElement[value.raw=/CreateProcess/]':
-        'Start Windows processes through child_process or the launchers that hide their console (windowsGitProcess.ts, windowsProviderProcess.ts, windowsJobProcess.ts).'
+        'Start Windows processes through child_process or the launchers that hide their console (windowsGitProcess.ts, windowsProviderProcess.ts).'
     }),
     'no-inherited-stdio': selectorRule({
       'Property[key.name="stdio"] > Literal[value="inherit"], Property[key.name="stdio"] > ArrayExpression > Literal[value="inherit"], Property[key.name="stdio"] > ArrayExpression > Literal[raw=/^\\d+$/], Property[key.name="stdio"] > ArrayExpression > MemberExpression[object.name="process"]':
@@ -65,7 +65,7 @@ export default tseslint.config(
   },
   {
     // The launchers that call CreateProcessW themselves, each with CREATE_NO_WINDOW.
-    files: ['src/mms/git/windowsGitProcess.ts', 'src/mms/harness/windowsProviderProcess.ts', 'src/mms/harness/windowsJobProcess.ts'],
+    files: ['src/mms/git/windowsGitProcess.ts', 'src/mms/harness/windowsProviderProcess.ts'],
     rules: { 'mousse/no-native-process-start': 'off' }
   },
   {

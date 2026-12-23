@@ -18,6 +18,7 @@ import { BotSteps } from '../../src/renderer/components/bots/BotSteps'
 import { showToast } from '../../src/renderer/components/ui/Toast'
 import { confirmNavigation } from '../../src/renderer/services/navigationGuards'
 import { openLinkedThread } from '../../src/renderer/utils/chatLinks'
+import { openChatReference } from '../../src/renderer/components/ReferencePill'
 import { copyThreadReference } from '../../src/renderer/lib/threadReference'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { Thread } from '../../src/shared/types'
@@ -50,6 +51,17 @@ describe('Copy link', () => {
     await copyThreadReference('t9', PAIRING)
     expect(request).toHaveBeenCalledWith('refs.threadLink', { thread: `${PAIRING}:t9` })
     expect(written).toEqual([`mousse://thread/${PAIRING}:t9`])
+  })
+})
+
+describe('a reference pill in a message another computer sent', () => {
+  it('opens the thread its reference resolves to here', async () => {
+    const ref = `cmp_${'a'.repeat(26)}:t2`
+    request.mockResolvedValue({ threadId: 't2' })
+    openChatReference({ id: 'r', kind: 'thread', title: 'T', threadId: ref })
+    await act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve() })
+    expect(request).toHaveBeenCalledWith('refs.openThread', { ref })
+    expect(useAppStore.getState().activeThreadId).toBe('t2')
   })
 })
 

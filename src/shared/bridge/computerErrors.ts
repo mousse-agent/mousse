@@ -110,18 +110,18 @@ export function computerFailureLine(kind: ComputerFailureKind, computer: string)
     case 'update':
       return 'Update needed'
     case 'not_used':
-      return 'Not used from here'
+      return `No access to ${computer}`
     case 'uncertain':
       return 'May have happened'
   }
 }
 
 /**
- * Why a computer paired one way can't be used from here (`computer_not_used`): it uses this computer, and the other
- * direction is off. Says where it is turned on, so nobody waits for it to come online.
+ * Why a computer that uses this one can't be used from here (`computer_not_used`): it hasn't let this one in. Says where
+ * to ask for that, so nobody waits for it to come online.
  */
 export function notUsedMessage(computer: string): string {
-  return `This computer doesn't use ${computer}: they are paired one way, so only ${computer} uses this one. To use it from here, choose "Use ${computer} from here…" on its row in Settings → Devices.`
+  return `${computer} uses this computer, but hasn't given this one access to itself. Ask for it on ${computer}'s card in Settings → Devices.`
 }
 
 /**

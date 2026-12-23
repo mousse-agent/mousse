@@ -15,32 +15,17 @@ import { openFileInPanel } from '../../src/renderer/utils/chatLinks'
 const editor = vi.hoisted(() => ({ props: null as null | { value?: string; onChange?: (value: string) => void; options?: { readOnly?: boolean } } }))
 vi.mock('@monaco-editor/react', () => ({ default: (props: typeof editor.props) => { editor.props = props; return null } }))
 vi.mock('../../src/renderer/components/editors/MarkdownDocumentEditor', () => ({ MarkdownDocumentEditor: () => null }))
-/** What each terminal shown was given to print, and how it reports typing, by its wrapper's terminal id. */
-const xterm = vi.hoisted(() => ({ written: new Map<string, string[]>(), typing: new Map<string, (data: string) => void>() }))
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    private id = ''
-    private typing: ((data: string) => void) | undefined
-    loadAddon() {}
-    // The view listens for typing before it opens in the wrapper that names its terminal.
-    open(parent: HTMLElement) {
-      this.id = parent.dataset.ptyId ?? ''
-      if (this.typing) xterm.typing.set(this.id, this.typing)
-      parent.appendChild(document.createElement('div')).className = 'xterm'
-    }
-    onData(handler: (data: string) => void) {
-      this.typing = handler
-      if (this.id) xterm.typing.set(this.id, handler)
-      return { dispose() {} }
-    }
-    focus() {}
-    write(data: string) { xterm.written.set(this.id, [...(xterm.written.get(this.id) ?? []), data]) }
-    dispose() {}
-  }
-}))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+// xterm draws on a canvas jsdom lacks.
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
+vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
+vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
+const { xterms } = await import('./xtermStub')
+/** The terminal on screen for shell `ptyId`. */
+const shownBy = (ptyId: string) => xterms.find((shown) => shown.wrapper?.dataset.ptyId === ptyId)
 const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
 const { ProjectTerminalPanel } = await import('../../src/renderer/components/ProjectTerminalPanel')
 const { MainViewTabs } = await import('../../src/renderer/components/MainViewTabs')
@@ -65,9 +50,8 @@ function bridge(getStatus: () => Promise<unknown>, extra: Record<string, unknown
       getActiveProjectPath: async () => null
     },
     workspace: { getStatus },
-    git: { onHeadsChanged: () => () => undefined },
     fs: { listDir, listDrives: async () => ({ home: '/home/me', drives: [] }) },
-    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
+    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, outputSince: async () => ({ sequence: 0, gap: false, chunks: [] }), kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined, onUsed: () => () => undefined },
     ...extra
   }
   return { listDir, create }
@@ -99,8 +83,7 @@ afterEach(() => {
   useComputersStore.setState(initialComputers, true)
   act(() => dismissToast())
   editor.props = null
-  xterm.written.clear()
-  xterm.typing.clear()
+  xterms.length = 0
   vi.useRealTimers()
 })
 
@@ -111,14 +94,14 @@ describe('Opening and saving a file of a thread on another computer', () => {
 
   function fileBridge(getStatus: () => Promise<unknown>) {
     const getFilesRoot = vi.fn(async () => { throw new Error("Error invoking remote method 'app:getFilesRoot': files.root is not available from another computer") })
-    const readFileInWorkspace = vi.fn(async () => ({ content: 'const a = 1\n' }))
-    const writeFile = vi.fn(async () => undefined)
+    const readFile = vi.fn(async () => ({ content: 'const a = 1\n', folder: '/there', revision: '1' }))
+    const saveFile = vi.fn(async () => ({ revision: '2' }))
     const { listDir } = bridge(getStatus)
     const mousse = (window as unknown as { mousse: { app: Record<string, unknown>; fs: Record<string, unknown> } }).mousse
     Object.assign(mousse.app, { getFilesRoot })
-    Object.assign(mousse.fs, { readFileInWorkspace, writeFile, readFile: vi.fn(), readFileDetails: vi.fn() })
+    Object.assign(mousse.fs, { readFile, saveFile })
     useComputersStore.setState({ loaded: true, routed: true, byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } } })
-    return { getFilesRoot, readFileInWorkspace, writeFile, listDir, mousse }
+    return { getFilesRoot, readFile, saveFile, listDir, mousse }
   }
 
   async function showFiles() {
@@ -132,28 +115,28 @@ describe('Opening and saving a file of a thread on another computer', () => {
     ['its full path on that computer', '/remote/worktree/src/app.ts'],
     ['a path relative to its folder', 'src/app.ts']
   ])('opens a linked file by %s, edits it and saves it there', async (_case, linked) => {
-    const { getFilesRoot, readFileInWorkspace, writeFile } = fileBridge(async () => READY)
+    const { getFilesRoot, readFile, saveFile } = fileBridge(async () => READY)
     await showFiles()
     await act(async () => openFileInPanel({ path: linked, threadId: REMOTE }))
     await flush()
     // The folder came from that computer's workspace lookup; the file is read there, by the thread.
     expect(getFilesRoot).not.toHaveBeenCalled()
-    expect(readFileInWorkspace).toHaveBeenCalledWith('src/app.ts', REMOTE, undefined)
+    expect(readFile).toHaveBeenCalledWith('src/app.ts', undefined, REMOTE, undefined, undefined)
     expect(editor.props?.value).toBe('const a = 1\n')
-    expect(editor.props?.options?.readOnly).toBe(false)
+    expect(editor.props?.options?.readOnly).toBeFalsy()
     expect(host.textContent).not.toContain('Read-only')
     await act(async () => editor.props!.onChange!('const a = 2\n'))
-    await vi.waitFor(() => expect(writeFile).toHaveBeenCalledWith('src/app.ts', 'const a = 2\n', undefined, REMOTE, undefined, undefined))
+    await vi.waitFor(() => expect(saveFile).toHaveBeenCalledWith('src/app.ts', 'const a = 2\n', { folder: '/there', revision: '1' }, REMOTE, undefined))
   })
 
   it('says to update Mousse there when that computer cannot save yet, and keeps the edit', async () => {
-    const { writeFile } = fileBridge(async () => READY)
-    writeFile.mockRejectedValue(new Error("Error invoking remote method 'fs:writeFile': Error: Update Mousse on Mac mini to do this."))
+    const { saveFile } = fileBridge(async () => READY)
+    saveFile.mockRejectedValue(new Error("Error invoking remote method 'fs:saveFile': Error: Update Mousse on Mac mini to do this."))
     await showFiles()
     await act(async () => openFileInPanel({ path: 'src/app.ts', threadId: REMOTE }))
     await flush()
     await act(async () => editor.props!.onChange!('const a = 2\n'))
-    await vi.waitFor(() => expect(host.textContent).toContain('Autosave failed: Update Mousse on Mac mini to do this.'))
+    await vi.waitFor(() => expect(host.textContent).toContain('Not saved: Update Mousse on Mac mini to do this.'))
     expect(editor.props?.value).toBe('const a = 2\n')
   })
 
@@ -163,14 +146,12 @@ describe('Opening and saving a file of a thread on another computer', () => {
     ['climbs out of the thread’s folder', async () => READY, '../secrets.txt', 'secrets.txt is outside the thread’s folder. Open it on Mac mini.'],
     ['is on a computer that does not answer', async () => { throw new Error('Mac mini is offline.') }, 'src/app.ts', 'The thread’s folder on Mac mini is unavailable.']
   ])('says why a linked file that %s does not open, and reads nothing', async (_case, getStatus, linked, said) => {
-    const { readFileInWorkspace, mousse } = fileBridge(getStatus)
+    const { readFile, mousse } = fileBridge(getStatus)
     await showFiles()
     await act(async () => openFileInPanel({ path: linked, threadId: REMOTE }))
     await flush()
     expect(document.body.textContent).toContain(said)
-    expect(readFileInWorkspace).not.toHaveBeenCalled()
-    expect(mousse.fs.readFile).not.toHaveBeenCalled()
-    expect(mousse.fs.readFileDetails).not.toHaveBeenCalled()
+    expect(readFile).not.toHaveBeenCalled()
   })
 
   describe('a file a reply handed over', () => {
@@ -193,7 +174,7 @@ describe('Opening and saving a file of a thread on another computer', () => {
 
     // Allowed by the reply and the file's id: outside the thread's folder, with that folder unavailable, it still opens.
     it('opens read-only in its own tab, read by the reply and its id, never by its path', async () => {
-      const { handedFile, saveHandedFile, readFileInWorkspace, mousse } = handedBridge(async () => { throw new Error('Mac mini is offline.') })
+      const { handedFile, saveHandedFile, readFile, mousse } = handedBridge(async () => { throw new Error('Mac mini is offline.') })
       await showFiles()
       await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
       await act(async () => openFileInPanel({ path: '/tmp/notes.txt', threadId: REMOTE, handed: handed('hf_2', '/tmp/notes.txt') }))
@@ -211,9 +192,7 @@ describe('Opening and saving a file of a thread on another computer', () => {
       await act(async () => button('Save as…')!.click())
       await flush()
       expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_2', 'notes.txt', { size: 5, mtimeMs: 7 }, expect.any(Function))
-      expect(readFileInWorkspace).not.toHaveBeenCalled()
-      expect(mousse.fs.readFile).not.toHaveBeenCalled()
-      expect(mousse.fs.readFileDetails).not.toHaveBeenCalled()
+      expect(readFile).not.toHaveBeenCalled()
     })
 
     // Save as… refuses a file that changed since it was shown; opening it again from its reply shows the new version.
@@ -234,11 +213,11 @@ describe('Opening and saving a file of a thread on another computer', () => {
 
     // A file of the folder whose name starts like a handed tab's is still a file of the folder.
     it('leaves a file of the folder named handed:… to open from the folder', async () => {
-      const { handedFile, readFileInWorkspace } = handedBridge(async () => READY)
+      const { handedFile, readFile } = handedBridge(async () => READY)
       await showFiles()
       await act(async () => openFileInPanel({ path: 'handed:report.md', threadId: REMOTE }))
       await flush()
-      expect(readFileInWorkspace).toHaveBeenCalledWith('handed:report.md', REMOTE, undefined)
+      expect(readFile).toHaveBeenCalledWith('handed:report.md', undefined, REMOTE, undefined, undefined)
       expect(handedFile).not.toHaveBeenCalled()
       expect(host.textContent).not.toContain('can’t be opened here any more')
     })
@@ -257,15 +236,14 @@ describe('Opening and saving a file of a thread on another computer', () => {
     })
 
     it('reopens a kept tab by the reply and its id, never by its path', async () => {
-      const { handedFile, readFileInWorkspace, mousse } = handedBridge(async () => READY)
+      const { handedFile, readFile, mousse } = handedBridge(async () => READY)
       const file = handed('hf_1', '/etc/notes.txt')
       const path = handedFileTabPath(file)
       useFileWorkspaceStore.setState({ workspaces: { [`default::${qualifyId(NODE, 'p1')}::${REMOTE}`]: { openPaths: [path], activePath: path, targets: { [path]: { path: file.path, handed: file } } } } })
       await showFiles()
       expect(handedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_1')
       await vi.waitFor(() => expect(editor.props?.value).toBe('hello'))
-      expect(readFileInWorkspace).not.toHaveBeenCalled()
-      expect(mousse.fs.readFile).not.toHaveBeenCalled()
+      expect(readFile).not.toHaveBeenCalled()
     })
 
     it('streams a video from there and lets the stream go when the tab closes', async () => {
@@ -288,7 +266,8 @@ describe('Terminals already running on the thread’s computer', () => {
 
   /** The thread's computer lists `listed` (one answer per call, the last repeated); `emit` prints like a terminal there. */
   function ownerBridge(listed: Array<Array<{ ptyId: string; agentId: string }>>, isAlive = async () => true) {
-    let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+    let output: ((payload: { ptyId: string; data: string; sequence: number }) => void) | undefined
+    let sequence = 0
     const answers = [...listed]
     const list = vi.fn(async (_threadId?: string) => (answers.length > 1 ? answers.shift()! : answers[0]!))
     const kill = vi.fn(async () => undefined)
@@ -297,7 +276,7 @@ describe('Terminals already running on the thread’s computer', () => {
     const mousse = (window as unknown as { mousse: { pty: Record<string, unknown> } }).mousse
     Object.assign(mousse.pty, { list, kill, detach, isAlive: vi.fn(isAlive), onData: (cb: typeof output) => { output = cb; return () => undefined } })
     useComputersStore.setState({ loaded: true, routed: true, byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } } })
-    return { list, kill, detach, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data })) }
+    return { list, kill, detach, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data, sequence: ++sequence })) }
   }
 
   function showTerminals() {
@@ -358,7 +337,7 @@ describe('Terminals already running on the thread’s computer', () => {
     // The same tab, its terminal and its output: nothing marked exited, no second tab, no new shell.
     expect(useAppStore.getState().projectTerminalTabs).toEqual([expect.objectContaining({ id: tab!.id, ptyId: 'pty-outage', exited: false })])
     expect(wrappers('pty-outage')).toBe(1)
-    expect(xterm.written.get('pty-outage')).toEqual(['still here'])
+    expect(shownBy('pty-outage')?.written).toEqual(['still here'])
     expect(host.textContent).not.toContain('Shell exited')
     expect(create).not.toHaveBeenCalled()
   })
@@ -382,7 +361,7 @@ describe('Terminals already running on the thread’s computer', () => {
     expect(useAppStore.getState().projectTerminalTabs).toEqual([expect.objectContaining({ id: 'mine', ptyId: 'pty-mine', exited: false })])
     expect(useAppStore.getState().projectTerminalTabs[0]).not.toHaveProperty('attached')
     expect(wrappers('pty-mine')).toBe(1)
-    expect(xterm.written.get('pty-mine')).toEqual(['still here'])
+    expect(shownBy('pty-mine')?.written).toEqual(['still here'])
     expect(create).not.toHaveBeenCalled()
     expect(kill).not.toHaveBeenCalled()
   })

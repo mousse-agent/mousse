@@ -3,15 +3,19 @@ import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
 import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
+import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
+import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
-import { askText } from '../../../shared/bots/personal/askText'
+import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { settingChanges, settingValueText, type SettingChanged, type SettingKind } from '../../../shared/bots/personal/mousseSettings'
 import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSettingsAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
@@ -23,7 +27,8 @@ import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { webImageAddress } from '../../../shared/replyImages'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolFiles } from './toolImages'
@@ -32,8 +37,11 @@ import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWo
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
+/** The id of Mousse's line about settings a bot changed (`BotSettingsCard`). */
+export const SETTINGS_LINE_PREFIX = 'bm_settings_'
+
 function isServiceLine(id: string): boolean {
-  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX].some(prefix => id.startsWith(prefix))
+  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX, SETTINGS_LINE_PREFIX].some(prefix => id.startsWith(prefix))
 }
 import type { AppletReference } from '../../../shared/applets'
 import { BOT_USAGE_WINDOW_MS, botContextSummary, turnUsageSummary } from '../activation/turnUsage'
@@ -91,6 +99,11 @@ function workingOn(work: readonly BotWorkItem[]): string {
 export function managingLine(threads: readonly BotLaunchedThread[]): string {
   if (threads.length === 1) return `Managing ${threads[0]!.title}`
   return oneLine(`Managing ${threads.length} threads: ${threads.map((thread) => thread.title).join(', ')}`, 120)
+}
+
+/** A message's words as its chat shows them. */
+function wordsOf(message: { author: 'owner' | 'bot'; text: string }): string {
+  return message.author === 'bot' ? showChatOnly(message.text) : message.text
 }
 
 /** One line of text for a list ("Recent"): the first line, cut. */
@@ -181,27 +194,35 @@ function appletsOf(row: Pick<BotMessageRow, 'attachments'>): BotChatApplet[] {
   return (row.attachments ?? []).flatMap((file) => (file.applet ? [file.applet] : []))
 }
 
-/** A message's cards as the app draws them: a gallery's pictures named by their files. */
+/** A message's cards as the app draws them: a gallery's pictures named by their files, or by their address on the web (`web`). */
 function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) => BotWatcherCard | undefined): BotChatCard[] {
   return (cards ?? []).flatMap((card): BotChatCard[] => {
     if (card.type === 'watcher_result') {
       const result = watcher(card.watcherId)
       return result ? [result] : []
     }
-    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => ({ path: file.path, name: cardFileName(file.path), ...(file.caption ? { caption: file.caption } : {}) })) }]
+    if (card.type === 'settings') {
+      return [{ ...withoutSettingsUndo(card), ...(card.kept ? { undo: true as const } : {}) }]
+    }
+    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => {
+      const web = webImageAddress(file.path)
+      return { path: web ? '' : file.path, name: galleryPictureName(file.path), ...(file.caption ? { caption: file.caption } : {}), ...(web ? { web } : {}) }
+    }) }]
     return [card]
   })
 }
 
 /**
  * The pictures a message's galleries show, as its files too (`card`), so another device reads them through
- * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room.
+ * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room. One on the web
+ * is no file.
  */
 function galleryFiles(cards: readonly BotCard[], files: ReadonlyArray<{ path: string }>): Array<{ name: string; path: string; card: true }> {
   const added: Array<{ name: string; path: string; card: true }> = []
   for (const card of cards) {
     if (card.type !== 'gallery') continue
     for (const file of card.files) {
+      if (webImageAddress(file.path)) continue
       if (files.length + added.length >= MAX_BOT_CHAT_ATTACHMENTS) return added
       if (files.some((kept) => kept.path === file.path) || added.some((kept) => kept.path === file.path)) continue
       added.push({ name: cardFileName(file.path), path: file.path, card: true })
@@ -266,9 +287,17 @@ export class BotChatProjection {
     /** About → Can use's switches of what every bot has by default (MCP and each server, skills, automation tools). */
     defaultItems?(botId: string): BotPermissionItem[]
     aloneAsk?(botId: string, activationId: string, request: AloneRequest): { title: string; details: { summary: string; items: string[] } } | undefined
+    /** What the password memory entry `id` keeps now is for (`BotMemoryAdmin.passwordFor`). */
+    passwordFor?(botId: string, id: string): string | undefined
+    /** An account's or API's name, as Settings shows it. */
+    entryName?(instanceId: string): string | undefined
+    /** A bot's name, by its id. */
+    botName?(botId: string): string | undefined
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
+    /** Puts dots for each password the bot's memory keeps (`BotMemoryAdmin.hiding`). */
+    hiding?(botId: string): (text: string) => string
     classify?(message: BotChatMessage, input: PostInput): 'now' | 'soon' | 'later' | null
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
     schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string }>
@@ -363,7 +392,7 @@ export class BotChatProjection {
     const { row } = this.store.db.transaction(() => {
       const existing = this.store.message(id) ?? (input.clientRequestId ? this.store.messageByRequest(input.clientRequestId) : undefined)
       if (existing) return { row: existing, inserted: false }
-      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id)
+      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id) && !this.ofGroup({ id, activationId: input.activationId })
       const typing = shownBot && this.options.typing?.holds(input.botId) === true
       const holding = typing && !this.streamedTurn(input.activationId)
       // A hold that ran out posts what it held before this, so the chat keeps their order.
@@ -425,7 +454,7 @@ export class BotChatProjection {
       // A row the chat never shows (an event's line, `outOfSightRow`) is kept for the bot's memory and its guards only:
       // it tells nobody and reaches no window.
       const shownMessage = this.toMessage(this.store.message(id)!)
-      const tell = input.quiet || outOfSightRow(input.kind, id) ? null : this.options.classify?.(shownMessage, input) ?? null
+      const tell = input.quiet || outOfSightRow(input.kind, id) || this.ofGroup(shownMessage) ? null : this.options.classify?.(shownMessage, input) ?? null
       const holds = holding && !waitsOnOwner(shownMessage)
       if (holds) this.store.run('UPDATE bot_messages SET held = ? WHERE id = ?', tell ?? 'quiet', id)
       else this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? at : null, id)
@@ -488,6 +517,11 @@ export class BotChatProjection {
     }
   }
 
+  /** Whether a row is what a chat Group's turn was asked or said: that Group's alone, never shown in the private chat. */
+  ofGroup(row: { id: string; activationId?: string }): boolean {
+    return isGroupMentionRow(row.id) || isGroupTurnKey((row.activationId && this.store.activation(row.activationId)?.idempotencyKey) || '')
+  }
+
   /**
    * Whether a chat turn the owner could watch wrote this message (`activationId`): the owner's own turn, or one for
    * another bot's message, whose reply streams into the live bubble as it is written. Not a notice's turn (a wake-up, a
@@ -518,6 +552,12 @@ export class BotChatProjection {
   /** A lightweight row-kind check for telling priority; no card or message reads. */
   isActionMessage(row: Pick<BotMessageRow, 'id'>): boolean {
     return row.id.startsWith('bm_action_')
+  }
+
+  /** `message` as it is told outside its chat (a notification): the same one, unless it holds a password memory keeps. */
+  outsideChat(botId: string, message: BotChatMessage): BotChatMessage {
+    const hide = this.options.hiding?.(botId)
+    return hide ? maskedCopy(message, hide) : message
   }
 
   toMessage(row: BotMessageRow): BotChatMessage {
@@ -597,6 +637,7 @@ export class BotChatProjection {
       ...(escalation ? { ask: this.card(escalation) } : {}),
       ...(row.error ? { error: row.error } : {}),
       ...(row.activationId ? { activationId: row.activationId } : {}),
+      ...(row.author === 'owner' && row.activationId && this.store.spokenWaitsFor(row.botId, row.activationId) ? { waitsForAnswer: true as const } : {}),
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),
       ...(row.replyTo ? { replyTo: this.quoteOf(row.replyTo) } : {}),
@@ -659,7 +700,7 @@ export class BotChatProjection {
     if (!quoted) return { id: messageId, author: 'owner', text: '', gone: true }
     // Its applets by name first, then its words, or with none its files' names.
     const files = filesOf(quoted)
-    const line = oneLine(quoted.text || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)
+    const line = oneLine(wordsOf(quoted) || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)
     return { id: quoted.id, author: quoted.author, text: oneLine(withAppletNames(line, appletsOf(quoted)), 160) }
   }
 
@@ -692,8 +733,55 @@ export class BotChatProjection {
       // A server ask's card offers Open in browser and Open on port N, and shows the bot's reason.
       ...('server' in escalation.permission ? { server: { ...escalation.permission.server, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
+      ...(isPasswordAsk(escalation.permission) ? this.passwordCard(escalation, escalation.permission.ref) : {}),
+      ...(isSettingsAsk(escalation.permission) ? this.settingsCard(escalation, escalation.permission.changes) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
+    }
+  }
+
+  /**
+   * Which password a `read_password` card is about, in the words the owner's memory keeps it with: read as the card is
+   * shown and never stored with it, so Forget takes them off the card too. Allow counts for that turn alone.
+   */
+  private passwordCard(escalation: BotEscalationRow, ref: string): { note?: string; noteShown?: true; allowedOnce?: true } {
+    const what = this.options.passwordFor?.(escalation.botId, ref)
+    return {
+      ...(what ? { note: `“${oneLine(what, 160).replace(/\.$/, '')}”. ${READ_OUTSIDE_ASK_NOTE}`, noteShown: true as const } : {}),
+      ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
+    }
+  }
+
+  /** The name of an account or API, or of a bot, by its id. */
+  private readonly nameOf = (of: 'entry' | 'bot', id: string): string | undefined => (of === 'entry' ? this.options.entryName?.(id) : this.options.botName?.(id))
+
+  /**
+   * Mousse's line under a turn that changed settings: each one, what it was and what it is now, with Undo. `kept`: what that
+   * goes by.
+   */
+  settingsChanged(turn: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, changed: readonly SettingChanged[], kept: BotSettingsUndo): void {
+    const words = (kind: SettingKind, value: unknown) => settingValueText(kind, value, process.platform, this.nameOf)
+    const card: BotCard = { type: 'settings', changes: changed.map(({ setting, from, to }) => ({ name: setting.name, from: words(setting.kind, from), to: words(setting.kind, to) })), kept }
+    this.post({ id: `${SETTINGS_LINE_PREFIX}${randomUUID()}`, botId: turn.botId, author: 'bot', kind: 'notice', text: '', cards: [card], quiet: true, lane: turn.lane, activationId: turn.id })
+  }
+
+  /** Whether turn `activationId` changed a setting at `at` or after. */
+  settingsChangedSince(activationId: string, at: string): boolean {
+    return this.store.get('SELECT 1 FROM bot_messages WHERE activation_id = ? AND at >= ? AND substr(id, 1, ?) = ?', activationId, at, SETTINGS_LINE_PREFIX.length, SETTINGS_LINE_PREFIX) !== undefined
+  }
+
+  /** What a `change_settings` card changes: each setting and its new value, in full on a line that opens when long. */
+  private settingsCard(escalation: BotEscalationRow, asked: Record<string, unknown>): Pick<BotAskCard, 'details' | 'allowedOnce'> & { note?: string; noteShown?: true } {
+    const changes = settingChanges(asked, process.platform)
+    if ('problem' in changes) return {}
+    const lines = changes.map(({ setting, value }) => `${setting.name}: ${settingValueText(setting.kind, value, process.platform, this.nameOf)}`)
+    const all = lines.join('. ')
+    const shown = oneLine(all, 160)
+    return {
+      note: `${shown.replace(/\.$/, '')}. ${READ_OUTSIDE_ASK_NOTE}`,
+      noteShown: true,
+      ...(shown === all ? {} : { details: { summary: lines.length === 1 ? 'In full' : `${lines.length} settings`, items: lines } }),
+      ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
     }
   }
 
@@ -782,7 +870,9 @@ export class BotChatProjection {
       .filter((until): until is string => Boolean(until))
       .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
     const paused = pausedHere || limitedUntil !== undefined
-    const error: BotError | undefined = registry?.error?.error ?? (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
+    const stored = registry?.error?.error
+    const error: BotError | undefined = stored ? { ...stored, text: hide(stored.text) } : (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
     // A wake-up's or a thread's notice's turn shows once it runs, so the owner can stop it; waiting, it is not the bot's work yet.
@@ -797,6 +887,8 @@ export class BotChatProjection {
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
+    // A chat Group's answer is that Group's: its thread is never named, so no window or device streams it here.
+    const streams = (row: BotActivationRow) => noticeClass(row) === 'botmsg' && !isGroupTurnKey(row.idempotencyKey)
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -804,7 +896,7 @@ export class BotChatProjection {
     const work: BotWorkItem[] = workRows
       .map((row) => ({
         id: row.id,
-        title: row.trigger.kind === 'work' ? row.trigger.title : oneLine(row.trigger.input, 60),
+        title: row.trigger.kind === 'work' ? hide(row.trigger.title) : oneLine(hide(row.trigger.input), 60),
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
@@ -835,8 +927,8 @@ export class BotChatProjection {
     const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0 || held.length > 0
       || parkedNeedsOwner(this.store.activationsIn(definition.id, ['blocked']), { store: () => this.store }))
     // Threads it started that still work keep it busy: it manages them. Those that ended are listed, never counted.
-    const threads = this.launchedOf(definition.id)
-    const watchers = this.options.watchers?.(definition.id) ?? []
+    const threads = this.launchedOf(definition.id).map((thread) => ({ ...thread, title: hide(thread.title) }))
+    const watchers = (this.options.watchers?.(definition.id) ?? []).map((view) => ({ ...view, title: hide(view.title), command: hide(view.command), ...(view.lastLine ? { lastLine: hide(view.lastLine) } : {}) }))
     // Its checklist: open items kept in bot memory (`asks_save`, `item_save`).
     const tasks = this.tasksOf(definition.id, now)
     const managing = threads.filter(launchedActive)
@@ -847,7 +939,7 @@ export class BotChatProjection {
     const last = this.store.lastMessage(definition.id)
     const ended = this.store.lastEndedActivation(definition.id)
     const replied = last?.author === 'bot' && last.text ? last : this.store.lastBotReply(definition.id)
-    const lastReply = replied?.text ? replyPreviewText(replied.text) : undefined
+    const lastReply = replied?.text ? replyPreviewText(hide(replied.text)) : undefined
     const pausedLine = !paused ? undefined : pausedHere
       ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
       : `Paused until ${clockTime(limitedUntil!)}`
@@ -856,16 +948,16 @@ export class BotChatProjection {
     // only: the older status fields keep what they said.
     const asked = waitingOn[0] ?? chatQuestions[0]
     const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
-    const needsLine = asks[0] ? `Wants to ${this.card(asks[0]).title}`
-      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}`
-        : asked ? `Asked: ${oneLine(asked.spec.question || 'Your answer is needed', 80)}`
+    const needsLine = asks[0] ? `Wants to ${hide(this.card(asks[0]).title)}`
+      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(hide(approvalLabel), 80)}`
+        : asked ? `Asked: ${oneLine(hide(asked.spec.question) || 'Your answer is needed', 80)}`
           : needsOwner ? 'Needs you'
             : threadWaits ? `Waiting for you in ${oneLine(threadWaits.title, 60)}` : undefined
     const stateText = state === 'paused' ? pausedLine!
       : state === 'stuck' ? `Needs you: ${error!.text}`
-        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(asked?.spec.question ?? 'Your answer is needed', 80)}`)
+        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(hide(asked?.spec.question ?? 'Your answer is needed'), 80)}`)
           : state === 'working' ? (offline ? 'Waiting for internet' : chatTurn ? 'Working…' : work.length ? workingOn(work) : managing.length ? managingLine(managing) : 'Working…')
-            : last ? oneLine(last.text || last.error?.text || plainCards(last.cards)) : ''
+            : last ? oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards))) : ''
     // The one presence the window draws. Offline is the internet monitor's, on every turn that runs: none of it gets through.
     const presence = decidePresence({
       ...(pausedLine ? { paused: pausedLine } : {}),
@@ -893,7 +985,7 @@ export class BotChatProjection {
       ...(offline ? { waiting: 'internet' as const } : {}),
       ...(error ? { error } : {}),
       // A message of cards alone reads as its first card's plain text.
-      ...(last ? { last: { text: oneLine(last.text || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || '', 200), at: last.at, author: last.author } } : {}),
+      ...(last ? { last: { text: oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || ''), 200), at: last.at, author: last.author } } : {}),
       ...(lastReply ? { lastReply } : {}),
       ...(ended ? { lastOutcome: ended.status === 'done' ? 'ok' as const : ended.status === 'failed' ? 'failed' as const : 'stopped' as const } : {}),
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),
@@ -905,9 +997,9 @@ export class BotChatProjection {
         ...(chatTurn.offline ? { offline: true as const } : {}),
         // Only another bot's message names its thread, so only its reply streams: a wake-up's or a thread's notice's words
         // may be internal or end silent (`[SILENT]`), and the chat shows only what it posts.
-        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && noticeClass(chatTurn) === 'botmsg' ? { threadId: chatTurn.threadId } : {}) } : {})
+        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && streams(chatTurn) ? { threadId: chatTurn.threadId } : {}) } : {})
       } } : {}),
-      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && noticeClass(botMessageTurn) === 'botmsg'
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && streams(botMessageTurn)
         ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),
@@ -951,18 +1043,19 @@ export class BotChatProjection {
   /** About this bot: what it can use beyond the starter grant, its runs, and its waiting reminders. */
   detail(definition: BotDefinition, now: number): BotDetail {
     const grant = this.store.activeGrant(definition.id)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
     const lastRuns = this.store.lastScheduleRuns(definition.id)
     const runs: BotRunItem[] = (this.options.schedules?.(definition.id) ?? []).map((schedule) => {
       const last = lastRuns.get(schedule.scheduleId)
-      const does = scheduleDoes(schedule.prompt)
+      const does = scheduleDoes(hide(schedule.prompt ?? ''))
       return {
-        id: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
-        ...(schedule.name ? { name: schedule.name } : {}), ...(does ? { does } : {}),
+        id: schedule.scheduleId, label: hide(schedule.label), ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
+        ...(schedule.name ? { name: hide(schedule.name) } : {}), ...(does ? { does } : {}),
         ...(last ? { lastAt: last.endedAt, lastOutcome: last.status === 'done' ? 'ok' as const : last.status === 'failed' ? 'failed' as const : 'stopped' as const } : {})
       }
     })
     const reminders: BotReminderItem[] = this.store.waitingReminders(definition.id).filter((reminder) => !reminder.workId).map((reminder) => (
-      { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
+      { id: reminder.id, dueAt: reminder.dueAt, text: hide(reminder.text), ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
     ))
     const disabled = grant ? this.store.disabledPermissions(definition.id) : []
     // While "Allow everything" is on, a tool it gives can be switched off but not removed: it would come straight back.

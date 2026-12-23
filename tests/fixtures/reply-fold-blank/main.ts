@@ -31,6 +31,20 @@ const scenarios = [
   { at: 'far', change: 'long-reply-then-end' },
 ]
 
+/**
+ * The pill above the composer opens, closes, comes and goes while the reader is up in the thread. Less far up than the
+ * room that closes, the shorter transcript puts them on its end.
+ */
+const pillScenarios = [
+  { from: 266, to: 50, up: 150 },
+  { from: 266, to: 0, up: 150 },
+  { from: 266, to: 50, up: 600 },
+  { from: 50, to: 0, up: 300, returnsAt: 4 },
+  { from: 0, to: 50, up: 300, returnsAt: 0 },
+  { from: 0, to: 50, up: 300, returnsAt: 4 },
+  { from: 0, to: 50, up: 300, leavesAt: 1, returnsAt: 4 },
+]
+
 async function main() {
   await app.whenReady()
   app.dock?.hide()
@@ -53,8 +67,13 @@ async function main() {
     for (let index = 0; index < 150 && !(await execute<boolean>('Boolean(window.qa)')); index++) await delay(20)
     const runs: unknown[] = []
     for (const scenario of scenarios) runs.push({ scenario, ...(await execute<object>(`qa.run(${JSON.stringify(scenario)})`)) })
+    // Motion on, against the test app's reduced motion: the room eases, and the reader can move while it does.
+    window.webContents.debugger.attach('1.3')
+    await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+    const pillRuns: unknown[] = []
+    for (const scenario of pillScenarios) pillRuns.push({ scenario, ...(await execute<object>(`qa.runPill(${JSON.stringify(scenario)})`)) })
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ runs, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ runs, pillRuns, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()

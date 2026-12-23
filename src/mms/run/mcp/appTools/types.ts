@@ -113,8 +113,6 @@ export interface AppToolTurn {
   runId: string
   /** Fences calls a runtime made for an earlier turn (`per_call` turn binding). */
   turnToken: string
-  /** Monotonic turn count for this thread, kept across continuations of the same turn. */
-  turnSeq?: number
   /** Model id the turn runs on, recorded for call diagnostics only. */
   model?: string
   /** The attempt a `per_call` runtime that tags calls by attempt runs (the Pi RPC engine). */
@@ -458,11 +456,6 @@ export const json = (value: unknown): ToolOutcome => ({ text: JSON.stringify(val
 /** The text legacy tools return when Settings → Skills & MCP turned a tool off. */
 export function disabledInSettings(name: string): string {
   return `Tool "${name}" is disabled in Settings → Skills & MCP.`
-}
-
-/** `available` for a tool gated only by Settings → Skills & MCP. */
-export function settingsGate(name: string) {
-  return (turn: AppToolTurn): Availability => (turn.settingsEnabled(name) ? true : disabledInSettings(name))
 }
 
 /** Bounded copies for the timeline (the pi loop's `truncateForDisplay` / `truncateForModel`). */

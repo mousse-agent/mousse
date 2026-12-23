@@ -22,31 +22,13 @@ import { threadInFilter } from '../../src/renderer/lib/threadFilter'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-// xterm draws on a canvas jsdom lacks: a bot's terminal here keeps what it was given to show.
-const xterms = vi.hoisted(() => ({ shown: [] as Array<{ text: string; disposed: boolean }> }))
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    text = ''
-    disposed = false
-    rows = 24
-    options = {}
-    constructor() { xterms.shown.push(this) }
-    loadAddon(addon: { activate?: (terminal: unknown) => void }) { addon.activate?.(this) }
-    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
-    onData() { return { dispose() {} } }
-    focus() {}
-    refresh() {}
-    reset() { this.text = '' }
-    write(data: string) { this.text += data }
-    dispose() { this.disposed = true }
-  }
-}))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+// xterm draws on a canvas jsdom lacks.
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
+vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
+vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', async (importOriginal) => ({ ...(await importOriginal<object>()), ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -281,6 +263,13 @@ describe('the transcript', () => {
     })
   })
 
+  it('an ask whose note names what it is about shows it without Details', async () => {
+    fake.chats.inbox = [message(1, { id: 'a1', text: 'One moment.', ask: { askId: 'k1', title: 'look up a password it keeps', note: '“Garage door”. It asks first.', noteShown: true, status: 'open' } })]
+    await open()
+    expect(needsYou().textContent).toContain('“Garage door”. It asks first.')
+    expect([...needsYou().querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Allow', 'Not now'])
+  })
+
   describe('a server ask', () => {
     const serverAsk = (askId: string, port: number, hostPort?: number) =>
       ({ askId, title: `open port ${port} on Desktop`, note: '', status: 'open' as const, server: { port, ...(hostPort ? { hostPort } : {}), reason: 'So you can see the page.' } })
@@ -323,6 +312,23 @@ describe('the transcript', () => {
     expect(sending.querySelector('.bot-not-sent')).toBeNull()
     // The message above has no other time to lean on until this one is sent: it keeps its own.
     expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).not.toBeNull()
+  })
+
+  it('says which messages wait for the owner’s answer, until the card is gone', async () => {
+    const held = message(3, { id: 'o3', author: 'owner', text: 'Also check the parking', waitsForAnswer: true })
+    fake.chats.inbox = [
+      message(1, { id: 'o1', author: 'owner', text: 'Book the flat' }),
+      message(2, { id: 'b2', activationId: 'run-1', text: 'Which flat?', question: { questionId: 'q1', choices: [], other: true, status: 'open' } }),
+      held
+    ]
+    await open()
+    const line = (id: string) => transcript().querySelector(`[data-message-id="${id}"] .bot-receipt`)?.textContent
+    expect(line('o3')).toBe('Waiting for your answer')
+    expect(line('o1')).toBeUndefined()
+    const { waitsForAnswer: _, ...read } = held
+    fake.chats.inbox = [...fake.chats.inbox.slice(0, 2), read]
+    await act(async () => { useBotsStore.setState(({ chats }) => ({ chats: { ...chats, inbox: { ...chats.inbox!, messages: fake.chats.inbox!, open: [] } } })) })
+    expect(line('o3')).toBeUndefined()
   })
 
   it('a send that failed on its way shows "Not sent · Retry" under its bubble, with no clock; Retry sends it again with its request id', async () => {
@@ -1855,7 +1861,7 @@ describe('the Terminal view of the side panel', () => {
   let killed: Array<{ ref: Ref; ptyId: string }>
   /** How the next start is answered, by the computer it names. */
   let answer: (ref: Ref) => Promise<{ ptyId: string; folder: string }>
-  let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+  let output: ((payload: { ptyId: string; data: string; sequence: number }) => void) | undefined
   /** How the next stop is refused; none: it is confirmed. */
   let refuseKill: (() => never) | undefined
 
@@ -1870,12 +1876,13 @@ describe('the Terminal view of the side panel', () => {
       pty: {
         onData: (cb: typeof output) => { output = cb; return () => { output = undefined } },
         onExit: () => () => {},
+        onUsed: () => () => {},
         bot: {
           create: vi.fn(async (ref: Ref, agentId: string) => { created.push({ ref, agentId }); return answer(ref) }),
           kill: vi.fn(async (ref: Ref, ptyId: string) => { killed.push({ ref, ptyId }); refuseKill?.() }),
           write: vi.fn(async () => undefined),
           resize: vi.fn(async () => undefined),
-          isAlive: vi.fn(async () => true)
+          outputSince: vi.fn(async () => ({ sequence: 0, gap: false, chunks: [] }))
         }
       }
     })

@@ -17,14 +17,24 @@ export function helloProofPort(options: {
   /**
    * An older pairing holds the computer this hello proved: it is retired (`replace`), unless it is connected right now
    * (`mayRetire` false), when both are live claims and the newer one is refused (`computer_taken`). The holder is
-   * fenced in the same write as the new pin; `retired` then ends its work and takes its grant.
+   * fenced in the same write as the new pin; `retired` then ends its work and takes its grant. The new row takes the
+   * older one's access in that write too (`carry`); `byHand`: its owner made it, not the account by itself.
    */
-  holder?: { mayRetire(holder: NodeId): boolean; retired(holder: EnginePeerRow): void }
+  holder?: {
+    mayRetire(holder: NodeId): boolean
+    carry?(holder: NodeId, to: NodeId, byHand: boolean): void
+    retired(holder: EnginePeerRow): void
+  }
   /** Called when a proven hello updates a peer row's displayed name. */
   changed?(): void
   now?(): number
 }): HelloProofPort {
   const computers = new EngineComputers(options.peers)
+  /** A removed pairing whose computer is still to hear so: its hello proves who hears it, and pins nothing. */
+  const told = (pairing: NodeId): EnginePeerRow | undefined => {
+    const row = options.peers.get(pairing)
+    return row?.state === 'removed' && row.telling !== undefined ? row : undefined
+  }
   return {
     self: () => {
       const computer = options.identity.id()
@@ -34,7 +44,7 @@ export function helloProofPort(options: {
     },
     endpoint: () => options.endpoint(),
     row: (pairing) => {
-      const row = options.peers.serving(pairing)
+      const row = options.peers.serving(pairing) ?? told(pairing)
       if (!row) return undefined
       // Both directions must keep proving the pinned key, including a direct pairing
       // that arrived after the automatic one. Never downgrade it to a plain hello.
@@ -45,6 +55,7 @@ export function helloProofPort(options: {
       return { ownEnrollment: row.ownEnrollment, ...(row.computerBinding ? { required: true } : {}), ...(pinned ? { pinned } : {}) }
     },
     proven: (pairing, computer, name) => {
+      if (told(pairing)) return undefined
       const seen = { name: name ?? '', at: options.now?.() ?? Date.now() }
       // That computer paired again from a new endpoint (its network key was lost): the new pairing retires the old
       // row, which is not connected now, and takes the computer, in one write.
@@ -55,15 +66,20 @@ export function helloProofPort(options: {
       // Keep both grants and both policies, even when the original route is temporarily down.
       const alternate = candidate && pinned &&
         candidate.state === 'connected' && pinned.state === 'connected' &&
-        !candidate.phoneBots && !pinned.phoneBots &&
+        !candidate.deviceKind && !pinned.deviceKind &&
         !!candidate.computerBinding !== !!pinned.computerBinding &&
         candidate.endpoint === pinned.endpoint && /^[a-f0-9]{64}$/.test(candidate.endpoint)
-      const holder = candidate?.computerBinding || alternate ? undefined : options.holder
+      const holder = alternate ? undefined : options.holder
+      const mayRetire = (node: NodeId): boolean => {
+        if (!holder?.mayRetire(node)) return false
+        holder.carry?.(node, pairing, !candidate?.computerBinding)
+        return true
+      }
       const outcome = computers.pin(
         pairing,
         computer,
         seen,
-        holder ? { may: (node) => holder.mayRetire(node), done: (row) => holder.retired(row) } : undefined
+        holder ? { may: mayRetire, done: (row) => holder.retired(row) } : undefined
       )
       if (outcome === 'taken') {
         if (!alternate || pinned.proofRefused) return 'computer_taken'

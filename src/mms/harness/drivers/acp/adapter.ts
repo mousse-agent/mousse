@@ -65,7 +65,7 @@ export interface AcpAdapterOptions {
  * inside the project workspace (weak containment), reports text, thoughts, tool calls, and
  * turn usage when the agent includes `PromptResponse.usage`, and keeps its own ACP session, resumed while the history
  * fingerprint matches. Queued messages join the running prompt as a second prompt on an agent that takes them so
- * (`AcpQuirks.nativeSteerFrom`), and are otherwise sent as the next prompt (Interrupt & send cancels the running one).
+ * (`AcpQuirks.nativeSteerFrom`), and are otherwise sent as the next prompt (Send now cancels the running one).
  *
  * The runtime is read through `client()` on every turn: a profile installs its services after the
  * orchestrator (and its adapter registry) is built.
@@ -143,6 +143,7 @@ export class AcpAdapter implements ProviderAdapter {
         mcp: host.bridge?.mcp ?? null,
         orchestrationInstructions: host.bridge?.sessionInstructions || undefined,
         ...(host.bot ? { bot: true as const, botAuthority: host.bot } : {}),
+        ...(input.unwritten ? { unwritten: true as const } : {}),
         ...(input.child && !host.bot ? { delegated: true as const } : {}),
         // A read-only subagent: every turn says so, so a change of the thread's access applies from its next turn.
         ...(input.child?.readOnly && !host.bot ? { readOnlyChild: true as const } : {}),

@@ -93,6 +93,8 @@ export interface InstallProgress {
   fraction?: number
   receivedBytes?: number
   totalBytes?: number
+  /** It waits for something (running chats) before changing anything: cancelling it now is safe. */
+  waiting?: true
 }
 
 export interface InstallResult {
@@ -271,6 +273,13 @@ export interface ImageModelFacts {
   id: string
   label: string
   price: { input: number; output: number }
+  /** The entry's model for a picture no model was picked for; without one, the first listed. */
+  default?: true
+  /**
+   * Made on a coding agent's own account (Codex's): a bot that runs on this entry uses it first, any other bot only when
+   * no other entry can make the picture.
+   */
+  agentAccount?: true
 }
 
 /** One picture asked of an image model: the description, and a shape the model may honour. */
@@ -289,7 +298,13 @@ export interface GeneratedImage {
 }
 
 /** Why an image request made no picture, by kind (`ImageRequestError`); the provider's own words stay in the log. */
-export type ImageFailureKind = 'refused' | 'signed_out' | 'no_credit' | 'busy' | 'no_answer' | 'no_image' | 'failed'
+export type ImageFailureKind = 'refused' | 'signed_out' | 'no_credit' | 'busy' | 'unsupported' | 'unreachable' | 'no_answer' | 'no_image' | 'failed'
+
+/**
+ * The kinds that say no picture was started: the account or its address turned the request away, or was never reached.
+ * After any other kind the provider may have made and counted a picture, so the request is never sent anywhere again.
+ */
+export const IMAGE_NOT_STARTED: ReadonlySet<ImageFailureKind> = new Set(['signed_out', 'no_credit', 'busy', 'unsupported', 'unreachable'])
 
 /** An image request that made no picture: its kind, and the provider's raw text for the log only. */
 export class ImageRequestError extends Error {
@@ -538,9 +553,10 @@ export interface HarnessDriver {
   readonly label: string
   /**
    * Every folder a runtime of this driver may have kept for `threadId` as a thread with no project
-   * (`ProviderAdapter.standaloneWorkspace`), from the profile home and the instance's state folder alone, whatever its
-   * config: the gateway removes them when the thread is deleted for good without building the runtime, so an entry whose
-   * config no longer decodes, or whose runtime this build lacks, still loses them (`Harness.releaseStandaloneWorkspaces`).
+   * (`ProviderAdapter.standaloneWorkspace`), and any file it keeps for that thread alone, from the profile home and the
+   * instance's state folder alone, whatever its config: the gateway removes them when the thread is deleted for good
+   * without building the runtime, so an entry whose config no longer decodes, or whose runtime this build lacks, still
+   * loses them (`Harness.releaseStandaloneWorkspaces`).
    */
   standaloneWorkspaces?(paths: { profileHome: string; stateDir: string }, threadId: string): string[]
   /** Executable names searched on PATH; empty for runtimes Mousse hosts itself. */

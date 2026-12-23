@@ -90,6 +90,8 @@ export interface PreparedBotTurn {
    * `thread`: a continuation or a consult, on the thread's own history.
    */
   history: 'none' | 'cleared' | 'thread'
+  /** The turn answers in a chat Group: its runtime keeps no session of it on disk (`TurnInput.unwritten`). */
+  unwritten?: true
   /** The activation's lane: the owner's chat on the home thread, or a run. */
   lane?: BotLane
   /** A chat turn the owner's message (or tapped answer) started: when it was taken. The turn's logged wait counts from it. */
@@ -155,7 +157,7 @@ export class BotWallAbort extends Error {
 }
 
 /**
- * The abort reason of a dispatch ended to change its model (`set_depth`/`use_model` with scope
+ * The abort reason of a dispatch ended to change its model (`use_model` with scope
  * `now`, Bot Phase 1 §5.6): the wall-abort path with no wall. It continues on the same thread.
  */
 export class BotReloadAbort extends BotWallAbort {

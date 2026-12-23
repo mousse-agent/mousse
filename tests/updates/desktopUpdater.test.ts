@@ -12,7 +12,7 @@ import {
 } from '../../src/main/updates/DesktopUpdater'
 import { updaterRecordFile, type UpdaterRecord, type UpdaterRecordStore } from '../../src/main/updates/updaterRecord'
 import { compareVersions } from '../../src/shared/net/version'
-import type { UpdateState } from '../../src/shared/updates'
+import { NO_INTEL_MAC_BUILD, type UpdateState } from '../../src/shared/updates'
 
 type Listener = (value: never) => void
 
@@ -168,6 +168,17 @@ describe('DesktopUpdater', () => {
     updater.dispose()
   })
 
+  it('a nightly is up to date when the newest nightly has no files for this computer', async () => {
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    // What electron-updater 6.8.9 reports when that release has no nightly-mac.yml and no latest-mac.yml.
+    const noFeed = Object.assign(new Error('Cannot find latest-mac.yml in the latest release artifacts'), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' })
+    backend.releases = { stable: '0.2.0', nightly: noFeed }
+    await updater.check(true)
+    expect(updater.getState().phase).toBe('up-to-date')
+    expect(updater.getState().error).toBeUndefined()
+    updater.dispose()
+  })
+
   it('checks on focus only when the last check is old enough', async () => {
     const { backend, updater } = setup()
     updater.noteFocus()
@@ -182,6 +193,25 @@ describe('DesktopUpdater', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(backend.checks).toBe(4)
     updater.dispose()
+  })
+
+  it.each([
+    ['darwin', 'x64', NO_INTEL_MAC_BUILD],
+    ['linux', 'x64', 'No files provided']
+  ])('a feed without a file for this computer (%s %s) says: %s', async (platform, arch, message) => {
+    const own = { platform: process.platform, arch: process.arch }
+    const { updater, backend } = setup()
+    backend.offer('0.1.3')
+    backend.downloadResult = Promise.reject(Object.assign(new Error('No files provided'), { code: 'ERR_UPDATER_NO_FILES_PROVIDED' }))
+    Object.defineProperty(process, 'platform', { value: platform })
+    Object.defineProperty(process, 'arch', { value: arch })
+    try {
+      await updater.check(true)
+      expect(await updater.download()).toMatchObject({ phase: 'error', availableVersion: '0.1.3', error: { message, during: 'download' } })
+    } finally {
+      Object.defineProperty(process, 'platform', { value: own.platform })
+      Object.defineProperty(process, 'arch', { value: own.arch })
+    }
   })
 
   it('throttles download progress and keeps a downloaded update instead of checking again', async () => {

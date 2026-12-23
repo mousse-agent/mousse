@@ -7,14 +7,15 @@ import { NativeTabs } from '../../../src/main/browser/NativeTabs'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
-// Software rendering on an unmapped Wayland surface stalls. Use X11 for this CPU-only fixture.
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+// Drawn without any display on Linux: a hidden window is never drawn on Wayland, and nothing reaches the desktop.
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 app.whenReady().then(async () => {
   const opened: string[] = []
+  const openers: string[] = []
   const tabs = new NativeTabs({
     popup: (opener, child) => {
-      assert.equal(opener, a)
+      openers.push(opener)
       opened.push(child)
     }
   })
@@ -55,10 +56,17 @@ app.whenReady().then(async () => {
   tabs.setPageSize(b, { width: 390, height: 700, scale: 2 })
   tabs.setPageSize(b, null)
   await Promise.all([first.loadURL(html), second.loadURL(html)])
-  assert.equal(await first.executeJavaScript('screen.width'), 390)
-  assert.notEqual(await second.executeJavaScript('screen.width'), 390)
+  // A page is told of its size a moment after the call.
+  const widthIs = async (page: typeof first, width: number) => {
+    for (let tries = 0; tries < 50 && await page.executeJavaScript('screen.width') !== width; tries++) await delay(20)
+    assert.equal(await page.executeJavaScript('screen.width'), width)
+  }
+  await widthIs(first, 390)
+  const desktop = await second.executeJavaScript('screen.width')
+  assert.notEqual(desktop, 390)
   tabs.setPageSize(a, null)
-  assert.equal(await first.executeJavaScript('screen.width'), await second.executeJavaScript('screen.width'))
+  await widthIs(first, desktop)
+  await widthIs(second, desktop)
   const checkColor = async (id: string, channel: number) => {
     // X11 can deliver the previous compositor frame immediately after a DOM edit.
     const deadline = performance.now() + 1500
@@ -156,24 +164,30 @@ app.whenReady().then(async () => {
   assert.equal(popup.getURL(), provider.origin + '/signin')
   assert.equal(await popup.executeJavaScript('typeof process'), 'undefined')
   assert.equal(popup.debugger.isAttached(), false)
-  assert.equal(await popup.executeJavaScript("window.open('about:blank') === null", true), true)
   assert.equal(await first.executeJavaScript("window.open('file:///') === null", true), true)
   assert.equal(opened.length, 1)
+  // A page that a page opened opens pages too, and they stay when it closes.
+  await popup.executeJavaScript("window.open('about:blank'); true", true)
+  assert.deepEqual(openers, [a, opened[0]])
   const finished = once(popup, 'destroyed')
   await popup.executeJavaScript(`window.opener.postMessage('complete', '${origin}'); setTimeout(() => window.close(), 0); true`)
   assert.equal(await first.executeJavaScript('window.reply'), 'complete')
   assert.equal(BaseWindow.getAllWindows().length, windows)
   await finished
   assert.throws(() => tabs.contents(opened[0]), /closed/)
-  await first.executeJavaScript("window.open('about:blank'); true", true)
-  const popupClosed = once(tabs.contents(opened[1]), 'destroyed')
+  assert.equal(tabs.contents(opened[1]).isDestroyed(), false)
+  // A window with its own size talks to its page and closes with it; a link's tab stays.
+  await first.executeJavaScript("window.open('about:blank', 'signin', 'width=400,height=300'); window.open('about:blank'); true", true)
+  assert.equal(opened.length, 4)
+  const popupClosed = once(tabs.contents(opened[2]), 'destroyed')
   server.close()
   provider.server.close()
   const destroyed = once(first, 'destroyed')
   tabs.close(a)
   await Promise.all([destroyed, popupClosed])
-  assert.throws(() => tabs.contents(opened[1]), /closed/)
+  assert.throws(() => tabs.contents(opened[2]), /closed/)
   assert.throws(() => tabs.contents(a), /closed/)
+  assert.equal(tabs.contents(opened[3]).isDestroyed(), false)
   assert.equal(second.isDestroyed(), false)
   tabs.dispose()
   app.exit(0)

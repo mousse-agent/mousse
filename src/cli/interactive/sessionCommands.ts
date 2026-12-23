@@ -99,7 +99,6 @@ export function handleInteractiveSlash(
           reply: 'Usage: `/steer <prompt>` — inject mid-turn guidance after the next tool call.'
         }
       }
-      // Prefer local in-process steer; when a peer holds the lease, persist a one-time intent.
       const ok = ctx.steerTurn(args)
       return {
         handled: true,
@@ -107,7 +106,7 @@ export function handleInteractiveSlash(
           ? `Steered: ${args.length > 200 ? `${args.slice(0, 200)}…` : args}`
           : ctx.isTurnActive()
             ? 'Could not steer — the turn may have just finished.'
-            : 'No active turn to steer. Send a message first, then `/steer <prompt>` while it runs (or while a peer MMS process owns the turn).'
+            : 'No active turn to steer. Send a message first, then `/steer <prompt>` while it runs.'
       }
     }
     case 'thread':

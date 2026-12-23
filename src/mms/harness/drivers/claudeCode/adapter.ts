@@ -161,8 +161,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     // Output, an accepted steer or a tool makes a replay after context overflow unsafe.
     let progressed = false
     let toolStarted = false
-    // The turn ended at Send now's cut (`onSendNowCut`): with no text, it has no reply to show.
-    let sendNowCut = false
+    // The turn ended with nothing for the model to say (`onNoReply`): with no text, it has no reply to show.
+    let noReply = false
     // A steer cut the turn and the model wrote nothing after it (`onSteerUnanswered`).
     let steerUnanswered = false
     const progress = (): void => {
@@ -171,8 +171,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       ctl.heartbeat()
     }
     const chatInput = (): ClaudeSubscriptionChatInput => ({
-      onSendNowCut: () => {
-        sendNowCut = true
+      onNoReply: () => {
+        noReply = true
       },
       onSteerUnanswered: () => {
         steerUnanswered = true
@@ -188,6 +188,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       cwd,
       model: input.model,
       prompt: input.prompt,
+      ...(input.unwritten ? { unwritten: true as const } : {}),
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
@@ -245,13 +246,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
         ctl.heartbeat()
         sink.retry(attempt, detail)
       },
-      // A bot's turn hears of a compaction inside it: its memory pack and job's brief go in again after it.
-      ...(host.bot ? {
-        onCompaction: (phase: 'start' | 'complete') => {
-          ctl.heartbeat()
-          sink.compaction(phase)
-        }
-      } : {}),
+      // Nothing may go into the turn meanwhile: a message pushed into a compaction aborts it, and it starts over.
+      onCompaction: (phase) => {
+        ctl.heartbeat()
+        sink.compaction(phase)
+      },
       onTool: (event) => {
         progress()
         // A thought or a note that came before this call keeps its own row, above it; the next one starts below.
@@ -318,7 +317,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       throw error
     }
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text, sendNowCut ? { noReply: true } : undefined))
+    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text, noReply ? { noReply: true } : undefined))
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -337,7 +336,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       contextSignature: contextKey,
       contextModelKey: contextKey,
       providerRef,
-      ...(sendNowCut ? { noReply: true } : {}),
+      ...(noReply ? { noReply: true } : {}),
       ...(steerUnanswered ? { steerUnanswered: true } : {})
     }
   }

@@ -14,7 +14,8 @@ const startup = vi.hoisted(() => {
     readSettings: undefined as (() => Promise<unknown>) | undefined,
     meetingActive: false,
     registerShortcut: vi.fn((_binding: string, _callback: () => void) => true), unregisterShortcuts: vi.fn(),
-    appShortcuts: {} as ShortcutOverrides
+    appShortcuts: {} as ShortcutOverrides,
+    restartsAt: [] as number[]
   }
 })
 
@@ -137,6 +138,11 @@ vi.mock('../src/main/mms/GuiMmsController', () => ({ GuiMmsController: class {
   setConnectionLog = vi.fn()
   getWindowBindingForSender = vi.fn(() => null)
   getBaseBinding = vi.fn(() => ({ profileId: 'default' }))
+  // Records each service restart main hands it, with whether a window had loaded by then.
+  restartService = vi.fn(async (_reason: string, _identity: string) => {
+    startup.restartsAt.push(startup.windows.filter(win => !win.destroyed).length)
+    return true
+  })
   constructor() { startup.controller = this; startup.controllers.push(this) }
 } }))
 // The real log would write under the home this test resolves, which is not a test folder.
@@ -163,7 +169,7 @@ vi.mock('../src/main/windowResume', () => ({
   mainWindowLoadTarget: () => ({}), registerWindowForResumeRecovery: vi.fn(),
   attachWindowResumeRecovery: vi.fn(), attachWindowWebContentsRecovery: vi.fn()
 }))
-vi.mock('../src/main/contextMenu', () => ({ attachContextMenu: vi.fn() }))
+vi.mock('../src/main/contextMenu', () => ({ attachContextMenu: vi.fn(), copyText: vi.fn(), writePngToClipboard: vi.fn() }))
 vi.mock('../src/main/applicationMenu', () => ({ setupApplicationMenu: vi.fn() }))
 vi.mock('../src/main/zoomShortcuts', () => ({ attachZoomShortcuts: vi.fn() }))
 vi.mock('../src/main/devgui/devGuiMain', () => ({ isDevGuiMainEnabled: () => false }))
@@ -221,5 +227,33 @@ it.each([false, true])('keeps the hidden browser host after the last window only
     expect(dispose).toHaveBeenCalledTimes(enabled || process.platform === 'darwin' ? 0 : 1)
   } finally {
     startup.tray.enabled = false
+  }
+})
+
+it('hands a service restart to the controller before any window, and one a second launch brings', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.restartsAt.length = 0
+  // Its window fails to load: the restart must not depend on it.
+  startup.failLoads = 1
+  const relaunched = 'a'.repeat(32)
+  const argv = process.argv
+  process.argv = [...argv, `--restart-service=${relaunched}`]
+  try {
+    await startMain()
+    const controller = startup.controller
+    await vi.waitFor(() => expect(controller.restartService).toHaveBeenCalledTimes(1))
+    expect(controller.restartService).toHaveBeenCalledWith('requested-local-network-restart', relaunched)
+    expect(startup.restartsAt).toEqual([0])
+
+    // A relaunch that lost the single-instance race to this launch.
+    const { app } = await import('electron')
+    const later = 'b'.repeat(32)
+    app.emit('second-instance', {}, ['/Applications/Mousse.app/Contents/MacOS/Mousse', `--restart-service=${later}`], process.cwd())
+    await vi.waitFor(() => expect(controller.restartService).toHaveBeenCalledTimes(2))
+    expect(controller.restartService).toHaveBeenLastCalledWith('requested-local-network-restart', later)
+  } finally {
+    process.argv = argv
+    startup.failLoads = 0
   }
 })

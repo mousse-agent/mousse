@@ -8,7 +8,7 @@ import type { BrowserThreadFacts, NativeBrowserState } from '../../../src/shared
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 // What the service says of each thread (`threads.get`); `ownerBot` is the bot whose own thread it is.
@@ -143,7 +143,7 @@ app.whenReady().then(async () => {
   await secondPage.executeJavaScript("draft.value = 'agent-edit'; true")
   // Opening a tab in the background leaves the panel's selection on `first`.
   const bgTab = await host.background.openTab(
-    { threadId: 'one', session: { kind: 'thread' }, url: origin + '/two' },
+    { threadId: 'one', session: { kind: 'thread' }, openedBy: 'agent', url: origin + '/two' },
     { profileId: 'p1', requestId: 'bg-open', signal: new AbortController().signal }
   )
   assert.equal(host.state(me, 'one').selectedId, first)
@@ -330,6 +330,12 @@ app.whenReady().then(async () => {
   assert.equal(registry!.contents(front).session, links.session)
   host.select(me, 'botHome', botHome)
   const point = await links.executeJavaScript(`(() => { const r = document.getElementById('behind').getBoundingClientRect(); return { x: Math.round(r.x + 5), y: Math.round(r.y + r.height / 2) } })()`) as { x: number; y: number }
+  // A page shown just now drops input for a few milliseconds, so the one click waits until the page sees the mouse.
+  await links.executeJavaScript("window.addEventListener('mousemove', () => { document.title = 'awake' }, { once: true }); 0")
+  await until(() => {
+    links.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
+    return links.getTitle() === 'awake'
+  }, 'the shown page to take input')
   links.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
   links.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
   await until(() => host.state(me, 'botHome').tabs.length === before.length + 2, 'the page to open a tab behind')

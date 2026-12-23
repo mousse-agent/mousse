@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Check } from '../../lib/icons'
+import { Check, ChevronRight } from '../../lib/icons'
 import { menuRowLabel } from './deviceMenu'
 
 interface SideCardMenuRowProps {
@@ -13,30 +13,33 @@ interface SideCardMenuRowProps {
   note?: ReactNode
   workspaceChoice?: string
   onSelect: () => void
+  /** It can't be picked until something is done elsewhere, which this opens. */
+  onFix?: () => void
 }
 
 /**
  * A radio row of a side card menu. A disabled row stays focusable so keyboard users
- * can reach it and hear why; activating it does nothing.
+ * can reach it and hear why; activating it does nothing, or opens where that is put right (`onFix`).
  */
-export function SideCardMenuRow({ icon, label, active, disabled = false, reason, note, workspaceChoice, onSelect }: SideCardMenuRowProps) {
-  const explained = disabled || Boolean(note)
+export function SideCardMenuRow({ icon, label, active, disabled = false, reason, note, workspaceChoice, onSelect, onFix }: SideCardMenuRowProps) {
+  const explained = disabled || Boolean(note), elsewhere = Boolean(onFix) && !active
   return (
     <button
       type="button"
-      role="menuitemradio"
+      role={elsewhere ? 'menuitem' : 'menuitemradio'}
       tabIndex={-1}
-      aria-checked={active}
-      aria-disabled={disabled || undefined}
+      aria-checked={elsewhere ? undefined : active}
+      aria-disabled={(disabled && !onFix) || undefined}
       aria-label={explained ? menuRowLabel(label, reason) : undefined}
       title={explained ? reason : undefined}
-      className="side-card-device-item"
+      className={`side-card-device-item${onFix ? ' fix' : ''}`}
       data-workspace-choice={workspaceChoice}
-      onClick={disabled ? undefined : onSelect}
+      onClick={onFix ?? (disabled ? undefined : onSelect)}
     >
       {icon}
       <span className="side-card-device-item-label">{label}</span>
       {note && <span className="side-card-device-item-note" aria-hidden="true">{note}</span>}
+      {elsewhere && <ChevronRight size={13} aria-hidden="true" />}
       {active && <Check size={13} className="side-card-device-check" aria-hidden="true" />}
     </button>
   )

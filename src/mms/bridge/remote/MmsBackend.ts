@@ -58,6 +58,8 @@ function queueRow(item: QueuedMessage): Record<string, unknown> {
     order: item.order,
     intent: item.intent,
     state: item.state,
+    // As the queue's snapshot and updates have it: a device reads the list after its own change to the queue.
+    ...(item.heldAfterStop ? { heldAfterStop: true } : {}),
     ...(item.source ? { source: item.source } : {})
   }
 }
@@ -281,7 +283,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (composer !== undefined) return mmsJson(composer)
     if (method === 'threads.create') {
       // Phones need the new thread to send its first message. The full inventory travels over
-      // the lists stream and can make this reply too large for the phone to read inline.
+      // the live lists and can make this reply too large for the phone to read inline.
       const { thread } = await this.createThread(params, caller)
       return mmsJson({ thread })
     }
@@ -602,7 +604,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
-          const item = s.orchestrator.enqueueAndDrain(threadId, input, 'remote', caller)
+          const item = await s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', sentFrom: caller })
           return {
             ok: true,
             item: queueRow(item),
@@ -880,7 +882,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   steer(threadId: string, text: string, options: { caller: NodeId; spoken?: true }): boolean {
     if (!this.remoteThread(threadId) || !text.trim()) return false
     try {
-      const result = this.services.orchestrator.steerThreadOrEnqueueExternal(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
+      const result = this.services.orchestrator.steerThreadOrEnqueue(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
       return result.steered || result.queued
     } catch (error) {
       console.warn('a remote steer could not reach its turn', { threadId, error: error instanceof Error ? error.message : String(error) })

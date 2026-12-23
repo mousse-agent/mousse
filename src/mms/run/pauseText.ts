@@ -1,9 +1,6 @@
 import { formatPauseUntil, pauseProviderName, pauseWindowLabel } from '../../shared/pauseDisplay'
 import type { RunPause } from './types'
 
-// The wording helpers are shared with the app (the banner reads them too); re-exported so the daemon keeps one import.
-export { formatPauseUntil, pauseProviderName, pauseWindowLabel }
-
 /** The message of the continue turn that follows a usage-limit pause. Fixed: it carries no replay of the paused turn. */
 export const CONTINUE_TEXT = 'Continue where you left off.'
 

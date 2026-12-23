@@ -3,9 +3,10 @@ import type { MainView, ProjectTerminalTab } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
-import { nativeTabLabel, type NativeBrowserTab } from '../../shared/nativeBrowser'
-import { openNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
+import { nativeTabLabel, nativeTabName, type NativeBrowserTab } from '../../shared/nativeBrowser'
+import { openNativeTab, selectNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
 import { showToast } from '../components/ui/Toast'
+import { openThread } from './openThread'
 
 export interface SurfaceChoice {
   id: Exclude<MainView, 'subagent' | 'extensionPanel'>
@@ -33,6 +34,8 @@ export interface SurfaceTabItem {
   detail?: string
   /** The tab's tooltip: the label and the full folder (and computer) it works in. */
   title?: string
+  /** The site's icon, for a browser tab that has one. */
+  image?: string
   /** Side chats with one open: the tab reads its title, and a click on the shown tab goes back to the list. */
   back?: boolean
 }
@@ -75,7 +78,7 @@ export function surfaceTabItems(input: {
   const items: SurfaceTabItem[] = []
   input.browsers?.forEach((tab) => {
     const label = nativeTabLabel(tab)
-    items.push({ key: `browser:${tab.id}`, view: 'browser', label, resourceId: tab.id, closable: true, title: tab.url ? `${label} · ${tab.url}` : label })
+    items.push({ key: `browser:${tab.id}`, view: 'browser', label: nativeTabName(tab), resourceId: tab.id, closable: true, title: tab.url ? `${label} · ${tab.url}` : label, ...(tab.icon ? { image: tab.icon } : {}) })
   })
   const appendFiles = () => input.files?.forEach((path) => items.push({
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
@@ -194,6 +197,29 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
   store.openSurfaceKind(kind)
+}
+
+/**
+ * Shows a thread's browser beside its chat on `tabId`; a thread of another computer shows that computer's. The panel
+ * shows only the open thread's browser, so a thread shown beside the open one (a subagent, a side chat) opens first.
+ */
+export async function showBrowserTab(threadId: string, tabId: string): Promise<void> {
+  if (useAppStore.getState().activeThreadId !== threadId) {
+    await openThread(threadId)
+    // The panel is each thread's own, so it waits until this one is on screen (or another was opened instead).
+    await new Promise<void>((resolve) => {
+      const check = () => { if (useAppStore.getState().openingThreadId !== threadId) { stop(); resolve() } }
+      const stop = useAppStore.subscribe(check)
+      check()
+    })
+  }
+  const store = useAppStore.getState()
+  const thread = store.threads.find((entry) => entry.id === threadId)
+  if (!thread || store.activeThreadId !== threadId) return
+  if (thread.node) return store.openSurfaceKind('browser')
+  void selectNativeTab(thread.id, tabId).catch(() => {})
+  store.setMainView('browser')
+  store.setMainAreaOpen(true)
 }
 
 /**

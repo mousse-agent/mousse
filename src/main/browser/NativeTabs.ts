@@ -20,7 +20,9 @@ import { rmSync, statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './downloads'
 import { focusKey } from './focusKey'
-import { BaseWindow, BrowserWindow, WebContentsView, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { CANCEL_PICK, PICK_ELEMENT, PICK_WORLD, elementAt, type PickedRect } from './elementPicker'
+import { pageIcon } from './pageIcon'
+import { BaseWindow, BrowserWindow, WebContentsView, type ContextMenuParams, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 /**
@@ -45,13 +47,19 @@ type Tab = {
   mount: TabMount
   owner: BrowserOwner
   openerId?: string
+  /** A window its opener opened to talk to (a sign-in pop-up): it closes with its opener. A link's tab stays. */
+  tied?: true
+  /** The site's icon (a `data:` address) and the origin it is of. */
+  icon?: { origin: string; data: string }
   documentVersion: number
+  /** Counts the pages the tab went to (`pageVersion`). */
+  pageVersion: number
+  /** Counts the pages the tab has shown (`pageCount`). */
+  pageCount: number
   /** Someone else controls the tab: a person's own input here is blocked (`setLocked`). */
   locked: boolean
   /** The transparent view laid over the tab where it is shown while locked. */
   shield?: { view: WebContentsView; parent: BrowserWindow }
-  /** When it was last opened, shown, navigated, captured or given input (ms since the epoch). */
-  usedAt: number
   /** Folder where downloads from this tab save automatically (no Save dialog). Absent: downloads are cancelled. */
   downloadDir?: string
   /** Downloads its page started (saved, cancelled or failed). */
@@ -76,10 +84,20 @@ export interface NativeTabEvents {
   popup?(openerId: string, id: string, options: { background: boolean }): void
   /** A page asks for a new tab; false refuses it (the caps on tabs pages open). */
   mayOpenPage?(openerId: string): boolean
+  /** A page's new tab was refused because too many are open. */
+  pageRefused?(openerId: string): void
+  /** The person pressed or typed on a tab while someone else controls it. */
+  blocked?(id: string): void
+  /** The person pressed or typed on a tab nobody else controls; scrolling is only reading. */
+  used?(id: string): void
+  /** The person asked for the page's menu (a right click), at a point of the tab's view. */
+  contextMenu?(id: string, params: ContextMenuParams): void
   /** The tab's address, title, loading or history changed. */
   changed?(id: string): void
-  /** The tab ended: closed here, or its page closed itself. */
-  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string }): void
+  /** A download of the tab ended, saved or not. */
+  downloaded?(id: string, record: BrowserHostDownloadRecord): void
+  /** The tab ended: closed here, or its page closed itself. `nextId`: its neighbour in the thread's order. */
+  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string; nextId?: string }): void
 }
 
 /** The most tabs one profile holds, of every kind: the service lists them all in one answer, which holds no more. */
@@ -124,18 +142,20 @@ const FOCUS_READ_MS = 1000
 /** Bounded wait for a still-loading page to finish or show visible text during observation. */
 const CONTENT_WAIT_MS = 1000
 /**
- * Reads bounded visible page text in Mousse's isolated world without raw debugger access.
- * Excludes form inputs, textareas, selects, contenteditable fields, scripts, styles, hidden
- * elements, and cross-origin frames so passwords and entered values never leave the page.
+ * Reads bounded visible page text in Mousse's isolated world without raw debugger access, with what its fields hold in
+ * brackets, passwords included. Leaves out scripts, styles, hidden elements and frames. What may hold part of a saved
+ * password Mousse typed reads as `[hidden]`: anything typed in the page it went to, until that page is loaded anew
+ * (`MARK_SIGNED_IN`), and every password field on a site it was typed on (`signInSite`).
  */
-const pageTextScript = (maxChars: number): string => `(() => {
+const pageTextScript = (maxChars: number, signInSite: boolean): string => `(() => {
   const MAX_CHARS = ${maxChars};
+  const SIGNED_IN = !!globalThis.__mousseSignedIn;
+  const SIGN_IN_SITE = ${signInSite};
   const MAX_DEPTH = 32;
   const MAX_NODES = 4000;
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'TITLE',
-    'SVG', 'MATH', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'CANVAS', 'AUDIO', 'VIDEO',
-    'INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP', 'DATALIST'
+    'SVG', 'MATH', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'CANVAS', 'AUDIO', 'VIDEO', 'DATALIST'
   ]);
   const BLOCK_TAGS = new Set([
     'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIALOG',
@@ -149,9 +169,9 @@ const pageTextScript = (maxChars: number): string => `(() => {
   let truncated = false;
   let pendingSpace = false;
   let pendingBreak = false;
-  const pushText = (raw) => {
+  const pushText = (raw, asTyped) => {
     if (truncated) return;
-    const clean = String(raw || '').replace(/\\s+/g, ' ');
+    const clean = asTyped ? raw : String(raw || '').replace(/\\s+/g, ' ');
     if (!clean) return;
     const trimmedStart = clean.startsWith(' ');
     const trimmedEnd = clean.endsWith(' ');
@@ -190,6 +210,21 @@ const pageTextScript = (maxChars: number): string => `(() => {
     }
     return false;
   };
+  const pushField = (text) => {
+    pendingSpace = len > 0;
+    pushText('[' + text + ']', true);
+    pendingSpace = true;
+  };
+  const readField = (field) => {
+    const type = field.tagName === 'INPUT' ? field.type : '';
+    if (type === 'hidden') return;
+    if (type === 'checkbox' || type === 'radio') return pushField(field.checked ? 'x' : ' ');
+    const chosen = field.tagName === 'SELECT';
+    const value = chosen ? Array.from(field.selectedOptions, (each) => each.label).join(', ') : field.value;
+    const typed = !chosen && type !== 'submit' && type !== 'button' && type !== 'reset';
+    const secret = (SIGNED_IN && typed) || (SIGN_IN_SITE && type === 'password');
+    if (value.trim()) pushField(secret ? 'hidden' : value);
+  };
   const walk = (node, depth) => {
     if (!node || truncated || depth > MAX_DEPTH || ++nodes > MAX_NODES) {
       if (nodes > MAX_NODES) truncated = true;
@@ -203,10 +238,15 @@ const pageTextScript = (maxChars: number): string => `(() => {
     if (node.nodeType === 1) {
       const tag = node.tagName;
       if (SKIP_TAGS.has(tag)) return;
-      if (node.isContentEditable) return;
-      const ce = node.getAttribute && node.getAttribute('contenteditable');
-      if (ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false') return;
       if (hidden(node)) return;
+      if ((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') && 'value' in node) {
+        readField(node);
+        return;
+      }
+      if (SIGNED_IN && node.isContentEditable) {
+        if (node.textContent.trim()) pushField('hidden');
+        return;
+      }
       const block = BLOCK_TAGS.has(tag);
       if (block && len > 0) pendingBreak = true;
       if (tag === 'BR' || tag === 'HR') return;
@@ -233,7 +273,6 @@ const pageTextScript = (maxChars: number): string => `(() => {
   if (document.body) walk(document.body, 0);
   return { text: out.join('').trimEnd(), truncated };
 })()`
-const PAGE_TEXT_SCRIPT = pageTextScript(BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
 /**
  * After a sign-in typing failed, how long until the page it went to is swept once more: typing still in that page's
  * process (its main thread was busy) lands in that time.
@@ -245,6 +284,12 @@ const WHEEL_SETTLE_MS = 1500
 const AFTER_TWO_FRAMES = 'new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'
 /** How long one input through the DevTools protocol may take before it is given up and the protocol let go. */
 const DEVTOOLS_INPUT_MS = 1500
+/** How long a page may take to let the tab leave it; Chrome itself stops waiting for its answer after a second. */
+const LEAVE_MS = 2000
+/** Chrome's code for a load that was given up (stopped, replaced, or it became a download). */
+const ERR_ABORTED = -3
+/** Keys that change nothing in a page: they scroll it, or only go with another key. */
+const READING_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'Meta', ' ', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'])
 /** Focus changes counted within one document; the document version counts above them, so generations only rise. */
 const FOCUS_PER_DOCUMENT = 2 ** 20
 /**
@@ -286,11 +331,15 @@ const FOCUS_SCRIPT = focusScript('__mousseFocus')
  */
 const FRAME_FOCUS_SCRIPT = focusScript('__mousseFrameFocus')
 
+/** Marks the page a saved password is about to be typed in, for its reads (`pageTextScript`). */
+const MARK_SIGNED_IN = 'globalThis.__mousseSignedIn = true'
+
 /**
  * Where a saved sign-in password would go: the focused field (through open shadow roots and same-origin frames), whether
  * it is a password field, and its document's origin, read in Mousse's own world so the page cannot fake them. The field
  * is kept there for `signInTyped`. A field inside a frame of another origin cannot be read from the page, so it never
  * qualifies there; a frame of another site with the keyboard runs this in its own page instead (`signInRefusal`).
+ * Marks the page too, in this one step, so the keyboard gets no more time to move before the typing.
  */
 const SIGN_IN_FIELD = `(() => {
   let element = document.activeElement;
@@ -307,6 +356,7 @@ const SIGN_IN_FIELD = `(() => {
   }
   const password = !!element && element.tagName === 'INPUT' && String(element.type).toLowerCase() === 'password';
   const doc = element && element.ownerDocument;
+  if (password) ${MARK_SIGNED_IN};
   globalThis.__mousseSignInField = password ? { field: element, before: String(element.value).length } : null;
   globalThis.__mousseSignInSweep = password
     ? { doc, fields: Array.from(doc.querySelectorAll('input, textarea'), (each) => [each, String(each.value).length]) }
@@ -395,6 +445,32 @@ function sameFrame(a: WebFrameMain | null | undefined, b: WebFrameMain): boolean
   return !!a && a.processId === b.processId && a.routingId === b.routingId
 }
 
+/** The site of a tab's page as the page itself names it (`location.origin`), which a sign-in is checked against. */
+const siteOf = (page: WebContents): string => {
+  try {
+    return new URL(page.getURL()).origin
+  } catch {
+    return ''
+  }
+}
+
+/** Finds `text` with any run of spaces for its own: page text is read with its spaces collapsed. */
+const spacedPattern = (text: string): string =>
+  text.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+
+/** `text` with `password` dotted out, and when the read was `cut` short, also the start of it that the text ends with. */
+function dotOut(text: string, password: string, cut: boolean): string {
+  const dots = (found: string): string => '•'.repeat(found.length)
+  const whole = password.trim()
+  if (!whole) return text
+  const shown = text.replace(new RegExp(spacedPattern(whole), 'g'), dots)
+  for (let length = whole.length - 1; cut && length > 0; length--) {
+    const start = new RegExp(`${spacedPattern(whole.slice(0, length))}$`)
+    if (start.test(shown)) return shown.replace(start, dots)
+  }
+  return shown
+}
+
 const hostOf = (origin: string): string => {
   try {
     return new URL(origin).host || 'another page'
@@ -409,6 +485,14 @@ function viewportPoint(view: WebContentsView, x: number, y: number): { x: number
   return {
     x: Math.min(width - 1, Math.max(0, Math.floor(x * width))),
     y: Math.min(height - 1, Math.max(0, Math.floor(y * height)))
+  }
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
   }
 }
 
@@ -481,6 +565,8 @@ export class NativeTabs {
   private readonly inputs = new Map<Tab, AbortController>()
   private readonly hiddenSurfaces = new Set<Tab>()
   private readonly surfaces = new WeakSet<BrowserWindow>()
+  /** Saved passwords Mousse typed in any tab, by the site they were typed on; no agent sees them there (`readText`). */
+  private readonly savedTyped = new Map<string, Set<string>>()
 
   constructor(private readonly events: NativeTabEvents = {}) {}
 
@@ -493,8 +579,29 @@ export class NativeTabs {
     return this.register(view, copyOwner(owner), undefined, options?.downloadDir)
   }
 
+  /**
+   * A tab on `url` that a link of `openerId`'s page asked for from its menu: same owner, session and download folder.
+   * Undefined when the caps refuse it.
+   */
+  openLink(openerId: string, url: string): string | undefined {
+    const opener = this.tab(openerId)
+    if (!isWebUrl(url)) return undefined
+    if (!this.pageMayOpen(openerId, opener.owner)) return undefined
+    const view = new WebContentsView({ webPreferences: { ...guestPreferences, session: opener.view.webContents.session } })
+    const id = this.register(view, opener.owner, { openerId, tied: false }, opener.downloadDir)
+    void this.navigate(id, url)
+    return id
+  }
+
+  private pageMayOpen(openerId: string, owner: BrowserOwner): boolean {
+    if (this.countIn(owner.profileId) < TABS_PER_PROFILE && this.events.mayOpenPage?.(openerId) !== false) return true
+    this.events.pageRefused?.(openerId)
+    return false
+  }
+
   private recordDownload(tab: Tab, record: BrowserHostDownloadRecord): void {
     const count = (tab.downloads?.count ?? 0) + 1
+    for (const [id, entry] of this.tabs) if (entry === tab) this.events.downloaded?.(id, record)
     const recent = [...(tab.downloads?.recent ?? []), record].slice(-BROWSER_DOWNLOAD_MAX_RECORDS)
     tab.downloads = {
       count,
@@ -570,7 +677,8 @@ export class NativeTabs {
     })
   }
 
-  private register(view: WebContentsView, owner: BrowserOwner, openerId?: string, downloadDir?: string): string {
+  private register(view: WebContentsView, owner: BrowserOwner, opened?: { openerId: string; tied: boolean }, downloadDir?: string): string {
+    const openerId = opened?.openerId
     const id = randomUUID()
     const page = view.webContents
     const changed = () => {
@@ -601,17 +709,45 @@ export class NativeTabs {
       const tab = this.tabs.get(id)
       if (tab && !details.isSameDocument) {
         tab.pendingUrl = isWebUrl(details.url) ? details.url : undefined
+        tab.pageVersion += 1
       }
       bumpDocument()
     })
     page.on('did-navigate', () => {
       const tab = this.tabs.get(id)
-      if (tab) tab.pendingUrl = undefined
+      if (tab) {
+        tab.pendingUrl = undefined
+        tab.pageVersion += 1
+        tab.pageCount += 1
+        if (tab.icon && tab.icon.origin !== originOf(page.getURL())) tab.icon = undefined
+      }
       bumpDocument()
       changed()
     })
-    page.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
+    page.on('page-favicon-updated', (_event, urls) => {
+      const origin = originOf(page.getURL())
+      void pageIcon(page.session, urls, origin).then((data) => {
+        const tab = this.tabs.get(id)
+        if (!data || !tab || page.isDestroyed() || originOf(page.getURL()) !== origin) return
+        tab.icon = { origin, data }
+        changed()
+      })
+    })
+    page.on('context-menu', (_event, params) => {
+      if (this.tabs.has(id)) this.events.contextMenu?.(id, params)
+    })
+    page.on('did-fail-load', (_event, code, _desc, _url, isMainFrame) => {
       if (!isMainFrame) return
+      const tab = this.tabs.get(id)
+      if (tab) {
+        tab.pendingUrl = undefined
+        // An error page took the page's place; a load that was only given up left it.
+        if (code !== ERR_ABORTED) tab.pageCount += 1
+      }
+      changed()
+    })
+    // The page asked to stay (unsaved input): Electron shows no dialog and leaves it where it was.
+    page.on('will-prevent-unload', () => {
       const tab = this.tabs.get(id)
       if (tab) tab.pendingUrl = undefined
       changed()
@@ -639,7 +775,14 @@ export class NativeTabs {
         if (tab.locked && tab.shield && !tab.shield.view.webContents.isDestroyed()) tab.shield.view.webContents.focus()
       })
     })
-    page.on('before-input-event', (event) => {
+    const used = () => {
+      const tab = this.tabs.get(id)
+      // Mousse's own input arrives here too, while it is on its way.
+      if (tab && !tab.locked && tab.mount.kind !== 'hidden' && !this.inputs.has(tab)) this.events.used?.(id)
+    }
+    page.on('before-mouse-event', (_event, mouse) => { if (mouse.type === 'mouseDown') used() })
+    page.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && !READING_KEYS.has(input.key)) used()
       const tab = this.tabs.get(id)
       if (!tab?.locked || !page.isFocused()) return
       event.preventDefault()
@@ -651,18 +794,20 @@ export class NativeTabs {
     page.on('will-redirect', event => {
       if (event.isMainFrame && !isWebPage(event.url)) event.preventDefault()
     })
-    page.setWindowOpenHandler(({ url, disposition }) => {
-      if (openerId || !isWebPage(url)) return { action: 'deny' }
-      if (this.countIn(owner.profileId) >= TABS_PER_PROFILE || this.events.mayOpenPage?.(id) === false) return { action: 'deny' }
+    page.setWindowOpenHandler(({ url, disposition, features }) => {
+      if (!isWebPage(url) || !this.pageMayOpen(id, owner)) return { action: 'deny' }
+      // A window with its own size is one the page keeps talking to; anything else is a tab in its own right.
+      const tied = disposition === 'new-window' && features !== ''
       return {
         action: 'allow',
+        outlivesOpener: !tied,
         overrideBrowserWindowOptions: {
           webPreferences: { ...guestPreferences, session: page.session }
         },
         createWindow: options => {
           // Adopt Electron's child so its opener, form submission and session survive.
           const child = new WebContentsView(options)
-          const childId = this.register(child, owner, id, this.tabs.get(id)?.downloadDir)
+          const childId = this.register(child, owner, { openerId: id, tied }, this.tabs.get(id)?.downloadDir)
           this.events.popup?.(id, childId, { background: disposition === 'background-tab' })
           return child.webContents
         }
@@ -676,9 +821,11 @@ export class NativeTabs {
       mount: { kind: 'hidden' },
       owner,
       documentVersion: 1,
+      pageVersion: 1,
+      pageCount: 1,
       locked: false,
       readyForEmulation: false,
-      usedAt: Date.now(),
+      ...(opened?.tied ? { tied: true as const } : {}),
       ...(openerId ? { openerId } : {}),
       ...(downloadDir ? { downloadDir } : {})
     })
@@ -688,6 +835,8 @@ export class NativeTabs {
   private forget(id: string): void {
     const tab = this.tabs.get(id)
     if (!tab) return
+    const siblings = [...this.tabs].filter(([, other]) => inScope(other.owner, tab.owner)).map(([other]) => other)
+    const at = siblings.indexOf(id)
     this.tabs.delete(id)
     // A closed page leaves no dead view on the panel it was shown in.
     const parent = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
@@ -695,9 +844,10 @@ export class NativeTabs {
     tab.locked = false
     this.syncShield(tab)
     for (const [childId, child] of this.tabs) {
-      if (child.openerId === id) this.close(childId)
+      if (child.openerId === id && child.tied) this.close(childId)
     }
-    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}) })
+    const nextId = [...siblings.slice(at + 1), ...siblings.slice(0, at).reverse()].find((other) => this.tabs.has(other))
+    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}), ...(nextId ? { nextId } : {}) })
   }
 
   private tab(id: string): Tab {
@@ -713,6 +863,26 @@ export class NativeTabs {
   /** Monotonic per-tab document version; advances on main-frame navigation so stale input can be rejected. */
   documentVersion(id: string): number {
     return this.tab(id).documentVersion
+  }
+
+  /** Rises when the tab goes to another page; unlike `documentVersion`, not when a page only changes its own address. */
+  pageVersion(id: string): number {
+    return this.tab(id).pageVersion
+  }
+
+  /** Counts the pages the tab has shown; unlike `pageVersion`, not a load that was refused or became a download. */
+  pageCount(id: string): number {
+    return this.tab(id).pageCount
+  }
+
+  /** The document that has the page's keyboard now, the page's own or a frame's: another one reads differently. */
+  focusedDocument(id: string): string {
+    try {
+      const frame = this.tab(id).view.webContents.focusedFrame
+      return frame ? `${frame.processId}:${frame.routingId}:${frame.origin}` : ''
+    } catch {
+      return ''
+    }
   }
 
   /** The page's size in CSS pixels: the holding phone's emulated size, or the view's bounds. */
@@ -763,9 +933,9 @@ export class NativeTabs {
   }
 
   /**
-   * Bounded visible page text read in Mousse's isolated world, excluding form inputs, passwords,
-   * contenteditable values, hidden nodes, scripts and styles. Undefined when unreadable or the
-   * document changed mid-read.
+   * Bounded visible page text and what its fields hold, read in Mousse's isolated world (`pageTextScript`). A saved
+   * password Mousse typed on this site, in any tab, is dotted out; the read runs past the bound by its length, so the
+   * cut never leaves part of one. Undefined when unreadable or the document changed mid-read.
    */
   async readText(id: string, signal?: AbortSignal): Promise<{ text: string; truncated: boolean } | undefined> {
     if (signal?.aborted) return undefined
@@ -779,15 +949,17 @@ export class NativeTabs {
       ? new Promise<undefined>((resolve) => { signal.addEventListener('abort', () => resolve(undefined), { once: true }) })
       : undefined
     try {
+      const saved = () => [...(this.savedTyped.get(siteOf(page)) ?? [])].sort((a, b) => b.length - a.length)
+      const before = saved()
       const result = await Promise.race([
-        page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: PAGE_TEXT_SCRIPT }]),
+        page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: pageTextScript(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + (before[0]?.length ?? 0), before.length > 0) }]),
         timeout,
         ...(aborted ? [aborted] : [])
       ]) as { text?: unknown; truncated?: unknown } | undefined
       if (!result || this.tabs.get(id) !== tab || tab.documentVersion !== version || typeof result.text !== 'string') return undefined
-      const text = result.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS
-        ? result.text.slice(0, BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
-        : result.text
+      // Looked up again: one may have been typed in another tab meanwhile.
+      const text = saved().reduce((shown, each) => dotOut(shown, each, result.truncated === true), result.text)
+        .slice(0, BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
       const truncated = result.truncated === true || result.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS
       return { text, truncated }
     } catch {
@@ -940,7 +1112,10 @@ export class NativeTabs {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const read = await Promise.race([
-        other ? other.executeJavaScript(SIGN_IN_FIELD) : page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: SIGN_IN_FIELD }]),
+        // The page around the frame is marked too: the keyboard may go back to it before the typing.
+        other
+          ? page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: MARK_SIGNED_IN }]).then(() => other.executeJavaScript(SIGN_IN_FIELD))
+          : page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: SIGN_IN_FIELD }]),
         new Promise((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
       ]) as { password?: unknown; origin?: unknown } | undefined
       if (!read) return 'The focused field could not be checked, so the password was not typed.'
@@ -981,11 +1156,6 @@ export class NativeTabs {
   /** Whether remote input holds the left button down in `id` (checks). */
   isPressed(id: string): boolean {
     return this.tabs.get(id)?.pressed !== undefined
-  }
-
-  /** When the tab was last opened, shown, navigated, captured or given input; undefined once it closed. */
-  usedAt(id: string): number | undefined {
-    return this.tabs.get(id)?.usedAt
   }
 
   /** The downloads the tab's page started (saved, cancelled or failed); undefined while it started none. */
@@ -1032,7 +1202,7 @@ export class NativeTabs {
   }
 
   info(id: string): NativeBrowserTab {
-    const { view, openerId } = this.tab(id)
+    const { view, openerId, tied } = this.tab(id)
     const page = view.webContents
     const url = page.getURL()
     return {
@@ -1042,32 +1212,121 @@ export class NativeTabs {
       loading: page.isLoading(),
       canGoBack: page.navigationHistory.canGoBack(),
       canGoForward: page.navigationHistory.canGoForward(),
-      ...(openerId ? { openerId } : {})
+      ...(openerId ? { openerId } : {}),
+      ...(tied ? { tied } : {})
     }
   }
 
-  /** Loads a web page as the tab's document. Anything but http(s) is refused. */
-  navigate(id: string, url: string): void {
+  /** The site's icon as a `data:` address, once it was read. */
+  icon(id: string): string | undefined {
+    return this.tabs.get(id)?.icon?.data
+  }
+
+  /**
+   * Lets the person pick an element of the page: it lights up under the mouse until a click takes it. Undefined when it
+   * ended without one: Escape, `cancelPick`, another page, or a tab that is not theirs to use or no longer on screen.
+   */
+  async pick(id: string): Promise<PickedRect | undefined> {
+    const tab = this.tab(id)
+    const page = tab.view.webContents
+    if (tab.locked || tab.mount.kind === 'hidden') return undefined
+    page.focus()
+    let left: (() => void) | undefined
+    const gone = new Promise<undefined>((resolve) => { left = () => resolve(undefined) })
+    const navigating = (details: { isMainFrame: boolean; isSameDocument: boolean }) => { if (details.isMainFrame && !details.isSameDocument) left!() }
+    page.once('destroyed', left!)
+    page.once('render-process-gone', left!)
+    page.on('did-start-navigation', navigating)
+    try {
+      return await Promise.race([page.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: PICK_ELEMENT }]), gone]) as PickedRect | undefined ?? undefined
+    } catch {
+      return undefined
+    } finally {
+      page.off('destroyed', left!)
+      page.off('render-process-gone', left!)
+      page.off('did-start-navigation', navigating)
+    }
+  }
+
+  cancelPick(id: string): void {
+    const page = this.tabs.get(id)?.view.webContents
+    if (page && !page.isDestroyed()) page.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: CANCEL_PICK }]).catch(() => undefined)
+  }
+
+  /** The element at a point of the tab's view, or undefined when the page could not say in time. */
+  async elementAt(id: string, x: number, y: number): Promise<PickedRect | undefined> {
+    const page = this.tab(id).view.webContents
+    const zoom = page.getZoomFactor()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
+    try {
+      return await Promise.race([page.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: elementAt(x / zoom, y / zoom) }]), timeout]) as PickedRect | undefined ?? undefined
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** A picture (PNG) of what the tab shows now, or of `rect` of its page in CSS pixels. Undefined when it draws nothing. */
+  async picture(id: string, rect?: Rectangle): Promise<Buffer | undefined> {
+    const page = this.tab(id).view.webContents
+    const zoom = page.getZoomFactor()
+    const area = rect && {
+      x: Math.floor(rect.x * zoom), y: Math.floor(rect.y * zoom),
+      width: Math.max(1, Math.ceil(rect.width * zoom)), height: Math.max(1, Math.ceil(rect.height * zoom))
+    }
+    const image = await page.capturePage(area)
+    return image.isEmpty() ? undefined : image.toPNG()
+  }
+
+  /**
+   * Loads a web page as the tab's document. Anything but http(s) is refused. Answers whether the tab left its page:
+   * false when that page asked to stay (`leaves`).
+   */
+  navigate(id: string, url: string): Promise<boolean> {
     if (!isWebUrl(url)) throw new Error('Only web addresses open in the browser')
     // A failed or replaced load shows on the page and in `changed`; it is not the caller's error.
     const tab = this.tab(id)
-    tab.usedAt = Date.now()
     tab.pendingUrl = url
-    tab.view.webContents.loadURL(url).catch(() => {
-      if (this.tabs.get(id) === tab && tab.pendingUrl === url) tab.pendingUrl = undefined
+    const page = tab.view.webContents
+    return this.leaves(page, () => {
+      page.loadURL(url).catch(() => {
+        if (this.tabs.get(id) === tab && tab.pendingUrl === url) tab.pendingUrl = undefined
+      })
     })
   }
 
-  go(id: string, action: NativeBrowserHistoryAction): void {
+  /** Back, forward or reload; false when the page asked to stay (`leaves`). With nowhere to go, nothing asked. */
+  go(id: string, action: NativeBrowserHistoryAction): Promise<boolean> {
     const page = this.tab(id).view.webContents
-    if (action === 'reload') page.reload()
-    else if (action === 'back' && page.navigationHistory.canGoBack()) page.navigationHistory.goBack()
-    else if (action === 'forward' && page.navigationHistory.canGoForward()) page.navigationHistory.goForward()
+    const history = page.navigationHistory
+    if (action === 'back' ? !history.canGoBack() : action === 'forward' && !history.canGoForward()) return Promise.resolve(true)
+    return this.leaves(page, () => (action === 'reload' ? page.reload() : action === 'back' ? history.goBack() : history.goForward()))
+  }
+
+  /** Sends the tab elsewhere and answers whether it left: false when its page asked to stay (`beforeunload`: unsaved input). */
+  private leaves(page: WebContents, go: () => void): Promise<boolean> {
+    return new Promise((resolve) => {
+      const settle = (left: boolean) => {
+        clearTimeout(timer)
+        page.off('will-prevent-unload', stays)
+        page.off('did-start-navigation', starts)
+        page.off('destroyed', stays)
+        resolve(left)
+      }
+      const stays = () => settle(false)
+      const starts = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) settle(true) }
+      const timer = setTimeout(stays, LEAVE_MS)
+      page.on('will-prevent-unload', stays)
+      page.on('did-start-navigation', starts)
+      page.on('destroyed', stays)
+      go()
+    })
   }
 
   mount(id: string, next: TabMount): void {
     const tab = this.tab(id)
-    if (next.kind !== 'hidden') tab.usedAt = Date.now()
     const destination = next.kind === 'hidden' ? this.host : next.window
     if (destination.isDestroyed()) throw new Error('Browser surface closed')
     if (next.kind !== 'hidden') {
@@ -1087,6 +1346,8 @@ export class NativeTabs {
     const beforeMount = tab.mount
     if (next.kind !== 'hidden') tab.view.setBounds(next.bounds)
     tab.mount = next
+    // Off screen, nothing would say that a pick goes on.
+    if (next.kind === 'hidden' && beforeMount.kind !== 'hidden') this.cancelPick(id)
     const hiddenChanged = (beforeMount.kind === 'hidden') !== (next.kind === 'hidden')
     const boundsChanged = next.kind !== 'hidden' && (
       beforeMount.kind === 'hidden' ||
@@ -1107,6 +1368,7 @@ export class NativeTabs {
     const tab = this.tabs.get(id)
     if (!tab || tab.locked === locked) return
     tab.locked = locked
+    if (locked) this.cancelPick(id)
     this.syncShield(tab)
   }
 
@@ -1143,6 +1405,13 @@ export class NativeTabs {
       const contents = view.webContents
       contents.on('will-navigate', (event) => event.preventDefault())
       contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      const blocked = () => {
+        for (const [id, entry] of this.tabs) if (entry === tab) this.events.blocked?.(id)
+      }
+      contents.on('before-mouse-event', (_event, mouse) => { if (mouse.type === 'mouseDown') blocked() })
+      contents.on('before-input-event', (_event, input) => {
+        if (input.type === 'keyDown' && !input.isAutoRepeat && !['Shift', 'Control', 'Alt', 'Meta'].includes(input.key)) blocked()
+      })
       contents.once('did-finish-load', () => {
         if (tab.shield?.view === view && !tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused()) contents.focus()
       })
@@ -1165,7 +1434,6 @@ export class NativeTabs {
     }
     const controller = new AbortController()
     this.captures.set(tab, controller)
-    tab.usedAt = Date.now()
     try {
       return await this.captureFrame(tab, controller, caller)
     } finally {
@@ -1191,7 +1459,6 @@ export class NativeTabs {
 
     const controller = new AbortController()
     this.inputs.set(tab, controller)
-    tab.usedAt = Date.now()
     const page = tab.view.webContents
     const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
     const cancel = () => controller.abort()
@@ -1260,6 +1527,8 @@ export class NativeTabs {
             const refusal = await Promise.race([this.signInRefusal(page, signIn, other), aborted])
             assertFresh()
             if (refusal) throw new BrowserHostTransportError('sign_in_refused', refusal)
+            // Before the typing, so no read made meanwhile shows it. The page around a frame may end up with it too.
+            for (const site of [signIn, siteOf(page)]) this.savedTyped.set(site, (this.savedTyped.get(site) ?? new Set()).add(input.text))
           }
           // Electron's `insertText` crashes the renderer while a frame of another site (another process) has the
           // keyboard: such a frame is typed into through the DevTools protocol instead.

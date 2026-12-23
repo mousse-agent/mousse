@@ -49,7 +49,8 @@ export interface HostedCreator {
   status(opId: string): Promise<CreationResult>
   sync?(): Promise<HostedSyncResult>
   requestSync?(): void
-  clear?(): Promise<{ cleared: number }>
+  /** Whose Groups the client holds; undefined while that can't be told. */
+  groupsOwner?(): string | undefined
 }
 
 /**
@@ -76,6 +77,7 @@ export class HostedGroups {
       usage,
       available,
       linked,
+      ...(this.creator?.groupsOwner ? { groupsOwner: this.creator.groupsOwner() ?? null } : {}),
       recoveryScope: Buffer.from(scope).toString('base64url'),
       displayName: name
     }
@@ -133,10 +135,5 @@ export class HostedGroups {
 
   requestSync(): void {
     this.creator?.requestSync?.()
-  }
-
-  async clear(): Promise<{ cleared: number }> {
-    if (!this.creator?.clear) return { cleared: 0 }
-    return this.creator.clear()
   }
 }

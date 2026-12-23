@@ -71,8 +71,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       generation.current === token &&
       groups().creation === session &&
       port.recoveryScope === session.scope &&
-      useChatsStore.getState().newChatOpen &&
-      useChatsStore.getState().newChatKind === 'createGroup'
+      useChatsStore.getState().newChatOpen
     if (!active()) return
     running.current = true
     setBusy(true)

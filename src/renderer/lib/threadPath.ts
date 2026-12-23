@@ -103,18 +103,17 @@ export interface SiblingMenu {
 /**
  * The threads beside `threadId` at its level, itself included, for the menu its path segment opens: a
  * subagent (`parentOf`) the other subagents of its parent, or a top thread's fellow threads in its project (or,
- * without one, the other threads without a project), in sidebar order. Archived, unstarted and Chats
+ * without one, the other threads without a project), in sidebar order. Archived and unstarted
  * threads are left out, except the thread itself.
  */
 export function siblingThreads(
   threadId: string,
   threads: readonly Thread[],
-  projects: readonly Pick<Project, 'id' | 'name'>[],
-  excluded: ReadonlySet<string> = new Set()
+  projects: readonly Pick<Project, 'id' | 'name'>[]
 ): SiblingMenu | null {
   const thread = threads.find((entry) => entry.id === threadId)
   if (!thread) return null
-  const listed = (entry: Thread) => entry.id === threadId || (openableThread(entry) && !excluded.has(entry.id))
+  const listed = (entry: Thread) => entry.id === threadId || openableThread(entry)
   const index = indexThreads(threads)
   const parent = parentOf(thread, index)
   if (parent) {

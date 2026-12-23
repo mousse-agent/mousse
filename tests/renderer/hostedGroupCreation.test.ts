@@ -92,9 +92,8 @@ async function mount(initial: HostedGroupsState | 'older', answer?: (method: str
 
 const plus = () => host.querySelector('button[aria-label="Create a new Group"]')
 
-it('shows the Groups + with no agents when hosted creation is available', async () => {
+it('shows the Groups + when hosted creation is available', async () => {
   await mount(state(true))
-  expect(useChatsStore.getState().snapshot.agents ?? []).toHaveLength(0)
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
   expect(plus()).toBeTruthy()
 })
@@ -180,6 +179,19 @@ it('rotates the creation adapter when the account changes and removes it on sign
   expect(plus()).toBeNull()
 })
 
+// Clearing deletes this device's Group keys. Only MMS knows whether the account really left; a window sees the same
+// change when the networking helper restarts.
+it('never asks to clear hosted Groups, when the helper goes away or the account changes', async () => {
+  const request = await mount(state(true))
+  for (const next of [state(false), state(true), { ...state(true), recoveryScope: 'other' }, { ...state(true), linked: false, recoveryScope: 'signed-out' }]) {
+    hosted = next
+    await fire('engine')
+    await act(async () => undefined)
+  }
+  expect(useGroupsStore.getState().creation?.scope).toBe('signed-out')
+  expect(request.mock.calls.map(([method]) => method)).not.toContain('groups.hosted.clear')
+})
+
 it('says when only hosted Groups could be listed because the chat side did not answer', async () => {
   listReply = { groups: [], chatUnavailable: true }
   await mount(state(true))
@@ -191,10 +203,9 @@ it('says when only hosted Groups could be listed because the chat side did not a
 })
 
 /**
- * A profile as a fresh install leaves it: networking off, the older Mousse Net off, no chat profile yet. `olderSpaces`:
- * `net init` turned the older Spaces on.
+ * A profile as a fresh install leaves it: networking off, no chat profile yet.
  */
-function freshProfile(olderSpaces = false, enable: 'on' | 'refused' | 'slow' = 'on') {
+function freshProfile(enable: 'on' | 'refused' | 'slow' = 'on') {
   let on = false
   const enabled: unknown[] = []
   // Networking comes on (here, or another way such as Settings), and the window hears it.
@@ -203,7 +214,6 @@ function freshProfile(olderSpaces = false, enable: 'on' | 'refused' | 'slow' = '
     for (const fn of signals.engine) fn({})
   }
   const answer = async (method: string, input: unknown): Promise<unknown> => {
-    if (method === 'net.status') return { enabled: olderSpaces }
     if (method === 'netEngine.status') return { on, enabled: on, helper: { state: on ? 'running' : 'stopped' } }
     if (method === 'netEngine.enable') {
       enabled.push(input)
@@ -227,38 +237,17 @@ function freshProfile(olderSpaces = false, enable: 'on' | 'refused' | 'slow' = '
   return { answer, enabled, turnOn: () => act(async () => turnOn()) }
 }
 
-it('with networking off, Create a new Group turns on networking alone and opens creation, with no older Space entry', async () => {
+it('with networking off, Create a new Group turns on networking alone and opens creation', async () => {
   const fresh = freshProfile()
   await mount(state(false), fresh.answer)
-  expect(host.querySelector('button[aria-label="Open a Space"]')).toBeNull()
   expect(useGroupsStore.getState().creation).toBeNull()
   await act(async () => (plus() as HTMLButtonElement).click())
   await act(async () => undefined)
   // Only the engine: the older Bridge stays as the owner left it.
   expect(fresh.enabled).toEqual([{ leaveBridge: true }])
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
-  expect(useChatsStore.getState()).toMatchObject({ newChatOpen: true, newChatKind: 'createGroup' })
+  expect(useChatsStore.getState()).toMatchObject({ newChatOpen: true })
   expect(host.querySelector('[role="alert"]')).toBeNull()
-})
-
-it('offers the older Open a Space only to a profile that has the older Spaces on', async () => {
-  await mount(state(false), freshProfile(true).answer)
-  await act(async () => undefined)
-  expect(host.querySelector('button[aria-label="Open a Space"]')).toBeTruthy()
-})
-
-it('reads the older Spaces again when the first read failed and the service comes back', async () => {
-  const { answer } = freshProfile(true)
-  let down = true
-  await mount(state(false), async (method, input) => {
-    if (method === 'net.status' && down) throw Object.assign(new Error(), { code: 'service_connection_lost' })
-    return answer(method, input)
-  })
-  expect(host.querySelector('button[aria-label="Open a Space"]')).toBeNull()
-  down = false
-  await act(async () => signals.service.forEach((fn) => fn('ready')))
-  await act(async () => undefined)
-  expect(host.querySelector('button[aria-label="Open a Space"]')).toBeTruthy()
 })
 
 const alert = () => host.querySelector('[role="alert"]')?.textContent ?? null
@@ -268,7 +257,7 @@ it.each([
   ['the wait for Group creation ran out, and creation comes after all', 'slow', 'turned on'],
   ['another profile is shown', 'refused', 'other profile']
 ] as const)('the Groups list stops saying why it could not create a Group once %s', async (_case, enable, then) => {
-  const fresh = freshProfile(false, enable)
+  const fresh = freshProfile(enable)
   await mount(state(false), fresh.answer)
   await act(async () => (enable === 'slow' ? createGroupTurningNetworkingOn(1) : (plus() as HTMLButtonElement).click()))
   await act(async () => undefined)

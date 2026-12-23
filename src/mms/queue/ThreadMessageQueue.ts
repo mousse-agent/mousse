@@ -13,6 +13,7 @@ import type {
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { isComputerId } from '../../shared/ref'
 import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { readSettleNotice, type SettleNoticeItem } from '../../shared/settleNotice'
 
@@ -25,6 +26,8 @@ export interface EnqueueMessageInput {
   id?: string
   /** Puts the item ahead of every pending item; claimed items keep their order. */
   atFront?: boolean
+  /** An agent's message that goes ahead of what people queued or steered (`QueuedMessage.agentFirst`). */
+  agentFirst?: boolean
   /** The paused run this item continues (`QueuedMessage.continuationOfRunId`). */
   continuationOfRunId?: string
   threadId: string
@@ -47,14 +50,13 @@ export interface EnqueueMessageInput {
   settleNotice?: SettleNoticeItem[]
   settleHops?: number
   settleChain?: string
+  settleRuns?: string[]
   heldNotice?: boolean
   stopGeneration?: number
   permissionMode?: PermissionMode
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
   localSender?: true
-  /** Queued because the thread's lease was held (`QueuedMessage.waitsForLease`). */
-  waitsForLease?: boolean
 }
 
 export interface ClaimOwnerInput {
@@ -166,31 +168,37 @@ function nextOrder(items: QueuedMessage[]): number {
 /**
  * Inserts an `atFront` item in FIFO priority order while keeping non-pending items (claimed, uncertain) at their
  * original order values: continuations go behind existing continuations and ahead of everything else; other front
- * items (such as `steer-late`) go behind continuations and existing `steer-late` front items, ahead of ordinary
- * pending items.
+ * items (such as `steer-late`) go behind continuations, agents' messages that go first and existing `steer-late` front
+ * items, ahead of ordinary pending items.
  */
 function insertAtFront(
   items: QueuedMessage[],
   saved: QueuedMessage
 ): { items: QueuedMessage[]; item: QueuedMessage } {
-  if (items.length === 0) {
-    const placed = { ...saved, order: 0 }
-    return { items: [placed], item: placed }
-  }
+  const goesAfter = (entry: QueuedMessage): boolean =>
+    Boolean(entry.continuationOfRunId) || (!saved.continuationOfRunId && (entry.agentFirst === true || entry.source === 'steer-late'))
   const pending = listPendingQueue(items)
-  let insertIdx = 0
-  if (saved.continuationOfRunId) {
-    while (insertIdx < pending.length && pending[insertIdx]!.continuationOfRunId) insertIdx += 1
-  } else {
-    while (
-      insertIdx < pending.length &&
-      (pending[insertIdx]!.continuationOfRunId || pending[insertIdx]!.source === 'steer-late')
-    ) {
-      insertIdx += 1
-    }
-  }
-  if (insertIdx === 0) {
-    const placed = { ...saved, order: Math.min(...items.map((entry) => entry.order)) - 1 }
+  const end = pending.findIndex((entry) => !goesAfter(entry))
+  return insertAfter(items, saved, end === -1 ? pending.at(-1) : pending[end - 1])
+}
+
+/**
+ * Inserts an agent's message that goes first (`QueuedMessage.agentFirst`): behind the last one of those that waits, so
+ * agents' messages keep the order they were sent; with none, ahead of everything but a continuation and what a person
+ * sent with Send now. One a Stop holds does not hold a new one back.
+ */
+function insertAgentFirst(items: QueuedMessage[], saved: QueuedMessage): { items: QueuedMessage[]; item: QueuedMessage } {
+  const waiting = listPendingQueue(items)
+  const end = waiting.findIndex((entry) => !entry.continuationOfRunId && !(entry.sentNow && !entry.steerRunId))
+  const lead = end === -1 ? waiting.length : end
+  const last = waiting.map((entry) => entry.agentFirst === true && !entry.heldAfterStop).lastIndexOf(true)
+  return insertAfter(items, saved, waiting[Math.max(lead - 1, last)])
+}
+
+/** Puts `saved` right behind `previous` (ahead of everything without one). Only waiting items behind it change their order. */
+function insertAfter(items: QueuedMessage[], saved: QueuedMessage, previous: QueuedMessage | undefined): { items: QueuedMessage[]; item: QueuedMessage } {
+  if (!previous) {
+    const placed = { ...saved, order: items.length ? Math.min(...items.map((entry) => entry.order)) - 1 : 0 }
     return { items: sortQueue([...items, placed]), item: placed }
   }
   const reserved = new Set(
@@ -198,8 +206,9 @@ function insertAtFront(
       .filter((entry) => entry.state !== 'pending' && entry.state !== 'steering')
       .map((entry) => entry.order)
   )
-  const tail = pending.slice(insertIdx)
-  let cursor = pending[insertIdx - 1]!.order
+  const sorted = sortQueue(items)
+  const tail = listPendingQueue(sorted.slice(sorted.findIndex((entry) => entry.id === previous.id) + 1))
+  let cursor = previous.order
   const nextSlot = (): number => {
     cursor += 1
     while (reserved.has(cursor)) cursor += 1
@@ -270,7 +279,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
-      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title }, ...hops, ...words, ...(bot ? { bot } : {}) }
+      return { kind: 'agent', from: { node: from.node!, ...(isComputerId(from.computer) ? { computer: from.computer } : {}), thread: from.thread!, run: from.run!, title: from.title, ...(typeof from.webhookRooted === 'boolean' ? { webhookRooted: from.webhookRooted } : {}) }, ...hops, ...words, ...(bot ? { bot } : {}) }
     }
     if (typeof agent.threadId !== 'string' || !agent.threadId || typeof agent.runId !== 'string' || !agent.runId) return undefined
     return {
@@ -354,15 +363,17 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
+      ...(item.agentFirst === true ? { agentFirst: true as const } : {}),
       ...(inboxIds ? { inboxIds } : {}),
       ...(subagentNotice ? { subagentNotice } : {}),
       ...(settleNotice ? { settleNotice } : {}),
       ...(typeof item.settleHops === 'number' && Number.isSafeInteger(item.settleHops) && item.settleHops >= 0 ? { settleHops: item.settleHops } : {}),
       ...(typeof item.settleChain === 'string' && item.settleChain ? { settleChain: item.settleChain } : {}),
+      ...(Array.isArray(item.settleRuns) && item.settleRuns.every((run) => typeof run === 'string') ? { settleRuns: item.settleRuns } : {}),
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
-      ...(item.waitsForLease === true && state === 'pending' && intent === 'normal' ? { waitsForLease: true as const } : {}),
+      ...(item.sentNow === true ? { sentNow: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
@@ -391,10 +402,20 @@ export function listPendingQueue(items: QueuedMessage[]): QueuedMessage[] {
 /**
  * The single visible-queue projection shared by desktop and remote surfaces: non-internal messages that wait
  * (pending, or a steer a live turn has not taken), steers the turn's provider has and has not read yet (`claimed`),
- * and messages whose delivery is uncertain.
+ * and messages whose delivery is uncertain. What the provider has comes first: it is read before anything that waits.
  */
 export function listVisibleQueue(items: QueuedMessage[]): QueuedMessage[] {
-  return sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || (item.intent === 'steer' && item.state === 'claimed'))))
+  const handed = (item: QueuedMessage): boolean => item.intent === 'steer' && item.state === 'claimed'
+  const visible = sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || handed(item))))
+  return [...visible.filter(handed), ...visible.filter((item) => !handed(item))]
+}
+
+/**
+ * The waiting messages that start a turn, in the order they run: the next turn takes the first. A held settle notice
+ * starts none by itself (`QueuedMessage.heldNotice`), nor does a message a Stop holds (`heldAfterStop`): it is passed over.
+ */
+export function listTurnMessages(items: QueuedMessage[]): QueuedMessage[] {
+  return sortQueue(items.filter((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice && !item.heldAfterStop))
 }
 
 /** Claimed normal items still reserved by an owner. */
@@ -447,24 +468,33 @@ export function enqueueMessage(
     internal: input.internal === true || Boolean(input.inboxIds?.length || input.subagentNotice?.length || input.settleNotice?.length) ? true : undefined,
     ...(input.runId ? { runId: input.runId } : {}),
     ...(input.continuationOfRunId ? { continuationOfRunId: input.continuationOfRunId } : {}),
+    ...(input.agentFirst ? { agentFirst: true as const } : {}),
     ...(input.inboxIds?.length ? { inboxIds: input.inboxIds } : {}),
     ...(input.subagentNotice?.length ? { subagentNotice: input.subagentNotice } : {}),
-    ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}) } : {}),
+    ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}), ...(input.settleRuns ? { settleRuns: input.settleRuns } : {}) } : {}),
     ...(input.settleNotice?.length && input.heldNotice ? { heldNotice: true as const } : {}),
     ...(input.stopGeneration !== undefined ? { stopGeneration: input.stopGeneration } : {}),
     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
     ...(input.localSender === true ? { localSender: true as const } : {}),
     ...(input.spoken === true ? { spoken: true as const } : {}),
-    ...(input.origin ? { origin: input.origin } : {}),
-    ...(input.waitsForLease && (input.intent ?? 'normal') === 'normal' ? { waitsForLease: true as const } : {})
+    ...(input.origin ? { origin: input.origin } : {})
   }
 
-  return input.atFront ? insertAtFront(items, item) : insertQueuedMessage(items, item)
+  return input.atFront && !input.agentFirst ? insertAtFront(items, item) : insertQueuedMessage(items, item)
 }
 
-/** Inserts a prepared item at the time it reaches the queue, preserving the order of messages sent to the same turn. */
+/**
+ * Inserts a prepared item at the time it reaches the queue, preserving the order of messages sent to the same turn. An
+ * agent's message that goes first takes its place there (`insertAgentFirst`). A steer goes behind the ones that wait for
+ * the same run and behind the agents' messages that go first, whatever place their inserts gave them.
+ */
 export function insertQueuedMessage(items: QueuedMessage[], saved: QueuedMessage): { items: QueuedMessage[]; item: QueuedMessage } {
+  if (saved.agentFirst) return insertAgentFirst(items, saved)
+  const ahead = saved.steerRunId
+    ? listPendingQueue(items).filter((entry) => entry.steerRunId === saved.steerRunId || (entry.agentFirst && !entry.heldAfterStop)).at(-1)
+    : undefined
+  if (ahead && ahead.order >= saved.order) return insertAfter(items, saved, ahead)
   const next = sortQueue([...items, saved])
   return { items: next, item: saved }
 }
@@ -485,6 +515,12 @@ export function removeQueuedMessage(
     items: items.filter((item) => item.id !== id),
     removed
   }
+}
+
+/** The order slots of `pending`, each its own: a steer offered to a turn can share one with a waiting message. */
+function slotsOf(pending: QueuedMessage[]): number[] {
+  let last = -Infinity
+  return pending.map((item) => (last = Math.max(item.order, last + 1)))
 }
 
 /**
@@ -511,8 +547,8 @@ export function reorderQueuedMessages(
     }
   }
 
-  // Preserve the multiset of pending order slots; only the id→slot assignment changes.
-  const orderSlots = pending.map((item) => item.order)
+  // Only the id→slot assignment changes.
+  const orderSlots = slotsOf(pending)
   const byId = new Map(pending.map((item) => [item.id, item]))
   const reordered = orderedIds.map((id, index) => ({
     ...byId.get(id)!,
@@ -521,6 +557,28 @@ export function reorderQueuedMessages(
   // Everything that is not reordered pending work keeps its slot: claimed, internal and uncertain items alike.
   const preserved = items.filter((item) => !byId.has(item.id))
   return sortQueue([...preserved, ...reordered])
+}
+
+/**
+ * A reorder someone chose (`reorderQueuedMessages`). An agent's message they moved back stays there as an ordinary one:
+ * agents' messages that come later still go first, instead of behind it.
+ */
+export function reorderByHand(items: QueuedMessage[], orderedIds: string[]): QueuedMessage[] {
+  const next = reorderQueuedMessages(items, orderedIds)
+  const before = listPendingQueue(items).filter((item) => !item.internal).map((item) => item.id)
+  const at = before.findIndex((id, index) => id !== orderedIds[index])
+  if (at === -1) return next
+  // One move explains the change when both orders agree without the moved message. Two neighbours swapped read as the
+  // later one moved up.
+  const explains = (id: string): boolean => before.filter((entry) => entry !== id).every((entry, index) => entry === orderedIds.filter((other) => other !== id)[index])
+  const moved = before[at]!
+  if (!explains(moved) || explains(orderedIds[at]!)) return next
+  return next.map((item) => (item.id === moved ? withoutAgentFirst(item) : item))
+}
+
+function withoutAgentFirst(item: QueuedMessage): QueuedMessage {
+  const { agentFirst: _agentFirst, ...rest } = item
+  return rest
 }
 
 /** What changes in an edit of a queued message; a field left out stays as it is. */
@@ -588,6 +646,10 @@ export function editQueuedMessage(
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
   if (content !== current.content) delete item.spoken
+  // A person rewrote it: it is theirs, in the same place.
+  if (patch.origin === null) delete item.agentFirst
+  // An agent's words were not sent with Send now.
+  if (patch.origin) delete item.sentNow
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }
@@ -596,6 +658,7 @@ export function editQueuedMessage(
 /**
  * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
  * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
+ * A Stop holds it no more, also when that run hands it back.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
@@ -614,8 +677,9 @@ export function promoteQueuedMessageToSteer(
   if (current.state !== 'pending' && current.state !== 'steering') {
     throw new QueueValidationError(`Queue item ${id} is not pending.`)
   }
+  const { heldAfterStop: _held, ...sent } = current
   const item: QueuedMessage = {
-    ...current,
+    ...sent,
     intent: 'steer',
     state: 'steering',
     claim: undefined,
@@ -635,10 +699,7 @@ export function claimNextNormal(
   items: QueuedMessage[],
   owner: ClaimOwnerInput
 ): { items: QueuedMessage[]; claimed: QueuedMessage | null } {
-  const pending = listPendingQueue(items)
-  // A held settle notice never starts a turn by itself (`QueuedMessage.heldNotice`).
-  const next =
-    pending.find((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice) ?? null
+  const [next] = listTurnMessages(items)
   if (!next) return { items: sortQueue(items), claimed: null }
 
   const claim: QueuedMessageClaim = {
@@ -647,10 +708,8 @@ export function claimNextNormal(
     claimedAt: owner.claimedAt ?? new Date().toISOString(),
     source: owner.source
   }
-  // Claimed, it waits for the lease no longer.
-  const { waitsForLease: _waits, ...rest } = next
   const claimed: QueuedMessage = {
-    ...rest,
+    ...next,
     state: 'claimed',
     claim
   }
@@ -715,23 +774,6 @@ export function completeClaim(
 }
 
 /**
- * FIFO drain of the next normal pending item (removes it).
- * Prefer `claimNextNormal` for durable execution paths.
- * Always preserves claimed entries in the returned items list.
- */
-export function drainNextNormal(
-  items: QueuedMessage[]
-): { items: QueuedMessage[]; next: QueuedMessage | null } {
-  const pending = listPendingQueue(items)
-  const next = pending.find((item) => item.intent === 'normal' && item.state === 'pending') ?? null
-  if (!next) return { items: sortQueue(items), next: null }
-  return {
-    items: sortQueue(items.filter((item) => item.id !== next.id)),
-    next
-  }
-}
-
-/**
  * Drop the named steer items once the model has them (their text and ids are saved). Only the named ones go: an empty
  * list drops nothing, so a steer no turn has read yet is never dropped by a caller that had none to name.
  */
@@ -747,8 +789,10 @@ export function dropSteerItems(items: QueuedMessage[], ids: readonly string[]): 
  * origin and mode but is no longer bound to a run.
  *
  * `toFront`: the steers were sent now (Send now, a typed steer) and the turn ended before it read them, so they
- * go next: ahead of every other pending item, in their own order, behind only a paused run's continue message.
- * Without it a demoted item keeps its place.
+ * go next: ahead of every other pending item, in their own order, behind only a paused run's continue message and the
+ * agents' messages at the front of the queue. An agent's message among them goes behind the agents' messages that came
+ * before it, or first. One marked `sentNow` goes ahead of the agents' messages too, since only there it passes a message
+ * kept for Retry. Without `toFront` a demoted item keeps its place.
  */
 export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[], opts?: { toFront?: boolean }): QueuedMessage[] {
   const only = ids ? new Set(ids) : undefined
@@ -768,46 +812,57 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
   const front = pending.filter((item) => demotedIds.has(item.id))
   if (front.length === 0) return demoted
   const continuations = pending.filter((item) => item.continuationOfRunId && !front.includes(item))
-  const sequence = [
-    ...continuations,
-    ...front,
-    ...pending.filter((item) => !front.includes(item) && !continuations.includes(item))
-  ]
-  const slots = pending.map((item) => item.order)
+  const sequence = pending.filter((item) => !front.includes(item) && !continuations.includes(item))
+  const sentNow = front.filter((item) => item.sentNow)
+  const others = sequence.findIndex((item) => !item.sentNow)
+  sentNow.push(...sequence.splice(0, others === -1 ? sequence.length : others))
+  const lead = sequence.findIndex((item) => !item.agentFirst)
+  sequence.splice(lead === -1 ? sequence.length : lead, 0, ...front.filter((item) => !item.sentNow && !item.agentFirst))
+  for (const item of front.filter((entry) => !entry.sentNow && entry.agentFirst))
+    sequence.splice(sequence.map((entry) => entry.agentFirst === true && pending.indexOf(entry) < pending.indexOf(item)).lastIndexOf(true) + 1, 0, item)
+  sequence.unshift(...continuations, ...sentNow)
+  const slots = slotsOf(pending)
   const placed = new Map(sequence.map((item, index) => [item.id, { ...item, order: slots[index]! }]))
   return sortQueue(demoted.map((item) => placed.get(item.id) ?? item))
 }
 
 /**
  * A Stop holds the queue: every item still waiting (pending, or steering into the stopped turn and about to be
- * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too. `only` limits it to the
- * items it accepts.
+ * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too. So is the message the stopped
+ * turn has claimed and not read yet: given back, it waits with the rest. `only` limits it to the items it accepts.
  */
 export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedMessage) => boolean): QueuedMessage[] {
-  const holds = (item: QueuedMessage): boolean => (item.state === 'pending' || item.state === 'steering') && (!only || only(item))
-  if (!items.some((item) => holds(item) && (!item.heldAfterStop || item.waitsForLease))) return items
-  return items.map((item) => {
-    if (!holds(item)) return item
-    if (item.heldAfterStop && !item.waitsForLease) return item
-    // Held, it waits for the person, not for the lease.
-    const { waitsForLease: _waits, ...rest } = item
-    return { ...rest, heldAfterStop: true as const }
-  })
+  const holds = (item: QueuedMessage): boolean => !item.heldAfterStop && (!only || only(item)) &&
+    (item.state === 'pending' || item.state === 'steering' || (item.state === 'claimed' && item.intent === 'normal'))
+  return items.some(holds) ? items.map((item) => (holds(item) ? heldByStop(item) : item)) : items
 }
 
-/** Marks the pending items `ids` as queued behind the thread's lease (`QueuedMessage.waitsForLease`). */
-export function markWaitingForLease(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
-  if (!items.some((item) => ids.has(item.id) && item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop && !item.waitsForLease)) return items
-  return items.map((item) =>
-    ids.has(item.id) && item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop && !item.waitsForLease ? { ...item, waitsForLease: true as const } : item
-  )
+/** `item` held by a Stop, which also ends a Send now it had. */
+export function heldByStop(item: QueuedMessage): QueuedMessage {
+  const { sentNow: _sent, ...rest } = item
+  return { ...rest, heldAfterStop: true }
 }
 
-/** The queue goes on (a turn of the thread starts): no item is held by a Stop any more. */
+/** The item `id` was sent with Send now. */
+export function markSentNow(items: QueuedMessage[], id: string): QueuedMessage[] {
+  return items.map((item) => (item.id === id ? { ...item, sentNow: true as const } : item))
+}
+
+/** What a Stop holds goes behind what it does not, each in its own order. */
+export function orderAfterStop(items: QueuedMessage[]): QueuedMessage[] {
+  const pending = listPendingQueue(items).filter((item) => !item.internal)
+  return reorderQueuedMessages(items, [...pending.filter((item) => !item.heldAfterStop), ...pending.filter((item) => item.heldAfterStop)].map((item) => item.id))
+}
+
+/** The queue goes on (a turn of the thread starts): no item is held by a Stop any more, and what was held runs last. */
 export function releaseStopHold(items: QueuedMessage[]): QueuedMessage[] {
-  if (!items.some((item) => item.heldAfterStop)) return items
+  return items.some((item) => item.heldAfterStop) ? liftStopHold(orderAfterStop(items), new Set(items.map((item) => item.id))) : items
+}
+
+/** A Stop holds the items `ids` no longer; the rest it still does. */
+export function liftStopHold(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
   return items.map((item) => {
-    if (!item.heldAfterStop) return item
+    if (!item.heldAfterStop || !ids.has(item.id)) return item
     const { heldAfterStop: _held, ...rest } = item
     return rest
   })
@@ -823,6 +878,8 @@ export interface SettleNoticeInput {
   hops: number
   /** The chain of the message sent with notify. */
   chain?: string
+  /** The run that sent it. */
+  runId?: string
   mode?: ChatMode
   /** It must not start a turn by itself (`QueuedMessage.heldNotice`). */
   held: boolean
@@ -860,6 +917,7 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
       settleNotice: [input.item],
       settleHops: input.hops,
       ...(input.chain ? { settleChain: input.chain } : {}),
+      ...(input.runId ? { settleRuns: [input.runId] } : {}),
       heldNotice: input.held
     })
     return { ...made, changed: true }
@@ -871,8 +929,9 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
     internal: true,
     settleNotice: [...(waiting.settleNotice ?? []), input.item],
     settleHops: Math.max(waiting.settleHops ?? 0, input.hops),
-    // Notices that meet run as one turn, in the chain of the first.
+    // Notices that meet run as one turn, in the chain of the first, which carries on every run they come from.
     ...(waiting.settleChain ?? input.chain ? { settleChain: waiting.settleChain ?? input.chain } : {}),
+    ...(input.runId ? { settleRuns: [...new Set([...(waiting.settleRuns ?? []), input.runId])] } : {}),
     ...(waiting.heldNotice && input.held ? { heldNotice: true as const } : {})
   }
   return { items: items.map((entry) => (entry.id === waiting.id ? joined : entry)), item: joined, changed: true }
@@ -896,11 +955,6 @@ export function takeHeldNotices(items: QueuedMessage[]): { items: QueuedMessage[
   const taken = items.filter((item) => item.heldNotice && item.state === 'pending')
   if (taken.length === 0) return { items, taken }
   return { items: items.filter((item) => !taken.includes(item)), taken }
-}
-
-/** Whether a Stop holds the queue: some waiting item is still marked `heldAfterStop`. */
-export function isQueueHeldByStop(items: QueuedMessage[]): boolean {
-  return listPendingQueue(items).some((item) => item.heldAfterStop === true)
 }
 
 /**

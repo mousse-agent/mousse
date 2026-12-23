@@ -209,7 +209,7 @@ describe("steers the live turn has not read", () => {
   }
   const wait = (reason: unknown, waitRev = 1) => ({ runId: 'run-4', waitRev, messageIds: ['q-1'], reason, since: new Date().toISOString() })
   const waitLine = () => host.querySelector<HTMLElement>('[data-steer-wait]')
-  const interruptButton = () => [...host.querySelectorAll<HTMLButtonElement>('.steer-hold-send')].find((button) => /Interrupt|Interrupting/.test(button.textContent ?? ''))
+  const interruptButton = () => [...host.querySelectorAll<HTMLButtonElement>('.steer-hold-send')].find((button) => /Send now|Sending/.test(button.textContent ?? ''))
   const steer = queued('q-1', 'use pnpm', { intent: 'steer', state: 'steering', steerRunId: 'run-4' })
 
   it('show in the reply with what they wait for, in the words of the wait', async () => {
@@ -290,7 +290,61 @@ describe("steers the live turn has not read", () => {
     expect(liveAfter!.querySelector('.turn-live-toggle')).toBeNull()
   })
 
-  it('offer Interrupt & send only while the wait can be interrupted, and the click names the wait it was shown for', async () => {
+  it('waiting for a compaction leave its row to say what runs: nothing claims the agent thinks', async () => {
+    const useAppStore = await store()
+    await running()
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'c-4', role: 'assistant', kind: 'context_compaction', content: 'Compacting context…', streaming: true, timestamp: new Date().toISOString(), turnId: 'run-4' } as never)
+      useAppStore.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-4', steerWait: wait({ kind: 'compaction', interruptible: false }) } } as never })
+    })
+    await listQueue([steer])
+    await settle()
+    expect(waitLine()?.textContent).toBe('Waiting for compaction')
+    expect(host.textContent).toContain('Compacting context…')
+    expect(host.textContent).not.toMatch(/Thinking|Waiting…/)
+  })
+
+  it('take their place once the agent has them: what it did stays above, what it does from then on shows below', async () => {
+    const useAppStore = await store()
+    const follows = (a: Element | null | undefined, b: Element | null | undefined): boolean => Boolean(a && b && a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const live = () => host.querySelector<HTMLElement>('[data-turn-live]')
+    const groups = () => [...host.querySelectorAll<HTMLElement>('.steer-group')]
+    const turnState = (state: unknown) => act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-4', ...(state as object) } } as never }) })
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'p-4', role: 'user', content: 'Run the tests', timestamp: earlier(10), turnId: 'run-4' } as never)
+      useAppStore.getState().addMessage({ id: 'w-4', role: 'assistant', content: 'Before the steer.', timestamp: earlier(8), turnId: 'run-4' } as never)
+    })
+    await turnState({})
+    await listQueue([steer])
+    await settle()
+    // It waits: the live "Thinking" is above it, and a wait with no reason of its own says so (once it lasts).
+    expect(follows(live(), groups()[0])).toBe(true)
+    expect(groups()[0]!.querySelector('.steer-hold-wait.is-late')?.textContent).toBe('· Waiting for next step')
+    expect(groups()[0]!.querySelector('[data-steer-pending]')).not.toBeNull()
+
+    // The agent has it, though the queue still keeps it (a Stop now hands it back).
+    await turnState({ steersTaken: ['q-1'] })
+    await settle()
+    expect(shown()).toContain('steer: use pnpm')
+    const before = [...host.querySelectorAll<HTMLElement>('p')].find((node) => node.textContent === 'Before the steer.')
+    expect(follows(before, groups()[0])).toBe(true)
+    expect(follows(groups()[0], live())).toBe(true)
+    expect(groups()[0]!.querySelector('.steer-hold-wait')).toBeNull()
+    expect(groups()[0]!.querySelector('[data-steer-pending]')).toBeNull()
+
+    // Another sent after it waits: below what the agent does now, with its reason.
+    await turnState({ steersTaken: ['q-1'], steerWait: { ...wait({ kind: 'compaction', interruptible: false }), messageIds: ['q-2'] } })
+    await listQueue([steer, queued('q-2', 'and lint', { intent: 'steer', state: 'steering', steerRunId: 'run-4' })])
+    await settle()
+    expect(groups()).toHaveLength(2)
+    expect(groups()[0]!.textContent).toContain('use pnpm')
+    expect(groups()[1]!.textContent).toContain('and lint')
+    expect(follows(groups()[0], live())).toBe(true)
+    expect(follows(live(), groups()[1])).toBe(true)
+    expect(waitLine()?.textContent).toBe('Waiting for compaction')
+  })
+
+  it('offer Send now only while the wait can be interrupted, and the click names the wait it was shown for', async () => {
     const useAppStore = await store()
     await running(wait({ kind: 'approval', interruptible: false }))
     await listQueue([steer])
@@ -299,22 +353,22 @@ describe("steers the live turn has not read", () => {
 
     await act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'tool_running', turnId: 'run-4', steerWait: wait({ kind: 'tool', calls: [{ callId: 'c1', name: 'Bash' }], interruptible: true }, 3) } } as never }) })
     await settle(2)
-    expect(interruptButton()?.textContent).toBe('Interrupt & send')
+    expect(interruptButton()?.textContent).toBe('Send now')
     // The wait changed before the click landed: the service refuses it as stale, and the button is offered again.
     interrupt.mockResolvedValueOnce({ ok: false, reason: 'stale' })
     await act(async () => { interruptButton()!.click() })
     await settle()
     expect(interrupt).toHaveBeenCalledExactlyOnceWith({ threadId: 'thread-a', runId: 'run-4', waitRev: 3 })
-    expect(interruptButton()?.textContent).toBe('Interrupt & send')
+    expect(interruptButton()?.textContent).toBe('Send now')
 
-    // Accepted: it shows that it interrupts until the wait changes.
+    // Accepted: it shows that it sends until the wait changes.
     await act(async () => { interruptButton()!.click() })
     await settle()
     expect(interrupt).toHaveBeenCalledTimes(2)
-    expect(interruptButton()?.textContent).toBe('Interrupting…')
+    expect(interruptButton()?.textContent).toBe('Sending…')
     await act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'tool_running', turnId: 'run-4', steerWait: wait({ kind: 'tool', calls: [{ callId: 'c2', name: 'Read' }], interruptible: true }, 4) } } as never }) })
     await settle(2)
-    expect(interruptButton()?.textContent).toBe('Interrupt & send')
+    expect(interruptButton()?.textContent).toBe('Send now')
   })
 
   it('a message whose delivery is uncertain shows "May have been delivered" with Resend and Dismiss, and nothing sends it by itself', async () => {

@@ -35,8 +35,3 @@ export function cachedContextUsage(key: string, version?: string): ContextUsageS
   const { promptCache: _changed, ...usage } = entry.usage
   return usage
 }
-
-/** Tests only. */
-export function forgetContextUsage(): void {
-  measured.clear()
-}

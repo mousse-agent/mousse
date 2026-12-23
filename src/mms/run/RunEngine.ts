@@ -14,9 +14,10 @@ import { chainAllowsContinuation, continuationPrompt, RESTART_CONTINUATION_CAP, 
 import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
+import { runEngineTreeFacts, webhookRootToKeep } from './webhookProvenance'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
-import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, TAKEAWAY_KIND } from './delegation/forkedSubagent'
+import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, putTakeaway, TAKEAWAY_KIND } from './delegation/forkedSubagent'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
 import { RemoteExpiryRecords } from './delegation/remoteExpiry'
@@ -108,6 +109,14 @@ export type RunCommand =
       /** Recoverable queue payload of a person's Steer, written with the send's receipt. */
       steer?: { runId: string; message: Omit<EnqueueMessageInput, 'threadId' | 'runId' | 'clientRequestId' | 'steerRunId' | 'intent'> }
       /**
+       * With `steer`: an agent's message that joins the thread's running reply when it may (`thread_send`), and is an
+       * ordinary send when it may not. Decided inside the transaction, so no start, binding or pause slips in between:
+       * the run must be the thread's active one with its turn bound to a mode no looser than `ceiling`, the sender's
+       * mode (a running turn cannot be narrowed). `refusal` is the host's part (a waiting question, a turn that takes
+       * nothing more), read in the same transaction. Why it did not join is the result's `notJoined`.
+       */
+      agentJoin?: { ceiling: PermissionMode; refusal: () => string | undefined }
+      /**
        * SPEC §17.3: the run takes the answers of a dead run's approval requests that no turn was given yet, inside the
        * send's own admission, when no request of the thread still waits. A send never answers a request.
        */
@@ -127,7 +136,7 @@ export type RunCommand =
        * remembered as an agent's, with the count of agent messages in a row, exactly as a send with an `actor`, but
        * writes no event and waits behind a pause like any agent's message (the queue holds such an item while a pause lasts).
        */
-      agentOrigin?: { hops: number; chain?: string }
+      agentOrigin?: { hops: number; chain?: string; runId?: string; webhookRooted?: boolean }
       /**
        * The run delivers settle notices (SPEC §15.1): it carries the count of agent messages in a row of the runs the
        * notices are about and adds none of its own. It is not an agent's message.
@@ -135,6 +144,11 @@ export type RunCommand =
       noticeHops?: number
       /** With `noticeHops`: the chain of the messages the notices are about; the turn stays in it (issue #1442). */
       noticeChain?: string
+      /**
+       * With `noticeHops`: the runs that sent those messages. For a provider's continuation: the runs that started the
+       * tasks it reports on, whose first it carries on (`RunOutcome.noticeRuns`).
+       */
+      noticeRuns?: string[]
       /**
        * A message held at its chain's budget that the person's Continue sends (issue #1443): its hold is settled and the
        * message counted with the run, in one transaction, so it stays held until its run exists and is never sent twice.
@@ -213,6 +227,8 @@ export type CommandResult =
       endedPause?: { runId: string; resumeItemId?: string }
       /** A send with `queueBehindPause` that found the thread paused: the paused run, whose pause it left in place. */
       heldByPause?: { runId: string }
+      /** A send with `agentJoin` that did not join the running reply, and why; it was admitted as an ordinary send. */
+      notJoined?: string
       /** A steer that reached the run after its provider's turn was over: it runs as the next turn instead (set by the orchestrator). */
       followUp?: true
     }
@@ -441,17 +457,6 @@ export interface ForkStarter {
   hidden?: boolean
 }
 
-/**
- * Thrown by a `runLocalAction` gate to refuse the action without creating a run; `value` is what
- * the caller returns instead (a restore that needs review, SPEC §16.3).
- */
-export class LocalActionGated<R = unknown> extends Error {
-  constructor(readonly value: R) {
-    super('local action gated')
-    this.name = 'LocalActionGated'
-  }
-}
-
 export interface ForkAccepted {
   threadId: string
   transferId: string
@@ -518,6 +523,8 @@ export interface DelegationHost {
   deleteThread(threadId: string): void
   /** The `turn.start` payload that runs `prompt` as the child run's turn (inside the transaction). */
   buildChildTurnPayload(input: { childThreadId: string; childRunId: string; prompt: string; request: DelegationRequest }): unknown
+  /** Waits for the folder a fork of the thread reads, or rejects saying it does not answer. Never under the thread's lock. */
+  waitForForkFolder?(sourceThreadId: string): Promise<void>
   /** Pins a selected code checkpoint before the transfer is published. */
   pinForkCheckpoint?(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean>
   publishFork?(threadId: string): void
@@ -590,6 +597,8 @@ export class RunEngine extends EventEmitter {
   /** A cause noted before the boot opened this daemon's epoch, recorded once it does. */
   private pendingEndingCause: DaemonEndCause | null = null
   readonly inbox: Inbox
+  /** The bots' word on whether a webhook request started a bot's run (`BotToolHost.webhookRun`); set once the bots are open. */
+  botWebhook?: (runId: string) => boolean | undefined
   /** Every thread's queued and steered messages (`queue_messages`). */
   readonly queue: MessageQueue
   readonly delegations: Delegations
@@ -681,19 +690,24 @@ un_time_limits). */
   }
 
   /**
-   * A send whose run, receipt and `turn.start` effect are written in one transaction (PR 6 §4, as
-   * `commitDelegation` does for a child): the run never exists without its effect, and a crash
-   * leaves either all three or none. `payload` builds the effect's payload from the new run's id.
-   * A repeat with the same `clientRequestId` replays the receipt and writes nothing.
+   * A send whose run and receipt are written in one transaction with what `write` writes for the new run: the run never
+   * exists without it, and a crash leaves either all of it or none. A repeat with the same `clientRequestId` replays
+   * the receipt and writes nothing.
    */
-  sendWithStart(command: Extract<RunCommand, { kind: 'send' }>, payload: (runId: string) => unknown): Promise<CommandResult> {
+  sendWith(command: Extract<RunCommand, { kind: 'send' }>, write: (runId: string) => void): Promise<CommandResult> {
     return this.mutex.withLock(command.threadId, () => this.store.db.transaction((): CommandResult => {
       const result = this.decide(command, {})
-      if (result.status !== 'accepted' || result.replayed) return result
-      this.outbox.enqueue({ threadId: command.threadId, runId: result.runId, kind: 'turn.start', payload: payload(result.runId) })
-      this.store.db.checkpoint('sendWithStart.beforeCommit')
+      if (result.status === 'accepted' && !result.replayed) write(result.runId)
       return result
     }))
+  }
+
+  /** `sendWith` its `turn.start` effect (PR 6 §4, as `commitDelegation` does for a child). `payload` builds the effect's payload from the new run's id. */
+  sendWithStart(command: Extract<RunCommand, { kind: 'send' }>, payload: (runId: string) => unknown): Promise<CommandResult> {
+    return this.sendWith(command, (runId) => {
+      this.outbox.enqueue({ threadId: command.threadId, runId, kind: 'turn.start', payload: payload(runId) })
+      this.store.db.checkpoint('sendWithStart.beforeCommit')
+    })
   }
 
   /** queued -> starting. Creates the `initial` attempt when the run has none. */
@@ -721,11 +735,12 @@ un_time_limits). */
         this.store.db
           .statement('UPDATE runs SET stop_generation = ? WHERE run_id = ?')
           .run(currentStopGeneration(this.store, run.threadId), run.runId)
+      const webhookRooted = webhookRootToKeep(runEngineTreeFacts(this), run.runId)
       return this.store.casRunStatus({
         runId: run.runId,
         expectedEpoch,
         status: 'starting',
-        patch: { startedAt: this.now(), activeAttemptId: attemptId }
+        patch: { startedAt: this.now(), activeAttemptId: attemptId, ...(webhookRooted !== undefined ? { outcome: { ...run.outcome, webhookRooted } } : {}) }
       })
     })
   }
@@ -1293,9 +1308,9 @@ un_time_limits). */
    */
   private takesBackgroundContinuation(threadId: string): boolean {
     if (this.store.getPausedRun(threadId)) return false
-    const runs = this.store.listRuns(threadId)
-    if (runs.some((run) => run.status === 'queued')) return false
-    const latest = [...runs].sort((a, b) => b.ordinal - a.ordinal)[0]
+    if (this.store.listRuns(threadId).some((run) => run.status === 'queued')) return false
+    // Not the run of a message that joined a reply: it ends cancelled, which is no Stop of the thread.
+    const latest = this.store.latestRun(threadId)
     if (!latest) return true
     // A thread the person stopped stays stopped, whatever its provider left running.
     if (stoppedByPerson(latest.outcome) || isRunAdmissionStale(this.store, latest.runId)) return false
@@ -1654,7 +1669,8 @@ un_time_limits). */
    * Anything admitted after the transaction (a fresh message to a subagent the Stop has not reached)
    * carries the new generation, is not in the set and survives. The caller then aborts the active
    * runs locally, removes the queue entries of the subtree (`StopResult.threads`) and stops provider
-   * background work. A stale `runId` (not the thread's active run) is ignored without cascading; a
+   * background work. A Stop that names a turn of a remote subagent's stand-in which is no task's leaves the tasks there
+   * alone: they run on another computer. A stale `runId` (not the thread's active run) is ignored without cascading; a
    * repeat of `clientRequestId` returns the first result (a Stop aimed at a run keeps the id itself as
    * its receipt key, as it always did, so another command cannot reuse it; a Stop of a thread has the
    * thread-scoped `stopReceiptKey`).
@@ -1686,7 +1702,10 @@ un_time_limits). */
       const generations = bumpStopGenerations(this.store, threads, now)
 
       // Delegations first, top down: a thread is never judged idle while a task into it is still running.
-      const running = this.runningDelegationsInto(threads).sort((a, b) => depths.get(a.childThreadId)! - depths.get(b.childThreadId)!)
+      const elsewhere = request.runId && !this.remoteSubagents.getByChildRun(request.runId)
+        ? new Set(this.remoteSubagents.listForChildThread(threadId).map((task) => task.childRunId))
+        : new Set<string>()
+      const running = this.runningDelegationsInto(threads).filter((delegation) => !elsewhere.has(delegation.childRunId)).sort((a, b) => depths.get(a.childThreadId)! - depths.get(b.childThreadId)!)
       for (const delegation of running) {
         // The owner's notice goes in first: leaving `running` re-evaluates the owner's own held tasks at once,
         // and an owner that has not read the notice yet must still count as busy, or its task would publish the
@@ -1730,7 +1749,7 @@ un_time_limits). */
           continue
         }
         if (run.status === 'queued') {
-          if (this.survivesStop(run, request.clearQueue === true)) continue
+          if (elsewhere.has(run.runId) || this.survivesStop(run, request.clearQueue === true)) continue
           if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: stopBy ?? 'user' }, claimed))
             cancelledRuns.push({ threadId: run.threadId, runId: run.runId })
           continue
@@ -2293,9 +2312,12 @@ un_time_limits). */
    * transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
    * create its `fork` lineage and a `pending` fork transfer. A failed transaction deletes the new
    * thread and retires its pin. The checkpoint is pinned before the transfer becomes visible to the fork's first turn.
+   * Pinning reads the source's folder, so a new fork first waits for the folder outside the mutex: one that never
+   * answers fails the fork and leaves the source thread's sends free.
    */
-  forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
-    return this.mutex.withLock(input.sourceThreadId, async () => {
+  async forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
+    if (!input.sideChat && !this.replayFork(input)) await this.delegationHost?.waitForForkFolder?.(input.sourceThreadId)
+    return await this.mutex.withLock(input.sourceThreadId, async () => {
       const replayed = this.replayFork(input)
       if (replayed) {
         this.delegationHost?.publishFork?.(replayed.threadId)
@@ -2396,7 +2418,7 @@ un_time_limits). */
       const lineage = this.delegations.getLineage(input.forkThreadId)
       if (!lineage || lineage.relationship !== 'fork')
         reject('not_a_fork', `Thread ${input.forkThreadId} is not a fork; merge-back goes into a fork's direct parent only.`)
-      const latest = this.store.listRuns(input.forkThreadId, { limit: 1 })[0]
+      const latest = this.store.latestRun(input.forkThreadId)
       if (!latest || latest.status !== 'completed')
         reject('fork_not_completed', `The fork's latest run is ${latest?.status ?? 'missing'}; merge-back needs a completed run.`)
       const parentThreadId = lineage.parentThreadId
@@ -2468,17 +2490,8 @@ un_time_limits). */
       const lineage = this.delegations.getLineage(input.childThreadId)
       if (!lineage || lineage.relationship !== 'subagent' || lineage.parentThreadId !== input.parentThreadId)
         reject('not_a_subagent', `Thread ${input.childThreadId} is not a subagent of thread ${input.parentThreadId}.`)
-      for (const earlier of this.pendingTakeaways(input.parentThreadId))
-        if (earlier.sourceThreadId === input.childThreadId && typeof earlier.payload.claimedByAttemptId !== 'string')
-          this.transfers.setStatus({ transferId: earlier.transferId, from: 'pending', to: 'superseded' })
       const latest = this.store.listRuns(input.childThreadId, { limit: 1 })[0]
-      const transfer = this.transfers.create({
-        type: 'merge_back',
-        sourceThreadId: input.childThreadId,
-        targetThreadId: input.parentThreadId,
-        sourceRunOrdinal: latest?.ordinal ?? 0,
-        payload: { kind: TAKEAWAY_KIND, text: input.text, ...(input.model ? { model: input.model } : {}) }
-      })
+      const transfer = putTakeaway(this.transfers, { ...input, sourceRunOrdinal: latest?.ordinal ?? 0 })
       this.store.putReceipt({
         clientRequestId: input.clientRequestId,
         threadId: input.parentThreadId,
@@ -2617,7 +2630,7 @@ un_time_limits). */
    * run something else already ended (the reconciler, a stop) keeps that terminal state.
    *
    * `options.gate` runs under the thread's mutex before the run is created (no other run can start
-   * between the check and the action's run); it may throw `LocalActionGated` to refuse without a
+   * between the check and the action's run); it may throw to refuse without a
    * run. `options.outcome` is merged into the completed run's outcome (e.g. the undo strategy).
    */
   async runLocalAction<T>(
@@ -2817,7 +2830,7 @@ un_time_limits). */
     if (this.delegationHost?.threadLive && !this.delegationHost.threadLive(lineage.parentThreadId)) return undefined
     const tasks = this.delegations.listForChildThread(command.threadId)
     const first = tasks.find((task) => task.parentThreadId === lineage.parentThreadId)
-    const parentRun = this.store.listRuns(lineage.parentThreadId, { limit: 1 })[0]
+    const parentRun = this.store.latestRun(lineage.parentThreadId)
     if (!first || !parentRun) return undefined
     return {
       parentThreadId: lineage.parentThreadId,
@@ -2834,6 +2847,20 @@ un_time_limits). */
       effort: first.effort,
       ...(isDirectForkDelegation(first.delegationId) ? { directFork: true as const } : {})
     }
+  }
+
+  /** Why an agent's message may not join run `runId` of the thread now (`agentJoin`); undefined when it may. */
+  private agentJoinRefusal(threadId: string, runId: string, join: { ceiling: PermissionMode; refusal: () => string | undefined }): string | undefined {
+    if (this.store.getPausedRun(threadId)) return 'run_paused'
+    const run = this.store.getRun(runId)
+    if (!run || run.threadId !== threadId || TERMINAL_RUN_STATUSES.has(run.status)) return 'run_not_active'
+    const binding = this.bindingForRun(runId)
+    // A run that has not bound its turn yet has no mode to compare with: unknown, never "strictest".
+    if (this.store.getActiveRun(threadId)?.runId !== runId || !binding) return 'steer_target_not_ready'
+    if (run.outcome?.stopRequested) return 'run_stopping'
+    const refusal = join.refusal()
+    if (refusal) return refusal
+    return isStricter(join.ceiling, binding.policy.permissionMode ?? 'ask') ? 'ceiling_exceeded' : undefined
   }
 
   private commitSend(command: Extract<RunCommand, { kind: 'send' }>, tracked?: SendDelegation): CommandResult {
@@ -2871,7 +2898,7 @@ un_time_limits). */
         ? undefined
         : command.noticeHops !== undefined
           ? (command.noticeHops > 0 ? command.noticeHops : undefined)
-          : inheritedAgentHops(store, command.threadId, command.source, continuationOf)
+          : inheritedAgentHops(store, command.threadId, command.source, continuationOf ?? command.noticeRuns?.[0])
       // The chain (issue #1442): an agent's message joins its sender's, and a follow-up on a subagent its parent run's; a
       // settle notice stays in the chain of the messages it reports on, and a run that carries on work (a continuation, a
       // resume) in the chain of the run it carries on. A person's message starts its own and gives the chain the thread
@@ -2883,7 +2910,9 @@ un_time_limits). */
           ? chainIdOf(store, command.delegation.parentRunId)
           : command.noticeHops !== undefined
             ? command.noticeChain ?? (latest && chainIdOf(store, latest.runId))
-            : inheritedAgentChain(store, command.threadId, command.source, continuationOf)
+            : inheritedAgentChain(store, command.threadId, command.source, continuationOf ?? command.noticeRuns?.[0])
+      const senderRun = command.actor ? (command.actor.remote ? undefined : command.actor.runId) : command.agentOrigin?.runId
+      const toldRooted = command.actor?.remote?.webhookRooted ?? command.agentOrigin?.webhookRooted
       if (!command.actor && !command.agentOrigin && latest && isFollowUpSource(command.source)) this.chains.renew(chainIdOf(store, latest.runId))
       const outcome: RunOutcome = {
         ...(continuationOf ? { continuationOf, ...(resuming ? { resumedFromPause: command.source === 'resume' ? 'auto' as const : 'user' as const } : {}) } : {}),
@@ -2891,6 +2920,9 @@ un_time_limits). */
         ...(command.actor ? { sentByAgent: true as const, agentHops: command.actor.hops ?? 1 } : command.agentOrigin ? { sentByAgent: true as const, agentHops: command.agentOrigin.hops } : {}),
         ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
         ...(chain ? { agentChain: chain } : {}),
+        ...(senderRun ? { sentByRun: senderRun } : {}),
+        ...(toldRooted !== undefined ? { webhookRooted: toldRooted } : {}),
+        ...(command.noticeRuns?.length ? { noticeRuns: command.noticeRuns } : {}),
         ...(command.sentByOwner && !command.actor && !command.agentOrigin ? { sentByOwner: true as const } : {})
       }
       const run = store.createRun({
@@ -2939,15 +2971,18 @@ un_time_limits). */
           runId: run.runId,
           ...(command.prompt !== undefined ? { length: command.prompt.length } : {})
         })
+      // An agent's message joins the running reply only when it may; otherwise it is the ordinary send it was before.
+      const notJoined = command.steer && command.agentJoin ? this.agentJoinRefusal(command.threadId, command.steer.runId, command.agentJoin) : undefined
+      const steer = notJoined ? undefined : command.steer
       // A person's Steer of a run still being set up: a steer row bound to that run, which its turn takes once it runs.
-      const steerItem: QueuedMessage | undefined = command.steer && {
+      const steerItem: QueuedMessage | undefined = steer && {
         ...enqueueMessage([], {
-          ...command.steer.message,
+          ...steer.message,
           threadId: command.threadId,
           runId: run.runId,
           clientRequestId: command.clientRequestId,
           intent: 'steer',
-          steerRunId: command.steer.runId
+          steerRunId: steer.runId
         }).item,
         state: 'steering'
       }
@@ -2960,9 +2995,10 @@ un_time_limits). */
         ...(endedPause ? { endedPause } : {}),
         ...(heldByPause ? { heldByPause } : {}),
         ...(command.prompt !== undefined ? { promptDigest: promptDigest(command.prompt) } : {}),
-        ...(steerItem ? { steerRunId: command.steer!.runId, steerMessageId: steerItem.id } : {})
+        ...(steerItem ? { steerRunId: steer!.runId, steerMessageId: steerItem.id } : {}),
+        ...(notJoined ? { notJoined } : {})
       })
-      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerMessageId: steerItem.id } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
+      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerMessageId: steerItem.id } : {}), ...(notJoined ? { notJoined } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
     })
   }
 
@@ -3213,6 +3249,7 @@ function replay(receipt: ReceiptRecord): CommandResult {
     steerDeliveredRunId?: string
     endedPause?: { runId: string; resumeItemId?: string }
     heldByPause?: { runId: string }
+    notJoined?: string
   }
   const sequence = stored.sequence ?? 0
   if (receipt.status === 'accepted')
@@ -3224,7 +3261,8 @@ function replay(receipt: ReceiptRecord): CommandResult {
       ...(stored.steerMessageId ? { steerMessageId: stored.steerMessageId } : {}),
       ...(stored.steerDeliveredRunId ? { steerDeliveredRunId: stored.steerDeliveredRunId } : {}),
       ...(stored.endedPause ? { endedPause: stored.endedPause } : {}),
-      ...(stored.heldByPause ? { heldByPause: stored.heldByPause } : {})
+      ...(stored.heldByPause ? { heldByPause: stored.heldByPause } : {}),
+      ...(stored.notJoined ? { notJoined: stored.notJoined } : {})
     }
   if (receipt.status === 'rejected')
     return { status: 'rejected', reason: stored.reason ?? 'rejected', sequence, replayed: true }

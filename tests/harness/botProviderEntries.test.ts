@@ -6,6 +6,7 @@
  * on Linux on a recorded version only.
  */
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -108,13 +109,13 @@ describe('canHoldBot on owner provider entries', () => {
       models: (id) => models[id] ?? [],
       hold: { canHoldBot: () => ({ ok: true as const }) }
     })
-    expect(await withPi.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toMatchObject({ selection: { instanceId: 'pi:openai' } })
+    expect(await withPi.resolve({ botId: 'b', pick: null, policy: botPolicy })).toMatchObject({ selection: { instanceId: 'pi:openai' } })
     const refused = createBotModelResolver({
       snapshots: async () => [claude],
       models: (id) => models[id] ?? [],
       hold: { canHoldBot: () => ({ ok: false as const, error: { code: 'policy_unenforceable', message: 'nope', missing: ['botControl'] } }) }
     })
-    expect(await refused.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toEqual({ problem: 'no_provider' })
+    expect(await refused.resolve({ botId: 'b', pick: null, policy: botPolicy })).toEqual({ problem: 'no_provider' })
   })
 
   it('piDriver with RPC options exposes exact tool/bot control and platform containment, and canHoldBot admits a local-server Pi instance', () => {
@@ -185,7 +186,7 @@ describe('canHoldBot on owner provider entries', () => {
         cursorDriver()
       ]
     })
-    const engine = { lastPicks: () => null } as never
+    const engine = { lastPicks: () => null, lastMade: () => undefined, events: new EventEmitter() } as never
     const store = {} as never
     const chat = new BotChatService(engine, {
       store,

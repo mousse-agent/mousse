@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
 import { NET_LOCAL_METHODS } from '../../../src/shared/net/local'
+import { NET_ERRORS } from '../../../src/shared/net/errors'
 import { systemClock } from '../../../src/mms/net/clock'
 
 const cleanup: Array<() => void | Promise<void>> = []
@@ -57,7 +58,7 @@ it('rejects every non-opt-in Net method without composing runtime or creating an
       continue
     await expect(Promise.resolve().then(() => net.request(method, {}))).rejects.toMatchObject({
       code: 'disabled',
-      message: 'Mousse Net is disabled for this profile. Opt in with net init or bridge join.'
+      message: NET_ERRORS.disabled.message
     })
     expect(existsSync(join(path, 'net'))).toBe(false)
   }

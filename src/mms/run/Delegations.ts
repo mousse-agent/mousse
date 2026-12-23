@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { BOT_WORK_ROW_SQL } from './delegation/botWork'
-import { isDirectForkDelegation } from './delegation/forkedSubagent'
+import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation } from './delegation/forkedSubagent'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { isAgentAccessLevel, type AgentAccessLevel } from '../../shared/settings'
 import { json, str, type Row } from './db/rows'
@@ -188,6 +188,14 @@ export class Delegations {
     return this.list('parent_thread_id', parentThreadId)
   }
 
+  /** The threads a running task wakes when it finishes: not a bot's chat for its work, nor a thread for a review a person started from it. */
+  listWaitingParents(): string[] {
+    return this.db
+      .statement(`SELECT DISTINCT parent_thread_id FROM delegations WHERE status = 'running' AND NOT ${BOT_WORK_ROW_SQL} AND NOT ${DIRECT_FORK_ROW_SQL}`)
+      .all()
+      .map((row) => String(row.parent_thread_id))
+  }
+
   /** Oldest first. */
   listForChildThread(childThreadId: string): DelegationRecord[] {
     return this.list('child_thread_id', childThreadId)
@@ -283,7 +291,7 @@ export class Delegations {
       // The row first: leaving `running` re-evaluates the parent thread's own waiting tasks, and
       // the row is what keeps that thread busy until it has read this result.
       const status = result.runStatus === 'completed' ? 'result_available' : 'failed'
-      // A review a person started from the app: its parent is never told, and the person reads it on its card.
+      // A review a person started from the app: no notice wakes its parent. Its reply waits for the parent's next message (`shareReviewReply`).
       if (isDirectForkDelegation(delegation.delegationId)) {
         this.setStatus({ delegationId: delegation.delegationId, from: 'running', to: status, result, completedAt: this.now() })
         return this.setStatus({ delegationId: delegation.delegationId, from: status, to: 'acknowledged' })

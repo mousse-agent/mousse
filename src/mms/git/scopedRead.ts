@@ -8,6 +8,7 @@ import { touchesGitMetadata } from '../agents/gitMetadata'
 import { timeGitChild } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from './gitExecutable'
 import { execFileGit } from './gitSpawn'
+import { branchOfHeadRef } from './repositoryFacts'
 
 /**
  * The agent tools' `git_status` and `git_diff` (the Mousse MCP server's app tools and the legacy
@@ -301,8 +302,7 @@ async function scopedStatus(scope: ProjectGitScope): Promise<Record<string, unkn
   const pathspecs = tree.roots.map((root) => root || '.')
   const run = await git(tree.top, [...tree.settings, '--literal-pathspecs', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all', '--', ...pathspecs], tree.repo)
   if (run.code !== 0) throw new Error(run.stderr.trim() || 'git status failed')
-  const head = await git(tree.top, ['symbolic-ref', '--quiet', '--short', 'HEAD'], tree.repo)
-  const branch = head.code === 0 ? head.stdout.trim() || null : null
+  const branch = branchOfHeadRef((await git(tree.top, ['symbolic-ref', '--quiet', 'HEAD'], tree.repo)).stdout) ?? null
   const project = canonical(scope.projectPath)
   // Shown only when its real path (through junctions and symlinks) is inside the roots.
   const real = (path: string): string | null => {

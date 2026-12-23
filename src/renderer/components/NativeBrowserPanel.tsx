@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { webAddress, type NativeBrowserHistoryAction, type NativeTabControl } from '../../shared/nativeBrowser'
-import { ArrowLeft, ArrowRight, Bot, Globe, MousePointer2, Pause, RefreshCw, Smartphone } from '../lib/icons'
+import { ArrowLeft, ArrowRight, Bot, Crosshair, Globe, MousePointer2, Pause, RefreshCw, Smartphone } from '../lib/icons'
 import { Turning } from '../lib/turning'
-import { controlNativeTab, useNativeBrowser } from '../stores/nativeBrowserStore'
+import { controlNativeTab, nudgeNativeTab, useNativeBrowser, useNativeBrowserStore } from '../stores/nativeBrowserStore'
 import './nativeBrowserPanel.css'
 
 /** Page layers that draw over a native browser surface: while one covers the viewport, the native page steps aside. */
@@ -46,15 +46,18 @@ const HOLDER: Record<NativeTabControl['holder'], { icon: typeof Bot; status: str
 
 /**
  * Who controls the tab, as one toggle: pressed while this window holds it. A click takes it over while the agent or
- * another device holds it (this window's mouse and keys do not reach the page until then), or hands it back.
+ * another device holds it (this window's mouse and keys do not reach the page until then), or hands it back. A press
+ * on the page meanwhile lights it up and spells it out.
  */
 export function NativeTabControlButton({ threadId, tabId, control, className }: { threadId: string; tabId: string; control: NativeTabControl; className: string }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   useEffect(() => setFailed(null), [control.epoch, control.holder])
   const mine = control.holder === 'you'
+  const nudged = useNativeBrowserStore((state) => (state.nudge?.tabId === tabId ? state.nudge.count : 0))
   const releases = mine || control.holder === 'asked'
   const { icon: Icon, status, title } = HOLDER[control.holder]
+  const calls = nudged > 0 && !releases
   const act = () => {
     if (busy) return
     setBusy(true)
@@ -67,16 +70,17 @@ export function NativeTabControlButton({ threadId, tabId, control, className }: 
     <>
       <button
         type="button"
-        className={className}
-        aria-label="Control this tab"
+        className={`${className}${calls ? ' is-calling' : ''}`}
+        aria-label={calls ? 'Take control' : 'Control this tab'}
         aria-pressed={mine}
         aria-disabled={busy || undefined}
         title={failed ?? (control.holder === 'asked' && control.asks ? control.asks : title)}
         onClick={act}
       >
         <Icon size={14} aria-hidden="true" />
+        {calls && <span>Take control</span>}
       </button>
-      <span className="sr-only" role="status">{status}</span>
+      <span className="sr-only" role="status">{calls ? `${status}. Take control to use the page.` : status}</span>
     </>
   )
 }
@@ -195,9 +199,22 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
     if (tab) void window.mousse.nativeBrowser.history(threadId, tab.id, action).catch(() => {})
   }
 
+  const [picking, setPicking] = useState(false)
+  const pick = () => {
+    if (!tab) return
+    if (picking) {
+      void window.mousse.nativeBrowser.pick(threadId, tab.id, false).catch(() => {})
+      return
+    }
+    setPicking(true)
+    void window.mousse.nativeBrowser.pick(threadId, tab.id, true).catch(() => {}).finally(() => setPicking(false))
+  }
+
   return (
     <div className="native-browser keep-mounted-pane">
-      <form className="native-browser-toolbar" onSubmit={submit}>
+      <form className={`native-browser-toolbar${locked ? ' is-locked' : ''}`} onSubmit={submit}
+        // A press on what someone else's control turned off says how to get it back.
+        onMouseDown={(event) => { if (tab && locked && !(event.target as Element).closest('.native-browser-control-btn')) nudgeNativeTab(tab.id) }}>
         <button type="button" className="native-browser-btn" title="Back" aria-label="Back" disabled={locked || !tab?.canGoBack} onClick={() => go('back')}>
           <ArrowLeft size={14} />
         </button>
@@ -231,6 +248,9 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
             onChange={(event) => { setAddress(event.target.value); setInvalid(false) }}
           />
         </label>
+        <button type="button" className={`native-browser-btn${picking ? ' is-picking' : ''}`} title={picking ? 'Stop picking (Esc)' : 'Pick an element for the chat'} aria-label="Pick an element for the chat" aria-pressed={picking} disabled={locked || !tab?.url} onClick={pick}>
+          <Crosshair size={14} />
+        </button>
         {tab && control && <NativeTabControlButton threadId={threadId} tabId={tab.id} control={control} className="native-browser-control-btn" />}
       </form>
       {tab && control && <NativeTabAskBar threadId={threadId} tabId={tab.id} control={control} />}

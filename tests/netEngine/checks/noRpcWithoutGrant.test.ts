@@ -98,12 +98,27 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     callerEnrollment = rowFor(caller, owner)!.ownEnrollment
     // The caller goes quiet: what reaches the owner from now on is only what the cases send.
     await caller.mms.netEngine.stop()
-    // The owner's own reaction to it going away (its bots' feed checks the device's grant again) settles first.
     await eventually(() => expect(owner.mms.netEngine.online(onOwner)).toBe(false))
-    await new Promise((resolve) => setTimeout(resolve, 250))
-    // Every call the owner's dispatcher let through the engine's authorization.
-    const spy = vi.spyOn(owner.mms.netEngine, 'authorizeEngine')
-    authorized = () => spy.mock.results.filter((result) => result.type === 'return').length
+    // Every call the owner's dispatcher let through the engine's authorization. The owner asks the same thing by itself
+    // when a device comes or goes, if that device followed its bots (`NetService.botGrant`): no call, so not counted.
+    const { net } = await owner.mms.getProfileServices(owner.mms.getInstallationHost()!.getDefaultProfileId())
+    const botGrant = net.botGrant.bind(net)
+    let asksItself = false
+    vi.spyOn(net, 'botGrant').mockImplementation((device) => {
+      asksItself = true
+      try {
+        return botGrant(device)
+      } finally {
+        asksItself = false
+      }
+    })
+    const authorize = owner.mms.netEngine.authorizeEngine.bind(owner.mms.netEngine)
+    let calls = 0
+    vi.spyOn(owner.mms.netEngine, 'authorizeEngine').mockImplementation((...call) => {
+      authorize(...call)
+      if (!asksItself) calls += 1
+    })
+    authorized = () => calls
     // What reaches the owner's app from its helper, for the probe's observer: connections, streams, refusals.
     const attach = owner.mms.netEngine.attach.bind(owner.mms.netEngine)
     vi.spyOn(owner.mms.netEngine, 'attach').mockImplementation((connection) =>
@@ -179,7 +194,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
       proven: () => undefined,
       refused: () => undefined
     }
-    await new EngineClient(outbound, { store: {} as never, verify: () => undefined, proof }).hello('probe')
+    await new EngineClient(outbound, { proof }).hello('probe')
   }
   const tunnelOpen = () => ({ t: 'tunnel.open', tunnel: randomBytes(16).toString('hex'), kind: 'ssh' })
 
@@ -190,9 +205,6 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     await attached
     // The caller's proven hello first: the owner serves nothing else before it, and this pairing was proven already.
     await provenHello(outbound)
-    // The owner's own reaction to the device saying hello (its bots' feed checks the device's grant again) settles
-    // first: the count is of what the probe reaches, from here on.
-    await new Promise((resolve) => setTimeout(resolve, 250))
     const before = authorized()
     const answer = await step('wire_accepted', async () => {
       const heard = await probe(outbound, 'mousse.tunnel', tunnelOpen())

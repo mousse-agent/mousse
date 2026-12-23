@@ -109,3 +109,13 @@ describe('a fresh profile can reach hosted creation', () => {
   })
 })
 
+
+it.each([
+  ['the owner', () => 'a'.repeat(32), 'a'.repeat(32)],
+  // An account's Groups are being cleared.
+  ['that it cannot tell', () => undefined, null]
+] as const)('tells a window whose Groups these are, also with the helper away: %s', async (_what, groupsOwner, told) => {
+  const { managed } = setup('ready')
+  const away = { available: async () => false, linked: () => false, account: () => undefined }
+  expect((await new HostedGroups('p', away, () => 'Mina', { ...managed, cancel: vi.fn(), usage: vi.fn(), groupsOwner }).state()).groupsOwner).toBe(told)
+})

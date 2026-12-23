@@ -370,7 +370,7 @@ describe('saved approval requests: the store and the question service', () => {
       expect(await offered({ name: 'Bash', input: { description: 'no command' }, cwd: CWD })).toBe(false)
       expect(await offered({ name: 'thread_return', input: { threadId: 't1' }, cwd: CWD }, { permissionKey: 'mousse:merge_back', action: 'edit' })).toBe(false)
       // A check the provider will not let Mousse skip is never "always".
-      expect(await offered(BASH('npm test'), { reason: 'Claude Code asks even in Full access: its own safety check.' })).toBe(false)
+      expect(await offered(BASH('npm test'), { reason: 'One of your own Claude Code rules asks about this, so it asks in Full access too.' })).toBe(false)
       // A run that does not ask (its policy grants) and a thread with no run have nothing to remember.
       f.policies.set('t', 'grants')
       expect(await offered(BASH('npm test'))).toBe(false)

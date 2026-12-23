@@ -13,8 +13,8 @@ import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../src/shared/workflowPlatform'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import type { WorkflowBundle, WorkflowGraph } from '../src/shared/workflows'
 import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
-import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
-import { createWorkflowExecutionClient } from '../src/renderer/services/workflowExecutionClient'
+import { createWorkflowDefinitionsClient } from './fixtures/agent-platform/workflowDefinitionsClient'
+import { createWorkflowExecutionClient } from './fixtures/agent-platform/workflowExecutionClient'
 import type { Harness } from '../src/mms/harness/gateway'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from './fixtures/agent-platform/exactDefinitionRuntime'
@@ -45,7 +45,7 @@ it('E2E04 executes script, condition, isolated mutating Agents, deterministic jo
   writeFileSync(join(repo, 'sentinel.txt'), sentinel)
   git('add', 'sentinel.txt'); git('commit', '-m', 'Fixture baseline')
   const originalHead = git('rev-parse', 'HEAD'), originalBranch = git('branch', '--show-current')
-  const main = await MousseMainService.create({ homeDir, repoRoot: repo, requireOwnership: false, headless: true })
+  const main = await MousseMainService.create({ homeDir, repoRoot: repo, headless: true })
   const server = new MmsProtocolServer({ mms: main, ownerToken: 'cross-feature-owner' })
   let rpc: LocalMmsClient | undefined
   let harness: Harness | undefined

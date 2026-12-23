@@ -3,81 +3,72 @@
  * Used by protocol `daemon.shutdown` and service stop/run paths.
  */
 
+import { createHash } from 'node:crypto'
 import type { MousseMainService } from './contract'
 import type { MmsProtocolServer } from '../mms/protocol/server'
 import { drainGitSpawnWorkers } from '../mms/git/gitSpawn'
 import {
   clearStopRequest,
-  pollUntilRuntimeStopped,
-  removeOwnRuntimeRecord,
-  resolveRuntimeStatus,
-  RUNTIME_PUBLICATION_GRACE_MS,
+  pollUntilServiceStopped,
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_STOP_TIMEOUT_MS,
   sleepAsync,
   writeStopRequest,
-  type MmsRuntimeRecord,
   type MmsStopRequest
 } from './mmsRuntime'
+import { runningService, type MmsOwnerRecord } from '../mms/ownership/MmsOwnerLease'
 
 export type DaemonStopResult =
   | { kind: 'not-running' }
-  /** The home is held, but not by a daemon whose token can be read, so no owner-checked stop can be sent. */
-  | { kind: 'unreadable' }
   | { kind: 'stopped'; pid: number }
   /** The original daemon stopped but another one owns the home now. */
-  | { kind: 'replaced'; pid: number; record: MmsRuntimeRecord }
+  | { kind: 'replaced'; pid: number; record: MmsOwnerRecord }
   | { kind: 'timeout'; pid: number }
 
 /** The daemon a stop is for, and the token that fences the stop request. */
 export type DaemonStopTarget =
   | { kind: 'not-running' }
-  /** The home is held, but not by a daemon whose token can be read, so no owner-checked stop can be sent. */
-  | { kind: 'unreadable' }
   | { kind: 'running'; pid: number; token: string }
 
-/**
- * The ready daemon, or one still starting: a daemon takes the home's owner lease
- * first and publishes its runtime record only once ready, and both carry the same token.
- */
+/** The daemon that holds the home, ready or still starting. */
 export function resolveDaemonStopTarget(homeDir: string): DaemonStopTarget {
-  const status = resolveRuntimeStatus(homeDir)
-  if (!status.running) return { kind: 'not-running' }
-  if (status.record) return { kind: 'running', pid: status.record.pid, token: status.record.token }
-  const owner = status.owner?.owned ? status.owner.record : null
-  if (owner?.kind === 'daemon') return { kind: 'running', pid: owner.pid, token: owner.token }
-  return { kind: 'unreadable' }
-}
-
-/**
- * Like `resolveDaemonStopTarget`, but an unreadable lease or runtime record is read again for up to
- * `retryMs`: a lease is created before its contents are written and is rewritten in place, so it can
- * be unreadable for a moment while a daemon starts or publishes its endpoint.
- */
-export async function resolveDaemonStopTargetSettled(
-  homeDir: string,
-  opts: { retryMs?: number; intervalMs?: number } = {}
-): Promise<DaemonStopTarget> {
-  const deadline = Date.now() + (opts.retryMs ?? RUNTIME_PUBLICATION_GRACE_MS)
-  let target = resolveDaemonStopTarget(homeDir)
-  while (target.kind === 'unreadable' && Date.now() < deadline) {
-    await sleepAsync(opts.intervalMs ?? SERVICE_POLL_INTERVAL_MS)
-    target = resolveDaemonStopTarget(homeDir)
-  }
-  return target
+  const service = runningService(homeDir)
+  return service ? { kind: 'running', pid: service.pid, token: service.token } : { kind: 'not-running' }
 }
 
 /**
  * Writes the fenced stop request for the daemon that holds the home, ready or still starting,
  * and returns without waiting for it to stop. A daemon still starting reads it and goes no further.
  */
-export async function sendDaemonStop(
-  homeDir: string,
-  opts: { reason?: string; retryMs?: number; intervalMs?: number } = {}
-): Promise<DaemonStopTarget> {
-  const target = await resolveDaemonStopTargetSettled(homeDir, opts)
-  if (target.kind === 'running') requestDaemonShutdown(homeDir, target.token, opts.reason ?? 'client-request')
+export function sendDaemonStop(homeDir: string, reason = 'client-request'): DaemonStopTarget {
+  const target = resolveDaemonStopTarget(homeDir)
+  if (target.kind === 'running') requestDaemonShutdown(homeDir, target.token, reason)
   return target
+}
+
+/**
+ * A daemon's name that can be shown and passed on (a relaunch argument): derived from its owner token, which it never
+ * reveals, and different for every daemon, even two in one process. Stop requests stay fenced by the token itself.
+ */
+export function daemonIdentity(token: string): string {
+  return createHash('sha256').update(`mousse-daemon-identity\0${token}`).digest('hex').slice(0, 32)
+}
+
+/** The identity of the daemon that holds the home now, ready or still starting, if one does. */
+export function currentDaemonIdentity(homeDir: string): string | null {
+  const target = resolveDaemonStopTarget(homeDir)
+  return target.kind === 'running' ? daemonIdentity(target.token) : null
+}
+
+/**
+ * Asks the daemon named `identity` to stop, only while it is the one that holds the home: a daemon that already left,
+ * or another one that holds the home since, is left alone. Says whether the stop was asked for.
+ */
+export function sendDaemonStopTo(homeDir: string, identity: string, reason: string): boolean {
+  const target = resolveDaemonStopTarget(homeDir)
+  if (target.kind !== 'running' || daemonIdentity(target.token) !== identity) return false
+  requestDaemonShutdown(homeDir, target.token, reason)
+  return true
 }
 
 /** Writes the fenced stop request and waits for the selected daemon to release the home. */
@@ -85,9 +76,9 @@ export async function stopRunningDaemon(
   homeDir: string,
   opts: { reason?: string; timeoutMs?: number; intervalMs?: number } = {}
 ): Promise<DaemonStopResult> {
-  const target = await sendDaemonStop(homeDir, { reason: opts.reason ?? 'service-stop', intervalMs: opts.intervalMs })
+  const target = sendDaemonStop(homeDir, opts.reason ?? 'service-stop')
   if (target.kind !== 'running') return target
-  const result = await pollUntilRuntimeStopped(homeDir, target.token, {
+  const result = await pollUntilServiceStopped(homeDir, target.token, {
     timeoutMs: opts.timeoutMs ?? SERVICE_STOP_TIMEOUT_MS,
     ...(opts.intervalMs === undefined ? {} : { intervalMs: opts.intervalMs })
   })
@@ -118,7 +109,6 @@ export interface DaemonLifecycleState {
   mms: MousseMainService | null
   protocolServer: MmsProtocolServer | null
   ownerToken: string | null
-  runtimeWritten: boolean
   pollStop: ReturnType<typeof setInterval> | null
   /** A stop was requested. Stays true; startup checks it after each step. */
   shuttingDown: boolean
@@ -164,8 +154,7 @@ export function armDaemonExitDeadline(
 }
 
 /**
- * Daemon teardown: stop protocol → stop MMS (scheduler) → runtime record →
- * clear stop request. Safe to call multiple times: each call queues one more
+ * Daemon teardown: stop protocol → stop MMS (scheduler; it lets go of the home) → clear stop request. Safe to call multiple times: each call queues one more
  * pass behind the running one and waits for it, so a later call stops anything
  * startup created after the first pass and every caller returns only once
  * teardown is done.
@@ -240,15 +229,6 @@ async function tearDownRemaining(
   }
   state.mms = null
   await drainGitSpawnWorkers()
-
-  if (state.runtimeWritten && state.ownerToken) {
-    try {
-      removeOwnRuntimeRecord(state.homeDir, state.ownerToken)
-    } catch {
-      /* best-effort */
-    }
-    state.runtimeWritten = false
-  }
 
   try {
     if (state.ownerToken) clearStopRequest(state.homeDir, state.ownerToken)

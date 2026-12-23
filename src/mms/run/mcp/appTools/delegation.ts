@@ -80,7 +80,8 @@ export interface SubagentRef {
  */
 export interface DelegationToolHost {
   delegateTask(input: DelegateTaskInput, call: DelegationToolCall): Promise<unknown>
-  continueSubagent(input: { subagent: string; prompt: string }, call: DelegationToolCall): Promise<unknown>
+  /** With `queue` the follow-up waits behind what else is queued there; without, it goes ahead of what a person queued. */
+  continueSubagent(input: { subagent: string; prompt: string; queue?: true }, call: DelegationToolCall): Promise<unknown>
   answerSubagent(input: { subagent: string; requestId: string; answers: Record<string, string | string[]> }, call: DelegationToolCall): Promise<unknown> | unknown
   /** `acknowledge: false`: the read is not the thread's own turn (a native helper's call), so the result stays unacknowledged. */
   taskStatus(input: SubagentRef, options?: { acknowledge?: false }): Promise<unknown> | unknown

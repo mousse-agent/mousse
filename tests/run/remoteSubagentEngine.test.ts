@@ -12,6 +12,7 @@ import { RUN_MIGRATIONS } from '../../src/mms/run/db/migrations'
 import type { RemoteDelegationTarget } from '../../src/mms/run/RunEngine'
 import { RemoteSubagentRecords } from '../../src/mms/run/delegation/remoteSubagents'
 import type { RunStore } from '../../src/mms/run/RunStore'
+import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
 const REMOTE: RemoteDelegationTarget = {
@@ -92,39 +93,51 @@ describe('remote subagent tasks in the engine (issue #469)', () => {
     expect(await f.engine.requestRemoteFollowUp(request)).toMatchObject({ delegationId: next.delegationId, replayed: true })
     expect(f.engine.remoteSubagents.listForChildThread(first.childThreadId)).toHaveLength(2)
   })
-})
 
-// Issue #1160: version 18 lets a task's mode be Full access. Rows a computer wrote before it keep their mode and
-// their order (a subagent's tasks are read by created_at, then rowid).
-describe('the remote subagent table before and after Full access', () => {
-  it('keeps the rows written before, in order, and takes Full access after', () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-remote-mode-'))
-    const db = new ProfileDatabase({ profileHome: home })
-    try {
-      db.migrate(RUN_MIGRATIONS.filter((migration) => migration.version <= 17))
-      const insert = (id: string, mode: string) => db.database.prepare(
-        `INSERT INTO remote_subagents(delegation_id, child_thread_id, child_run_id, node, prompt, permission_mode, chat_mode, worktree, state, created_at, updated_at)
-         VALUES(?, 'child', ?, 'node-mac', 'p', ?, 'agent', 0, 'done', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')`
-      ).run(id, `run-${id}`, mode)
-      // Same created_at: only the rowid orders them, and 'b' was written before 'a'.
-      insert('b', 'accept_edits')
-      insert('a', 'ask')
-      insert('c', 'auto')
-      expect(() => insert('d', 'full')).toThrow(/CHECK/)
-      db.migrate(RUN_MIGRATIONS)
-      const rows = () => db.database.prepare('SELECT delegation_id, permission_mode FROM remote_subagents ORDER BY created_at, rowid').all()
-      expect(rows()).toEqual([
-        { delegation_id: 'b', permission_mode: 'accept_edits' },
-        { delegation_id: 'a', permission_mode: 'ask' },
-        { delegation_id: 'c', permission_mode: 'auto' }
-      ])
-      insert('d', 'full')
-      expect(() => insert('e', 'root')).toThrow(/CHECK/)
-      expect(rows().at(-1)).toEqual({ delegation_id: 'd', permission_mode: 'full' })
-    } finally {
-      db.close()
-      rmSync(home, { recursive: true, force: true })
+  // A stand-in has no turn of its own: whatever reaches it must not start one, end its task or answer for it.
+  describe('nothing but its computer\'s run speaks for a remote task', () => {
+    const working = async () => {
+      f = delegationFixture()
+      f.engine.reconcileOnBoot()
+      const parent = await f.runningRun('parent')
+      const task = await f.delegate(parent.runId, 'call-1', { remote: REMOTE, title: 'Mac tester' })
+      f.engine.remoteSubagents.update(task.delegationId, { remoteThreadId: 'far-thread', remoteRunId: 'far-run-1', state: 'running' })
+      return { parent, task }
     }
+    /** A turn a stand-in got before it could not: run by an older version, it is in the store. */
+    const strayTurn = (threadId: string) => {
+      const run = f.store.createRun({ threadId, source: 'wake', clientRequestId: 'wake:stray' })
+      f.engine.markStarting(run.runId)
+      return f.engine.markRunning(run.runId)
+    }
+
+    it('a note left on its stand-in starts no turn there', async () => {
+      const { task } = await working()
+      postNote(f.engine, 'note-1', { kind: 'agent_note', senderThreadId: 'parent', senderRunId: 'r', senderTitle: null, senderAccess: 'agent', from: 'parent', text: 'use v2', attention: 'needed' }, task.childThreadId)
+      f.reconciler.runOnce()
+      expect(f.store.listRuns(task.childThreadId).map((run) => run.runId)).toEqual([task.childRunId])
+      // Nor does it hold the task's result back.
+      await f.engine.settleRemoteRun(task.childRunId, 'completed', undefined, 'All 40 tests pass.')
+      expect(f.engine.delegations.get(task.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'All 40 tests pass.' } })
+    })
+
+    it('a Stop of another turn on its stand-in leaves the task running; one of the subagent still ends it', async () => {
+      const { task } = await working()
+      const stray = strayTurn(task.childThreadId)
+      expect(f.engine.stopSubtree({ threadId: task.childThreadId, runId: stray.runId, reason: 'agent' })).toMatchObject({ status: 'stopped', delegations: [], cancelledRuns: [], activeRuns: [{ runId: stray.runId }] })
+      expect(f.engine.getRun(task.childRunId)!.status).toBe('queued')
+      expect(f.engine.delegations.get(task.delegationId)!.status).toBe('running')
+      expect(f.engine.stopSubtree({ threadId: task.childThreadId, reason: 'agent' })).toMatchObject({ status: 'stopped', delegations: [task.delegationId] })
+      expect(f.engine.getRun(task.childRunId)!.status).toBe('cancelled')
+    })
+
+    it('its result is what that computer sent, never the words of another turn on its stand-in', async () => {
+      const { task } = await working()
+      const stray = strayTurn(task.childThreadId)
+      f.engine.markTerminal(stray.runId, 'completed', undefined, 'I have no such file here.')
+      await f.engine.settleRemoteRun(task.childRunId, 'completed', undefined, 'All 40 tests pass.')
+      expect(f.engine.delegations.get(task.delegationId)).toMatchObject({ status: 'result_available', result: { runId: task.childRunId, text: 'All 40 tests pass.' } })
+    })
   })
 })
 

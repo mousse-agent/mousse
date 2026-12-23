@@ -225,18 +225,6 @@ export function offeredRowText(input: { fromName: string; computer: string; mess
   return `**Message from your bot ${plainOfferName(input.fromName)} on ${plainOfferName(input.computer, 'your other computer')}**, sent by you\n\n${quote(input.message)}`
 }
 
-/**
- * Where an offered message stands, as the computer it is for tells it, one state each:
- * - `queued`: offered, waiting for the owner's Send there.
- * - `delivered`: kept in the chat of the bot it was sent to (`to`).
- * - `busy`: a Send of it is going on now (another window); asked again shortly.
- * - `offline`: it can't be checked against the offering bot's computer now, so it was not sent.
- * - `unsupported`: the computer it would go to, or the one it came from, takes no offered messages (an older Mousse).
- * - `unknown`: a Send whose answer was lost: looked up here by the offer's id before Send is offered again.
- * - `expired`: past its time (`OFFER_TTL_MS`), or made under a grant that ended: never sent.
- */
-export type BotOfferState = 'queued' | 'delivered' | 'busy' | 'offline' | 'unsupported' | 'unknown' | 'expired'
-
 /** A bot of this computer an offered message may be sent to. */
 export interface BotOfferRecipient {
   botId: string

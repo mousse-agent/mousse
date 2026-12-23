@@ -16,7 +16,8 @@
  * A third kind is a question an agent asked without waiting (`question_ask` with `wait: false`, `open`): saved in the Run
  * Engine database once the profile binds `OpenQuestions`. Nothing waits on it: its answer reaches the agent through the
  * thread's inbox. It is shown and answered like any question, but it never makes the thread wait for the user, so the
- * `listPendingForThread` family leaves it out and a new message does not close it.
+ * `listPendingForThread` family leaves it out and a new message does not close it. The one kind of it a thread does wait on
+ * is a step only a person can do in its browser (`UserQuestion.browser`, `browserAsk`), which no agent may answer.
  */
 
 import { EventEmitter } from 'events'
@@ -75,7 +76,7 @@ export interface ApprovalTag {
    * input that has no stable shape, the request has no fingerprint and no grant.
    */
   tool?: { name: string; input: unknown; cwd?: string }
-  /** Why the provider asks, when that is not obvious (Claude Code's own safety check under Full access). */
+  /** Why the provider asks, when that is not obvious (Claude Code's own safety check, one of the user's own ask rules). */
   reason?: string
   /**
    * The native helper whose action this is (docs/plans/tool-api.md §2.7): the request is the hosting run's own, and is
@@ -188,6 +189,9 @@ export function withoutStandingRules<T extends { questions: PendingUserQuestions
   }
 }
 
+/** How long after a failed look a request that ran out of time is closed again. */
+const EXPIRE_RETRY_MS = 60_000
+
 function cancelMessage(reason: string): string {
   return reason === 'timed_out' ? 'User did not answer in time.' : `The approval request was closed (${reason}).`
 }
@@ -247,11 +251,21 @@ export class UserQuestionService extends EventEmitter {
     return true
   }
 
-  /** Closes every open question of the thread (a Stop, an archive, a delete). Returns the questions closed. */
-  closeOpenForThread(threadId: string, reason: OpenQuestionCloseReason): OpenQuestionRecord[] {
-    const closed = this.openStore?.closeForThread(threadId, reason) ?? []
-    for (const record of closed) this.emit('cleared', { requestId: record.requestId, threadId })
+  /** Closes open questions nothing would act on any more: all of a thread's, or those named. Returns the ones closed. */
+  closeOpen(which: string | readonly OpenQuestionRecord[], reason: OpenQuestionCloseReason): OpenQuestionRecord[] {
+    const closed = this.openStore?.close(typeof which === 'string' ? this.openStore.listOpen(which) : which, reason) ?? []
+    for (const { requestId, threadId } of closed) this.emit('cleared', { requestId, threadId })
     return closed
+  }
+
+  /** The requests for a step in a browser that wait for a person, oldest first; of one thread when it is named. */
+  browserAsks(threadId?: string): OpenQuestionRecord[] {
+    return this.openRecords(threadId).filter((record) => record.questions[0]?.browser)
+  }
+
+  /** Whether the thread can't go on until a person answers: a request it waits on, or a step in its browser. */
+  waitsForPerson(threadId: string): boolean {
+    return this.listPendingForThread(threadId).length > 0 || this.browserAsks(threadId).length > 0
   }
 
   /** The thread's open questions (asked without waiting), oldest first. */
@@ -276,6 +290,8 @@ export class UserQuestionService extends EventEmitter {
 
   /** An open question's answer (or dismissal) goes to its thread's inbox; the agent was never waiting for it. */
   private settleOpen(record: OpenQuestionRecord, answers: UserQuestionAnswers | null, answeredBy: Answerer | undefined): SettleResult {
+    // Only the person who did a step in the browser can say so.
+    if (answeredBy?.kind === 'agent' && record.questions[0]?.browser) return { ok: false, reason: 'person_only' }
     const by = storedAnswerer(answeredBy)
     const outcome = answers
       ? this.openStore!.answer(record.requestId, answers, by, describeQuestionAnswers(record.questions, answers))
@@ -414,15 +430,7 @@ export class UserQuestionService extends EventEmitter {
         signal?.removeEventListener('abort', onAbort)
         rejectAnswers(error)
       }
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-        if (durable) {
-          this.closeDurable(requestId, 'timed_out')
-          return
-        }
-        this.pending.delete(requestId)
-        this.emit('cleared', { requestId, threadId })
-        reject(new Error('User did not answer in time.'))
-      }, timeoutMs)
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => this.expire(requestId), timeoutMs)
       signal?.addEventListener('abort', onAbort, { once: true })
 
       this.pending.set(requestId, {
@@ -602,8 +610,27 @@ export class UserQuestionService extends EventEmitter {
     if (!request?.durable) return
     if (request.timer) clearTimeout(request.timer)
     this.pending.delete(requestId)
-    this.emit('cleared', { requestId, threadId: request.threadId })
+    // The asker first: what listens to `cleared` reads the database, and a failure there must not leave it waiting.
     request.reject(new Error(cancelMessage(reason)))
+    this.emit('cleared', { requestId, threadId: request.threadId })
+  }
+
+  /** The caller's deadline passed. Nothing catches what a timer throws, so a failure is kept here; a request it left open is closed later. */
+  private expire(requestId: string): void {
+    const request = this.pending.get(requestId)
+    if (!request) return
+    try {
+      if (request.durable) {
+        this.closeDurable(requestId, 'timed_out')
+        return
+      }
+      this.pending.delete(requestId)
+      request.reject(new Error(cancelMessage('timed_out')))
+      this.emit('cleared', { requestId, threadId: request.threadId })
+    } catch (error) {
+      console.warn('a question that ran out of time could not be closed cleanly', { requestId, error: error instanceof Error ? error.message : String(error) })
+      if (this.pending.has(requestId)) request.timer = setTimeout(() => this.expire(requestId), EXPIRE_RETRY_MS)
+    }
   }
 
   /** Closes a saved request without an answer and wakes its callback with a rejection. */

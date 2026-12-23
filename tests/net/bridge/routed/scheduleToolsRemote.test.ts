@@ -79,7 +79,7 @@ async function caller(options: { localOnly?: boolean } = {}) {
 const ownerTool = (name: string, args: Record<string, unknown>) =>
   t.owner.orchestrator.scheduleForRemoteAgent(name, args, {
     node: t.callerNode,
-    mark: { thread: 'caller-thread', run: 'caller-run', title: 'Caller', hops: 1, mode: 'auto' },
+    mark: { thread: 'caller-thread', run: 'caller-run', title: 'Caller', hops: 1, mode: 'auto', webhookRooted: false },
     mode: 'auto',
     actor: { kind: 'agent', threadId: 'caller-thread', runId: 'caller-run' } as never,
     checkThread: () => undefined,
@@ -148,13 +148,13 @@ describe('the schedule tools on the jobs of another computer (#2202)', () => {
 
   it('make a job here from a thread or project id qualified with this computer', async () => {
     const { thread: me, tool } = await caller()
-    const bound = await tool('schedule_create', { ...manual('Here, from a link'), threadId: `${t.callerNode}:${me.id}` })
+    const bound = await tool('schedule_create', { ...manual('Here, from a link'), threadId: `${t.callerSelf}:${me.id}` })
     expect(bound.isError, bound.text).toBeUndefined()
     expect(t.caller.scheduled.getJob(bound.body.job.id)?.threadId).toBe(me.id)
     const path = realpathSync(mkdtempSync(join(tmpdir(), 'local-schedules-')))
     cleanups.push(() => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
     const projectHere = t.caller.projects.openProject(path).id
-    const perRun = await tool('schedule_create', { ...manual('Here, per run'), projectId: `${t.callerNode}:${projectHere}` })
+    const perRun = await tool('schedule_create', { ...manual('Here, per run'), projectId: `${t.callerSelf}:${projectHere}` })
     expect(perRun.isError, perRun.text).toBeUndefined()
     expect(t.caller.scheduled.getJob(perRun.body.job.id)?.projectId).toBe(projectHere)
   }, 120_000)

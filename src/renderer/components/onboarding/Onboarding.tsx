@@ -14,7 +14,7 @@ import { coverMotion } from '../../lib/offscreenMotion'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { DEVICE_SCOPE, sortInstances, useProviderSnapshots, watchPendingSignIn, type ProviderSnapshotsView } from '../../lib/providerSnapshots'
 import { ProviderIcon } from '../../lib/providerIcons'
-import { openAddProvider, openSettingsSection } from '../../lib/settingsNavigation'
+import { openAddDevice, openAddProvider } from '../../lib/settingsNavigation'
 import { createAndSelectNoProjectThread, listProjectAndStartThread } from '../../lib/threadActions'
 import { useAppStore } from '../../stores/appStore'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
@@ -497,7 +497,7 @@ function PairPhoneRow() {
         <button
           type="button"
           className="settings-btn onb-btn"
-          onClick={() => openSettingsSection('connections', 'let-device-in')}
+          onClick={() => openAddDevice()}
         >
           Pair phone
         </button>

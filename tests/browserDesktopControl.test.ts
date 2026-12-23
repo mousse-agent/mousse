@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AgentBrowser } from '../src/mms/browser/AgentBrowser'
 import { BrowserHostTransport } from '../src/mms/browser/BrowserHostTransport'
+import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
 import {
   parseBrowserHostControlParams,
   parseBrowserHostDownstreamMessage,
@@ -23,9 +24,9 @@ async function setup() {
   const threads: Record<string, BrowserThreadFacts> = { t: { id: 't' }, other: { id: 'other' }, old: { id: 'old', archivedAt: '2026-01-01' } }
   const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => threads[id] })
   const tabs: BrowserHostLiveTab[] = [
-    { id: 'tab', threadId: 't', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 },
-    { id: 'theirs', threadId: 'other', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 },
-    { id: 'archived', threadId: 'old', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 }
+    { id: 'tab', threadId: 't', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 },
+    { id: 'theirs', threadId: 'other', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 },
+    { id: 'archived', threadId: 'old', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 }
   ]
   const pushed: BrowserHostDownstreamMessage[] = []
   const cancels: string[] = []
@@ -35,12 +36,18 @@ async function setup() {
   let listHeld: Promise<void> | undefined
   let listRelease: (() => void) | undefined
   let listsAsked = 0
+  let waiting = 0
   const lifetime = new AbortController()
   const { hostSessionId } = transport.attach({
     connectionId: 'main', profileId: 'p1', profileEpoch: 1, lifetime: lifetime.signal,
     emit: async (message) => {
       if (message.kind === 'control' || message.kind === 'target') {
+        // As the real connection does: past eight messages on their way it refuses more.
+        if (waiting >= 8) throw new DomainRpcError('resource_limit', 'Too many pending display frames')
         pushed.push(message)
+        waiting += 1
+        await Promise.resolve()
+        waiting -= 1
         return
       }
       if (message.kind === 'cancel') {
@@ -95,6 +102,15 @@ describe('desktop takeover and hand-back', () => {
     w.tabs[0]!.documentVersion = 3
     await expect(w.desk('release', w.epoch(), LEASE, 'tab', 't', 2)).rejects.toMatchObject({ code: 'conflict' })
     expect(w.transport.controls.get('tab')!.current.kind).toBe('human')
+  })
+
+  it('hears that every tab is free when a run that had more tabs than fit in one go ends', async () => {
+    const w = await setup()
+    const ids = Array.from({ length: 12 }, (_, i) => `more-${i}`)
+    w.tabs.push(...ids.map((id) => ({ ...w.tabs[0]!, id })))
+    for (const id of ids) await w.agent.observe(w.caller, id, { mayAct: true, signal: w.signal })
+    w.agent.runEnded(w.caller.runId)
+    await vi.waitFor(() => expect(ids.map((id) => w.controlsOf(id).at(-1))).toEqual(ids.map(() => expect.objectContaining({ holder: 'idle' }))))
   })
 
   it('a takeover at the current epoch cancels pending agent input and holds the agent off; a stale one changes nothing', async () => {
@@ -226,6 +242,10 @@ describe('the control messages', () => {
     expect(parseBrowserHostControlParams(take)).toEqual(take)
     expect(parseBrowserHostControlParams({ ...take, profileId: 'p1' })).toEqual(take)
     expect(parseBrowserHostControlParams({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })).toEqual({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })
+    const { epoch: _epoch, ...used } = { ...take, op: 'used' }
+    expect(parseBrowserHostControlParams(used)).toEqual(used)
+    expect(parseBrowserHostControlParams({ ...used, epoch: 2 })).toBeNull()
+    expect(parseBrowserHostControlParams({ ...used, documentVersion: undefined })).toBeNull()
     const closed = { hostSessionId: take.hostSessionId, lease: LEASE, op: 'closed', threadId: 't', tabId: 'tab' }
     expect(parseBrowserHostControlParams(closed)).toEqual(closed)
     for (const bad of [{ ...take, op: 'input' }, { ...take, lease: 'nope' }, { ...take, threadId: 'node:t' }, { ...take, epoch: 0 }, { ...take, extra: 1 },

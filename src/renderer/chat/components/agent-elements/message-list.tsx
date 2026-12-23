@@ -19,20 +19,22 @@ import { inferModelBrand } from "../../../../shared/modelVariants";
 import { useProviderSnapshotsStore } from "../../../lib/providerSnapshots";
 import { resolveModelChoice } from "../../../lib/modelChoice";
 import { modelLabel, reasoningChange } from "../../../../shared/modelChoice";
-import type { TurnEnd } from "../../../../shared/types";
+import { isTurnActivePhase, type TurnEnd } from "../../../../shared/types";
 import { providerRetryText, type ProviderRetryState } from "../../../../shared/providerRetry";
 
-import { agentOriginOfMessage, UserMessage } from "./user-message";
+import { agentOriginOfMessage } from "../../adapters/agentOrigin";
+import { UserMessage } from "./user-message";
 import { CopyButton } from "./copy-button";
 import { AfterTurnsLayoutProvider, type AfterTurnsLayout } from "./after-turns";
 import { FoldLayoutProvider } from "./message-fold";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
-import { HandedFileChips, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
+import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
 import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
@@ -70,6 +72,7 @@ import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from
 import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
 import { BackgroundNotice, NoticeGroup, SettleNotice, SubagentNotice, type NoticeGroupKind } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
+import { usePillRoom } from "./composer-pill-room";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useForkedReviews, useSubagentCards } from "./tools/subagent-cards-context";
 import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, isNoteOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice, type ShownNoticeItem } from "../../adapters/subagentNotice";
@@ -111,6 +114,7 @@ import { PromptEditButton, PromptUndoButton, PromptVersionSwitcher } from "../..
 import { RepeatThisMenu } from "../../../components/automations/RepeatThis";
 import { TurnEditSummary } from "./turn-edit-summary";
 import { SpiralLoader } from "./spiral-loader";
+import { showChatOnly } from "../../../../shared/chatOnly";
 import { handedFilesOf } from "../../../../shared/handedFiles";
 import { hasSpeechAttachments, type SpeechAttachments } from "../../../readAloud/speechText";
 import { ReadAloudButton, useIsReadingAloud } from "../../../readAloud/ReadAloudButton";
@@ -128,6 +132,7 @@ import {
 import {
   RENDER_ALL_THRESHOLD,
   estimateTurnHeight,
+  JOINED_ROW_GAP,
   lastIndexAtOrBefore,
   holdLeadTurnKey,
   resolveTurnKey,
@@ -464,9 +469,9 @@ function StartingTurnRow({ startedAt, prompt = null, working = true, CustomUserM
       {prompt && (
         <div className="group/user-message relative" data-prompt-id={prompt.id}>
           <CustomUserMessage message={prompt} className={userMessageClassName} enableImagePreview={enableImagePreview} />
-          {/* Where a saved prompt's toolbar goes: the turn keeps its height when that prompt takes this one's place. */}
-          <div aria-hidden className="h-[28px]" />
-          <SendingClock />
+          {/* Where a saved prompt's toolbar goes: the turn keeps its height when that prompt takes this one's place. An
+              agent's row has its toolbar on its own line. */}
+          {agentOriginOfMessage(prompt) === undefined && <div aria-hidden className="h-[28px]" />}
         </div>
       )}
       {working && (
@@ -481,11 +486,18 @@ function StartingTurnRow({ startedAt, prompt = null, working = true, CustomUserM
   );
 }
 
+/** A message sent from this window whose saved copy has not arrived yet. */
+const isSentCopy = (message: UIMessage): boolean => message.id.startsWith("optimistic:");
+
 /**
- * A prompt on its way, not saved yet: a small clock under its bubble's corner, where its time shows on hover, and gone
- * once the saved prompt takes its place. No words, no motion.
+ * A prompt on its way: a small clock under its bubble's corner, where its time shows on hover, and gone once the
+ * service has the message (`taken`) or its saved prompt takes its place. No words, no motion. Its place is kept until
+ * then, so nothing moves as the clock goes.
  */
-function SendingClock() {
+function SendingClock({ message }: { message: UIMessage }) {
+  if ((message.metadata as { taken?: unknown } | undefined)?.taken === true) {
+    return <span className="chat-user-sending invisible" aria-hidden><Clock size={10} strokeWidth={1.5} /></span>;
+  }
   return (
     <span className="chat-user-sending" role="img" aria-label="Sending" title="Sending">
       <Clock size={10} strokeWidth={1.5} />
@@ -595,17 +607,20 @@ function LastTurnFinishedLabel(props: { durationMs: number | null; continued?: b
  * finished one does not render again as it changes.
  */
 function LiveWorkLabel({ startedAt, waits, waitingLabel }: { startedAt: number | null; waits: readonly WaitSpan[]; waitingLabel?: string }) {
-  const phase = useTurnProgressState()?.phase;
+  const state = useTurnProgressState();
+  const phase = state?.phase;
+  const offline = state?.offlineComputer;
   const fallbackStartRef = useRef<number | null>(null);
   if (startedAt == null && fallbackStartRef.current == null) fallbackStartRef.current = Date.now();
   const origin = startedAt ?? fallbackStartRef.current!;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (offline) return;
     const tick = () => setNow(Date.now());
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [offline]);
   const waiting = phase === "awaiting_input" || Boolean(waitingLabel);
   const seen = useRef<{ open: number | null; spans: WaitSpan[] }>({ open: null, spans: [] }).current;
   if (waiting && seen.open == null) seen.open = Date.now();
@@ -615,6 +630,9 @@ function LiveWorkLabel({ startedAt, waits, waitingLabel }: { startedAt: number |
   }
   if (waitingLabel) return <div className="turn-work-label">{waitingLabel}</div>;
   if (phase === "awaiting_input") return <div className="turn-work-label">Waiting for your answer</div>;
+  // Its last state came before the connection was lost: it may have finished since, so no time counts up. A message
+  // still on its way has no turn there yet, as far as this computer knows.
+  if (offline) return <div className="turn-work-label">{phase && isTurnActivePhase(phase) ? `Was working when ${offline} went offline` : `${offline} is offline`}</div>;
   const elapsed = activeMs(origin, Math.max(origin, now), [...waits, ...seen.spans]);
   return <div className="turn-work-label" title={`Working for ${formatDurationLong(elapsed)}`}>{formatWorkingFor(elapsed)}</div>;
 }
@@ -624,6 +642,14 @@ function getTextFromParts(parts: unknown[], joiner: string): string {
     .filter(isTextPart)
     .map((part) => part.text)
     .join(joiner);
+}
+
+/** A reply's text as it reads: each part with its `chat-only` text drawn in, so a block left open ends with its part. */
+function replyTextFromParts(parts: unknown[]): string {
+  return parts
+    .filter(isTextPart)
+    .map((part) => showChatOnly(part.text))
+    .join("\n\n");
 }
 
 /**
@@ -1009,11 +1035,13 @@ export function MessageToolbar({
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [undoOpen, setUndoOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
   // Keep the toolbar interactive while a popup is open — otherwise the
   // hover-gated opacity hides the popup the moment the cursor leaves (or
-  // focus moves into the Review with… menu, which is portaled outside it).
-  const visible = isVisible || metadataOpen || reviewOpen || reading;
+  // focus moves into the Review with… menu or Undo's question, which are
+  // portaled outside it).
+  const visible = isVisible || metadataOpen || reviewOpen || undoOpen || reading;
   return (
     <div
       data-find-ignore
@@ -1031,7 +1059,7 @@ export function MessageToolbar({
       onPointerDown={(event) => event.stopPropagation()}
     >
       {timestamp && <span>{timestamp}</span>}
-      {undoMessageId && <PromptUndoButton messageId={undoMessageId} />}
+      {undoMessageId && <PromptUndoButton messageId={undoMessageId} onOpenChange={setUndoOpen} />}
       {onEdit && <PromptEditButton turnId={promptTurnId} onEdit={onEdit} />}
       {speechKey && ((speechText ?? text) || hasSpeechAttachments(speechAttachments)) && (
         <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text ?? ""} attachments={speechAttachments} />
@@ -1120,16 +1148,32 @@ export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
   return Array.isArray(group) ? (group as UIMessage[]) : undefined;
 }
 
+/** True for a steered message the agent does not have yet: still sending, waiting, or its delivery uncertain. */
+function isPendingSteer(message: UIMessage): boolean {
+  const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
+  return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
+}
+
 /** True when a turn segment is a steer group whose messages are still sending or unread. */
 function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
   if (segment.kind !== "message") return false;
   const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
   if (!group || group.length === 0) return false;
-  return group.every((message) => {
-    const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
-    return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
-  });
+  return group.every(isPendingSteer);
 }
+
+/** True for a message the person sent: not an agent's or a bot's, not a notice, and with something to show. */
+function isPersonPrompt(message: UIMessage | null | undefined): boolean {
+  return message?.role === "user" && !isResultNotice(message) && agentOriginOfMessage(message) === undefined && (message.parts ?? []).length > 0;
+}
+
+/** True for a turn that is the person's message alone: nothing answered it. */
+function isUnansweredPrompt(turn: Turn): boolean {
+  return turn.assistantMsgs.length === 0 && isPersonPrompt(turn.userMsg);
+}
+
+/** A joined row: what is left of the rows' `gap-6` under it is `JOINED_ROW_GAP`. */
+const JOINED_ROW_STYLE: React.CSSProperties = { marginBottom: `calc(${JOINED_ROW_GAP}px - var(--spacing) * 6)` };
 
 /** True when `key` is the copy key (`user-<id>`) of a message steered into this turn's reply. */
 function isSteerCopyKeyOf(turn: Turn, key: string): boolean {
@@ -1159,7 +1203,8 @@ function steerGroupRow(members: UIMessage[]): UIMessage {
 export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
-  // Messages steered into the reply one after another, with nothing of the reply between them: one block.
+  // Messages steered into the reply one after another, with nothing of the reply between them: one block. Those the
+  // agent has and those that still wait are two: what it does now shows between them.
   let steered: UIMessage[] = [];
   const flushSteered = () => {
     if (!steered.length || !current) return;
@@ -1172,6 +1217,7 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
 
   for (const msg of messages) {
     if (msg.role === "user" && current && isSteeredMessage(msg) && !isResultNotice(msg)) {
+      if (steered.length && !isPendingSteer(steered[steered.length - 1]!) && isPendingSteer(msg)) flushSteered();
       steered.push(msg);
       continue;
     }
@@ -1258,6 +1304,11 @@ export type PromptMarkerLayout = {
 };
 
 
+/** Where a tick's message is on the page: its row, or the closed group of agent messages it is folded behind. */
+function shownPrompt(element: Element | null): Element | null {
+  return element?.closest("details.wake-notice-group:not([open])") ?? element;
+}
+
 /** Width of the tick column (`.chat-prompt-ticks`), its distance from the pane's left edge, and the least gap it keeps to the transcript text. */
 const PROMPT_RAIL_WIDTH = 40;
 const PROMPT_RAIL_EDGE = 12;
@@ -1294,7 +1345,7 @@ function markerPreview(turn: Turn): { preview: string; responsePreview: string }
       preview: cappedWords(markdownPreviewText(getTextFromParts(turn.userMsg?.parts ?? [], "\n")), 10),
       responsePreview: cappedWords(
         markdownPreviewText(
-          turn.assistantMsgs.map((message) => getTextFromParts(message.parts ?? [], "\n\n")).join("\n\n"),
+          turn.assistantMsgs.map((message) => replyTextFromParts(message.parts ?? [])).join("\n\n"),
         ),
         24,
       ),
@@ -1427,7 +1478,7 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
       const containerRect = container.getBoundingClientRect();
       // Rect-based so nested `relative` wrappers / transforms can't skew it.
       const measured = (id: string) => {
-        const target = content.querySelector(`[data-prompt-id="${escapeId(id)}"]`);
+        const target = shownPrompt(content.querySelector(`[data-prompt-id="${escapeId(id)}"]`));
         // A turn skipped while a divider is dragged (`skipTurnsOutOfSight`) keeps its last offset: reading it here would
         // lay it out. The drag's end resizes the content, which places every tick again.
         if (target?.checkVisibility?.({ contentVisibilityAuto: true }) === false) return undefined;
@@ -1584,7 +1635,7 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
         typeof CSS !== "undefined" && typeof CSS.escape === "function"
           ? CSS.escape(id)
           : id;
-      const el = content.querySelector(`[data-prompt-id="${escapeId}"]`);
+      const el = shownPrompt(content.querySelector(`[data-prompt-id="${escapeId}"]`));
       const y = el instanceof HTMLElement
         ? el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
         : layout?.offsetOf(id) ?? markerPositionsRef.current.find((marker) => marker.id === id)?.offset;
@@ -1609,7 +1660,7 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
         void Promise.resolve(layout.scrollTo(steer.turnId)).then((settled) => {
           // `false`: another jump took over before the row landed.
           if (settled === false) return;
-          const landed = content.querySelector(`[data-prompt-id="${escapeId}"]`);
+          const landed = shownPrompt(content.querySelector(`[data-prompt-id="${escapeId}"]`));
           if (!(landed instanceof HTMLElement)) return;
           markProgrammatic();
           container.scrollTop = Math.max(0, landed.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16);
@@ -2017,6 +2068,20 @@ export const MessageList = memo(function MessageList({
   });
   const follower = followerRef.current;
   useEffect(() => () => followerRef.current?.dispose(), []);
+  // The pill above the composer covers the end of the transcript: the end stands that much higher while it shows. A
+  // pill there from the first frame has its room at once; one that comes, goes or changes size later eases it.
+  const pillRoom = usePillRoom();
+  useLayoutEffect(() => {
+    if (!pillRoom) return;
+    let painted = false;
+    const frame = requestAnimationFrame(() => { painted = true; });
+    followerRef.current?.setPillRoom(pillRoom.get(), true);
+    const unsubscribe = pillRoom.subscribe((px) => followerRef.current?.setPillRoom(px, !painted));
+    return () => {
+      cancelAnimationFrame(frame);
+      unsubscribe();
+    };
+  }, [pillRoom]);
   // The queued messages after the turns, and a message in the turns that folds (`FoldLayoutProvider`), tell the end
   // follower when they change size by themselves.
   const afterTurnsLayout = useMemo<AfterTurnsLayout>(() => ({
@@ -2105,6 +2170,8 @@ export const MessageList = memo(function MessageList({
     cancelPromptScroll();
     follower.cancel();
     dispatchFollow({ type: "intent", intent });
+    // Going back down: the scrolls that follow are the reader's, even right after one of ours.
+    if (intent === "scroll-toward" && followModeRef.current === "free") programmaticScrollAtRef.current = -Infinity;
     follower.settle();
   };
 
@@ -2210,11 +2277,15 @@ export const MessageList = memo(function MessageList({
   // A run admitted to open a new transcript turn whose prompt has not been saved yet: the previous
   // turn stays finished while a Starting row stands in for the new turn. An optimistic prompt sent
   // from this window already represents that turn and counts from the click.
+  // A long turn can fill all of the thread this window loaded: when even the oldest row was written after the run
+  // started, the run's prompt is saved, on a page not loaded, and the rows shown are its own.
+  const openedAt = Date.parse(openingTurn?.startedAt ?? "");
+  const promptNotLoadedSince = (readCreatedAt(normalizedMessages[0]) ?? -Infinity) > openedAt ? openedAt : null;
   const hasOpeningPrompt = Boolean(
     openingTurn &&
-      normalizedMessages.some(
+      (promptNotLoadedSince !== null || normalizedMessages.some(
         (message) => message.role === "user" && messageTurnId(message) === openingTurn.runId,
-      ),
+      )),
   );
   const pendingTurn =
     isStreaming && openingTurn && !trailingOptimistic && !hasOpeningPrompt
@@ -2434,11 +2505,37 @@ export const MessageList = memo(function MessageList({
     });
   });
   useEffect(() => () => stopFoldHoldRef.current?.(), []);
+  // Older messages exist above the pages loaded here (`earlierByThread`).
+  const hasEarlier = useAppStore((s) => Boolean(threadId && s.earlierByThread[threadId]));
+  // Reviews a person started, each at the end of the turn its fork ends after (by time when that turn is not loaded;
+  // left out while it may be on an earlier page). A turn keeps the same list while its reviews are the same, so a
+  // streamed delta does not draw an older turn again.
+  const forkedReviews = useForkedReviews();
+  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
+  const reviewsByTurn = useMemo(() => {
+    const next = placeDirectReviews(turns, forkedReviews, { earlierUnloaded: hasEarlier });
+    for (const [index, list] of next) {
+      const before = previousReviewsRef.current.get(index);
+      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
+    }
+    previousReviewsRef.current = next;
+    return next;
+  }, [turns, forkedReviews, hasEarlier]);
+  // The person's messages sent in a row, with no reply between them, read as one group: every one of them but the last
+  // is joined to the next. One open for editing keeps its room.
+  const opensNext = openingPrompt && !lastTurnLive ? openingPrompt : undefined;
+  const joinedTurns = useMemo(
+    () => turns.map((turn, index) =>
+      isUnansweredPrompt(turn) && !reviewsByTurn.has(index) && turn.userMsg!.id !== editingPromptId &&
+      isPersonPrompt(index === turns.length - 1 ? opensNext : turns[index + 1]!.userMsg)),
+    [turns, reviewsByTurn, editingPromptId, opensNext],
+  );
   const virtualization = useTurnWindow({
     containerRef: chatContainerRef,
     rowsRef,
     keys: turnKeys,
-    estimate: (_key, index) => estimateTurnHeight(turns[index]!),
+    estimate: (_key, index) => estimateTurnHeight(turns[index]!, joinedTurns[index]),
+    joined: (index) => joinedTurns[index] === true,
     enabled: windowed,
     modeRef: followModeRef,
     openAt: restoreRef.current,
@@ -2731,8 +2828,8 @@ export const MessageList = memo(function MessageList({
   // newest text sits about three lines above the composer, never a share of the
   // viewport. The last turn's toolbar takes its place when the reply ends; a
   // last turn without one (only tool calls, or stopped before any text), or
-  // one ending with direct review cards below its toolbar, keeps the gap so
-  // the last row clears the floating background-work pill above the composer.
+  // one ending with direct review cards below its toolbar, keeps the gap. The
+  // pill floating above the composer has its own room below it (`usePillRoom`).
   const lastTurnHasToolbar = useMemo(() => {
     const last = turns[turns.length - 1];
     return Boolean(last && last.assistantMsgs.length > 0 && finishedTurnHasToolbar(last.assistantMsgs, showCopyToolbar));
@@ -2783,7 +2880,8 @@ export const MessageList = memo(function MessageList({
     const freshIds = new Set(fresh.map((message) => message.id));
     const rows = rowsRef.current;
     if (rows) markArrived(rows, turns.map((turn, index) => ({ key: keyOfTurn(turn, index), turn })), freshIds);
-    if (syncDistanceRef.current <= ARRIVED_SCROLLED_UP_PX) return;
+    // At the end the view moves to what arrived by itself, however far that end was when last measured.
+    if (followModeRef.current === "following-end" || syncDistanceRef.current <= ARRIVED_SCROLLED_UP_PX) return;
     const first = fresh[0]!;
     const index = turns.findIndex((turn) => turn.userMsg?.id === first.id || turn.assistantMsgs.some((message) => message.id === first.id));
     if (index < 0) return;
@@ -2821,7 +2919,7 @@ export const MessageList = memo(function MessageList({
     (workClock.turnId === lastUserMessageId ||
       (workClock.endedAt == null && !normalizedMessages.some((message) => message.id === workClock.turnId)))
       ? workClock.startedAt
-      : null;
+      : lastTurnLive && lastUserMessageId == null ? promptNotLoadedSince : null;
   // Tick position and active-turn state live in PromptMarkersOverlay so
   // scrolling never re-renders the conversation to update the rail.
 
@@ -2831,32 +2929,18 @@ export const MessageList = memo(function MessageList({
     collectThreadImages(
       normalizedMessages.filter((message) => !isResultNotice(message)),
       (src, messageId) => threadImageUrl(src, messageId, threadId),
+      isQualifiedId(threadId) ? undefined : handedPictureUrl,
     );
 
   // A thread opened at its newest page while older messages exist above it (`earlierByThread`) anchors a short
   // initial page to the bottom of the scrollport, so auto-fetched earlier pages fill in above without pushing the
   // visible turns down. Latched per thread mount so clearing `earlier` never snaps a short transcript back up.
-  const hasEarlier = useAppStore((s) => Boolean(threadId && s.earlierByThread[threadId]));
   const tailAnchorRef = useRef<{ threadId: string | null | undefined; anchored: boolean }>({ threadId, anchored: false });
   if (tailAnchorRef.current.threadId !== threadId) {
     tailAnchorRef.current = { threadId, anchored: false };
   }
   if (hasEarlier) tailAnchorRef.current.anchored = true;
 
-  // Reviews a person started, each at the end of the turn its fork ends after (by time when that turn is not loaded;
-  // left out while it may be on an earlier page). A turn keeps the same list while its reviews are the same, so a
-  // streamed delta does not draw an older turn again.
-  const forkedReviews = useForkedReviews();
-  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
-  const reviewsByTurn = useMemo(() => {
-    const next = placeDirectReviews(turns, forkedReviews, { earlierUnloaded: hasEarlier });
-    for (const [index, list] of next) {
-      const before = previousReviewsRef.current.get(index);
-      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
-    }
-    previousReviewsRef.current = next;
-    return next;
-  }, [turns, forkedReviews, hasEarlier]);
   const lastTurnHasDirectReviews = (reviewsByTurn.get(turns.length - 1)?.length ?? 0) > 0;
   const showReplyGap =
     replyActive || showAwaitingReply || showPlanning || (turns.length > 0 && (!lastTurnHasToolbar || lastTurnHasDirectReviews));
@@ -2990,6 +3074,7 @@ export const MessageList = memo(function MessageList({
                 turnKey={turnKey}
                 rowRef={windowed ? virtualization.rowRef(turnKey) : undefined}
                 isLastTurn={isLastTurn}
+                joined={joinedTurns[turnIndex]}
                 replyActive={isLastTurn && lastTurnLive}
                 syncing={isLastTurn ? syncLine : undefined}
                 isStreaming={isLastTurn && lastTurnStreaming}
@@ -3180,6 +3265,8 @@ type TurnRowProps = {
   turnKey: string;
   rowRef?: (el: HTMLDivElement | null) => void;
   isLastTurn: boolean;
+  /** A prompt with no reply, followed by the person's next one: it sits tight against it (`joinedTurns`). */
+  joined?: boolean;
   /** The flags below describe the reply in progress; they are false on every turn but the last. */
   replyActive: boolean;
   /** "Syncing…" on the last turn's live line while the thread catches up (`ThreadSyncLine`); undefined otherwise. */
@@ -3294,6 +3381,7 @@ const TurnRow = memo(function TurnRow({
   turnKey,
   rowRef,
   isLastTurn,
+  joined = false,
   replyActive,
   syncing,
   isStreaming,
@@ -3330,7 +3418,7 @@ const TurnRow = memo(function TurnRow({
   // A steered message's actions: a prompt's, less Edit and Undo (a steer has no checkpoint of its own). Kept while
   // its inputs are, so the memoised Steer block re-renders only when they change.
   const renderSteerActions = useCallback((steered: UIMessage) => {
-    if (steered.id.startsWith("optimistic:")) return <SendingClock />;
+    if (isSentCopy(steered)) return <SendingClock message={steered} />;
     const text = getTextFromParts(steered.parts ?? [], "");
     const key = `user-${steered.id}`;
     const createdAt = (steered as { createdAt?: Date | string }).createdAt;
@@ -3355,6 +3443,7 @@ const TurnRow = memo(function TurnRow({
       ref={rowRef}
       data-turn-key={turnKey}
       className="relative space-y-2"
+      style={joined ? JOINED_ROW_STYLE : undefined}
     >
       {turn.userMsg &&
         (() => {
@@ -3406,10 +3495,10 @@ const TurnRow = memo(function TurnRow({
           const editPrompt = fromAgent ? undefined : turnActionsForEdit?.editPrompt;
           return (
             <div
-              className="group/user-message relative"
+              className={cn("group/user-message relative", joined && "joined-message", fromAgent && "agent-message-item")}
               data-prompt-id={turn.userMsg.id}
             >
-              {turn.userMsg.id.startsWith("optimistic:") && editingPromptId !== turn.userMsg.id && <SendingClock />}
+              {isSentCopy(turn.userMsg) && editingPromptId !== turn.userMsg.id && <SendingClock message={turn.userMsg} />}
               {editingPromptId === turn.userMsg.id && promptTurnId && editPrompt ? (
                 <PromptEditor
                   initial={text}
@@ -3480,10 +3569,7 @@ const TurnRow = memo(function TurnRow({
               </div>
             );
           }
-          const assistantText = getTextFromParts(
-            turn.assistantMsgs.flatMap((msg) => msg.parts ?? []),
-            "\n\n",
-          );
+          const assistantText = replyTextFromParts(turn.assistantMsgs.flatMap((msg) => msg.parts ?? []));
           const isTurnStreaming = replyActive && isLastTurn;
           // When the turn's work ended (after any folded steps), shown in its toolbar.
           const replyEndAt = isTurnStreaming ? null : savedWorkEndedAt(turn.assistantMsgs);

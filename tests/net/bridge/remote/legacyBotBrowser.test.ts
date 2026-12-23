@@ -65,7 +65,6 @@ function devicePair(views: LegacyBotBrowsers) {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Desk',
-    store: {},
     rpc: { dispatch: async () => ({}), result: async () => null, cancel: async () => undefined },
     botview: (_connection: unknown, stream: never) => views.accept(node, stream)
   } as never)
@@ -496,6 +495,13 @@ describe('a hold and its input', () => {
     expect((await send([{ seq: 1, input: { kind: 'type', text: 'x' } }]).catch((error) => error))).toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
     const renew = await refusal(call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone.node))
     expect(renew.details).toMatchObject({ reason: 'hold_ended' })
+  })
+
+  it('ends as run out, not as taken by someone else, when the person’s message to the bot gives the tab back', async () => {
+    const { c, view, send } = await held()
+    c.host.controls.get('tab-a')!.handBackOwn()
+    await vi.waitFor(() => expect(view.updates().some((event) => event.holdEnded === 'expired')).toBe(true))
+    expect((await send([{ seq: 1, input: { kind: 'type', text: 'x' } }]).catch((error) => error))).toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
   })
 
   it('lets go of the first view’s pressed button, while that view still has the tab, before a forced take', async () => {

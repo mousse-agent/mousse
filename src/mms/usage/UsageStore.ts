@@ -624,11 +624,6 @@ export function usageStore(owner: object): UsageStore {
   return store
 }
 
-/** When a provider was last read or attempted, in ms. */
-export function keptAt(owner: object, id: string): number | undefined {
-  return usageStore(owner).keptAt(id)
-}
-
 /** The last reading of a provider, dated when it was read (unless it already carries an older date). */
 export function cachedUsage(owner: object, id: string): ProviderUsage | undefined {
   return usageStore(owner).cached(id)

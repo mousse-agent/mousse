@@ -717,6 +717,23 @@ describe('CodexProviderService options (managed Codex)', () => {
       return [params.modelProvider, params.config.model_provider]
     })
 
+  it('runs a turn of a chat Group on a thread Codex writes nothing of, and lets go of it', async () => {
+    const server = turnServer()
+    const service = create(server)
+    const settings = () => readFileSync(join(home, 'providers', 'codex', 'settings.json'), 'utf8')
+    for (let n = 1; n <= 2; n += 1) {
+      await chat(service, { threadId: 'groups', unwritten: true, headEntryId: null })
+      service.commitConversation('groups', `h${n}`)
+      await vi.waitFor(() => expect(server.requests('thread/unsubscribe').map((request) => request.params)).toContainEqual({ threadId: `thr-${n}` }))
+    }
+    expect(server.requests('thread/start').map((request) => (request.params as { ephemeral?: boolean }).ephemeral)).toEqual([true, true])
+    expect(server.requests('thread/resume')).toHaveLength(0)
+    await chat(service)
+    expect((server.requests('thread/start').at(-1)!.params as { ephemeral?: boolean }).ephemeral).toBeUndefined()
+    expect(settings()).toContain('"t"')
+    expect(settings()).not.toContain('"groups"')
+  })
+
   it('rejects a terminal logout even when the open server still reports the old sign-in', async () => {
     const server = turnServer({ account: (launch) => launch === 0 ? chatgpt : { result: { account: null, requiresOpenaiAuth: true } } })
     const service = create(server)
@@ -913,6 +930,68 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(server.requests('thread/resume')).toHaveLength(0)
     expect(server.requests('turn/start')).toHaveLength(2)
     expect(server.processes.every((process) => process.signalCode === 'SIGTERM')).toBe(true)
+  })
+
+  it("gives a picture its sign-in while its own turn still runs on a server that takes only one turn", async () => {
+    writeFileSync(join(process.env.CODEX_HOME!, 'config.toml'), 'cli_auth_credentials_store = "keyring"')
+    const server = turnServer({ authStore: 'keyring', turn: () => null, authStatus: () => ({ result: { authMethod: 'chatgpt', authToken: 'e30.e30.sig' } }) })
+    const sent: string[] = []
+    const fake = (async (url: string) => { sent.push(url); return Response.json({ data: [{ b64_json: 'cGljdHVyZQ==' }] }) }) as unknown as typeof fetch
+    const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] }, {}, { fetch: fake })
+    const stop = new AbortController()
+    let ended = false
+    const turn = chat(service, { signal: stop.signal }).catch(() => undefined).finally(() => { ended = true })
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    const launched = server.launches.length
+    expect(await service.generateImage({ model: 'gpt-image-2', prompt: 'A red kite' }, new AbortController().signal)).toMatchObject({ data: 'cGljdHVyZQ==' })
+    expect(sent).toHaveLength(1)
+    expect([server.launches.length, ended]).toEqual([launched, false])
+    stop.abort()
+    await turn
+  })
+
+  it('still offers pictures while one is being made on a server that takes only one use', async () => {
+    writeFileSync(join(process.env.CODEX_HOME!, 'config.toml'), 'cli_auth_credentials_store = "keyring"')
+    const server = turnServer({ authStore: 'keyring', authStatus: () => ({ result: { authMethod: 'chatgpt', authToken: 'e30.e30.sig' } }) })
+    const answers: Array<() => void> = []
+    const fake = (() => new Promise<Response>((resolve) => answers.push(() => resolve(Response.json({ data: [{ b64_json: 'cGljdHVyZQ==' }] }))))) as unknown as typeof fetch
+    const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] }, {}, { fetch: fake })
+    await service.status({ force: true })
+    const make = () => service.generateImage({ model: 'gpt-image-2', prompt: 'A red kite' }, new AbortController().signal)
+    const first = make()
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    await vi.waitFor(() => expect(server.processes.every((process) => process.signalCode === 'SIGTERM')).toBe(true))
+    expect(service.imageModels().map((model) => model.id)).toEqual(['gpt-image-2'])
+    const second = make()
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    for (const answer of answers) answer()
+    expect(await Promise.all([first, second])).toMatchObject([{ data: 'cGljdHVyZQ==' }, { data: 'cGljdHVyZQ==' }])
+  })
+
+  it('sends no picture with a sign-in that changed while it was read', async () => {
+    let swap = false
+    const server = turnServer({ authStore: 'keyring', authStatus: () => {
+      if (swap) writeTerminalAuth(process.env.CODEX_HOME!, 'workspace-two', 'replacement-token')
+      return { result: { authMethod: 'chatgpt', authToken: 'e30.e30.sig' } }
+    } })
+    const fake = vi.fn() as unknown as typeof fetch
+    const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] }, {}, { fetch: fake })
+    await service.status({ force: true })
+    swap = true
+    await expect(service.generateImage({ model: 'gpt-image-2', prompt: 'A red kite' }, new AbortController().signal)).rejects.toMatchObject({ kind: 'busy' })
+    expect(fake).not.toHaveBeenCalled()
+  })
+
+  it('forgets a sign-in that changed before its one-use server exited', async () => {
+    const server = turnServer({ authStore: 'keyring', turn: () => null })
+    const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] })
+    const turn = chat(service).catch(() => undefined)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    expect(service.imageModels()).toHaveLength(1)
+    writeTerminalAuth(process.env.CODEX_HOME!, 'workspace-two', 'replacement-token')
+    server.processes.at(-1)!.emit('exit', 1, null)
+    await turn
+    expect(service.imageModels()).toEqual([])
   })
 
   it('reads the store selected by system config before trusting a leftover terminal auth file', async () => {
@@ -1778,6 +1857,125 @@ describe('CodexProviderService options (managed Codex)', () => {
         } finally {
           backend.close()
         }
+      })
+
+      describe('a picture (#3714)', () => {
+        const PNG = Buffer.from('a picture').toString('base64')
+        const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'acct' } })).toString('base64url')
+        const CHATGPT_TOKEN = `e30.${claims}.sig`
+        const KEY = 'sk-proxy-test-key'
+        const BASE = 'http://127.0.0.1:8317/v1'
+        type Sent = { url: string; headers: Record<string, string>; body: Record<string, unknown> }
+        let routeHome: string
+        beforeEach(() => {
+          routeHome = mkdtempSync(join(tmpdir(), 'codex-route-picture-'))
+          writeFileSync(join(routeHome, 'config.toml'), `model_provider = "proxy"\n[model_providers.proxy]\nname = "Proxy"\nbase_url = "${BASE}"\nwire_api = "responses"\nexperimental_bearer_token = "${KEY}"\n`)
+        })
+        afterEach(() => rmSync(routeHome, { recursive: true, force: true }))
+
+        /** A checked entry, on a ChatGPT `plan` or on the agreed route, whose address lists `models`; what it is sent is recorded. */
+        async function entry(on: { plan: string } | { models: unknown; listing?: () => void }, answer: (signal: AbortSignal) => Promise<Response> = async () => Response.json({ created: 1, data: [{ b64_json: PNG }] })) {
+          const route = 'models' in on
+          const base = authServer({ authMethod: 'chatgpt', authToken: CHATGPT_TOKEN })
+          const server = route ? base : scriptedServer((message) => {
+            if (message.method === 'account/read') return { result: { account: { type: 'chatgpt', email: 'me@example.com', planType: on.plan }, requiresOpenaiAuth: true } }
+            if (message.method === 'getAuthStatus') return { result: { authMethod: 'chatgpt', authToken: CHATGPT_TOKEN } }
+            if (message.method === 'model/list') return { result: { data: LISTED, nextCursor: null } }
+            return { result: {} }
+          })
+          const sent: Sent[] = []
+          const fake = vi.fn(async (url: string, init: { headers: Record<string, string>; body?: string; signal: AbortSignal }) => {
+            if (url === `${BASE}/models`) {
+              const listed = Response.json(route ? on.models : {})
+              if (route) on.listing?.()
+              return listed
+            }
+            sent.push({ url, headers: init.headers, body: JSON.parse(init.body!) as Record<string, unknown> })
+            return answer(init.signal)
+          }) as unknown as typeof fetch
+          const service = new CodexProviderService(home, questions, { launch: server.launch, fetch: fake }, {
+            launch: () => ({ binaryPath: binary }),
+            signedOut: () => signedOut,
+            ...(route ? { env: () => ({ CODEX_HOME: routeHome }), modelRoute: () => ({ kind: 'custom' as const, table: 'proxy', baseUrl: BASE }) } : {})
+          })
+          services.push(service)
+          await service.status({ force: true })
+          const make = (signal = new AbortController().signal, model = 'gpt-image-2') => service.generateImage({ model, prompt: 'A red kite', shape: 'landscape' }, signal)
+          return { service, sent, make }
+        }
+        const ids = (service: CodexProviderService) => service.imageModels().map((model) => [model.id, model.default ?? false])
+
+        it("is made with Codex's own request and sign-in on a paid ChatGPT plan, and not offered on a free one", async () => {
+          const paid = await entry({ plan: 'plus' })
+          expect(ids(paid.service)).toEqual([['gpt-image-2', true]])
+          expect(await paid.make()).toEqual({ mimeType: 'image/png', data: PNG })
+          expect(paid.sent).toEqual([{
+            url: `${CHATGPT_CODEX_BASE_URL}/codex/images/generations`,
+            headers: expect.objectContaining({ authorization: `Bearer ${CHATGPT_TOKEN}`, 'chatgpt-account-id': 'acct' }),
+            body: { prompt: 'A red kite', background: 'auto', model: 'gpt-image-2', quality: 'auto', size: '1536x1024' }
+          }])
+          expect(ids((await entry({ plan: 'free' })).service)).toEqual([])
+        })
+
+        it("is made at an agreed route's address with its key, only with the picture models that address lists", async () => {
+          const listed = await entry({ models: { data: [{ id: 'gpt-6.2-sol' }, { id: 'gpt-image-1.5' }, { id: 'gpt-image-2' }] } })
+          expect(ids(listed.service)).toEqual([['gpt-image-1.5', false], ['gpt-image-2', true]])
+          await listed.make()
+          expect(listed.sent).toMatchObject([{ url: `${BASE}/images/generations`, headers: { authorization: `Bearer ${KEY}` } }])
+          expect(ids((await entry({ models: { data: [{ id: 'gpt-6.2-sol' }] } })).service)).toEqual([])
+          expect(ids((await entry({ models: 'not a list' })).service)).toEqual([])
+        })
+
+        it('is asked for only on what the account lists now: a replaced key or an ended plan gets no request', async () => {
+          const models = { data: [{ id: 'gpt-image-2' }] }
+          const route = await entry({ models })
+          writeFileSync(join(routeHome, 'config.toml'), readFileSync(join(routeHome, 'config.toml'), 'utf8').replace(KEY, 'sk-other-test-key'))
+          models.data = [{ id: 'gpt-6.2-sol' }]
+          await expect(route.make()).rejects.toMatchObject({ kind: 'unsupported' })
+          expect(route.sent).toEqual([])
+          // Replaced while the models of the one before are still being read.
+          models.data = [{ id: 'gpt-image-2' }]
+          const swap = (key: string) => writeFileSync(join(routeHome, 'config.toml'), readFileSync(join(routeHome, 'config.toml'), 'utf8').replace(/sk-[a-z-]+/, key))
+          const listing: { models: unknown; listing?: () => void } = { models }
+          const during = await entry(listing)
+          swap('sk-third-test-key')
+          listing.listing = () => swap('sk-fourth-test-key')
+          await expect(during.make()).rejects.toMatchObject({ kind: 'unsupported' })
+          expect(during.sent).toEqual([])
+          const on = { plan: 'plus' }
+          const plan = await entry(on)
+          on.plan = 'free'
+          await expect(plan.make()).rejects.toMatchObject({ kind: 'unsupported' })
+          expect(plan.sent).toEqual([])
+        })
+
+        it.each([
+          ['a lost connection', async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }) }, 'no_answer'],
+          ['an address never reached', async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }) }, 'unreachable'],
+          ['an error that repeats the key', async () => new Response(`bad key ${KEY}`, { status: 401 }), 'signed_out'],
+          ['an error of its own that quotes a quota', async () => new Response('quota: connect ECONNREFUSED', { status: 500 }), 'failed'],
+          ['an answer with no picture', async () => Response.json({ data: [] }), 'no_image']
+        ])('is asked for once, whatever comes back: %s', async (_name, answer, kind) => {
+          const { make, sent } = await entry({ models: { data: [{ id: 'gpt-image-2' }] } }, answer)
+          const error = await make().catch((failure: unknown) => failure)
+          expect(error).toMatchObject({ kind })
+          expect((error as { detail: string }).detail).not.toContain(KEY)
+          expect(sent).toHaveLength(1)
+        })
+
+        it('ends when its turn is stopped, and counts as maybe made when Codex is stopped under it', async () => {
+          const held = (signal: AbortSignal) => new Promise<Response>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true }))
+          const { service, make, sent } = await entry({ models: { data: [{ id: 'gpt-image-2' }] } }, held)
+          const stop = new AbortController()
+          const stopped = make(stop.signal).catch((error: unknown) => error)
+          await vi.waitFor(() => expect(sent).toHaveLength(1))
+          stop.abort()
+          expect(await stopped).toMatchObject({ name: 'AbortError' })
+          const cut = make().catch((error: unknown) => error)
+          await vi.waitFor(() => expect(sent).toHaveLength(2))
+          await service.stopAll('Codex is being updated.')
+          expect(await cut).toMatchObject({ kind: 'no_answer' })
+        })
       })
 
       it('is not used by a managed entry on its own provider, which keeps the app-server route and its marks', async () => {

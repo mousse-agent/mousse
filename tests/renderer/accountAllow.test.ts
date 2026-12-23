@@ -2,9 +2,8 @@
 /**
  * Allow for phones on the Mousse ID account, in the window (account trust §15): the existing approval card, app-wide,
  * for an approval of kind `account` ("Let <name> (<platform>) use this computer?", its short device id, the level
- * picker starting at Work on threads, Allow, Not now, Block); in Settings → Devices, a waiting phone's row with
- * Allow…, an allowed phone's level, and "Let phones on my Mousse ID account in without asking". The daemon is stubbed
- * at `platformRequest`, answering a fake `netEngine.status`.
+ * picker starting at Work on threads, Allow, Not now, Block), and the switches in the Mousse ID window that let devices of
+ * the account in without asking. The daemon is stubbed at `platformRequest`, answering a fake `netEngine.status`.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -91,7 +90,7 @@ const mount = async (element: ReturnType<typeof createElement>) => {
   await flush()
 }
 const button = (name: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === name)
+  [...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === name || item.getAttribute('aria-label') === name)
 const click = async (target: HTMLElement | undefined | null) => {
   expect(target).toBeTruthy()
   await act(async () => target!.click())
@@ -168,30 +167,20 @@ describe('Also allow on (account trust §16)', () => {
   })
 })
 
-describe('Accept phone approvals from your other computers (account trust §16)', () => {
-  const NAME = 'Accept phone approvals from your other computers'
-  const toggle = () => document.querySelector<HTMLElement>(`[role="switch"][aria-label="${NAME}"]`)
+describe('the switch in the Mousse ID window', () => {
+  const ON = status({}, { state: 'active', phones: [], acceptShared: true })
+  const toggle = (name: string) => document.querySelector<HTMLElement>(`[role="switch"][aria-label="${name}"]`)
 
-  it('shows on when the helper says so, and turning it off asks the daemon', async () => {
-    current = status({}, { state: 'active', phones: [], acceptShared: true })
+  it('one yes for a phone counts everywhere: off is sent, and it is the only one', async () => {
+    const name = 'One yes for a phone counts everywhere'
+    current = ON
     await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
-    expect(toggle()?.getAttribute('aria-checked')).toBe('true')
-    await click(toggle())
+    await click(button('Manage Mousse ID'))
+    await click([...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent === 'Devices'))
+    await click(button('Advanced'))
+    expect(document.querySelectorAll('[role="switch"]')).toHaveLength(1)
+    expect(toggle(name)?.getAttribute('aria-checked')).toBe('true')
+    await click(toggle(name))
     expect(calls).toEqual([['netEngine.account.acceptShared', { on: false }]])
   })
-
-  it('is absent when the helper does not say (an older helper)', async () => {
-    current = status({}, { state: 'active', phones: [] })
-    await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
-    expect(toggle()).toBeNull()
-  })
-})
-
-it('turns off automatic computer links independently of phone approvals', async () => {
-  current = { ...status({}, { state: 'active', phones: [], acceptShared: true }), automaticComputers: true }
-  await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
-  const toggle = document.querySelector<HTMLElement>('[role="switch"][aria-label="Connect automatically to my other computers"]')
-  expect(toggle?.getAttribute('aria-checked')).toBe('true')
-  await click(toggle)
-  expect(calls).toEqual([['netEngine.account.automaticComputers', { on: false }]])
 })

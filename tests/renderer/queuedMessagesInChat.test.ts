@@ -271,6 +271,33 @@ describe('queued messages in the conversation', () => {
     expect(reply()).toEqual(['three'])
   })
 
+  it("agents' waiting messages are one row ahead of the person's, each still removable, and keep their places when the person reorders theirs", async () => {
+    const agent = { origin: { kind: 'agent' as const, threadId: 'writer', title: 'Changelog writer' } }
+    await show([queued('x', 'from an agent', agent), queued('y', 'from it again', agent), queued('a', 'one'), queued('b', 'two')])
+    // The person's messages are all their list holds, so agents' ones take none of the room it shows them in.
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
+    expect(row('x').closest('.queued-messages-list')).toBeNull()
+    expect(row('x').closest('details')).toBe(row('y').closest('details'))
+    expect(row('x').closest('details')?.open).toBe(false)
+    await key(row('b').querySelector<HTMLElement>('.queued-message-grip')!, { key: 'ArrowUp', altKey: true })
+    expect(api.reorder).toHaveBeenCalledWith('t1', ['x', 'y', 'b', 'a'])
+    await click(button('y', 'Remove'))
+    expect(api.remove).toHaveBeenCalledWith('t1', 'y')
+  })
+
+  it("an agent's message that waits its turn shows where it runs: between the person's, or behind them all", async () => {
+    const agent = { origin: { kind: 'agent' as const, threadId: 'writer', title: 'Changelog writer' } }
+    const order = () => [...host.querySelectorAll<HTMLElement>('.queued-agent-message, .queued-message-bubble')].map((item) => item.closest<HTMLElement>('[data-queued-id]')!.dataset.queuedId)
+    const items = [queued('x', 'first', agent), queued('a', 'one'), queued('q', 'its turn', agent), queued('b', 'two'), queued('z', 'last', agent)]
+    await show(items)
+    expect(order()).toEqual(['x', 'a', 'q', 'b', 'z'])
+    // The keys on its row are not the next message's.
+    await key(button('q', 'Remove')!, { key: 'Enter', ctrlKey: true })
+    expect(api.promoteToSteer).not.toHaveBeenCalled()
+    await click(button('q', 'Remove'))
+    expect(api.remove).toHaveBeenCalledWith('t1', 'q')
+  })
+
   it('a double click on Send now sends only the clicked message', async () => {
     await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
     await click(button('c', 'Send'))

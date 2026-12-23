@@ -4,9 +4,9 @@ import type { ComputerStatusKind } from '../../../../shared/netEngine/computerSt
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
+import type { DeviceModeLimit } from '../../../../shared/bridge/deviceLimit'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
-import type { BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import type { BotChatSearchEntry, BotChatTranscript } from '../../../../shared/bots/personal/authority'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
 import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
@@ -30,6 +30,7 @@ import type { AnsweredBy } from '../../ThreadApprovals'
 import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
 import type { AppearanceToolHost } from './appearance'
+import type { SettingsToolHost } from './settings'
 import type { VoiceSettingsToolHost } from './voice'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
@@ -90,12 +91,19 @@ export interface AgentSendResult {
   replayed: boolean
   /** The same message was still waiting under another request, and this one joined it: its result is that one's (issue #2044). */
   joined?: true
+  /**
+   * The message goes into this reply, which was running (at its next safe point), or that reply read it. `runId` stays
+   * the message's own run: it ends once the reply reads the message, and is the next turn when the reply ends before.
+   */
+  joinedRunId?: string
+  /** Why a message that was to join the running reply waits in the queue instead (`joinRunning`). */
+  notJoined?: string
   /** A reminder that its chain of agent messages has gone long without a person (`chainNudgeNote`); the message went. */
   chainNote?: string
 }
 
 interface BotThreadWork {
-  level?: BotWorkLevel
+  /** For a personal bot: one of its owner's custom slots, whose model the thread runs on. */
   slot?: string
 }
 
@@ -170,6 +178,8 @@ export type AgentRemoteThreadResult =
       title: string
       /** The mode it was set to there; null until that computer confirmed it. */
       permissionMode: PermissionMode | null
+      /** Set when that computer's limit for this one made the mode stricter than the caller's. */
+      modeLimit?: DeviceModeLimit
       model: { instanceId: string; model: string; effort?: string } | null
       /** The run the first message started there. */
       runId?: string
@@ -219,8 +229,9 @@ export interface RemoteThreadsHost {
   gitDiff?(target: RemoteTarget, path: string, staged: boolean): Promise<string>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
   /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
-  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
-  steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
+  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean; joinRunning?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
+  /** Without `runId`, into the run that is active there. */
+  steer(target: RemoteTarget, runId: string | undefined, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId?: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
   interrupt(target: RemoteTarget, runId: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain>
   /**
    * `thread_archive` of a thread there, under one key per request (`idem`). A refusal (still working, outside the reach,
@@ -242,7 +253,7 @@ export interface RemoteThreadsHost {
    * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
    * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
    */
-  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; modeLimit?: DeviceModeLimit; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
@@ -609,13 +620,13 @@ export interface AppToolHost extends DelegationToolsHost {
   showAgentAction?(target: { threadId: string }, actor: AgentActor, summary: string, options?: { notice?: boolean }): void
   /**
    * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, run under
-   * the caller's permission mode when that is stricter than the thread's, queued behind a running turn, never
-   * a steer, and refused while the thread waits on a question or approval or is paused. A retry with the same
-   * `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
+   * the caller's permission mode when that is stricter than the thread's. With `joinRunning` it goes into the reply that
+   * runs there at its next safe point, or goes first in the queue when it may not (`AgentSendResult.notJoined`); `false`:
+   * first in the queue; left out, at its back. A retry with the same `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
    * thread continues at most once and never after a Stop (`RunEngine.continuationRefusal`).
    */
   /** `predecessor`: a restart the owner tapped, admitted only while that run is still the thread's latest. */
-  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
+  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; joinRunning?: boolean; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
   /**
    * Counts a note that asks for attention as one message of `actor`'s chain (issue #1442). Past the chain's budget the
    * note is kept for the person's Continue or Stop and `AgentMessageHeld` is thrown.
@@ -723,12 +734,16 @@ export interface AppToolHost extends DelegationToolsHost {
   computerUse?(): import('./computer').ComputerUseToolHost | undefined
   /** Renders applet previews (`preview_applet`); absent: the tool says previews are unavailable here. */
   appletPreview?(): import('./applets').AppletPreviewer | undefined
+  /** The profile's pictures from the web, which a preview draws with; absent: a preview shows none. */
+  webPictures?(): import('../../../webPictures/WebPictures').WebPictures | undefined
   /** The profiler's tools (Settings → Labs), read at every call; absent: they are never listed. */
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
   appearance?(): AppearanceToolHost | undefined
   /** The profile's voice chat settings (`voice_settings_read`, `voice_settings_set`), read at every call; absent: unavailable. */
   voice?(): VoiceSettingsToolHost | undefined
+  /** The profile's settings, for a bot's `settings_read` and `settings_set`; absent: they are never listed. */
+  settings?(): SettingsToolHost | undefined
   /** The request `requestId` in any state, or undefined when nobody asked it. */
   approvalRequest?(requestId: string): ApprovalRequestInfo | undefined
   /**

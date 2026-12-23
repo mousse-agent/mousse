@@ -1,6 +1,5 @@
 import {
   LOCAL_STT_MODELS,
-  sttModelsFromProviders,
   type DictationSelection,
   type LocalSttModelId,
   type LocalSttModelStatus
@@ -51,7 +50,7 @@ export function DictationModelPicker({
   onSelect: (selection: DictationSelection) => void
   onLocalModelDeleted?: (modelId: LocalSttModelId) => void
 }) {
-  const providerModels = useProviderSpeechModels(sttModelsFromProviders)
+  const providerModels = useProviderSpeechModels('listen')
   return (
     <SpeechModelPicker
       value={value}

@@ -1,3 +1,4 @@
+import { showChatOnly } from '../../shared/chatOnly'
 import type { ChatMessage, TurnPhase } from '../../shared/types'
 
 /** The kinds of an assistant message that are its words to the person; the rest are steps, notes and markers. */
@@ -15,7 +16,7 @@ export function isReplyText(message: ChatMessage): boolean {
  * never show as this reply.
  */
 export function replyOf(messages: readonly ChatMessage[], before: ReadonlySet<string>): string {
-  return messages.filter((message) => !before.has(message.id) && isReplyText(message)).map((message) => message.content.trim()).join('\n\n')
+  return messages.filter((message) => !before.has(message.id) && isReplyText(message)).map((message) => showChatOnly(message.content, { live: true }).trim()).filter(Boolean).join('\n\n')
 }
 
 const ACTIVE_PHASES = new Set<TurnPhase>(['queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing'])

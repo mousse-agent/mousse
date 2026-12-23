@@ -38,6 +38,10 @@ export interface FakeOpencode {
   promptAnswer: (session: FakeSession, body: Record<string, unknown>) => Promise<{ status: number; value: unknown }> | { status: number; value: unknown }
   /** What happens on `interrupt` (default: the execution ends `interrupted`); `resume` is the `resume=true` query. */
   onInterrupt: (session: FakeSession, resume: boolean) => void
+  /** `interrupt` fails (HTTP 500) and nothing is interrupted. */
+  refuseInterrupt?: boolean | 'not_active'
+  /** Holds the answer to `interrupt` until it resolves. */
+  interruptGate?: Promise<void>
   /** What happens on `DELETE .../inbox/:inboxID` (default: the item is cancelled, `session.inbox.cancelled`). */
   onInboxCancel: (session: FakeSession, inboxId: string) => void
   /** What happens when a permission request is answered. */
@@ -50,6 +54,12 @@ export interface FakeOpencode {
   /** How many plugin listings come back empty first, as from a server still loading them. */
   pluginsLoadingFor: number
   integrations: Array<Record<string, unknown>>
+  /** The sign-ins it was given (`/api/credential`). */
+  credentials: Array<{ id: string; integrationID: unknown; value: unknown }>
+  /** Runs when a session is asked for one text (`generate`), before the answer. */
+  onGenerate?: () => void
+  /** Holds the answer to a new sign-in until it resolves. */
+  credentialGate?: Promise<void>
   /** A reply of the run of `sessionId`: its text and success. */
   reply(sessionId: string, text: string): void
   close(): Promise<void>
@@ -95,6 +105,7 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
     saved: [],
     plugins: [{ id: 'opencode.config.mcp', source: { type: 'builtin' } }],
     pluginsLoadingFor: 0,
+    credentials: [],
     integrations: [{ id: 'anthropic', name: 'Anthropic', connections: [{ id: 'c1' }] }],
     reply: (sessionId, text) => {
       fake.emit('session.execution.started', { sessionID: sessionId })
@@ -136,6 +147,17 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
       return json(200, located(fake.plugins))
     }
     if (req.method === 'GET' && path === '/api/integration') return json(200, located(fake.integrations))
+    if (req.method === 'GET' && path === '/api/credential') return json(200, { data: fake.credentials })
+    if (req.method === 'POST' && path === '/api/credential') {
+      await fake.credentialGate
+      const one = { id: `cred_${++next}`, integrationID: body?.integrationID, value: body?.value }
+      fake.credentials.push(one)
+      return json(200, { data: one })
+    }
+    if (req.method === 'DELETE' && path.startsWith('/api/credential/')) {
+      fake.credentials = fake.credentials.filter((one) => !path.endsWith(`/${one.id}`))
+      return json(204)
+    }
     if (req.method === 'PUT' && path.startsWith('/api/experimental/mcp/')) return json(204)
     if (req.method === 'DELETE' && path.startsWith('/api/experimental/mcp/')) return json(204)
     if (req.method === 'POST' && path === '/api/session') {
@@ -159,6 +181,10 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
         return json(204)
       }
       if (req.method === 'POST' && rest === 'model') return json(204)
+      if (req.method === 'POST' && rest === 'generate') {
+        fake.onGenerate?.()
+        return json(200, { data: { text: 'OK' } })
+      }
       if (req.method === 'POST' && rest === 'prompt') {
         const answer = await fake.promptAnswer(session, body ?? {})
         json(answer.status, answer.value)
@@ -166,6 +192,8 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
         return
       }
       if (req.method === 'POST' && rest === 'interrupt') {
+        if (fake.refuseInterrupt) return fake.refuseInterrupt === 'not_active' ? json(200, { interrupted: false }) : json(500, {})
+        await fake.interruptGate
         json(200, { interrupted: true })
         const resume = url.searchParams.get('resume') === 'true'
         setImmediate(() => fake.onInterrupt(session, resume))

@@ -25,7 +25,8 @@ export interface HarnessCaps {
    * How a person's steer reaches a live turn (`DeliveryController`). Whatever the mode, it never waits for a call that
    * only reads or waits, nor for a `turn_end` provider's turn end: when stopping what runs is cheap it goes in at once,
    * by an interrupt where the provider cannot take it then:
-   * - `native`: the provider takes it mid-turn itself: at once while the model writes, after a running call on its own;
+   * - `native`: the adapter hands it over mid-turn: the message the model writes is cut (by the provider, or by the
+   *   adapter where the provider would first run every call in it), and a running call ends on its own;
    * - `cut_on_announce`: Mousse waits for the running call, then cuts the reply;
    * - `turn_end`: the provider takes nothing mid-turn: Mousse waits for the running call, then interrupts.
    */
@@ -658,7 +659,16 @@ export interface SignInResponse {
 
 /** Progress and completion of one provider operation (`providers.operation`). */
 export type ProviderOperationEvent = ProviderOperationStarted & (
-  | { phase: 'progress'; message: string; /** 0..1 when known. */ fraction?: number; receivedBytes?: number; totalBytes?: number }
+  | {
+      phase: 'progress'
+      message: string
+      /** 0..1 when known. */
+      fraction?: number
+      receivedBytes?: number
+      totalBytes?: number
+      /** It waits for something (running chats) before changing anything: cancelling it now is safe. */
+      waiting?: true
+    }
   | { phase: 'prompt'; prompt: SignInPrompt }
   | { phase: 'completed'; /** Done, with something the user should know (a sign-in saved while its old one waits). */ warning?: string }
   | { phase: 'failed'; error: HarnessError }

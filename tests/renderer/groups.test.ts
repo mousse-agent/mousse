@@ -5,6 +5,19 @@ import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 const state = useGroupsStore.getState
 afterEach(() => state().activate(null))
 
+/** Atlas is gone for this member: the list leaves it out, and the server refuses it. A refusal can also pass, so what
+ * was open stays chosen, with nothing of it shown (`refusedInPlace`). */
+function removeAtlas(api: ReturnType<typeof atlas>) {
+  api['groups.list'] = async () => ({ groups: [api.other] })
+  api['groups.info'] = async () => {
+    throw { code: 'access_denied' }
+  }
+}
+function refusedInPlace(channelId = 'design') {
+  expect(state().target).toEqual({ groupId: 'atlas', channelId })
+  expect(state()).toMatchObject({ view: null, panel: null, channelError: { retryable: true } })
+}
+
 async function disconnected() {
   const api = atlas()
   state().activate('reconnect')
@@ -16,7 +29,8 @@ async function disconnected() {
   await state().refresh()
   expect(state()).toMatchObject({
     online: false,
-    target: null,
+    // Still the open Group, without its details: nobody closed it.
+    target: { groupId: 'atlas', channelId: 'design' },
     panel: null,
     view: null,
     busy: false
@@ -32,12 +46,10 @@ it.each(['retained', 'revoked', 'removed'])(
     const api = await disconnected()
     api.group.revision = '42'
     if (mode === 'revoked') api.group.channels = api.group.channels.filter((c) => c.isGeneral)
-    if (mode === 'removed') api['groups.list'] = async () => ({ groups: [api.other] })
+    if (mode === 'removed') removeAtlas(api)
     await state().refresh()
-    if (mode === 'removed') {
-      expect(state().view).toBeNull()
-      expect(state().target).toBeNull()
-    } else {
+    if (mode === 'removed') refusedInPlace()
+    else {
       expect(state().view?.channel).toMatchObject({
         groupId: 'atlas',
         channelId: mode === 'retained' ? 'design' : 'general',
@@ -86,7 +98,7 @@ it.each(['leave', 'profile', 'new session', 'adapter removed'])(
   }
 )
 
-it('forgets a revoked selection, then closes a removed Group', async () => {
+it('forgets a revoked selection, then shows nothing of a removed Group', async () => {
   const api = atlas()
   state().activate('p')
   await state().connect('p', api)
@@ -96,9 +108,12 @@ it('forgets a revoked selection, then closes a removed Group', async () => {
   await state().refresh()
   expect(state().view?.channel.isGeneral).toBe(true)
   expect(state().view?.channel.botIds).toEqual(['build', 'notes'])
+  removeAtlas(api)
   api['groups.list'] = async () => ({ groups: [] })
   await state().refresh()
-  expect(state().view).toBeNull()
+  refusedInPlace('general')
+  state().leave()
+  await state().refresh()
   expect(state().groups).toEqual([])
 })
 
@@ -136,6 +151,7 @@ it.each(['revoked channel', 'removed Group', 'cancelled view'])(
         deny = () => reject({ code: 'access_denied' })
       })
     const saving = state().save(state().view!, { kind: 'posting', adminsOnly: true })
+    if (mode === 'removed Group') removeAtlas(api)
     api.group.channels = api.group.channels.filter((c) => c.isGeneral)
     let release!: () => void
     const held = new Promise<void>((resolve) => {
@@ -154,11 +170,11 @@ it.each(['revoked channel', 'removed Group', 'cancelled view'])(
     if (mode === 'cancelled view') state().leave()
     release()
     await refreshing
-    expect(state().groups.some((g) => g.groupId === 'atlas')).toBe(mode !== 'removed Group')
     if (mode === 'revoked channel') {
       expect(state().view?.channel).toMatchObject({ groupId: 'atlas', channelId: 'general' })
       expect(state().error).toBeNull()
-    } else {
+    } else if (mode === 'removed Group') refusedInPlace()
+    else {
       expect(state().target).toBeNull()
       expect(state().view).toBeNull()
     }
@@ -190,7 +206,7 @@ it.each(['late denial', 'late success', 'removed Group', 'same channel'])(
     const refreshing = state().refresh()
     await started.promise
     api.group.revision = '45'
-    if (mode === 'removed Group') api['groups.list'] = async () => ({ groups: [api.other] })
+    if (mode === 'removed Group') removeAtlas(api)
     else if (mode !== 'same channel')
       api.group.channels = api.group.channels.filter((c) => c.isGeneral)
     write.reject({ code: 'access_denied' })
@@ -201,7 +217,7 @@ it.each(['late denial', 'late success', 'removed Group', 'same channel'])(
     expect(state().view).toBe(recovered)
     expect(state()).toMatchObject({ busy: false, panel: null })
     if (mode === 'removed Group') {
-      expect(state().target).toBeNull()
+      refusedInPlace()
       expect(recovered).toBeNull()
     } else {
       expect(recovered?.channel).toMatchObject({

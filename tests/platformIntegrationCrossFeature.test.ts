@@ -41,7 +41,7 @@ it('E2E08 adds Skill and real anonymous, OAuth and stdio MCP installations for m
   const origin = `http://127.0.0.1:${(http.address() as { port: number }).port}`
   let main: MousseMainService | undefined, server: MmsProtocolServer | undefined, rpc: LocalMmsClient | undefined
   try {
-    main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true })
+    main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
     const profile = main.getInstallationHost()!.manager.create({ displayName: 'Integration owner', slug: 'integration-owner' })
     const services = await main.getProfileServices(profile.id)
     server = new MmsProtocolServer({ mms: main, ownerToken: 'fixture-owner' })

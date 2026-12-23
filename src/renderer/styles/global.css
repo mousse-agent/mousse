@@ -597,8 +597,7 @@ html.platform-darwin .overlay-titlebar {
 }
 
 .overlay-page-drag-header .overlay-titlebar-back,
-.overlay-page-drag-header .settings-back-btn,
-.overlay-page-drag-header .overlay-page-back {
+.overlay-page-drag-header .settings-back-btn {
   cursor: pointer;
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -811,9 +810,6 @@ html.platform-darwin .overlay-titlebar {
 .chat-user-bubble .chat-user-markdown {
   --an-foreground: var(--an-user-message-text);
 }
-.chat-user-bubble.is-agent .chat-user-markdown {
-  --an-foreground: var(--text-primary);
-}
 /* A long prompt shows its first 176px, fading out, until "Show full message" is pressed. */
 .chat-user-text.is-folded {
   max-height: 176px;
@@ -856,67 +852,6 @@ html.platform-darwin .overlay-titlebar {
 }
 .chat-user-bubble .chat-user-image-carousel {
   margin-left: 0;
-}
-/* A message another thread's agent sent: a soft neutral fill on the pane, not the person's colour, with a header naming
-   the agent. A bot's takes a soft tint of its own colour (user-message.tsx sets --from-colour). Fills, no outline. */
-.chat-user-bubble.is-agent {
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--pane-surface, var(--surface-soft)));
-  color: var(--text-primary);
-}
-.chat-user-bubble.is-agent.is-bot {
-  background: color-mix(in srgb, var(--from-colour) 13%, var(--pane-surface, var(--surface-soft)));
-}
-/* It folds sooner than a person's prompt (AGENT_FOLD_HEIGHT in user-message.tsx). */
-.chat-user-bubble.is-agent .chat-user-text.is-folded {
-  max-height: 110px;
-}
-/* "Agent · <sending thread>": the robot, the word, then the thread's title, which opens it. A bot's: "<face> <name> · open". */
-.chat-agent-sender {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.3;
-}
-.chat-agent-sender > svg {
-  flex: none;
-}
-.chat-agent-sender-kind {
-  flex: none;
-  color: var(--text-primary);
-  font-weight: 600;
-}
-.chat-agent-sender-link,
-.chat-agent-sender-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chat-agent-sender-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-decoration: none;
-  cursor: pointer;
-}
-/* A bot's message: its face, drawn still, in place of the robot. */
-.chat-bot-sender .chat-bot-sender-face {
-  flex: none;
-}
-.chat-agent-sender-link:hover {
-  color: var(--text-primary);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.chat-agent-sender-link:focus-visible {
-  border-radius: 4px;
-  outline: none;
-  background-image: var(--ui-focus-layer);
 }
 /* "from <computer>" under a turn that a person on another of the user's computers sent. */
 .chat-user-sent-from {

@@ -9,8 +9,8 @@ import { LocalMmsClient, MmsProtocolServer } from '../src/mms/protocol'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../src/shared/workflowPlatform'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import { INTEGRATION_CAPABILITY } from '../src/shared/integrationPlatform'
-import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
-import { createWorkflowExecutionClient } from '../src/renderer/services/workflowExecutionClient'
+import { createWorkflowDefinitionsClient } from './fixtures/agent-platform/workflowDefinitionsClient'
+import { createWorkflowExecutionClient } from './fixtures/agent-platform/workflowExecutionClient'
 import { createIntegrationPlatformClient } from '../src/renderer/services/integrationPlatformClient'
 import type { WorkflowBundle } from '../src/shared/workflows'
 
@@ -31,7 +31,7 @@ async function fixture() {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const root = mkdtempSync(join(tmpdir(), 'mousse-workflow-integrations-')); roots.push(root)
   const homeDir = join(root, 'home'), callLog = join(root, 'mcp-calls.jsonl'), eventLog = join(root, 'mcp-events.jsonl')
-  let main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true })
+  let main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
@@ -55,7 +55,7 @@ async function fixture() {
   return {
     root, homeDir, callLog, eventLog, alice, bob, connect, close,
     services: (profileId = alice.id) => main.getProfileServices(profileId),
-    restart: async () => { await close(); main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true }); endpoint = await startServer() },
+    restart: async () => { await close(); main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true }); endpoint = await startServer() },
     calls: () => existsSync(callLog) ? readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []
   }
 }

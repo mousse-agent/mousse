@@ -21,7 +21,10 @@ function readPending(threadId: string): Promise<PendingUserQuestions[]> {
   return read
 }
 
-/** The questions and approvals of the thread shown. A side thread opens without a main-view snapshot. */
+/**
+ * The questions and approvals of the thread shown. A side thread opens without a main-view snapshot (`readWaiting`). When
+ * the window catches up with the service, the thread's are read again: one closed meanwhile was never told.
+ */
 export function watchThreadQuestions(threadId: string | null | undefined, listener: ThreadQuestionListener, readWaiting: boolean): () => void {
   const { orchestrator } = window.mousse
   const belongsHere = (id: string | undefined) => id === threadId || (!id && !readWaiting)
@@ -53,12 +56,15 @@ export function watchThreadQuestions(threadId: string | null | undefined, listen
       if (changes === duringRead) changes = undefined
     })
   }
-  const offReconnect = readWaiting ? window.mousse.app.onWindowReconnected(refresh) : undefined
+  // With no thread named, any thread's questions may have changed while the window missed events.
+  const offCaughtUp = orchestrator.onOpenQuestionsChanged?.((change) => {
+    if (!change.threadId) refresh()
+  })
   if (readWaiting) refresh()
   return () => {
     changes = undefined
     offPending()
     offCleared()
-    offReconnect?.()
+    offCaughtUp?.()
   }
 }

@@ -26,7 +26,7 @@ const MODEL_CHOICES = {
 
 export const readyBotModelChoices = {
   ...MODEL_CHOICES,
-  last: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET }
+  last: { talk: SONNET, work: SONNET }
 }
 
 export const AT = '2026-11-07T09:00:00.000Z'
@@ -222,6 +222,16 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       rows[at] = emoji === null ? rest : { ...rest, reaction: emoji }
       return rows[at]!
     })),
+    undoSettings: vi.fn((botId, messageId) => record('undoSettings', [botId, messageId], () => {
+      const rows = fake.chats[botId] ?? []
+      const at = rows.findIndex((entry) => entry.id === messageId)
+      rows[at] = { ...rows[at]!, cards: rows[at]!.cards!.map((card) => {
+        if (card.type !== 'settings') return card
+        const { undo: _undo, ...rest } = card
+        return { ...rest, undone: true as const }
+      }) }
+      return rows[at]!
+    })),
     answer: vi.fn((botId, askId, answer) => record('answer', [botId, askId, answer], () => {
       const rows = fake.chats[botId] ?? []
       const row = rows.find((entry) => entry.ask?.askId === askId)
@@ -267,7 +277,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return next
     })),
     addSchedule: vi.fn((botId, when, prompt, model) => record('addSchedule', [botId, when, prompt, model], () => detail(botId))),
-    model: vi.fn((botId) => record('model', [botId], () => ({ ...MODEL_CHOICES, slots: { talk: null, light: null, medium: null, hard: null } }))),
+    model: vi.fn((botId) => record('model', [botId], () => ({ ...MODEL_CHOICES, slots: { talk: null, work: null } }))),
     setSlots: vi.fn((botId, change) => record('setSlots', [botId, change], () => detail(botId).summary)),
     setCustomSlot: vi.fn((botId, name, pick, description) => record('setCustomSlot', [botId, name, pick, description], () => detail(botId).summary)),
     clearChat: vi.fn((botId) => record('clearChat', [botId], () => { fake.chats[botId] = [] })),

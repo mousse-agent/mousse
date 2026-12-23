@@ -1,4 +1,5 @@
 import type { MonitorEnd, MonitorKind } from './backgroundWork'
+import type { ComputerId } from './ref'
 import type { AnsweredQuestion } from './types'
 
 /**
@@ -133,7 +134,8 @@ export interface SubagentSummary {
    */
   forkedFrom?: SubagentForkOrigin
   /**
-   * A takeaway of this subagent's that waits for its parent's next message (`subagents.attachTakeaway`). Absent once a
+   * A takeaway of this subagent's that waits for its parent's next message: a direct review's reply, attached when it
+   * finishes, or text a person attached (`subagents.attachTakeaway`). Absent once a
    * turn of the parent takes it; back if that turn ends without delivering it (stopped or failed).
    */
   pendingTakeaway?: SubagentTakeaway
@@ -176,6 +178,17 @@ export const SUBAGENT_FORK_EXCERPT_MAX_CHARS = 20_000
 
 /** Longest takeaway a subagent hands its parent, in characters. */
 export const SUBAGENT_TAKEAWAY_MAX_CHARS = 8_000
+
+/** The takeaway a reply starts as: the whole reply when it fits, else cut at a paragraph or word break with an ellipsis. */
+export function takeawayDraft(reply: string, max = SUBAGENT_TAKEAWAY_MAX_CHARS): string {
+  const text = reply.trim()
+  if (text.length <= max) return text
+  const room = text.slice(0, max - 1)
+  const paragraph = room.lastIndexOf('\n\n')
+  const word = room.search(/\s\S*$/)
+  const cut = paragraph >= max * 0.6 ? paragraph : word >= max * 0.6 ? word : room.length
+  return `${room.slice(0, cut).trimEnd()}…`
+}
 
 /**
  * `subagents.fork`: a person starts a forked subagent of `threadId` (the composer's "Review with…"). It runs on exactly
@@ -276,8 +289,12 @@ export interface SubagentComputer {
   lastError?: string
   /** A Stop has not reached that computer yet; it is sent when that computer answers. */
   stopRequested?: true
+  /** Its public id, which names it on every computer (`ThreadRunsOn.computer`). */
+  computer?: ComputerId
   /** True when the subagent runs on the computer currently viewing the parent thread (`ref` is its plain local thread id). */
   local?: true
+  /** The computer viewing the parent thread is not connected to the one the subagent runs on, so there is no `ref`. */
+  unpaired?: true
 }
 
 /**
@@ -311,9 +328,10 @@ export interface SubagentNoticeItem {
   note?: { from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot' | 'relay'; text: string }
   /**
    * With `event: 'monitor'`: what this thread's monitor, background command or hold reported (`delegationId` is its id,
-   * `title` its description, `childThreadId` the thread itself), and on its last notice how it ended.
+   * `title` its description, `childThreadId` the thread itself), shortly before its time runs out how many minutes it has
+   * left, and on its last notice how it ended.
    */
-  monitor?: { kind: MonitorKind; lines: string[]; dropped?: number; end?: MonitorEnd; tail?: string }
+  monitor?: { kind: MonitorKind; lines: string[]; dropped?: number; minutesLeft?: number; end?: MonitorEnd; tail?: string }
   /**
    * With `event: 'wake'`: this thread's own wake-up (`wake`) is due or what it waited on happened (`delegationId` is its
    * id, `title` what happened in a few words, `childThreadId` the thread itself); `brief` is what the agent wrote for itself.

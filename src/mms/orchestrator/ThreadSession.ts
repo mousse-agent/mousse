@@ -107,9 +107,12 @@ export class ThreadSession {
    * agent. Kept while the thread shows stopped, so its end is not announced to the person who stopped it.
    */
   stoppedBy?: 'person' | 'agent'
+  /** What the thread showed when its turn was admitted, if that was a stopped turn (`OrchestratorService.showStopped`). */
+  stoppedTurnBefore?: import('../../shared/types').TurnState
   /**
-   * Ends the waits of a turn that is still being set up (its worktree, the snapshot it starts from) when a Stop comes
-   * then, so a repository another operation holds cannot keep a stopped thread busy. Cleared once the turn runs.
+   * Ends a turn that has not started when a Stop comes then, the waits of its setup too (its worktree, the snapshot it
+   * starts from), so a repository another operation holds cannot keep a stopped thread busy. Made by the setup, or by a
+   * Stop that comes before it. Cleared once the turn runs, and with the admission.
    */
   setupStop: AbortController | null = null
   /** The wait the windows were last told the queue's pending messages have (`QueuedMessage.waitsFor`). */
@@ -152,8 +155,10 @@ export class ThreadSession {
    * 'primary'`): its turns never provision a worktree.
    */
   primaryCheckout: { path: string } | null = null
-  /** Cross-process execution lease held while a main-thread turn runs. */
+  /** Execution lease held while a main-thread turn runs. */
   executionLease: ThreadLeaseHandle | null = null
+  /** Takes the running turn's agent out of its folder (`enterFolder`). */
+  leaveFolder?: () => void
   /**
    * Per-thread agent/task registries (Phase 4 multi-tenant).
    * Selection must never swap these between threads.

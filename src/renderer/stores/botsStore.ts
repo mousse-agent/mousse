@@ -2,6 +2,8 @@ import type { FileAsset } from '../../shared/types'
 import { botActionRefusal } from '../../shared/bots/personal/actionRefusal'
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import { mayAnswerCard } from '../../shared/spokenWords'
+import { withDraftAppended } from '../hooks/useThreadQueue'
 import { BOT_TYPING_SIGNAL_MS, waitsOnOwner, type BotChatMessage, type BotChatQuote, type BotChip, type BotDetail, type BotSummary } from '../../shared/bots/personal/chat'
 import { presenceBusy, summaryPresence, type BotPresenceState } from '../../shared/bots/personal/presence'
 import type { BotTalkUsage } from '../../shared/bots/personal/talkUsage'
@@ -116,9 +118,9 @@ export interface NewBotDraft {
   name: string
   description: string
   /**
-   * The rows on Runs on (#673, `BotModelRows`), each a pick or null (Pick a model). null until Runs on's choices come:
-   * then the owner's last bot's picks that are still offered (`seedNewBotRows`), else every row empty. Create bot waits
-   * until every row holds a pick.
+   * The rows on Runs on (#673, `BotModelRows`), each a pick or null (Pick a model; Work: Same as Talk). null until
+   * Runs on's choices come: then the owner's last bot's picks that are still offered (`seedNewBotRows`), else both rows
+   * empty. Create bot waits until Talk holds a pick.
    */
   slots: BotShownRows | null
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
@@ -128,6 +130,8 @@ export interface NewBotDraft {
    * only to a service that takes it.
    */
   devices: string[]
+  /** The Devices step's "All my devices": null until switched here, which starts it from the owner's last new bot. */
+  everyDevice: boolean | null
   /**
    * Lives on: another computer the bot is made on (one where this computer has Full bot access), or null for this
    * computer, the default. Picking another clears the model rows, the Images row and the devices, which are that
@@ -143,12 +147,10 @@ export interface NewBotDraft {
   sandbox: NewBotSandbox
   /** The step New bot shows, so closing and reopening returns to it. */
   step: NewBotStep
-  /** The owner typed or picked something: a click beside the dialog no longer closes it. */
-  touched: boolean
 }
 /** New bot's steps: the look, what it does (name and sentence), where it runs, its sandbox, and (with other devices) which reach it. */
 export type NewBotStep = 'look' | 'about' | 'runsOn' | 'sandbox' | 'devices'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look', touched: false }
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], everyDevice: null, node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look' }
 
 /**
  * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
@@ -337,7 +339,7 @@ interface BotsState {
   removeReference(botId: string, referenceId: string): void
   /** Reply to a message (null: not any more). */
   setReplyingTo(botId: string, quote: BotChatQuote | null): void
-  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: { spoken?: true }): Promise<void>
+  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: { spoken?: true; requestId?: string }): Promise<void>
   /**
    * Retry on the bot's failed message `messageId`: the owner's words and files of the turn that failed are sent again
    * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
@@ -368,6 +370,8 @@ interface BotsState {
    * it. `null` removes it. It never starts a turn.
    */
   react(botId: string, messageId: string, emoji: string | null): Promise<void>
+  /** Undo on Mousse's line about settings the bot changed. */
+  undoSettings(botId: string, messageId: string): Promise<void>
   exportMemory(botId: string, askId: string): Promise<void>
   /**
    * A bot of another computer's memory export, into `dir`, a folder on that computer picked by browsing it; then Allow.
@@ -377,7 +381,7 @@ interface BotsState {
   openNewBot(): void
   /** Closes New bot; what was put in stays for the next time it opens. */
   closeNewBot(): void
-  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched' | 'step'>>): void
+  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'step'>>): void
   /**
    * New bot's rows once Runs on's choices come: the draft's rows, else `last` (the owner's last bot's picks), each kept
    * only while `offered` (a pick no longer offered is empty again). Seeding is not putting anything in.
@@ -1341,7 +1345,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const typed = remote ? typedText : tagTypedBots(typedText, get().reach[botId]?.bots ?? [])
       const attachments = get().attachments[botId] ?? []
       const references = remote ? [] : get().references[botId] ?? []
-      const replyTo = get().replyingTo[botId]
+      // Words said in voice chat are no answer to a card (`mayAnswerCard`): its "Answering" line stays in the composer.
+      const quoted = get().replyingTo[botId]
+      const replyTo = quoted && !mayAnswerCard(options) && get().chats[botId]?.open.some((message) => message.id === quoted.id) ? undefined : quoted
       // Each thread pill goes as its link on a line of its own: the chat shows it as the thread's chip, and the bot reads
       // the thread by reference.
       const text = [typed, references.flatMap((reference) => (reference.threadId ? [threadLink(reference.threadId)] : [])).join('\n')].filter(Boolean).join('\n\n')
@@ -1364,7 +1370,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const previous = failedSends.get(botId)
       const admission = previous?.text === text && previous.replyToId === replyTo?.id
         ? previous
-        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: crypto.randomUUID() }
+        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: options?.requestId ?? crypto.randomUUID() }
       failedSends.delete(botId)
       const shown: BotChatMessage = {
         seq: Number.MAX_SAFE_INTEGER, id: pendingId(admission.clientRequestId), at: new Date().toISOString(), author: 'owner', kind: 'text',
@@ -1376,7 +1382,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         drafts: spokenText === undefined ? { ...state.drafts, [botId]: '' } : state.drafts,
         attachments: { ...state.attachments, [botId]: [] },
         references: { ...state.references, [botId]: [] },
-        replyingTo: withoutKey(state.replyingTo, botId),
+        replyingTo: replyTo ? withoutKey(state.replyingTo, botId) : state.replyingTo,
         pending: { ...state.pending, [botId]: [...(state.pending[botId] ?? []), shown] }
       }))
       const previews = attachments.flatMap((attached) => (attached.previewUrl ? [attached.previewUrl] : []))
@@ -1405,7 +1411,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         set((state) => ({
           error: errorText(cause),
           errorBotId: botId,
-          drafts: spokenText === undefined ? { ...state.drafts, [botId]: state.drafts[botId] || typed } : state.drafts,
+          drafts: { ...state.drafts, [botId]: spokenText === undefined ? state.drafts[botId] || typed : withDraftAppended(state.drafts[botId] ?? '', typed) },
           // The unsent threads come back, before any pasted while it was sending.
           references: { ...state.references, [botId]: [...references, ...(state.references[botId] ?? []).filter((entry) => !references.some((sent) => sent.id === entry.id))] },
           attachments: { ...state.attachments, [botId]: state.attachments[botId]?.length ? state.attachments[botId]! : attachments },
@@ -1606,6 +1612,17 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
     },
 
+    async undoSettings(botId, messageId) {
+      const owner = epoch
+      set({ error: null })
+      try {
+        const message = await bots().undoSettings(botId, messageId)
+        if (owner === epoch) putMessages(botId, [message])
+      } catch (cause) {
+        if (owner === epoch) fail(owner, cause, botId)
+      }
+    },
+
     async loadMemory(botId) {
       const owner = epoch
       try {
@@ -1692,13 +1709,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     closeNewBot() { set({ newBotOpen: false, error: null }) },
 
-    setNewBotDraft(change) { set((state) => ({ newBotDraft: { ...state.newBotDraft, ...change, touched: true } })) },
+    setNewBotDraft(change) { set((state) => ({ newBotDraft: { ...state.newBotDraft, ...change } })) },
 
     seedNewBotRows(last, offered) {
       set((state) => {
         const rows = state.newBotDraft.slots ?? last
         const keep = (pick: BotModelPick | null | undefined) => (pick && offered(pick) ? pick : null)
-        return { newBotDraft: { ...state.newBotDraft, slots: { talk: keep(rows?.talk), light: keep(rows?.light), medium: keep(rows?.medium), hard: keep(rows?.hard) } } }
+        return { newBotDraft: { ...state.newBotDraft, slots: { talk: keep(rows?.talk), work: keep(rows?.work) } } }
       })
     },
 
@@ -1767,7 +1784,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         // A bot of another computer is closed by its computer with the same call, first there too.
         const remote = !!get().bots.find((bot) => bot.id === botId)?.lives
         if (!remote) await bots().setOffers(botId, false)
-        await bots().setDevices(botId, { mode: 'this_computer' }, remote || undefined)
+        await bots().setDevices(botId, { mode: 'this_computer' }, { closeOffers: remote })
         if (owner !== epoch) return
         // The list's lock shows at once; the service's `bots.changed` reads it again too. A bot of another computer now
         // reaches its own computer and this one, which its list does not show.

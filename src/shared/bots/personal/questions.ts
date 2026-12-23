@@ -326,8 +326,8 @@ export const MAX_QUESTION_CHOICES = 5
 export const MAX_CHOICE_LABEL_CHARS = 40
 export const MAX_CHOICE_DETAIL_CHARS = 120
 
-/** The most questions one `question_ask` call may ask together (`questions`). */
-export const MAX_QUESTIONS_PER_CALL = 10
+/** The most questions one `question_ask` call may ask together (`questions`). A bot hears of it only when a call goes past it. */
+export const MAX_QUESTIONS_PER_CALL = 3
 
 /**
  * What `question_ask` is refused with when it repeats a question the owner has not answered or written about since:
@@ -557,6 +557,13 @@ function choiceActionOf(given: Record<string, unknown>): { restart?: string[]; h
     return { start: line }
   }
   return {}
+}
+
+/** A question a bot asks the people of a chat Group (`BotEngine.askInGroup`): it carries no action and grants nothing. */
+export interface BotGroupQuestion {
+  question: string
+  choices: { label: string; detail?: string }[]
+  other: boolean
 }
 
 /** One question of an `question_ask` call, as Mousse keeps it: what it asks, and what happens if the owner doesn't answer. */

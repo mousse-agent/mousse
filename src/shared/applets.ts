@@ -1,7 +1,7 @@
 /** Explicit, offline applet submissions. Ownership and permissions are never model supplied. */
 export const APPLET_SOURCE_LIMIT = 512 * 1024
 export const APPLET_STATE_LIMIT = 64 * 1024
-export const APPLETS_PER_MESSAGE = 3
+export const APPLETS_PER_MESSAGE = 10
 export interface AppletSubmission {
   schemaVersion: 1
   title: string
@@ -75,11 +75,8 @@ function viewportSizing(css: string): string | null {
 }
 /** A quoted piece of source in a message, kept short: the message goes back to the model, which has the source. */
 const shown = (text: string): string => (text.length > 60 ? text.slice(0, 59) + '…' : text)
-/**
- * New applets may not size themselves to the frame. Published applets that already do still load and render; the
- * page's height report ignores changes that only follow the frame. JavaScript that sets such sizes is not checked.
- */
-function rejectViewportSizing(source: { html: string; css: string }): void {
+/** What in `source` is sized to its frame, each with where it is. */
+export function viewportSized(source: { html: string; css: string }): string[] {
   const found: string[] = []
   const inCss = viewportSizing(source.css)
   if (inCss) found.push(`"${shown(inCss)}" in css`)
@@ -94,6 +91,14 @@ function rejectViewportSizing(source: { html: string; css: string }): void {
     if (unit) found.push(`"${shown(unit[0].trim())}" in a style attribute`)
     else if (full) found.push(`"${shown(full[1])}" on <${shown(tag[1].toLowerCase())}>`)
   }
+  return found
+}
+/**
+ * New applets may not size themselves to the frame. Published applets that already do still load and render; the
+ * page's height report ignores changes that only follow the frame. JavaScript that sets such sizes is not checked.
+ */
+function rejectViewportSizing(source: { html: string; css: string }): void {
+  const found = viewportSized(source)
   if (found.length)
     throw new AppletValidationError(
       `Applet sizes itself to the viewport (${found.slice(0, 3).join(', ')}). The applet frame grows to fit its content, so vh, svh, lvh, dvh, vmin and vmax units, and height or min-height 100% on html or body, would make it grow without end. Use content-driven heights or pixel heights instead.`
@@ -184,7 +189,7 @@ export function extractAppletParts(
     if (start > cursor) parts.push({ type: 'text', text: content.slice(cursor, start) })
     try {
       if (++count > APPLETS_PER_MESSAGE)
-        throw new AppletValidationError('Only three applets are allowed per message.')
+        throw new AppletValidationError(`A message holds at most ${APPLETS_PER_MESSAGE} applets.`)
       parts.push({
         type: 'submission',
         submission: validateAppletSubmission(JSON.parse(content.slice(bodyStart, end.index)), options),

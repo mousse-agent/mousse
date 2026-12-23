@@ -12,12 +12,13 @@ import { Writable } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { installFolderLockPath, takeInstallFolderLock, takeOverInstallFolderLock } from '../../src/main/updates/installFolderLock'
 import { downloadVerified, DownloadError } from '../../src/mms/updates/selfInstall/download'
-import { launchdPrintMatches, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
+import { launchdJobRuns, launchdPrintMatches, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
 import { lockFolderOf, runProgram } from '../../src/mms/updates/selfInstall/installer'
 import { readReleaseRecord, treeDigest, writeReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
 import { atomicExchange, checkBundle, cloneBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
 import { parseSupervisor, parseTarget } from '../../src/mms/updates/selfInstall/target'
 import { carriesVersion, INSTALLED_HANDOFF, installedHandoffScript, psQuote, setupArguments, swapPortable, winArg, winPortableAssetName, winSetupAssetName } from '../../src/mms/updates/selfInstall/winInstaller'
+import { NO_INTEL_MAC_BUILD } from '../../src/shared/updates'
 import { buildSystemdUnitContent, parseExecStart, systemdWord } from '../../src/mms/startup/linuxSystemd'
 import { pointUnitAtLauncher, unitExecutable } from '../../src/mms/updates/selfInstall/linuxLayout'
 
@@ -102,6 +103,24 @@ describe('the install lock across the service, its handoff and anyone else', () 
 describe('macOS: the signed bundle', () => {
   const REQ = 'anchor apple generic and identifier "com.ryspa.mousse" and certificate leaf[subject.OU] = ABCDE12345'
   const sign = (team: string) => `Executable=/x\nIdentifier=com.ryspa.mousse\nTeamIdentifier=${team}\n`
+
+  it('an Intel Mac is told to build a release that has no Intel file from source', async () => {
+    const root = temp('mousse-intel-')
+    const sums = `${'a'.repeat(64)}  ${macAssetName('0.4.0', 'arm64')}\n`
+    const server = createServer((_req, res) => void res.end(sums))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    try {
+      const installer = new MacInstaller({ platform: 'darwin', root, app: join(root, 'Mousse.app'), arch: 'x64' }, '0.3.0', {
+        feed: { releasesUrl: base, fileUrl: (version, name) => `${base}/${version}/${name}` },
+        lock: () => () => undefined
+      })
+      expect(await installer.prepare('0.4.0')).toEqual({ ok: false, error: 'version_unavailable', detail: NO_INTEL_MAC_BUILD })
+    } finally {
+      server.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 
   it('names the architecture zip and reads the team and requirement a bundle is signed with', () => {
     expect(macAssetName('0.1.5-nightly.20261130.195', 'arm64')).toBe('Mousse-0.1.5-nightly.20261130.195-arm64-mac.zip')
@@ -303,12 +322,20 @@ describe('macOS: the signed bundle', () => {
     }
   })
 
-  it('restarts through a login agent only when the agent starts this bundle\'s CLI', () => {
-    const cli = '/Users/u/Applications/Mousse.app/Contents/Resources/mousse-cli'
-    const printed = (program: string, pid = 42) => `gui/501/com.example.test = {\n\tactive count = 1\n\tprogram = ${program}\n\targuments = {\n\t\t${program}\n\t\tservice\n\t\trun\n\t}\n\tpid = ${pid}\n}\n`
+  it('restarts through a login agent only when the agent starts this bundle\'s executable', async () => {
+    const app = '/Users/u/Applications/Mousse.app'
+    const bin = `${app}/Contents/MacOS/Mousse`
+    const cli = `${app}/Contents/Resources/mousse-cli`
+    const printed = (program: string, pid = 42, extra = '') => `gui/501/com.example.test = {\n\tactive count = 1\n\tprogram = ${program}\n\targuments = {\n\t\t${program}\n${extra}\t\tservice\n\t\trun\n\t}\n\tpid = ${pid}\n}\n`
+    expect(launchdPrintMatches(printed(bin, 42, '\t\t--cli\n'), bin, 42)).toBe(true)
     expect(launchdPrintMatches(printed(cli), cli, 42)).toBe(true)
     expect(launchdPrintMatches(printed(cli), cli, 43)).toBe(false)
     expect(launchdPrintMatches(printed('/Applications/Other.app/Contents/Resources/mousse-cli'), cli)).toBe(false)
+
+    const target = { platform: 'darwin' as const, root: '/Users/u/Applications/.mousse-versions', app, arch: 'arm64' as const }
+    expect(await launchdJobRuns('com.example.test', target, 42, async () => ({ code: 0, stdout: printed(bin, 42, '\t\t--cli\n'), stderr: '' }))).toBe(true)
+    expect(await launchdJobRuns('com.example.test', target, 42, async () => ({ code: 0, stdout: printed(cli, 42), stderr: '' }))).toBe(true)
+    expect(await launchdJobRuns('com.example.test', target, 42, async () => ({ code: 0, stdout: printed('/Applications/Other.app/Contents/MacOS/Mousse', 42, '\t\t--cli\n'), stderr: '' }))).toBe(false)
   })
 })
 
@@ -566,7 +593,7 @@ describe('systemd units with spaces in their paths', () => {
     expect(unit).toContain('Environment="MOUSSE_HOME=/home/Ada Lovelace/Mousse Home"\n')
     expect(unitExecutable(unit)).toBe('/home/Ada Lovelace/.local/bin/mousse-cli')
     // A plain path is written exactly as before.
-    expect(buildSystemdUnitContent('/u/mousse-cli', '/u/.mousse')).toContain('ExecStart=/u/mousse-cli service run\nRestart=on-failure\nEnvironment=MOUSSE_HOME=/u/.mousse\n')
+    expect(buildSystemdUnitContent('/u/mousse-cli', '/u/.mousse')).toContain('ExecStart=/u/mousse-cli service run\nRestart=on-failure\nRestartPreventExitStatus=75\nEnvironment=MOUSSE_HOME=/u/.mousse\n')
   })
 
   it('points a quoted unit at the launcher, keeping its prefix, arguments and every other line', () => {

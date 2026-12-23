@@ -1,22 +1,28 @@
-import type { BrowserWindow, IpcMainInvokeEvent, NativeImage, Rectangle, WebContents } from 'electron'
+import type { BrowserWindow, ContextMenuParams, IpcMainInvokeEvent, MenuItemConstructorOptions, NativeImage, Rectangle, WebContents } from 'electron'
 import { randomBytes } from 'node:crypto'
 import type { BrowserHostControlRequest, BrowserHostHandler } from './BrowserHostClient'
+import type { PickedRect } from './elementPicker'
+import { pageMenuTemplate } from './pageMenu'
 import { DomainRpcError } from '../../mms/protocol/domainRegistry'
 import { NativeTabs, browserPartition, inScope, type BrowserOwner, type NativeTabEvents, type TabScope } from './NativeTabs'
-import { BROWSER_HOST_MAX_FRAME_BYTES, BrowserHostTransportError, type BrowserHostControlResult, type BrowserHostForgottenSession, type BrowserHostTabControl } from '../../shared/browserHostTransport'
+import { AGENT_TABS_MAX, BROWSER_HOST_MAX_FRAME_BYTES, BrowserHostTransportError, type BrowserHostControlResult, type BrowserHostForgottenSession, type BrowserHostLiveTab, type BrowserHostTabControl, type BrowserTabOpener } from '../../shared/browserHostTransport'
 import {
   browserSessionOf,
   browserThreadRefusal,
   isWebUrl,
+  pickedElementText,
   type BrowserThreadFacts,
+  type NativeBrowserEvent,
   type NativeBrowserHistoryAction,
   type NativeBrowserMountKind,
   type NativeBrowserState,
+  type NativeBrowserTab,
   type NativeTabControl,
   type NativeTabControlOp
 } from '../../shared/nativeBrowser'
 
 export const NATIVE_BROWSER_STATE_CHANNEL = 'browser:changed'
+export const NATIVE_BROWSER_EVENT_CHANNEL = 'browser:event'
 
 /** Who asked: the sending page and the frame in it. */
 export type NativeBrowserCaller = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>
@@ -46,6 +52,13 @@ export interface NativeBrowserHostDeps {
   erasePartition?(partition: string): Promise<boolean>
   /** A tab opened in a partition: an erase still queued for its folder is dropped (`keepBrowserPartition`). */
   keepPartition?(partition: string): void
+  /** What a page's right-click menu needs of the computer. Absent: pages have no menu (a fixture). */
+  desktop?: {
+    showMenu(template: MenuItemConstructorOptions[], window: BrowserWindow): void
+    openExternal(url: string): void
+    copyText(text: string): void
+    copyPicture(png: Uint8Array): Promise<void>
+  }
 }
 
 /**
@@ -58,12 +71,10 @@ export function threadLookupRefusal(error: unknown): null | 'deleting' | undefin
   return refusal.details?.deleting === true ? 'deleting' : null
 }
 
-/**
- * The most tabs agents may keep open in one thread, and in one bot's browser (all of its threads together). Tabs pages
- * open (sign-in windows, links to a new tab) have the same caps of their own: past them a page's new tab is refused.
- */
-export const AGENT_TABS_PER_THREAD = 8
-export const AGENT_TABS_PER_BOT = 12
+/** The most tabs pages may open in one browser (a thread's, or a bot's) while a person browses there: their links add up. */
+export const PERSON_LINK_TABS = 40
+
+const PAGE_CHANGED = 'The page changed. Try again.'
 
 interface PlacedSurface {
   threadId: string
@@ -185,8 +196,10 @@ export class NativeBrowserHost {
   private readonly watched = new WeakSet<BrowserWindow>()
   /** Threads whose tabs wait on the service's word that the thread is gone (`profile\nthread`). */
   private readonly checking = new Map<string, 'reading' | 'refresh'>()
-  /** Tabs an agent opened (through the service), which the caps count and may close. */
-  private readonly agentOpened = new Set<string>()
+  /** Who opened each tab. The service decides by it which tabs an agent may load over or close (`AgentBrowser`). */
+  private readonly openedBy = new Map<string, BrowserTabOpener>()
+  /** The page and control the person last used each tab at (`useOf`), so the service is told once of each. */
+  private readonly used = new Map<string, string>()
   private flushQueued = false
 
   constructor(private readonly deps: NativeBrowserHostDeps) {}
@@ -196,7 +209,16 @@ export class NativeBrowserHost {
       popup: (openerId, id, { background }) => this.popup(openerId, id, background),
       mayOpenPage: (openerId) => this.mayOpenPage(openerId),
       changed: (id) => this.push(this.registry?.ownerOf(id)),
-      closed: (id, tab) => this.closed(id, tab.owner, tab.openerId)
+      pageRefused: (openerId) => this.notice(this.registry?.ownerOf(openerId), 'error', 'Too many tabs are open here. Close some to open more.'),
+      blocked: (id) => {
+        const owner = this.registry?.ownerOf(id)
+        if (owner) this.tell(owner, { kind: 'blocked', threadId: owner.threadId, tabId: id })
+      },
+      used: (id) => this.personUsed(id),
+      contextMenu: (id, params) => this.pageMenu(id, params),
+      downloaded: (id, { name, status, path }) => this.notice(this.registry?.ownerOf(id), status === 'saved' ? 'neutral' : 'error',
+        status === 'saved' ? `Saved ${path ?? name}` : `${name} could not be saved`),
+      closed: (id, tab) => this.closed(id, tab)
     })
     return this.registry
   }
@@ -236,22 +258,17 @@ export class NativeBrowserHost {
       const registry = this.registry
       if (!registry) return []
       return registry.threadsWithTabs(profileId).flatMap(threadId =>
-        registry.list({ profileId, threadId }).map(tab => {
-          const pendingUrl = registry.pendingUrl?.(tab.id)
-          return { ...tab, ...(pendingUrl ? { pendingUrl } : {}), threadId, documentVersion: registry.documentVersion(tab.id) }
-        }))
+        registry.list({ profileId, threadId }).map(tab => this.liveTab(registry, threadId, tab)))
     },
-    openTab: ({ threadId, session, url, downloadDir }, { profileId, signal }) => {
+    openTab: ({ threadId, session, openedBy, url, downloadDir }, { profileId, signal }) => {
       signal.throwIfAborted()
       const owner = { profileId, threadId, session }
-      this.makeRoom(owner)
       const id = this.tabs.open(owner, downloadDir ? { downloadDir } : undefined)
-      this.agentOpened.add(id)
+      this.openedBy.set(id, openedBy)
       this.keepPartition(owner)
-      if (url) this.tabs.navigate(id, url)
+      if (url) void this.tabs.navigate(id, url)
       this.push(owner)
-      const pendingUrl = this.tabs.pendingUrl?.(id)
-      return { ...this.tabs.info(id), ...(pendingUrl ? { pendingUrl } : {}), threadId, documentVersion: this.tabs.documentVersion(id) }
+      return this.liveTab(this.tabs, threadId, this.tabs.info(id))
     },
     closeTab: ({ threadId, tabId }, { profileId, signal }) => {
       signal.throwIfAborted()
@@ -260,15 +277,14 @@ export class NativeBrowserHost {
       if (!inScope(owner, { profileId, threadId })) throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
       this.tabs.close(tabId)
     },
-    navigate: ({ threadId, tabId, documentVersion, to }, { profileId, signal }) => {
+    navigate: async ({ threadId, tabId, documentVersion, to }, { profileId, signal }) => {
       signal.throwIfAborted()
       const registry = this.registry
       const owner = registry?.ownerOf(tabId)
       if (!registry || !owner || !inScope(owner, { profileId, threadId })) throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
       // Only from the page the person saw: one that moved on since is theirs to look at again first.
       if (registry.documentVersion(tabId) !== documentVersion) throw new BrowserHostTransportError('stale_document', 'Document changed. Capture a fresh frame.')
-      if ('url' in to) registry.navigate(tabId, to.url)
-      else registry.go(tabId, to.history)
+      return 'url' in to ? registry.navigate(tabId, to.url) : registry.go(tabId, to.history)
     },
     setPageSize: ({ threadId, tabId, page }, { profileId, signal }) => {
       signal.throwIfAborted()
@@ -366,6 +382,15 @@ export class NativeBrowserHost {
     }
   }
 
+  private liveTab(registry: NativeTabs, threadId: string, tab: NativeBrowserTab): BrowserHostLiveTab {
+    const pendingUrl = registry.pendingUrl(tab.id)
+    return {
+      ...tab, ...(pendingUrl ? { pendingUrl } : {}), threadId, documentVersion: registry.documentVersion(tab.id),
+      openedBy: this.openedBy.get(tab.id) ?? 'person', pageCount: registry.pageCount(tab.id),
+      ...(registry.mountOf(tab.id)?.kind !== 'hidden' ? { onScreen: true as const } : {})
+    }
+  }
+
   private requireScopedTab(profileId: string, threadId: string, tabId: string, signal: AbortSignal): NativeTabs {
     signal.throwIfAborted()
     const registry = this.registry
@@ -436,6 +461,27 @@ export class NativeBrowserHost {
   private lockedHere(tabId: string): boolean {
     const control = this.controlFor(tabId)
     return control !== undefined && control.holder !== 'you' && control.holder !== 'asked'
+  }
+
+  /**
+   * A person pressed or typed on the page, or used it from the toolbar or its menu: the service keeps it for them, and
+   * a free tab is theirs until they hand it back (`browser.host.control` `used`).
+   */
+  private personUsed(tabId: string): void {
+    const surface = this.surface
+    const owner = this.registry?.ownerOf(tabId)
+    if (!owner || surface?.profileId !== owner.profileId || this.lockedHere(tabId) || this.controlFor(tabId)?.holder === 'you') return
+    const use = this.useOf(tabId)
+    if (this.used.get(tabId) === use) return
+    this.used.set(tabId, use)
+    void this.deps.control?.(surface.profileId, { lease: surface.lease, op: 'used', threadId: owner.threadId, tabId, documentVersion: this.tabs.documentVersion(tabId) })
+      .then(({ control }) => { if (control) this.controlled(surface.profileId, control) })
+      // The page moved on first, or the service is away: the person's next press tells it again.
+      .catch(() => { if (this.used.get(tabId) === use) this.used.delete(tabId) })
+  }
+
+  private useOf(tabId: string): string {
+    return `${this.tabs.documentVersion(tabId)}:${this.controls.get(tabId)?.epoch ?? 0}`
   }
 
   private syncLock(tabId: string): void {
@@ -544,7 +590,11 @@ export class NativeBrowserHost {
       const control = this.controlFor(tab.id)
       if (control) controls[tab.id] = control
     }
-    return { profileId: surface.profileId, threadId, tabs, selectedId, ...(agentTarget ? { agentTarget } : {}),
+    const shown = tabs.map((tab) => {
+      const icon = this.registry?.icon?.(tab.id)
+      return icon ? { ...tab, icon } : tab
+    })
+    return { profileId: surface.profileId, threadId, tabs: shown, selectedId, ...(agentTarget ? { agentTarget } : {}),
       ...(Object.keys(controls).length ? { controls } : {}) }
   }
 
@@ -564,6 +614,126 @@ export class NativeBrowserHost {
     })
   }
 
+  /** Tells the window something about a thread it follows; a window of another profile hears nothing. */
+  private tell(owner: TabScope, event: NativeBrowserEvent): void {
+    const surface = this.surface
+    if (surface?.profileId !== owner.profileId || surface.window.isDestroyed()) return
+    surface.window.webContents.send(NATIVE_BROWSER_EVENT_CHANNEL, event)
+    // The composer takes the keys next, which the page has until the window itself has focus.
+    if (event.kind === 'chat') surface.window.webContents.focus()
+  }
+
+  private notice(owner: TabScope | undefined, tone: 'neutral' | 'error', message: string): void {
+    // Only for the thread on screen: an agent's page in another thread is not this person's business now.
+    if (owner && this.surface?.placed?.threadId === owner.threadId) this.tell(owner, { kind: 'notice', threadId: owner.threadId, tone, message })
+  }
+
+  /** The person's right click on a page this window shows and may use. */
+  private pageMenu(tabId: string, params: ContextMenuParams): void {
+    const desktop = this.deps.desktop
+    const registry = this.registry
+    const surface = this.surface
+    const owner = registry?.ownerOf(tabId)
+    if (!desktop || !registry || !owner || surface?.profileId !== owner.profileId || surface.window.isDestroyed()) return
+    if (this.lockedHere(tabId) || registry.mountOf(tabId)?.kind === 'hidden') return
+    const page = registry.contents(tabId)
+    const info = registry.info(tabId)
+    const failed = () => this.notice(owner, 'error', PAGE_CHANGED)
+    const same = this.samePage(registry, tabId, owner)
+    const focused = registry.focusedDocument(tabId)
+    /** The tab may have closed, or gone to an agent or another device, while the menu was open. */
+    const run = (act: () => void | Promise<void>) => () => {
+      if (!registry.ownerOf(tabId) || this.lockedHere(tabId)) return
+      void Promise.resolve().then(act).catch(failed)
+    }
+    /** For what acts on the page the menu was opened on, never on one that took its place. */
+    const onPage = (act: () => void | Promise<void>) => run(() => (same() ? act() : undefined))
+    /** For what acts where the keyboard is: a frame may have changed too. */
+    const onField = (act: () => void) => onPage(() => (registry.focusedDocument(tabId) === focused ? act() : failed()))
+    const openTab = (url: string, background: boolean) => run(() => {
+      this.personUsed(tabId)
+      const id = registry.openLink(tabId, url)
+      if (id) this.popup(tabId, id, background)
+    })
+    const template = pageMenuTemplate(params, info, {
+      openTab,
+      openExternal: (url) => () => desktop.openExternal(url),
+      copyText: (text) => () => desktop.copyText(text),
+      copyImage: onPage(() => page.copyImageAt(params.x, params.y)),
+      saveImage: (url) => run(() => page.downloadURL(url)),
+      edit: (command) => onField(() => page[command]()),
+      replaceWord: (word) => onField(() => page.replaceMisspelling(word)),
+      history: (action) => onPage(() => void registry.go(tabId, action)),
+      addText: (text) => () => this.tell(owner, { kind: 'chat', threadId: owner.threadId, text }),
+      addElement: onPage(async () => this.addElement(registry, tabId, owner, same, await registry.elementAt(tabId, params.x, params.y))),
+      pickElement: onPage(async () => this.addElement(registry, tabId, owner, same, await registry.pick(tabId), true)),
+      addPage: onPage(async () => {
+        const data = await registry.picture(tabId)
+        if (!same()) return
+        if (!data) return failed()
+        this.tell(owner, { kind: 'chat', threadId: owner.threadId, text: `The page ${registry.info(tabId).url}, shown in the attached picture.`, picture: { name: 'page.png', data } })
+      }),
+      copyPage: onPage(async () => {
+        const data = await registry.picture(tabId)
+        if (!same()) return
+        if (!data) return failed()
+        await desktop.copyPicture(data)
+      }),
+      inspect: onPage(() => {
+        // Docked tools have no window to dock in here.
+        if (!page.isDevToolsOpened()) page.openDevTools({ mode: 'detach' })
+        page.inspectElement(params.x, params.y)
+      })
+    })
+    desktop.showMenu(template, surface.window)
+  }
+
+  /**
+   * Answers whether the tab still shows the page it shows now, is this window's to use and was nobody else's meanwhile;
+   * asked again after every wait. Tells the person to try again when they may.
+   */
+  private samePage(registry: NativeTabs, tabId: string, owner: BrowserOwner): () => boolean {
+    const page = registry.pageVersion(tabId)
+    const epoch = this.controls.get(tabId)?.epoch
+    return () => {
+      if (!registry.ownerOf(tabId) || this.lockedHere(tabId)) return false
+      // The person's own press is what took the tab for them just now: it is still the same page in the same hands.
+      const theirs = this.controlFor(tabId)?.holder === 'you' || this.controls.get(tabId)?.epoch === epoch
+      if (registry.pageVersion(tabId) === page && theirs) return true
+      this.notice(owner, 'error', PAGE_CHANGED)
+      return false
+    }
+  }
+
+  /** Sends an element of the page to the chat, with a picture of it. `picked`: none means the person ended the pick. */
+  private async addElement(registry: NativeTabs, tabId: string, owner: BrowserOwner, same: () => boolean, element: PickedRect | undefined, picked = false): Promise<void> {
+    if (!element) {
+      if (!picked) this.notice(owner, 'error', 'That part of the page could not be read.')
+      return
+    }
+    if (!same()) return
+    const url = registry.info(tabId).url
+    const data = await registry.picture(tabId, element.rect)
+    if (!same()) return
+    this.tell(owner, {
+      kind: 'chat', threadId: owner.threadId, text: pickedElementText(element, url),
+      ...(data ? { picture: { name: `${element.tag.replace(/[^a-z0-9-]/gi, '') || 'element'}.png`, data } } : {})
+    })
+  }
+
+  /** The toolbar's pick button: settles when the person picked, ended it, or the page went away. */
+  async pick(caller: NativeBrowserCaller, rawThreadId: unknown, rawTabId: unknown, on: unknown): Promise<void> {
+    const surface = this.caller(caller)
+    const tabId = this.ownTab(surface, threadIdOf(rawThreadId), tabIdOf(rawTabId))
+    if (on !== true) {
+      this.tabs.cancelPick(tabId)
+      return
+    }
+    this.usable(tabId)
+    const owner = this.tabs.ownerOf(tabId)!
+    await this.addElement(this.tabs, tabId, owner, this.samePage(this.tabs, tabId, owner), await this.tabs.pick(tabId), true)
+  }
+
   /**
    * A tab a page opened (a sign-in window, a link to a new tab) comes to the front of the panel when its opener was
    * there, unless it opened behind; it shows until it closes.
@@ -571,6 +741,7 @@ export class NativeBrowserHost {
   private popup(openerId: string, id: string, background: boolean): void {
     const owner = this.registry?.ownerOf(id)
     const surface = this.surface
+    this.openedBy.set(id, this.browsedBy(openerId))
     if (!background && owner && surface?.profileId === owner.profileId && surface.selected.get(owner.threadId) === openerId) {
       surface.selected.set(owner.threadId, id)
       if (surface.placed?.tabId === id) {
@@ -600,55 +771,35 @@ export class NativeBrowserHost {
     return closed
   }
 
-  /**
-   * Before an agent opens a tab: past the cap of agent tabs in its thread, or in its bot's browser, the least recently
-   * used agent tab there closes. Never one a person holds (or left paused) and never one on screen.
-   */
-  private makeRoom(owner: BrowserOwner): void {
-    const registry = this.registry
-    if (!registry) return
-    const agentTabs = registry.owners().filter(({ id, owner: other }) => this.agentOpened.has(id) && other.profileId === owner.profileId)
-    const bot = owner.session.kind === 'bot' ? owner.session.botId : undefined
-    const scopes: Array<{ cap: number; of: (other: BrowserOwner) => boolean }> = bot
-      ? [{ cap: AGENT_TABS_PER_BOT, of: (other) => other.session.kind === 'bot' && other.session.botId === bot }]
-      : [{ cap: AGENT_TABS_PER_THREAD, of: (other) => other.session.kind === 'thread' && other.threadId === owner.threadId }]
-    for (const { cap, of } of scopes) {
-      const mine = agentTabs.filter(({ id, owner: other }) => of(other) && registry.ownerOf(id))
-      let over = mine.length - cap + 1
-      const closable = mine
-        .filter(({ id }) => {
-          const holder = this.controls.get(id)?.holder
-          return (!holder || holder === 'idle') && registry.mountOf(id)?.kind === 'hidden'
-        })
-        .sort((a, b) => (registry.usedAt(a.id) ?? 0) - (registry.usedAt(b.id) ?? 0))
-      for (const { id } of closable) {
-        if (over <= 0) break
-        registry.close(id)
-        over--
-      }
-      if (over > 0) throw new BrowserHostTransportError('busy', 'Too many browser tabs are open')
-    }
-  }
-
   /** Its partition is in use: a removal of its folder still queued from an earlier delete must not take it. */
   private keepPartition(owner: BrowserOwner): void {
     try { this.deps.keepPartition?.(browserPartition(owner.profileId, owner.session, owner.threadId)) } catch { /* best-effort */ }
   }
 
-  /** Whether a page may open another tab: tabs pages opened stay under the agent caps, per thread and per bot. */
+  /** Whose browsing what the tab does is: whoever holds it, else the person who just used it here, else its opener's. */
+  private browsedBy(tabId: string): BrowserTabOpener {
+    const holder = this.controlFor(tabId)?.holder
+    if (holder === 'agent') return 'agent'
+    if (holder === 'you' || holder === 'person' || this.used.get(tabId) === this.useOf(tabId)) return 'person'
+    return this.openedBy.get(tabId) ?? 'person'
+  }
+
+  /** Whether a page may open another tab: the agents' limit for their browser, a wider one while a person browses on screen. */
   private mayOpenPage(openerId: string): boolean {
     const registry = this.registry
     const owner = registry?.ownerOf(openerId)
     if (!registry || !owner) return false
-    const opened = registry.owners().filter((tab) => tab.openerId && tab.owner.profileId === owner.profileId)
-    const bot = owner.session.kind === 'bot' ? owner.session.botId : undefined
-    if (bot) return opened.filter((tab) => tab.owner.session.kind === 'bot' && tab.owner.session.botId === bot).length < AGENT_TABS_PER_BOT
-    return opened.filter((tab) => tab.owner.session.kind === 'thread' && tab.owner.threadId === owner.threadId).length < AGENT_TABS_PER_THREAD
+    const browser = (of: BrowserOwner) => browserPartition(of.profileId, of.session, of.threadId)
+    const tabs = registry.owners().filter((tab) => browser(tab.owner) === browser(owner))
+    const person = registry.mountOf(openerId)?.kind !== 'hidden' && !this.lockedHere(openerId) && this.browsedBy(openerId) === 'person'
+    if (person) return tabs.filter((tab) => tab.openerId).length < PERSON_LINK_TABS
+    return tabs.filter((tab) => tab.openerId || this.openedBy.get(tab.id) === 'agent').length < AGENT_TABS_MAX
   }
 
-  /** A closed child returns the panel to its opener; any other closed tab to the thread's first. */
-  private closed(id: string, owner: BrowserOwner, openerId: string | undefined): void {
-    this.agentOpened.delete(id)
+  /** A closed child returns the panel to its opener; any other closed tab to the one beside it. */
+  private closed(id: string, { owner, openerId, nextId }: { owner: BrowserOwner; openerId?: string; nextId?: string }): void {
+    this.openedBy.delete(id)
+    this.used.delete(id)
     this.controls.delete(id)
     for (const [key, target] of [...this.targets]) {
       if (target.profileId !== owner.profileId || target.tabId !== id) continue
@@ -658,7 +809,8 @@ export class NativeBrowserHost {
     const surface = this.surface
     if (surface?.profileId === owner.profileId) {
       if (surface.selected.get(owner.threadId) === id) {
-        if (openerId && this.registry?.ownerOf(openerId)) surface.selected.set(owner.threadId, openerId)
+        const next = [openerId, nextId].find((other) => other && this.registry?.ownerOf(other))
+        if (next) surface.selected.set(owner.threadId, next)
         else surface.selected.delete(owner.threadId)
       }
       if (surface.placed?.tabId === id) {
@@ -701,6 +853,7 @@ export class NativeBrowserHost {
     // The session is the service's word: a bot's own thread uses its bot's, any other thread its own.
     const owner: BrowserOwner = { ...this.scope(surface, threadId), session: browserSessionOf(thread) }
     const id = this.tabs.open(owner, downloadDir ? { downloadDir } : undefined)
+    this.openedBy.set(id, 'person')
     this.keepPartition(owner)
     surface.selected.set(threadId, id)
     if (surface.placed?.threadId === threadId) this.show(surface)
@@ -732,7 +885,7 @@ export class NativeBrowserHost {
     const tabId = this.ownTab(surface, threadIdOf(rawThreadId), tabIdOf(rawTabId))
     if (typeof url !== 'string' || url.length > 8192 || !isWebUrl(url)) refuse('Only web addresses open in the browser')
     this.usable(tabId)
-    this.tabs.navigate(tabId, url)
+    void this.tabs.navigate(tabId, url)
   }
 
   history(caller: NativeBrowserCaller, rawThreadId: unknown, rawTabId: unknown, action: unknown): void {
@@ -740,12 +893,13 @@ export class NativeBrowserHost {
     const tabId = this.ownTab(surface, threadIdOf(rawThreadId), tabIdOf(rawTabId))
     if (typeof action !== 'string' || !HISTORY_ACTIONS.has(action)) refuse('Invalid browser action')
     this.usable(tabId)
-    this.tabs.go(tabId, action as NativeBrowserHistoryAction)
+    void this.tabs.go(tabId, action as NativeBrowserHistoryAction)
   }
 
   /** The window's own toolbar acts on a tab only while nobody else controls it. */
   private usable(tabId: string): void {
     if (this.lockedHere(tabId)) refuse('Take over this tab first')
+    this.personUsed(tabId)
   }
 
   /**
@@ -882,5 +1036,6 @@ export function registerNativeBrowserIpc(register: Register, host: NativeBrowser
   register('browser:navigate', (event, threadId, tabId, url) => host.navigate(event, threadId, tabId, url))
   register('browser:history', (event, threadId, tabId, action) => host.history(event, threadId, tabId, action))
   register('browser:control', (event, threadId, tabId, op, epoch) => host.control(event, threadId, tabId, op, epoch))
+  register('browser:pick', (event, threadId, tabId, on) => host.pick(event, threadId, tabId, on))
   register('browser:place', (event, placement) => host.place(event, placement))
 }

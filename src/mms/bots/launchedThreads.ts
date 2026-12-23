@@ -187,7 +187,8 @@ export function runStanding(
   const own = waiting.findIndex((item) => item.runId === run.runId)
   if (started === 'ended') return own >= 0 ? 'held' : 'never'
   if (waiting[own]?.heldAfterStop) return 'held'
-  const ahead = own >= 0 ? waiting.slice(0, own) : waiting
+  // What a Stop holds is passed over (`listTurnMessages`).
+  const ahead = (own >= 0 ? waiting.slice(0, own) : waiting).filter((item) => !item.heldAfterStop)
   return ahead.some((item) => item.runId !== undefined && startOf(engine, item.runId) === 'ended') ? 'held' : 'waits'
 }
 
@@ -238,7 +239,7 @@ export function launchedThreadsIn(profile: {
     // Only the runs of the threads looked at, through the thread index: each bot summary and job check reads these, and
     // reading every run of the profile took 10–30 ms each time on a profile with thousands of runs.
     activeRuns: (threadIds) => profile.engine.store.listNonTerminalRunsOf(threadIds),
-    lastRun: (id) => profile.engine.store.listRuns(id, { limit: 1 })[0],
+    lastRun: (id) => profile.engine.store.latestRun(id),
     asks: profile.asks,
     standing: (run) => runStanding(profile.engine, run, queue),
     ...(profile.projectName ? { projectName: profile.projectName } : {}),
@@ -393,7 +394,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
   // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never
   // ran, and a notice issued for it must not be bound to it (`BotIssuedFor`).
-  const latest = ended ? profile.engine.store.listRuns(threadId, { limit: 1 })[0] : undefined
+  const latest = ended ? profile.engine.store.latestRun(threadId) : undefined
   const run = latest && TERMINAL_RUN_STATUSES.has(latest.status) ? latest : undefined
   // The reply that run ended on, by its id, never a progress message or an earlier turn's reply (`jobResultOf`).
   const result = run ? jobResultOf(profile.recorded?.(threadId, run.runId), profile.messages?.(threadId) ?? [], run.runId) : undefined

@@ -1,6 +1,8 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
+import type { PtyCreateRequest, PtyOutput } from '../../shared/types'
 import type { PillWindow } from '../pill/PillWindow'
+import type { AppRestart } from '../appRestart'
 import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
@@ -21,21 +23,16 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
-import { CHAT_METHODS } from '../../shared/chats'
-import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS } from '../../shared/groups'
-import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
-import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
+import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten } from '../../shared/groups'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
-import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
-import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
-import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/personal/deviceAccess'
+import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD, BOTS_FOR_DEVICE_METHODS } from '../../shared/bots/personal/deviceAccess'
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
@@ -44,7 +41,6 @@ import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
 import { REMOTE_DEVICES_METHODS } from '../../shared/bridge/remoteDevices'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
-import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
 /**
  * Phase 3 GUI IPC: protocol-backed agent-chat/project/thread/queue + Electron-local UI.
  * Does not take a MousseMainService / owner lease.
@@ -87,6 +83,7 @@ import {
 } from '../mms/protocolEventBridge'
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
+import { afterEarlierSaves } from './saveTurns'
 import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, writeFilePreview } from '../localFiles'
 import { createSiteFaviconCache } from '../siteFavicons'
 import { startFileDrag } from './fileDragIpc'
@@ -172,6 +169,7 @@ import type {
   FileMediaSource,
   FileText,
   FileGrepResponse,
+  FollowedFolder,
   FileSearchResponse,
   GitBranchInfo,
   GitBranchOptions,
@@ -248,7 +246,6 @@ import type {
   StartPullRequestThreadResult
 } from '../../shared/pullRequests'
 import type {
-  GitHubCloneRepositoryInput,
   GitHubCreateRepositoryInput
 } from '../../shared/github'
 
@@ -264,7 +261,8 @@ export interface GuiIpcServices {
   /** The main window's native browser tabs (`browser:*`); absent in fixtures without one. */
   nativeBrowser?: NativeBrowserHost
   repoRoot: string
-  requestAppRestart?: () => Promise<void>
+  /** Restarts the app, and when asked the background service too (`createAppRestart`). */
+  restartApp?: AppRestart
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
@@ -316,7 +314,6 @@ const EARLIER_PAGE_MESSAGES = 300
  * owned by the platform domain layer through this list.
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
-  ...CHAT_METHODS,
   ...GROUP_CHAT_METHODS,
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
@@ -332,17 +329,14 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.bots.look',
   'groups.watch',
   'groups.unwatch',
+  'groups.cached',
   ...HOSTED_GROUP_METHODS,
-  ...CHAT_RESOURCE_METHODS,
-  ...CHAT_NETWORK_METHODS,
   ...NET_LOCAL_METHODS,
   ...NET_ENGINE_LOCAL_METHODS,
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
   ...BRIDGE_ACTIVITY_METHODS,
   ...BRIDGE_LISTS_METHODS,
-  ...SPACES_LOCAL_METHODS,
-  ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
   ...BOTS_ELSEWHERE_METHODS,
   ...REMOTE_THREAD_BROWSER_METHODS,
@@ -350,6 +344,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BOTS_WORK_METHODS,
   ...BOT_DEVICE_METHODS,
   BOT_OFFERS_SWITCH_METHOD,
+  ...BOTS_FOR_DEVICE_METHODS,
   ...BOT_OFFER_METHODS,
   ...BOT_GRANT_METHODS,
   ...AUTOMATIONS_METHODS,
@@ -363,7 +358,6 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.open',
   ...REMOTE_DEVICES_METHODS,
   ...BUG_REPORT_METHODS,
-  ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
   ...WORKFLOW_RUN_METHODS,
@@ -1515,14 +1509,6 @@ export function registerGuiIpc(
       if (info?.kind === 'remote-work') notifyRemoteWork(device, threadName)
       if (info?.kind === 'remote-project') notifyRemoteProject(device, typeof info.projectName === 'string' ? info.projectName : '')
     }
-    if (event.type === 'ui.focus-intent') {
-      const win = getMainWindow()
-      if (win && !win.isDestroyed()) {
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-      }
-    }
     if (event.type === 'turn.started' && event.threadId) {
       // Activity is derived and published by the daemon before this lifecycle event.
       activityTrackerFor().setBusyThreadId(event.threadId)
@@ -1637,6 +1623,10 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
+      if (change?.kind === 'groups.forgotten') {
+        const { groupId, channelId, before } = event.data as GroupForgotten
+        target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
+      }
     }
     const activity = activityForWindow(win, binding.profileId)
     const { tracker } = activity
@@ -1743,11 +1733,6 @@ export function registerGuiIpc(
         applyWindowAccentBackground(win, next)
       }
     }
-    if (isMain && event.type === 'ui.focus-intent') {
-      if (win.isMinimized()) win.restore()
-      win.show()
-      win.focus()
-    }
   })
 
   // A window's replacement connection (after a daemon restart or a dropped connection) shows the daemon its thread again.
@@ -1837,6 +1822,8 @@ export function registerGuiIpc(
           for (const question of snap.pendingQuestions ?? []) {
             win.webContents.send('orchestrator:questionsPending', { ...question, threadId })
           }
+          // One closed meanwhile was never told: Quick chat reads the open ones again, itself.
+          win.webContents.send('orchestrator:openQuestionsChanged', {})
         }
       } else {
         // Clear the connection's gap flag. There is no open transcript to read.
@@ -1882,8 +1869,8 @@ export function registerGuiIpc(
   /** Reasons after which updates other than the shown thread's may be missing: a reopened connection, a lost replay. */
   const LIST_REREAD_REASONS = new Set(['reconnected', 'gap', 'undelivered'])
   /**
-   * The window's lists read again through its own connection: projects and threads for the sidebar, and its bot chats
-   * and chat list (`bots:changed` with `reread`, `chats:changed`), which read themselves. A service that restarted
+   * The window's lists read again through its own connection: projects and threads for the sidebar, and its bots
+   * (`bots:changed` with `reread`), which read themselves. A service that restarted
    * replays only what it sent since it started, so these would otherwise wait for their next change.
    */
   const rereadLists = async (win: BrowserWindow, profileId: string, target: (channel: string, data: unknown) => void): Promise<string | undefined> => {
@@ -1911,7 +1898,6 @@ export function registerGuiIpc(
     }
     if (stillBound()) {
       target('bots:changed', { reread: true })
-      target('chats:changed', null)
     }
     return failed
   }
@@ -2848,8 +2834,8 @@ export function registerGuiIpc(
   registerHandler('actions:pin', async (_e, params: Record<string, unknown>) => guiMms.request('actions.pin', params))
   registerHandler('actions:configureRetention', async (_e, params: Record<string, unknown>) => guiMms.request('actions.configureRetention', params))
   registerHandler('actions:sweepRetention', async (_e, threadId: string) => guiMms.request('actions.sweepRetention', { threadId }))
-  registerHandler('actions:undoLatest', async (_e, threadId: string, expectedJournalGeneration: number, expectedTurnId?: string) =>
-    withPendingChangesFailure(() => guiMms.request('actions.undoLatest', { threadId, expectedJournalGeneration, expectedTurnId }))
+  registerHandler('actions:undoLatest', async (_e, threadId: string, expectedJournalGeneration: number, expectedTurnId?: string, reviewedDiffSha?: string) =>
+    withPendingChangesFailure(() => guiMms.request('actions.undoLatest', { threadId, expectedJournalGeneration, expectedTurnId, reviewedDiffSha }))
   )
   registerHandler('actions:revertCode', async (_e, params: Record<string, unknown>) =>
     guiMms.request('actions.revertCode', params)
@@ -3704,8 +3690,9 @@ export function registerGuiIpc(
   registerHandler('pty:write', async (_e, ptyId: string, data: string, threadId?: unknown) => {
     await guiMms.request('pty.write', withThreadId({ ptyId, data }, threadId))
   })
-  registerHandler('pty:resize', async (_e, ptyId: string, cols: number, rows: number, threadId?: unknown) => {
-    await guiMms.request('pty.resize', withThreadId({ ptyId, cols, rows }, threadId))
+  // Without `use` where it is not so: a computer from before it still takes the size.
+  registerHandler('pty:resize', async (_e, ptyId: string, cols: number, rows: number, use: boolean, threadId?: unknown) => {
+    await guiMms.request('pty.resize', withThreadId({ ptyId, cols, rows, ...(use ? { use } : {}) }, threadId))
   })
   registerHandler('pty:list', async (_e, named?: unknown) => {
     // The thread the panel lists for, so a list answered after the window moved on still names its own thread.
@@ -3722,81 +3709,52 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ alive: boolean }>('pty.isAlive', withThreadId({ ptyId }, threadId))
     return res.alive
   })
-  registerHandler('pty:lookup', async (_e, ptyId: string, threadId?: unknown) => {
-    return guiMms.request('pty.lookup', withThreadId({ ptyId }, threadId))
+  // What the terminal printed after chunk `afterSequence`, for a view that shows it again.
+  registerHandler('pty:outputSince', async (_e, ptyId: string, afterSequence: number, threadId?: unknown) => {
+    return guiMms.request<PtyOutput>('pty.outputSince', withThreadId({ ptyId, afterSequence }, threadId))
   })
-  registerHandler(
-    'pty:create',
-    async (
-      _e,
-      request: {
-        agentId: string
-        cwd?: string
-        threadId?: unknown
-        command?: string
-        env?: Record<string, string>
-        shellArgs?: string[]
-        label?: string
-      }
-    ) => {
-      // The terminal belongs to the thread its tab names, not to whichever thread the window shows when it starts.
-      // Project terminals also exist with no thread (null, or no thread selected). Keep those sessions explicitly
-      // unbound instead of making the terminal silently fail.
-      const named = request.threadId
-      if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
-        throw new Error('Invalid terminal thread')
-      const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
-      // A terminal of no thread that names no folder (a shell on this computer in a thread of another computer, with no
-      // checkout of its repository here) starts in the home folder: the service picks it (`pty.create`).
-      const cwd = request.cwd
-      // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
-      // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
-      const remote = isQualifiedId(threadId)
-      const res = await guiMms.request<{ ptyId: string }>(
-        'pty.create',
-        remote
-          ? {
-              threadId,
-              agentId: request.agentId,
-              ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
-              ...(request.command !== undefined ? { command: request.command } : {}),
-              ...(request.env !== undefined ? { env: request.env } : {}),
-              ...(request.shellArgs !== undefined ? { shellArgs: request.shellArgs } : {})
-            }
-          : {
-              threadId,
-              agentId: request.agentId,
-              cwd,
-              command: request.command,
-              env: request.env,
-              shellArgs: request.shellArgs,
-              ...(typeof request.label === 'string' && request.label.trim() ? { label: request.label.trim().slice(0, 60) } : {})
-            }
-      )
-      return { ptyId: res.ptyId }
-    }
-  )
+  registerHandler('pty:create', async (_e, request: PtyCreateRequest) => {
+    // The terminal belongs to the thread its tab names, not to whichever thread the window shows when it starts.
+    // Project terminals also exist with no thread (null, or no thread selected). Keep those sessions explicitly
+    // unbound instead of making the terminal silently fail.
+    const named: unknown = request.threadId
+    if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
+      throw new Error('Invalid terminal thread')
+    const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
+    // A terminal of no thread that names no folder (a shell on this computer in a thread of another computer, with no
+    // checkout of its repository here) starts in the home folder: the service picks it (`pty.create`). On another
+    // computer a folder is held to the thread's by that computer, and a quick action's name stays here.
+    const label = !isQualifiedId(threadId) && typeof request.label === 'string' ? request.label.trim().slice(0, 60) : ''
+    const res = await guiMms.request<{ ptyId: string }>('pty.create', {
+      threadId,
+      agentId: request.agentId,
+      cols: request.cols,
+      rows: request.rows,
+      ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+      ...(label ? { label } : {})
+    })
+    return { ptyId: res.ptyId }
+  })
   registerHandler('pty:kill', async (_e, ptyId: string, threadId?: unknown) => {
     await guiMms.request('pty.kill', withThreadId({ ptyId }, threadId))
   })
   // A bot's terminals: the daemon opens one in the bot's files folder here, or routes the call to the computer `node`
   // names, which picks its own folder. The window never names a folder.
-  registerHandler('pty:bot:create', async (_e, ref: unknown, agentId: unknown) => {
+  registerHandler('pty:bot:create', async (_e, ref: unknown, agentId: unknown, size: { cols: number; rows: number }) => {
     if (typeof agentId !== 'string' || !agentId || agentId.length > 256) throw new Error('Invalid terminal agent')
-    return guiMms.request<BotTerminalCreated>('pty.bot.create', { ...botTerminalRef(ref), agentId })
+    return guiMms.request<BotTerminalCreated>('pty.bot.create', { ...botTerminalRef(ref), agentId, cols: size.cols, rows: size.rows })
+  })
+  registerHandler('pty:bot:outputSince', async (_e, ref: unknown, ptyId: string, afterSequence: number) => {
+    return guiMms.request<PtyOutput>('pty.bot.outputSince', { ...botTerminalRef(ref), ptyId, afterSequence })
   })
   registerHandler('pty:bot:write', async (_e, ref: unknown, ptyId: string, data: string) => {
     await guiMms.request('pty.bot.write', { ...botTerminalRef(ref), ptyId, data })
   })
-  registerHandler('pty:bot:resize', async (_e, ref: unknown, ptyId: string, cols: number, rows: number) => {
-    await guiMms.request('pty.bot.resize', { ...botTerminalRef(ref), ptyId, cols, rows })
+  registerHandler('pty:bot:resize', async (_e, ref: unknown, ptyId: string, cols: number, rows: number, use: boolean) => {
+    await guiMms.request('pty.bot.resize', { ...botTerminalRef(ref), ptyId, cols, rows, ...(use ? { use } : {}) })
   })
   registerHandler('pty:bot:kill', async (_e, ref: unknown, ptyId: string) => {
     await guiMms.request('pty.bot.kill', { ...botTerminalRef(ref), ptyId })
-  })
-  registerHandler('pty:bot:isAlive', async (_e, ref: unknown, ptyId: string) => {
-    const res = await guiMms.request<{ alive: boolean }>('pty.bot.isAlive', { ...botTerminalRef(ref), ptyId })
-    return res.alive
   })
 
   // ── Scheduler / mcp / skills (daemon protocol) ─────────────────────────
@@ -3995,6 +3953,17 @@ export function registerGuiIpc(
   const lanFirewall = createWindowsLanFirewall(process.execPath, helperExecutable)
   registerHandler('lanFirewall:status', () => app.isPackaged ? lanFirewall.status() : 'unknown')
   registerHandler('lanFirewall:openSettings', () => app.isPackaged && lanFirewall.openSettings())
+  registerHandler('lanAccess:openLocalNetworkSettings', async () => {
+    if (process.platform !== 'darwin') return false
+    try {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork')
+      return true
+    } catch {
+      return false
+    }
+  })
+  // The service is what macOS blocks: it restarts with the app, which the relaunched app does (`RESTART_SERVICE_ARG`).
+  registerHandler('lanAccess:restartService', async () => services.restartApp ? services.restartApp({ service: true }) : { ok: false })
 
   // ── Settings/providers are daemon-owned (above). Electron-local: files/git/browser/window.
 
@@ -4094,7 +4063,7 @@ export function registerGuiIpc(
     warmStartViewListening = true
     ipcMain.on('app:warmStartView', (event) => answerWarmStartView(event))
   }
-  // A Let a device in dialog shows (or stopped showing) an invitation: its requests are answered there.
+  // Add a device shows (or stopped showing) an invitation: its requests are answered there.
   ipcMain.removeAllListeners(INVITE_ASK_IPC.shown)
   ipcMain.on(INVITE_ASK_IPC.shown, (event, payload: unknown) => {
     const { profileId, invitation, shown } = (payload ?? {}) as { profileId?: unknown; invitation?: unknown; shown?: unknown }
@@ -4167,16 +4136,11 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
+  // A read answers the folder and revision of the file; `folder` is the one an open file was read in.
   registerHandler(
     'fs:readFile',
-    async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, view: boolean | { expectedRoot?: string } = false) => {
-      const params = { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath }
-      // A thread's editor binds the read to the workspace it opened; a details read also names the file's canonical path.
-      if (view && typeof view === 'object') return guiMms.readThreadEditorFile({ ...params, ...canonicalFileParams(true, threadId) }, view.expectedRoot)
-      const details = view === true
-      const reply = await guiMms.request<FileText>('files.read', { ...params, ...canonicalFileParams(details, threadId) })
-      return details ? reply : reply.content
-    }
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, ...(folder ? { folder } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4439,27 +4403,15 @@ export function registerGuiIpc(
       try { if (!event.sender.isDestroyed()) event.sender.send('threads:saveProgress', { saveId, saved, size }) } catch { /* ignored */ }
     } : undefined))
   registerHandler(
-    'fs:writeFile',
-    async (
-      _e,
-      filePath: string,
-      content: string,
-      projectId?: string,
-      threadId?: string | null,
-      root?: string,
-      expectedRoot?: string
-    ) => {
+    'fs:saveFile',
+    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string) => {
       // A request to the daemon is one frame of at most 4 MiB; say so before sending rather than fail inside the transport.
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
-      const params = {
-        ...filesScope(projectId, threadId),
-        ...browsedRoot(root),
-        path: filePath,
-        content,
-        expectedProfileId: guiMms.getWindowBinding()?.profileId
-      }
-      if (threadId && !root) await guiMms.writeThreadEditorFile(params, expectedRoot)
-      else await guiMms.request('files.writeDirect', params)
+      const save = () => guiMms.request<{ revision: string }>('files.save', {
+        ...filesScope(undefined, threadId), ...browsedRoot(root), path: filePath, content, folder: opened.folder, revision: opened.revision
+      })
+      const node = threadId ? parseQualifiedId(threadId)?.node : undefined
+      return node ? afterEarlierSaves(node, save) : save()
     }
   )
 
@@ -4484,6 +4436,9 @@ export function registerGuiIpc(
     }
     return guiMms.request<T>(method, { ...params, projectId })
   }
+  registerHandler('fs:follow', async (_e, folders: FollowedFolder[], again?: boolean) => {
+    await guiMms.request('files.follow', { folders, again })
+  })
   registerHandler(
     'fs:search',
     (
@@ -4778,14 +4733,6 @@ export function registerGuiIpc(
     }
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
-  })
-  registerHandler('github:cloneRepository', async (_e, input: GitHubCloneRepositoryInput) => {
-    const response = await guiMms.request<{ project: unknown; projects: unknown[] }>(
-      'github.cloneRepository',
-      input
-    )
-    broadcast('projects:updated', response.projects)
-    return { project: response.project }
   })
 
   // Daemon-owned settings/providers — chrome cache is updated from protocol only.
@@ -5123,10 +5070,7 @@ export function registerGuiIpc(
   })
 
   registerHandler('app:restart', async () => {
-    if (services.requestAppRestart) {
-      await services.requestAppRestart()
-      return { ok: true }
-    }
+    if (services.restartApp) return services.restartApp()
     app.relaunch()
     app.quit()
     return { ok: true }

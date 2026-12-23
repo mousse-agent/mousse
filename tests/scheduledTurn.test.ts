@@ -16,6 +16,7 @@ import { jobPermissionRequest } from '../src/mms/scheduled/jobPermission'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import type { ScheduledJob, ScheduledJobRunRecord } from '../src/shared/types'
 import { gitFoundationFixture } from './fixtures/gitFoundation'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../src/mms/harness/drivers/claudeCode/adapter'
@@ -328,7 +329,38 @@ describe('scheduled jobs run as turns', () => {
       expect(w.engine.queue.list(thread.id)).toHaveLength(0)
     })
 
-    it('keeps an occurrence queued when a peer wins the thread\'s execution lease, and completes it once when it is finally run', async () => {
+    it.each([['a missing project folder', false], ['a worktree that cannot be made', true]])('a run that waited and then cannot start because of %s ends as failed and is not run later (#2849)', async (_name, worktree) => {
+      const release = gate()
+      const pi = piAdapter(async (input) => {
+        if (input.prompt.includes('hold')) await release.promise
+        return 'pi'
+      })
+      const w = boot([pi])
+      const { thread, job } = await busyThread(w, pi)
+      await w.tick()
+      await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
+      const away = `${fx.repo}-away`
+      const resolve = vi.spyOn(WorkspaceResolver.prototype, 'resolve')
+      if (worktree) resolve.mockRejectedValue(new Error('the worktree could not be made'))
+      else renameSync(fx.repo, away)
+      release.resolve()
+      try {
+        const record = await finished(w, job.id)
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining(worktree ? 'the worktree could not be made' : "This project's folder can't be found") })
+        expect(w.engine.getRun(record.runId!)?.status).toBe('failed')
+        expect(w.engine.queue.list(thread.id)).toHaveLength(0)
+        // The job's next run is its retry.
+        expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: false })
+      } finally {
+        resolve.mockRestore()
+        if (!worktree) renameSync(away, fx.repo)
+      }
+      ;(w.orch as any).scheduleQueueDrain((w.orch as any).getOrCreateSession(thread.id))
+      await new Promise((done) => { setTimeout(done, 200) })
+      expect(pi.turns).toHaveLength(1)
+    })
+
+    it('keeps an occurrence queued when other work holds the thread, and completes it once when it is finally run', async () => {
       const pi = piAdapter((input) => `pi: ${input.prompt}`)
       const claude = claudeAdapter((input) => `claude: ${input.prompt}`)
       const w = boot([pi, claude])
@@ -337,10 +369,8 @@ describe('scheduled jobs run as turns', () => {
       w.orch.setThreadModelOverride(thread.id, PI)
       const job = addJob(w, { threadId: thread.id, projectId: project.id, selection: CLAUDE_SELECTION, schedule: { kind: 'interval', minutes: 10 } })
       makeDue(w, job)
-      // The peer takes the lease after this daemon decided the thread was idle.
-      const peer = tryAcquireExecutionLease(w.store.getThreadDir(thread.id), { source: 'peer-daemon' })
+      const peer = tryAcquireExecutionLease(w.store.getThreadDir(thread.id), { source: 'undo' })
       expect(peer).not.toBeNull()
-      const idle = vi.spyOn(w.orch, 'isThreadLeaseHeldExternally').mockReturnValue(false)
 
       await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the occurrence to wait in the queue')
@@ -357,9 +387,8 @@ describe('scheduled jobs run as turns', () => {
       expect(w.engine.listRuns(thread.id)).toHaveLength(1)
       expect(claude.turns).toHaveLength(0)
 
-      // The peer's execution ends; the item is drained and its run is the occurrence's single run.
+      // The other work ends; the item is drained and its run is the occurrence's single run.
       releaseExecutionLeaseHandle(peer!)
-      idle.mockRestore()
       ;(w.orch as any).scheduleQueueDrain(w.orch.getOrCreateSession(thread.id))
       const record = await finished(w, job.id)
 

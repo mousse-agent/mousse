@@ -10,7 +10,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { spawnGit } from '../src/mms/git/gitSpawn'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -21,7 +21,7 @@ import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
 import { UndoRetentionService } from '../src/mms/actions/UndoRetentionService'
 import { RELEASE_BATCH_SIZE, ReceiptRefReleaseService } from '../src/mms/actions/ReceiptRefReleaseService'
-import { acquireRepositoryLease, getRepositoryLeasePath, repositoryLeaseWanted } from '../src/mms/git/RepositoryLease'
+import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { actionOptions, CRASH_CHILD_REQUIRE, git, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -101,11 +101,15 @@ it('a stuck ref leaves its receipt pending while other receipts finish in separa
   const lock = join(identity.commonDir, `${stuck!.retainedRefs[0]}.lock`)
   mkdirSync(dirname(lock), { recursive: true })
   writeFileSync(lock, '')
-  const leases: string[] = []
+  const order: string[] = []
+  const others: Promise<void>[] = []
   const result = await release.release(workspace.worktreePath, { afterCheck: () => {
-    leases.push(JSON.parse(readFileSync(getRepositoryLeasePath(identity), 'utf8')).token)
+    order.push('batch')
+    others.push(acquireRepositoryLease(identity).then((lease) => { order.push('other'); lease.release() }))
   } })
-  expect(new Set(leases).size).toBe(3)
+  await Promise.all(others)
+  // Someone else waiting for the repository gets it between any two holds.
+  expect(order).toEqual(['batch', 'other', 'batch', 'other', 'batch', 'other'])
   expect(result.releasedRefs).toEqual(other!.retainedRefs)
   expect(result.retained).toEqual([{ receiptId: stuck!.id, reason: expect.stringContaining('.lock') }])
   expect(stuck!.retainedRefs.every(refExists)).toBe(true)

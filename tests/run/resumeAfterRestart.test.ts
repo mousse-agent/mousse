@@ -13,12 +13,12 @@
  * Rules: a continuation exists only when the row says so, at most one per cut-off run across any number of boots, and a
  * waiting parent hears one result, from the continuation.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
-import { getExecutionLeasePath } from '../../src/mms/queue/ThreadExecutionLease'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
 import { waitOnRun } from '../../src/mms/run/runWait'
 import type { DaemonEndCause, RunRecord } from '../../src/mms/run/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -226,6 +226,20 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       restart('update')
       expect(runsOf('bg').filter((run) => run.source === 'restart')).toHaveLength(1)
     })
+
+    it.each([
+      ['a message that joined its last reply does not', true, 1],
+      ['a person\'s Stop does', false, 0]
+    ])('keeps that background work from waking its thread: %s', async (_what, joined, woken) => {
+      boot()
+      const done = await f!.runningRun('bg')
+      f!.engine.markTerminal(done.runId, 'completed')
+      const later = f!.store.createRun({ threadId: 'bg', source: 'mcp', clientRequestId: 'later' })
+      f!.engine.markTerminal(later.runId, 'cancelled', { interruptedBy: 'user', ...(joined ? { joinedRunId: done.runId } : {}) })
+      f!.engine.backgroundWork.record('bg', [{ id: 'task-1', kind: 'shell', description: 'Run the tests', command: 'npm test' }])
+      restart('update')
+      expect(runsOf('bg').filter((run) => run.source === 'restart')).toHaveLength(woken)
+    })
   })
 
   describe('end to end (orchestrator, effect worker, scripted provider)', () => {
@@ -330,28 +344,26 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       expect(systemLines(second, threadId)).toContain('Continuing run 1 after a crash.')
     })
 
-    it('a continuation that waits for another process to let go of the thread runs once it does, and the thread goes on after it', async () => {
+    it('a continuation that waits for other work to let go of the thread runs once it does, and the thread goes on after it', async () => {
       const dir = setupHome()
       const firstSeen: string[] = []
       const first = phase6Daemon(dir, [provider(firstSeen)], { pid: 1, orchestratorBoot: true })
-      const thread = first.store.createThread('Held by another process')
+      const thread = first.store.createThread('Held by other work')
       first.orch.setThreadModelOverride(thread.id, PI)
       const sent = first.orch.send('work', false, { threadId: thread.id, source: 'gui' }).catch(() => undefined)
       await waitFor(() => firstSeen.includes('work'), 'the turn to reach its provider')
       first.engine.noteEnding('update')
       await first.shutdown()
       await sent
-      // A live process (this test's parent) holds the thread's execution lease as the daemon comes back.
-      const lease = getExecutionLeasePath(first.store.getThreadDir(thread.id))
-      const stamp = new Date().toISOString()
-      writeFileSync(lease, JSON.stringify({ pid: process.ppid, token: 'peer-token', processInstanceId: 'peer-instance', acquiredAt: stamp, heartbeatAt: stamp, source: 'cli' }))
+      // Something (an undo, a cleanup) holds the thread as the service comes back.
+      const lease = tryAcquireExecutionLease(first.store.getThreadDir(thread.id), { source: 'undo' })!
       const seen: string[] = []
       const second = phase6Daemon(dir, [provider(seen)], { pid: 2, orchestratorBoot: true })
       daemons.push(second)
       // The continuation cannot take the thread: it waits in the thread's queue.
       await waitFor(() => second.engine.queue.list(thread.id).length > 0, 'the continuation to wait for the thread')
       expect(seen).toEqual([])
-      rmSync(lease, { force: true })
+      releaseExecutionLeaseHandle(lease)
       await waitFor(() => settled(second, thread.id) && second.engine.queue.list(thread.id).length === 0, 'the continuation to run').catch(() => undefined)
       expect(sources(second, thread.id)).toEqual([['gui', 'interrupted'], ['restart', 'completed']])
       // Nothing holds the thread's queue any more.

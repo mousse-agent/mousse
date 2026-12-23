@@ -1,5 +1,5 @@
 import type { BotBudget } from './definition'
-import { isSpecialAsk, type BotAskRequest } from './escalation'
+import { isPasswordAsk, isSettingsAsk, isSpecialAsk, type BotAskRequest } from './escalation'
 import { botGrantTool } from './manifest'
 
 /**
@@ -23,7 +23,7 @@ export interface AskText {
 export const THREADS_TEXT: AskText = {
   title: 'use your threads',
   note: 'Threads it starts run with full access on this computer.',
-  tip: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts, and of your other threads it reaches; its answers are labelled as its own.'
+  tip: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. It archives a thread it started by itself once that work is merged or dropped. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts, and of your other threads it reaches; its answers are labelled as its own.'
 }
 
 /**
@@ -60,7 +60,6 @@ const TOOL_TEXT: Record<string, AskText> = {
   bot_schedule_remove: { title: 'remove its schedules', note: '' },
   bot_schedule_list: { title: 'see its schedules', note: '' },
   set_profile: { title: 'change its name, description or look', note: '' },
-  set_depth: { title: 'change how long it thinks', note: '' },
   use_model: { title: 'switch its model', note: '' },
   permission_ask: { title: 'ask you for permissions', note: '' },
   run_report: { title: 'report on its automation runs', note: '' },
@@ -119,8 +118,13 @@ function budgetText(key: string, amount: number | undefined, budget: BotBudget |
   }
 }
 
+/** Why a turn asks before it looks up a password or changes a setting. The card adds which (`BotChatProjection.card`). */
+export const READ_OUTSIDE_ASK_NOTE = 'It has read something from outside in this turn, so it asks first.'
+
 /** `request` in plain words. `budget`, the bot's current limits, turns a limit ask into its new total. */
 export function askText(request: BotAskRequest, options: { budget?: BotBudget; computer?: string } = {}): AskText {
+  if (isPasswordAsk(request)) return { title: 'look up a password it keeps', note: READ_OUTSIDE_ASK_NOTE }
+  if (isSettingsAsk(request)) return { title: "change Mousse's settings", note: READ_OUTSIDE_ASK_NOTE }
   if (isSpecialAsk(request)) return request.ask === 'export_memory' ? { title: 'save its memory to a folder', note: 'You pick the folder. Nothing else changes.' } : { title: 'allow this request', note: 'This request grants no tools.' }
   if ('path' in request) return OLD_FILES_TEXT
   // A folder ask: "read F: on Desktop" (its card: "Read F: on Desktop?"). The owner may widen it on the card.

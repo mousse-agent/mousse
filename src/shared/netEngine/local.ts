@@ -1,3 +1,5 @@
+import type { AccessPresetFields, AccessPresetId } from '../net/accessPresets'
+import type { DeviceAccess } from './deviceAccess'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
@@ -12,13 +14,11 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.invite',
   'netEngine.invite.cancel',
   'netEngine.approve',
-  'netEngine.phoneBots.set',
   'netEngine.join',
   'netEngine.join.code',
   'netEngine.retry',
   'netEngine.route.choose',
   // Which ways one device may use to reach this computer (its grant's ways)
-  'netEngine.grant.setWays',
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',
@@ -29,8 +29,11 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // The Mousse ID picture: the default pictures Plus offers, and choosing one of them
   'netEngine.plus.pictures',
   'netEngine.plus.setPicture',
+  // An own photo as the picture, and the username (whether a name is free, and taking it)
+  'netEngine.plus.setPhoto',
+  'netEngine.plus.checkUsername',
+  'netEngine.plus.setUsername',
   'netEngine.removeEverywhere.plan',
-  'netEngine.removeEverywhere',
   'netEngine.removeEverywhere.answer',
   'netEngine.loginStart',
   // "Work on threads", the safety switch, while v1 networking is off (its Devices group has it otherwise)
@@ -38,6 +41,10 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
   'netEngine.route.remove',
+  // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
+  'netEngine.way.set',
+  'netEngine.ended.dismiss',
+  'netEngine.accessNotice.dismiss',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -64,9 +71,11 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.relay.allow',
   'netEngine.relay.disallow',
   'netEngine.relay.dismiss',
-  // The other direction of a one-way pairing: ask for it, cancel that, answer a request, or let it in from here
+  // What this computer may do on another one: ask its owner for a level, take that back, or lower it here. What
+  // another one may do here: answer what it asks for, or set it (letting it in first when it was only used)
   'netEngine.access.ask',
   'netEngine.access.cancel',
+  'netEngine.access.lower',
   'netEngine.access.answer',
   'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
@@ -81,7 +90,6 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.account.unblock',
   // "Accept phone approvals from your other computers" (account trust §16), on or off
   'netEngine.account.acceptShared',
-  'netEngine.account.automaticComputers',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -298,6 +306,31 @@ export type NetEngineDeviceState =
   /** Removal is under way. */
   | 'removing'
 
+/**
+ * How the other side ended a pairing: `removed_there`, it removed this computer; `signed_out_there`, it left the
+ * Mousse ID account that linked the two.
+ */
+export type NetEngineEndedWhy = 'removed_there' | 'signed_out_there'
+
+/**
+ * How a pairing this computer asked for ended before there was one: `declined`, the other side said no; `link_over`,
+ * its link can't be used any more; `not_reached`, no way of the link led there.
+ */
+export type NetEngineUnpairedWhy = 'declined' | 'link_over' | 'not_reached'
+
+/**
+ * A device that left the list without this owner removing it: its own side ended the pairing (pairing with it again
+ * brings its settings back), or the pairing this computer asked for never came about.
+ */
+export interface NetEngineEnded {
+  /** The id it had, and gets again: what `netEngine.ended.dismiss` takes. */
+  node: string
+  name: string
+  /** When this computer heard of it, ms since 1970. */
+  at: number
+  why: NetEngineEndedWhy | NetEngineUnpairedWhy
+}
+
 export interface NetEngineDevice {
   /** Only supplied for pairings that proved the same computer key. */
   routePolicy?: import('../net/local').BridgeNodePolicy
@@ -309,7 +342,8 @@ export interface NetEngineDevice {
   fromAccount?: true
   /** A two-way link authorized by the current Mousse ID account. */
   automaticComputer?: true
-  phoneBotsPending?: true
+  /** Paired by hand and on the Mousse ID too: Remove ends the pairing made by hand, and the account's link stays. */
+  onAccount?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
@@ -318,13 +352,15 @@ export interface NetEngineDevice {
   name: string
   /** Its own name, when a nickname given on this computer shows in `name` instead. */
   realName?: string
-  /** The start of the other computer's endpoint id, to tell two computers of one name apart. */
+  /** Its ID (`NetEngineStatus.me.device` there), to tell two computers of one name apart. */
   shortId: string
   state: NetEngineDeviceState
   /** Whether a connection to it is up and ready for calls. */
   online: boolean
-  /** It refuses this computer (it removed it, or never let it in): only Remove helps. */
+  /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
   notAccepted?: boolean
+  /** What it could do here before it was paired again, while it may do less now and its owner has not read so. */
+  hadAccess?: AccessPresetFields
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
@@ -338,11 +374,6 @@ export interface NetEngineDevice {
   certificateWindow?: boolean
   /** Why its threads and projects cannot be read now (an error code such as `conflict`), while they cannot. */
   listsError?: string
-  /**
-   * Its access here changed, but networking has not applied it yet (the helper refused the grant's new role): it may
-   * still list and remove this computer's devices. Tried again on its own.
-   */
-  accessPending?: boolean
   /**
    * Its SSH login failed in a way only the owner can fix (§1.4): nothing logs in again until the owner checks it
    * and presses Retry.
@@ -401,6 +432,8 @@ export interface NetEngineDevice {
   }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]
+  /** How it last said it can be reached: addresses among `addresses` that nobody typed, and the ways it turned off. */
+  reach?: import('../net/local').BridgeReach
   /** Its SSH route as the owner typed it (`user@host` or an alias), when one was set up for it over SSH. */
   ssh?: string
   /** The address the helper dials that SSH route by (`ssh://mousse-<route id>`), as `routeAddress` names it. */
@@ -412,6 +445,8 @@ export interface NetEngineDevice {
    * uses this computer. Unset: both ways.
    */
   direction?: 'out' | 'in'
+  /** The ways turned off for it on this computer (`netEngine.way.set`), which can be turned on again. */
+  waysOff?: DeviceWay[]
   /**
    * How it may reach this computer, while it holds a grant here (it uses this computer): kept apart from the routes
    * this computer dials it on (`addresses`, `routeChoice`, `route`).
@@ -423,8 +458,8 @@ export interface NetEngineDevice {
   linkValid?: boolean
   /** Its relays (Phase 3), when anything about them needs showing. */
   relay?: NetEngineDeviceRelay
-  /** The missing direction of a pairing made one way, when its row may offer it. */
-  other?: NetEngineOtherWay
+  /** What each of the two computers may do on the other, and what this one asked for: the whole of it. */
+  access: DeviceAccess
   /** Its last connection was refused for version: one of the two computers needs a Mousse update. */
   needsUpdate?: NetEngineNeedsUpdate
 }
@@ -434,7 +469,7 @@ export interface NetEngineDevice {
  * helper enforces them: a connection that arrives another way is refused (`route_not_allowed`).
  */
 export interface NetEngineInbound {
-  /** Its grant's ways, in `GRANT_WAYS` order; never empty. Undefined until the helper has listed them. */
+  /** Its grant's ways, in `GRANT_WAYS` order; empty once its last one was turned off. Undefined until the helper has listed them. */
   ways?: GrantWay[]
   /** The way of the connection it dialled to this computer, while one is up. */
   route?: GrantWay
@@ -452,23 +487,14 @@ export interface NetEngineNeedsUpdate {
 }
 
 /**
- * The other direction of a one-way pairing on its row. `ask` (it uses this computer): "Use <name> from here…" asks
- * it, and its owner answers there. `let` (this computer uses it): "Let <name> use this computer…" is this owner's own
- * decision, made here at once. Offered only while both apps and this helper can, over the live connection.
+ * Another computer asks this owner for `level` here (`netEngine.access.answer {node, request, yes, access?, running?}`):
+ * one that does nothing here yet, or one that wants more. Its owner may give another level.
  */
-export interface NetEngineOtherWay {
-  offer: 'ask' | 'let'
-  /** Why it can't be done just now; the menu item is disabled with this. */
-  blocked?: string
-  /** This computer asked: waiting for its owner, declined (Not now), or no answer in time. */
-  asked?: 'waiting' | 'declined' | 'expired'
-}
-
-/** Another computer asks to use this one (`netEngine.access.answer {node, request, yes, access?}`). */
 export interface NetEngineAccessAsk {
   node: string
   request: string
   name: string
+  level: AccessPresetId
 }
 
 /**
@@ -571,6 +597,8 @@ export interface NetEngineInviteApproval {
   device: string
   /** Its endpoint id, when the helper names it. */
   identity?: string
+  /** What it may do here already, or could when it was last paired: an Allow that picks nothing keeps that. */
+  access?: AccessPresetFields
   /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
   kind?: 'direct'
   /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */
@@ -665,7 +693,14 @@ export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
  */
 export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
 export type GrantWay = (typeof GRANT_WAYS)[number]
-export const isGrantWay = (value: unknown): value is GrantWay => (GRANT_WAYS as readonly unknown[]).includes(value)
+
+/**
+ * A way between this computer and one device, as its Devices page lists it. Direct QUIC is not one: it is punched
+ * through a relay connection, so it belongs to `relay`.
+ */
+export const DEVICE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'ssh', 'relay'] as const
+export type DeviceWay = (typeof DEVICE_WAYS)[number]
+export const isDeviceWay = (value: unknown): value is DeviceWay => (DEVICE_WAYS as readonly unknown[]).includes(value)
 
 /** `ways` read as a grant's ways: known ones only, each once, in `GRANT_WAYS` order; undefined when none is left. */
 export function grantWays(ways: unknown): GrantWay[] | undefined {
@@ -768,6 +803,27 @@ export interface NetEnginePlusProfile {
  * since it or its helper started. The picker reads the list again once when it sees this.
  */
 export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
+
+/** The longest side of a photo the window sends as the picture; Plus keeps 256 by 256 pixels of it. */
+export const PLUS_PHOTO_SIDE = 512
+
+/** The most base64 text a photo may be when the window sends it (a photo of `PLUS_PHOTO_SIDE` is far below it). */
+export const PLUS_PHOTO_MAX_TEXT = 2_000_000
+
+/** Whether a username is free (`netEngine.plus.checkUsername`); when it is not, why, and a free one near it. */
+export interface NetEnginePlusUsernameCheck {
+  available: boolean
+  reason?: 'invalid' | 'reserved' | 'taken'
+  suggestion?: string
+}
+
+/** What Plus takes as a username: 3 to 24 of `a-z 0-9 _ . -`, a letter first, no two of `_ . -` in a row. */
+export const PLUS_USERNAME = /^(?=.{3,24}$)[a-z](?:[a-z0-9]|[_.-](?![_.-]))*$/
+
+export const PLUS_USERNAME_INVALID =
+  'Use 3 to 24 letters, numbers, or single . _ - between them, starting with a letter.'
+export const PLUS_USERNAME_RESERVED = "That username isn't available."
+export const PLUS_USERNAME_TAKEN = 'That username is taken.'
 
 /** One of the default pictures Plus offers (`plus.profile.defaults`): its id and where Plus serves it. */
 export interface NetEnginePlusPicture {
@@ -950,6 +1006,8 @@ export interface NetEngineJoinPreview {
   invitation?: string
   /** The ticket has expired by this computer's clock. */
   expired?: boolean
+  /** The link is one this computer made. */
+  own?: boolean
   /** Every hint this computer would dial, with its class; the non-automatic ones are what Connect approves. */
   destinations: TicketDestination[]
   /**
@@ -970,6 +1028,23 @@ export interface NetEngineCloudflare {
   message?: string
 }
 
+export type LanAccessState =
+  | { state: 'ok' }
+  | { state: 'blocked'; reason: 'local_network_denied'; interfaces: string[]; errno: string }
+
+/**
+ * What `lanAccess` blocked stands for: macOS refused what Mousse sent to look for devices on this network. It says
+ * neither that connections fail (the helper makes those, and macOS judges it apart) nor that the setting is off (macOS
+ * can also refuse while it is on).
+ */
+export const LOCAL_NETWORK_DENIED_SUMMARY = 'macOS stops Mousse from looking for devices on this network'
+export const LOCAL_NETWORK_DENIED_DETAIL =
+  'Devices here may not find each other by themselves, but may still connect. Check that Mousse is on under Local Network in System Settings. If it is, the block has another cause.'
+
+/** Whether a device is connected over this network now, whichever side dialled. */
+export const lanInUse = (status: Pick<NetEngineStatus, 'devices'>): boolean =>
+  status.devices.some((device) => device.route === 'lan' || device.inbound?.route === 'lan')
+
 export interface NetEngineStatus {
   /** The switch, as saved for this profile. */
   enabled: boolean
@@ -982,7 +1057,7 @@ export interface NetEngineStatus {
   paused?: string
   /** This endpoint's id, once its helper said hello. */
   identity?: string
-  /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
+  /** This computer as Add a device shows it: its name and short device id, for a person to compare. */
   me?: { name: string; device: string }
   devices: NetEngineDevice[]
   /**
@@ -1011,8 +1086,6 @@ export interface NetEngineStatus {
   account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
-  /** Whether to link other signed-in computers automatically. */
-  automaticComputers?: boolean
   /** Mousse ID is switched off in this build's environment (`MOUSSE_NET_ENGINE_PLUS=0`): no Sign in anywhere. */
   plusOff?: true
   /** "Remove on all my hosts": what was sent, and the questions waiting. */
@@ -1043,6 +1116,8 @@ export interface NetEngineStatus {
    * `pairing_declined` or another. A dialog still showing one says how it ended.
    */
   endedInvites?: Array<{ invitation: string; reason: string }>
+  /** Devices that left the list by themselves and why, newest first, each until dismissed or paired again. */
+  ended?: NetEngineEnded[]
   /** Pair with IP joins run from here, until the dialog that started one has shown how it ended. */
   directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */
@@ -1052,5 +1127,7 @@ export interface NetEngineStatus {
    * old endpoint's own relays and Mousse Plus sign-in went with it, when it had them.
    */
   keyReplaced?: { at: number; relays?: boolean; plus?: boolean }
+  /** Structured local-network send health (macOS Local Network privacy denial), omitted while ok. */
+  lanAccess?: LanAccessState
 }
 

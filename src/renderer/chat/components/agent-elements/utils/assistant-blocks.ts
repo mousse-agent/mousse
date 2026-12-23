@@ -1,3 +1,4 @@
+import { showChatOnly } from "../../../../../shared/chatOnly";
 import { getToolStatus, thoughtHeadline } from "./format-tool";
 import { normalizeAssistantToolParts } from "./tool-part-normalizer";
 import type { LiveThoughtSource } from "../../../../stores/liveTextStore";
@@ -210,7 +211,7 @@ function replyText(message: SettleTurnMessage): string {
   ) return "";
   return (message.parts ?? [])
     .filter(isTextPart)
-    .map((part) => part.text.trim())
+    .map((part) => showChatOnly(part.text).trim())
     .filter(Boolean)
     .join("\n\n");
 }
@@ -224,11 +225,6 @@ export function turnAnswer(messages: SettleTurnMessage[]): { id: string; text: s
     if (text) return { id: messages[index]!.id, text };
   }
   return undefined;
-}
-
-/** The text of a turn's answer (`turnAnswer`). */
-export function turnAnswerText(messages: SettleTurnMessage[]): string {
-  return turnAnswer(messages)?.text ?? "";
 }
 
 /**

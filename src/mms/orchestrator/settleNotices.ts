@@ -33,6 +33,8 @@ export interface PlannedSettleNotice {
   hops: number
   /** The chain of the message sent with notify (its sender's run); the turn it starts stays in it (issue #1442). */
   chain?: string
+  /** The run that sent that message. */
+  runId?: string
 }
 
 export interface SettleNoticeHost {
@@ -148,11 +150,21 @@ export class SettleNotices {
     targetNode?: string | null
     runId: string
   }): ThreadWatchRecord | null {
-    const watch = this.watches.findActiveForWatcherAndRun(input)
+    const watch = this.watches.findActiveForWatcherAndRun(input) ?? this.watchJoining(input)
     if (!watch) return null
     if (Date.parse(watch.expiresAt) <= this.now().getTime()) return null
     if (this.held(watch, 'ended')) return null
     return watch
+  }
+
+  /** The watcher's watch on a message sent into run `runId`, which has not read it yet: the watch still names the message's own run. */
+  private watchJoining(input: { watcherThreadId: string; targetThreadId: string; targetNode?: string | null; runId: string }): ThreadWatchRecord | undefined {
+    if (input.targetNode) return undefined
+    return this.watches.listActive(input.targetThreadId).find((watch) => {
+      if (watch.watcherThreadId !== input.watcherThreadId || watch.targetNode) return false
+      const followed = followMessage(this.host.target, watch.targetThreadId, watch.runId, watch.queueItemId)
+      return followed.kind === 'live' && followed.joins === input.runId
+    })
   }
 
   /**
@@ -238,7 +250,7 @@ export class SettleNotices {
       // The work waits on a person: a question or an approval of the thread while the message's run is its active one.
       if (followed.kind === 'live' && watch.needsInput === null && this.host.waitingForPerson(watch.targetThreadId)) {
         const active = this.host.target.activeRun(watch.targetThreadId)
-        if (active?.runId === followed.runId && this.watches.markNeedsInput(watch.watchId)) this.deliverDue(this.watches.get(watch.watchId)!)
+        if (active && (active.runId === followed.runId || active.runId === followed.joins) && this.watches.markNeedsInput(watch.watchId)) this.deliverDue(this.watches.get(watch.watchId)!)
       }
     } catch (error) {
       console.warn('a settle watch could not be read', { watchId: watch.watchId, error: error instanceof Error ? error.message : String(error) })
@@ -274,7 +286,7 @@ export class SettleNotices {
         this.remoteDetails.delete(`${watch.watchId}:${which}`)
         return
       }
-      const notice = { ...this.plan(watch, event), ...(this.host.engine.store.getRun(watch.watcherRunId) ? { chain: chainIdOf(this.host.engine.store, watch.watcherRunId) } : {}) }
+      const notice = { ...this.plan(watch, event), ...(this.host.engine.store.getRun(watch.watcherRunId) ? { chain: chainIdOf(this.host.engine.store, watch.watcherRunId), runId: watch.watcherRunId } : {}) }
       this.host.deliver(watch.watcherThreadId, notice, this.held(watch, event))
       this.watches.markSent(watch.watchId, which)
       this.remoteDetails.delete(`${watch.watchId}:${which}`)
@@ -383,9 +395,19 @@ export class SettleNotices {
     if (this.expiryTimer) clearTimeout(this.expiryTimer)
     this.expiryTimer = undefined
     const next = this.watches.nextExpiry()
-    if (!next) return
-    const wait = Math.min(EXPIRY_CHECK_MAX_MS, Math.max(0, Date.parse(next) - this.now().getTime()))
-    this.expiryTimer = setTimeout(() => this.expireDue(), wait)
+    if (next) this.expireAfter(Math.min(EXPIRY_CHECK_MAX_MS, Math.max(0, Date.parse(next) - this.now().getTime())))
+  }
+
+  /** Looks at the expiry in `ms`. A look that fails is tried again later: nothing catches what a timer throws. */
+  private expireAfter(ms: number): void {
+    this.expiryTimer = setTimeout(() => {
+      try {
+        this.expireDue()
+      } catch (error) {
+        console.warn('settle watches could not be expired; they are tried again', { error: error instanceof Error ? error.message : String(error) })
+        if (!this.stopped) this.expireAfter(DELIVERY_RETRY_MAX_MS)
+      }
+    }, ms)
     this.expiryTimer.unref?.()
   }
 }

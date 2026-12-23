@@ -2,12 +2,13 @@ import { compareLaunched, launchedActive, launchedRecent, launchedGoing, waitsOn
 import { guardTextCharacters } from '../../../shared/bots/personal/modelSlots'
 import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
-import type { BotChatCard, BotWatcherCard } from '../../../shared/bots/personal/cards'
+import type { BotChatCard, BotSettingsCard, BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import { presenceWaitsForInternet, type BotPresence } from '../../../shared/bots/personal/presence'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
 
 /**
@@ -61,7 +62,7 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
  */
 export type BotChatRow =
   | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
 
 /** A row of this window only: a `/` command's line, or (`cut`) the words of a reply its turn stopped before finishing. */
 export interface BotWindowLine { id: string; at: string; text: string; error?: true; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[] }
@@ -178,7 +179,7 @@ export function awayGroup(rows: BotChatRow[], away: BotAwaySpan | undefined): { 
 
 /** An update's line in "While you were away": its opening line, which a report writes to stand on its own. */
 export function awayLine(message: Pick<BotChatMessage, 'text' | 'plainFrom' | 'attachments'>): string {
-  const words = (message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
+  const words = showChatOnly(message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
   const first = words.split('\n').map((line) => replyPreviewText(line, 140)).find(Boolean)
   return first ?? (message.attachments?.length ? (message.attachments.length === 1 ? 'Sent a file' : `Sent ${message.attachments.length} files`) : 'An update')
 }
@@ -292,7 +293,8 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
       // The same quiet line twice in a row ("Older messages summarised" from two folds with nothing between) shows once.
       const previous = rows.at(-1)
       if (previous?.kind === 'system' && previous.text === message.text && previous.title === message.systemTitle && message.systemTitle) continue
-      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
+      const settings = message.cards?.find((card) => card.type === 'settings')
+      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(settings ? { settings } : {}), ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
       continue
     }
     // A launch with nothing else to show lives above the composer. Old completed cards still have a Steps fold.

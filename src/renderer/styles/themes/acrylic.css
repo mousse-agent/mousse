@@ -57,10 +57,6 @@ html[data-acrylic='true'] .app .chat-workspace {
   background: transparent;
 }
 
-html[data-acrylic='true'] .terminal-container .xterm-viewport {
-  background-color: transparent !important;
-}
-
 html[data-acrylic='true'] .app .resizer:hover,
 html[data-acrylic='true'] .app .resizer.active {
   background: rgba(var(--accent-rgb), 0.35);
@@ -89,7 +85,6 @@ html[data-acrylic='true'][data-theme='light'] textarea {
    transcript and stays denser to keep it readable. */
 html[data-acrylic='true'] .thread-side-card,
 html[data-acrylic='true'] .app .chat-input-area .composer,
-html[data-acrylic='true'] .app .agent-chat-composer,
 html[data-acrylic='true'] .an-markdown [data-streamdown="code-block-header"] {
   background: color-mix(in srgb, var(--text-primary) 3%, transparent);
 }
@@ -109,8 +104,7 @@ html[data-acrylic='true'] .an-markdown .an-md-link .an-md-code {
 /* Selected rows use the same material: a fill a step firmer than hover and
    the shared top light, never a hairline. */
 html[data-acrylic='true'] .app .threads-sidebar-thread.active,
-html[data-acrylic='true'] .app .threads-sidebar-thread.has-open-subagent,
-html[data-acrylic='true'] .app .chat-list-row.active {
+html[data-acrylic='true'] .app .threads-sidebar-thread.has-open-subagent {
   background: var(--ui-pressed);
   box-shadow: var(--ui-specular);
 }

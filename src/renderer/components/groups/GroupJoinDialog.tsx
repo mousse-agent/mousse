@@ -95,7 +95,6 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
       open
       className="group-dialog group-join"
       title={titles[step]}
-      keepOnBackdrop
       onClose={flow.dismiss}
       headerStart={
         preview && (

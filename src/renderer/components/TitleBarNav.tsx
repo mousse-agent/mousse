@@ -7,7 +7,7 @@ import { showProjectInSidebar } from '../lib/sidebarReveal'
 import { selectThread } from '../lib/threadActions'
 import {
   canOpenFromHistory,
-  chatsPlaceTitle,
+  botEntryTitle,
   goToHistoryIndex,
   HISTORY_PAGE_TITLES,
   historyList,
@@ -22,7 +22,6 @@ import { isThreadStarted } from '../../shared/threadTitle'
 import { cardTitle } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { openingCueOf, useAppStore } from '../stores/appStore'
-import { useChatsStore } from '../stores/chatsStore'
 import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { ThreadOpeningTitle } from './ThreadOpening'
 import './titleBarNav.css'
@@ -199,7 +198,7 @@ export function HistoryButtons() {
 
   const rows: NavMenuRow[] = menu === null ? [] : historyList(history, menu, canOpenFromHistory).map(({ index, threadId }) => ({
     key: `${index}`,
-    label: pageTitle(threadId) ?? chatsPlaceTitle(threadId) ?? (threads.find((thread) => thread.id === threadId)?.name.trim() || 'New thread'),
+    label: pageTitle(threadId) ?? botEntryTitle(threadId) ?? (threads.find((thread) => thread.id === threadId)?.name.trim() || 'New thread'),
     meta: projectOf(threadId),
     onSelect: () => void goToHistoryIndex(index).catch(logFailure('Opening a thread from the history'))
   }))
@@ -328,8 +327,6 @@ export function ThreadPath() {
   })
   // In Chats and on Automations or Usage the open thread is not what the window shows.
   const shown = useAppStore((s) => s.sidebarMode === 'projects' && !s.scheduledOpen && !s.usageOpen)
-  const chats = useChatsStore((s) => s.snapshot.chats)
-  const chatThreadIds = useMemo(() => new Set(chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : []))), [chats])
   // A native subagent open on its own page is one step below its thread.
   const nativeView = useNativeSubagentViewStore((s) => nativeSubagentOverChat(s.open, activeThreadId))
   const showNative = useNativeSubagentViewStore((s) => s.show)
@@ -338,10 +335,10 @@ export function ThreadPath() {
   const nativeCard = nativeView ? nativeCards.find((card) => card.toolCallId === nativeView.toolCallId) : undefined
   const nativeName = nativeView ? (nativeCard ? cardTitle(nativeCard) : 'Subagent') : null
   const segments = useMemo(
-    () => (shown && activeThreadId && !chatThreadIds.has(activeThreadId)
+    () => (shown && activeThreadId
       ? withNativeSubagent(withProjectLead(threadPath(activeThreadId, threads, projects, draft)), nativeView && nativeName ? { id: nativeView.toolCallId, name: nativeName } : null)
       : []),
-    [shown, activeThreadId, chatThreadIds, threads, projects, draft, nativeView, nativeName]
+    [shown, activeThreadId, threads, projects, draft, nativeView, nativeName]
   )
   const slotRef = useRef<HTMLDivElement>(null)
   const measureRef = useRef<HTMLDivElement>(null)
@@ -415,7 +412,7 @@ export function ThreadPath() {
   let label: string | undefined
   let rows: NavMenuRow[] = []
   if (menu?.kind === 'siblings') {
-    const siblings = siblingThreads(menu.threadId, threads, projects, chatThreadIds)
+    const siblings = siblingThreads(menu.threadId, threads, projects)
     label = siblings?.label
     rows = (siblings?.threads ?? []).map((thread) => ({
       key: thread.id,

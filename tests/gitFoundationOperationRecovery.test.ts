@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { ThreadActionService, UNCAPTURED_START_FILE } from '../src/mms/actions/ThreadActionService'
+import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { CodeRevertService } from '../src/mms/actions/CodeRevertService'
 import { PublishService } from '../src/mms/actions/PublishService'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
@@ -159,5 +159,4 @@ it.each(['before', 'after'])('Undo keeps a pre-turn save when start capture fail
   expect(receipt.notCovered).toContain('start of turn not captured')
   expect(receipt.beforeSha).toBe(captured)
   expect(action).toMatchObject({ startSha: receipt.beforeSha, endSha: captured, changedPaths: [], notCovered: receipt.notCovered })
-  expect(existsSync(join(f.thread, UNCAPTURED_START_FILE))).toBe(false)
 }, RECOVERY_TEST_TIMEOUT_MS)

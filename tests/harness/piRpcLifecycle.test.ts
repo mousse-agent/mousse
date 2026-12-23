@@ -336,7 +336,7 @@ function onHold(t: ReturnType<typeof turn>) {
   const reported = (...events: string[]) => control.log.filter(([event]) => events.includes(event)).map(([, token]) => token)
   const record = {
     get taken() { return [...new Set(reported('providerOwned', 'consumed'))].map(name) },
-    // What the model read: an Interrupt & send batch for what Pi already held carries no text of its own.
+    // What the model read: a Send now batch for what Pi already held carries no text of its own.
     get accepted() { return reported('consumed').map(textOf).filter(Boolean) },
     // Taken (the provider owned it) and then given back; a refusal at the offer itself is not a hand-back.
     get returned() {
@@ -354,7 +354,7 @@ function onHold(t: ReturnType<typeof turn>) {
     control,
     /** A person's steer (or an agent's, `person: false`) for the running turn, with the images sent with it. */
     steer: (text: string, person = true, images?: ChatImageAttachment[]) => void control.steer(text, { person, ...(images ? { images } : {}) }),
-    /** Interrupt & send on the wait shown. */
+    /** Send now on the wait shown. */
     sendNow: () => control.interrupt(),
     /** Until the turn reported its first tool call (announced or running). */
     toolStarted: () => vi.waitFor(() => expect(toolStarts.length).toBeGreaterThan(0), { timeout: 10_000, interval: 10 }),
@@ -628,7 +628,7 @@ describe('Pi cuts in (stub Pi)', () => {
     expect(h.record.accepted).toEqual(['use pnpm'])
   }, 30_000)
 
-  it('Interrupt & send is refused during a compaction; once it ended and a tool runs, it cuts the tool at once', async () => {
+  it('Send now is refused during a compaction; once it ended and a tool runs, it cuts the tool at once', async () => {
     const { engine, project } = setup()
     const cwd = project('p', { onPrompt: 'script', runs: [[toolStep(100), { compactMs: 800, tools: [{ name: 'bash', args: { command: 'npm test' }, runMs: 20_000 }] }], [{ text: 'answered' }]] })
     const t = turn(cwd)

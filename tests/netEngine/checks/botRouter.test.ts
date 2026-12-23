@@ -113,13 +113,7 @@ describe('a window’s calls about a bot of another computer', () => {
       method,
       params
     )
-  const say = (botId: string, seq: number, text: string) =>
-    owner.mms.personalBots!.events.emit('message', {
-      botId,
-      message: { id: `bm_${botId}_${seq}`, seq, at: new Date().toISOString(), author: 'bot', kind: 'reply', text, chips: [] },
-      botName: 'bot',
-      quiet: false
-    })
+  const say = (botId: string, text: string) => owner.mms.personalBots!.chat.post({ botId, author: 'bot', kind: 'text', text })
   const ownerChat = () => owner.mms.personalBots!.service.chatList(keeper, {}).messages.map((message) => message.text)
 
   beforeAll(async () => {
@@ -162,6 +156,18 @@ describe('a window’s calls about a bot of another computer', () => {
     // And a row the owner does offer goes there.
     expect((await viewer.dispatch('bots.get', { botId: q })).summary.id).toBe(q)
     expect(sent(from)).toEqual(['bots.get'])
+  }, 60_000)
+
+  it('takes a window’s Undo of settings a bot there changed as a person’s, once, on that computer; a call from another computer is refused', async () => {
+    const store = (owner.mms.personalBots as unknown as { store: BotStore }).store
+    owner.mms.settings.set({ appearance: { animationSpeed: 'fast' } })
+    store.insertMessage({ id: 'bm_settings_there', botId: keeper, at: new Date().toISOString(), author: 'bot', kind: 'notice', text: '', chips: [], askId: null, error: null, activationId: null, attachments: null, clientRequestId: null, replyTo: null,
+      cards: [{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], kept: { 'appearance.animationSpeed': { from: 'normal', to: 'fast' } } }] })
+    const undo = { botId: q, messageId: 'bm_settings_there' }
+    expect(await refused(fromAnotherComputer('bots.settings.undo', undo))).toMatchObject({ code: 'forbidden' })
+    expect(owner.mms.settings.get().appearance.animationSpeed).toBe('fast')
+    expect((await viewer.dispatch('bots.settings.undo', undo)).message.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], undone: true }])
+    expect(owner.mms.settings.get().appearance.animationSpeed).toBe('normal')
   }, 60_000)
 
   it('takes a window’s Continue or Stop on what a bot there holds as a person’s; a call from another computer is refused, and a stale batch is hold_settled', async () => {
@@ -210,8 +216,8 @@ describe('a window’s calls about a bot of another computer', () => {
   it('streams a shown chat to the windows while one shows it, and closes the stream when the last lets go', async () => {
     const before = viewer.events.length
     expect(await viewer.dispatch('bots.focus', { botId: q, focused: true })).toEqual({ routed: true, focused: true })
-    expect(registry().chats.openChats()).toEqual([{ node: ownerOnViewer, botId: keeper, attached: true }])
-    say(keeper, 1, 'The servers are up.')
+    await vi.waitFor(() => expect(registry().chats.openChats()).toEqual([{ node: ownerOnViewer, botId: keeper, attached: true }]), { timeout: 20_000 })
+    say(keeper, 'The servers are up.')
     await vi.waitFor(
       () => expect(viewer.events.slice(before).some((event) => event.type === 'bots.message' && event.data.botId === q && event.data.message.text === 'The servers are up.')).toBe(true),
       { timeout: 20_000 }
@@ -226,7 +232,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(router().attached.state()).toEqual([])
     // Nothing more reaches the windows from a chat nobody shows.
     const after = viewer.events.length
-    say(keeper, 2, 'Nobody is looking.')
+    say(keeper, 'Nobody is looking.')
     await new Promise((resolve) => setTimeout(resolve, 1_000))
     expect(viewer.events.slice(after).filter((event) => event.type === 'bots.message')).toEqual([])
   }, 60_000)
@@ -235,6 +241,7 @@ describe('a window’s calls about a bot of another computer', () => {
     // The bot links a thread it started there by its plain id: here that id names the thread on the bot's computer.
     const before = viewer.events.length
     await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    await vi.waitFor(() => expect(router().attached.state()).toEqual([expect.objectContaining({ open: true })]), { timeout: 20_000 })
     try {
       owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Started mousse://thread/t-plan.' })
       owner.mms.personalBots!.chat.post({ botId: keeper, author: 'owner', kind: 'text', text: 'And mousse://thread/t-mine?' })
@@ -251,15 +258,18 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
-  it('sends the owner’s links to threads here named with this computer, so the bot repeating one still names a thread here', async () => {
-    const here = viewer.mms.net.runtime().identity.self()!.node
-    // A thread of this computer, by its plain link (the owner tagged it in the chat).
-    await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look at mousse://thread/t-fix', clientRequestId: 'router-links-1' })
-    expect(ownerChat()).toContain(`Look at mousse://thread/${here}:t-fix`)
+  it('sends the owner’s links to threads here so that they open there, and the bot repeating one still names a thread here', async () => {
+    const thread = viewer.mms.threads.createThread('Fix the build').id
+    const ref = `${viewer.mms.computer.id()}:${thread}`
+    // A thread of this computer, by its plain link (the owner tagged it in the chat), and an id no thread has.
+    await viewer.dispatch('bots.chat.send', { botId: q, text: `Look at mousse://thread/${thread}, not mousse://thread/t-none`, clientRequestId: 'router-links-1' })
+    expect(ownerChat()).toContain(`Look at mousse://thread/${ref}, not mousse://thread/t-none`)
+    // The bot's computer opens it through its own pairing with this one.
+    expect(await owner.dispatch('refs.openThread', { ref }, true)).toMatchObject({ threadId: qualifyId(viewerOnOwner, thread) })
     // The bot repeats the link: read here it still names this computer's thread, not one of the bot's computer.
-    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `Repeating mousse://thread/${here}:t-fix` })
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `Repeating mousse://thread/${ref}` })
     const texts = (await viewer.dispatch('bots.chat.list', { botId: q })).messages.map((message: { text: string }) => message.text)
-    expect(texts).toContain(`Repeating mousse://thread/${here}:t-fix`)
+    expect(texts).toContain(`Repeating mousse://thread/${ref}`)
   }, 60_000)
 
   it('lists the other computers’ bots to a window under their qualified ids, with the computer each lives on, and to the command line; a call from another computer is refused', async () => {
@@ -311,7 +321,7 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(initial.tabs).toEqual([{ id: tabId, title: 'Local page' }])
       expect(initial.frame.data === data).toBe(true)
       expect(initial.frame.control).toBeUndefined()
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'full' }, true)
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
       const { frame } = await view()
       const held = await viewer.dispatch('bots.remote.browserControl', { ...target, op: 'take', epoch: frame.control.epoch })
       expect(held.held).toBe(true)
@@ -341,7 +351,7 @@ describe('a window’s calls about a bot of another computer', () => {
       capture.mockRestore()
       list.mockRestore()
       host.controls.reconcile([])
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'accept_edits' }, true)
     }
   }, 60_000)
 
@@ -466,7 +476,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(await refused(viewer.dispatch(method, { ...params, expectedRevision: 0 }))).toMatchObject({
       code: 'computer_forbidden', details: { reason: 'bots_full_needed' }
     })
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'full' }, true)
+    await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
     const apply = vi.spyOn(service, 'fileAccessSet')
     try {
       const revision = (await viewer.dispatch('bots.fileAccess.get', { botId: q })).setting.revision
@@ -510,7 +520,8 @@ describe('a window’s calls about a bot of another computer', () => {
     } finally {
       fabric.decide = undefined
       apply.mockRestore()
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'accept_edits' }, true)
+      await vi.waitFor(() => expect(registry().levelOn(ownerOnViewer)).toBe('use'), { timeout: 20_000 })
     }
   }, 120_000)
 
@@ -970,7 +981,7 @@ describe('a window’s calls about a bot of another computer', () => {
     const bots = owner.mms.personalBots!
     // The owner's entries and their kept readings, set by hand: no provider is read on either computer.
     let talk = { instanceId: 'entry-a', model: 'model-a' }
-    const slots = vi.spyOn(bots, 'ownerSlots').mockImplementation(() => ({ talk, light: null, medium: null, hard: null }))
+    const slots = vi.spyOn(bots, 'ownerSlots').mockImplementation(() => ({ talk, work: null }))
     const listing = vi.spyOn(owner.mms.harness!, 'llmProviders').mockResolvedValue([
       { id: 'openrouter', instanceId: 'entry-a', label: 'Router A', models: [{ id: 'model-a', label: 'Model A' }] },
       { id: 'zai', instanceId: 'entry-b', label: 'Router B', models: [{ id: 'model-b', label: 'Model B' }] }
@@ -1184,7 +1195,7 @@ describe('a paired-device picture reaches the host bot’s model', () => {
       format: 2, id: 'attachment-qa', name: 'Attachment QA', description: 'Reads uploads.',
       look: { colour: 'teal', accessory: 'cap' }, owner: { kind: 'person', id: 'self' },
       placement: { kind: 'this_computer' }, role: 'test',
-      main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+      main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } },
       context: [], triggers: { manual: true },
       permissions: { tools: [], appTools: ['threads'], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }
     }

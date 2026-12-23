@@ -28,6 +28,8 @@ export type TurnWindowOptions = {
   /** A fresh array each render; the layout is rebuilt only when it differs element-wise. */
   keys: readonly string[];
   estimate: (key: string, index: number) => number;
+  /** Whether the row sits tight against the next one (`JOINED_ROW_GAP`). */
+  joined?: (index: number) => boolean;
   enabled: boolean;
   modeRef: { readonly current: FollowMode };
   /** Called before every programmatic `scrollTop` write. */
@@ -144,7 +146,7 @@ function initialWindow(options: TurnWindowOptions): WindowState {
   }
   // Before any measurement: the last rows mount first when the thread opens at
   // the bottom, the rows around a reading position when it opens there.
-  const layout = buildLayout(options.keys, new Map(), options.estimate);
+  const layout = buildLayout(options.keys, new Map(), options.estimate, ROW_GAP, options.joined);
   const at = options.openAt ? options.keys.indexOf(options.openAt.key) : -1;
   const top =
     at >= 0
@@ -165,6 +167,8 @@ function createEngine(
   const measured = new Map<string, number>();
   const estimates = new Map<string, number>();
   const rowEls = new Map<string, Element>();
+  /** Rows put on the page since the last commit: `commit` measures them, even ones measured before. */
+  const mountedSinceCommit = new Set<string>();
   const keyOfEl = new WeakMap<Element, string>();
   const refCallbacks = new Map<string, (el: HTMLElement | null) => void>();
   const listeners = new Set<() => void>();
@@ -223,7 +227,7 @@ function createEngine(
   };
 
   const rebuildLayout = () => {
-    layout = buildLayout(getOptions().keys, measured, estimateFor, rowGap());
+    layout = buildLayout(getOptions().keys, measured, estimateFor, rowGap(), getOptions().joined);
     keyIndex = new Map(layout.keys.map((key, index) => [key, index]));
   };
 
@@ -518,6 +522,7 @@ function createEngine(
           // bottom spacer is dropped, clamps `scrollTop` back to the old
           // content). `commit` measures once the spacers are written.
           rowEls.set(key, el);
+          mountedSinceCommit.add(key);
           keyOfEl.set(el, key);
           getObserver().observe(el);
         } else {
@@ -673,9 +678,16 @@ function createEngine(
     // content is whole again before any row is measured (see `rowRef`).
     rebuildLayout();
     writeSpacers();
+    // A row that comes back keeps the height it had when it left, which is stale
+    // if it would lay out differently now (the transcript got narrower while it
+    // was off the page). Its edge is then in one place on the page and another
+    // in the layout, so a window computed from the layout can drop it, take it
+    // back after the reading point is held, and drop it again, every commit
+    // until React gives up. It is measured again as it comes back.
     for (const [key, el] of rowEls) {
-      if (!measured.has(key)) measured.set(key, el.getBoundingClientRect().height);
+      if (mountedSinceCommit.has(key) || !measured.has(key)) measured.set(key, el.getBoundingClientRect().height);
     }
+    mountedSinceCommit.clear();
     transact(opening);
     if (keysChanged) prune();
     if (opening && getOptions().modeRef.current === "following-end") void settleToEnd();

@@ -1,29 +1,18 @@
 /**
- * A grant's role follows its device's level (pairing flow §8): only Full control is `owner` at the helper, so only a
- * Full control device gets this computer's device list and may remove another device here. The level stays the
- * truth: Allow and Send link make the grant at the level picked, a change of level moves the role in the same step,
- * and each start moves a role left behind (a stop between the two, or an `owner` grant an older build made).
+ * What a device may do here is its access in the app alone. Changing it takes effect on the next call and leaves the
+ * connection up; the helper's own `owner` role (this computer's device list, and removing other devices here) is
+ * given to nobody, and taken from a grant an earlier version made with it.
  */
-import { afterAll, describe, expect, it, vi } from 'vitest'
-import type { NodeId } from '../../src/shared/net'
-import { EnginePairing } from '../../src/mms/netEngine/pairing'
+import { afterAll, describe, expect, it } from 'vitest'
+import { newId, type NodeId } from '../../src/shared/net'
 import { accessPreset, type AccessPresetId } from '../../src/shared/net/accessPresets'
-import { Fabric, REAL_HELPER, connectedBothWays, eventually, rowFor, type Computer } from './checks/harness'
+import type { AccessLevel } from '../../src/shared/netEngine/deviceAccess'
+import { Fabric, REAL_HELPER, connectedBothWays, eventually, inviteWay, rowFor, type Computer } from './checks/harness'
 
-vi.hoisted(() => {
-  process.env.MOUSSE_NET_ENGINE_ROLE_RETRY_MS = '400'
-})
-
-/** The role and revision of the grant `caller` holds on `host`, as `host`'s helper lists it. */
-async function grantOf(host: Computer, caller: Computer): Promise<{ grant: number; role: string; revision: number }> {
-  const answer = await host.engine.request('grants.list')
-  const found = (answer.grants as Array<Record<string, unknown>>).find((one) => one.identity === caller.endpoint)
-  if (!found) throw new Error(`${caller.name} holds no grant on ${host.name}`)
-  return {
-    grant: Number(found.grant),
-    role: typeof found.role === 'string' ? found.role : 'owner',
-    revision: typeof found.revision === 'number' ? found.revision : 1
-  }
+/** The role of the grant `caller` holds on `host`, as `host`'s helper lists it. */
+async function roleOf(host: Computer, caller: Computer): Promise<unknown> {
+  const { grants } = await host.engine.request('grants.list')
+  return (grants as Array<Record<string, unknown>>).find((one) => one.identity === caller.endpoint)?.role
 }
 
 let made = 0
@@ -38,22 +27,16 @@ function computer(fabric: Fabric, name: string): Promise<Computer> {
   return fabric.computer(name)
 }
 
-/** `host`'s window changes `node`'s level, as the level picker does. */
-const setLevel = (host: Computer, node: NodeId, level: AccessPresetId) =>
-  host.dispatch('bridge.policy', { node, ...accessPreset(level).fields }, true)
-
 /** `caller` joins `host` both ways; `host`'s window says Allow at `level`. Answers `caller`'s row on `host`. */
 async function pairAt(host: Computer, caller: Computer, level: AccessPresetId): Promise<NodeId> {
-  const invite = await host.dispatch('netEngine.invite', { way: 'lan' }, true)
+  const invite = await host.dispatch('netEngine.invite', { way: inviteWay() }, true)
   const access = accessPreset(level).fields
   const answered = new Set<string>()
   const timer = setInterval(() => {
     for (const approval of host.mms.netEngine.status().approvals)
       if (!answered.has(approval.request)) {
         answered.add(approval.request)
-        void host
-          .dispatch('netEngine.approve', { request: approval.request, yes: true, access }, true)
-          .catch(() => undefined)
+        void host.dispatch('netEngine.approve', { request: approval.request, yes: true, access }, true).catch(() => undefined)
       }
   }, 25)
   try {
@@ -64,108 +47,88 @@ async function pairAt(host: Computer, caller: Computer, level: AccessPresetId): 
   return connectedBothWays(host, caller)
 }
 
-/** Each pairing's latest recovery (run after every helper hello, not awaited by the start), to wait for. */
-const recoveries = new WeakMap<EnginePairing, Promise<void>>()
-const recover = EnginePairing.prototype.recover
-vi.spyOn(EnginePairing.prototype, 'recover').mockImplementation(function (this: EnginePairing) {
-  const run = recover.call(this)
-  recoveries.set(this, run)
-  return run
-})
-
-/**
- * Remove on all my hosts, with the real helper: a host sends its device list only to an owner and applies only an
- * owner's signed removal. A View and chat device gets no list; a Full control device gets one and its removal
- * applies. Each device learns its role from the host's hello after the reconnect an edit causes: narrowed, it no
- * longer lists the host; made Full control, it does.
- */
-describe.runIf(REAL_HELPER)('removals follow the role', () => {
+describe('what a device may do here', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 60_000)
 
-  it("a View and chat device gets no device list; a Full control device's removal applies only while it is Full", async () => {
-    const host = await computer(fabric, 'rm-host')
-    const admin = await computer(fabric, 'rm-admin'),
-      viewer = await computer(fabric, 'rm-viewer'),
-      phone = await computer(fabric, 'rm-phone')
-    const adminOnHost = await pairAt(host, admin, 'full')
-    await pairAt(host, viewer, 'view')
-    await pairAt(host, phone, 'work')
-    const hostOnAdmin = rowFor(admin, host)!.localId,
-      hostOnViewer = rowFor(viewer, host)!.localId
-    await fabric.connect(admin, hostOnAdmin)
-    await fabric.connect(viewer, hostOnViewer)
+  it('changes on the next call, and the connection stays up through every change', async () => {
+    const host = await computer(fabric, 'level-host')
+    const laptop = await computer(fabric, 'level-laptop')
+    const node = await pairAt(host, laptop, 'full')
+    const there = rowFor(laptop, host)!.localId
+    await fabric.connect(laptop, there)
+    expect(await roleOf(host, laptop)).toBe('work')
 
-    const planned = async (on: Computer, removed: Computer) =>
-      (
-        (await on.engine.request('removal.plan', { identity: removed.endpoint })).hosts as Array<Record<string, unknown>>
-      ).find((one) => one.host === host.endpoint)
-    // The owner's list names each device's grant.
-    const listed = (removed: Computer) =>
-      eventually(async () => {
-        const entry = await planned(admin, removed)
-        expect(typeof entry?.grant).toBe('number')
-        return entry!.grant as number
-      }, 30_000)
-    const phoneGrant = await listed(phone),
-      viewerGrant = await listed(viewer)
-    expect(phoneGrant).toBe((await grantOf(host, phone)).grant)
-    expect(viewerGrant).toBe((await grantOf(host, viewer)).grant)
-    // The viewer is not an owner of the host: nothing to plan, and its helper signs no removal for it.
-    expect(await planned(viewer, phone)).toBeUndefined()
-    await expect(
-      viewer.engine.request('removal.confirm', {
-        identity: phone.endpoint,
-        name: 'phone',
-        hosts: [{ host: host.endpoint, grant: phoneGrant }]
-      })
-    ).rejects.toThrow()
-
-    const confirm = async (removed: Computer, grant: number) => {
-      const answer = await admin.engine.request('removal.confirm', {
-        identity: removed.endpoint,
-        name: removed.name,
-        hosts: [{ host: host.endpoint, grant }]
-      })
-      return String((answer.removals as Array<{ id: string; removed: string }>).find((one) => one.removed === removed.endpoint)!.id)
+    const client = () => laptop.mms.netEngine.client(there)
+    // Two computers that just paired may each have dialled the other: wait until the one connection kept is settled.
+    let { connection } = client()
+    await eventually(async () => {
+      connection = client().connection
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      expect(client().connection === connection).toBe(true)
+    }, 30_000)
+    const call = (method: string, params: Record<string, unknown> = {}) =>
+      client().rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 }).then(
+        () => 'answered',
+        (error: { code?: string }) => error.code
+      )
+    const change = async (fields: Record<string, unknown>, level: AccessLevel) => {
+      await host.dispatch('bridge.policy', { node, ...fields }, true)
+      // The laptop hears of it over that same connection, so its page shows the new access at once.
+      await eventually(() =>
+        expect(laptop.mms.netEngine.status().devices.find((device) => device.node === there)!.access.there).toMatchObject({ kind: 'level', level })
+      )
+      // Long enough for a helper that cuts the connection to have said so.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(client().connection === connection && connection.isOpen()).toBe(true)
     }
-    const result = (id: string) =>
-      eventually(async () => {
-        await fabric.connect(admin, hostOnAdmin)
-        const removals = await admin.engine.request('removal.list')
-        const item = (removals.removals as Array<Record<string, unknown>>).find((one) => one.id === id)
-        expect(item?.state).toBe('done')
-        return item!.result
-      }, 60_000)
+    // Its terminals need Full control, its messages Work on threads; the thread is unknown here, so no more happens.
+    const threadId = newId('rpc')
+    const may = async () => ({
+      terminal: (await call('routed.pty.list', { threadId })) !== 'policy_denied',
+      work: (await call('routed.orchestrator.send', { threadId, content: 'Hello' })) !== 'policy_denied',
+      read: await call('routed.threads.list')
+    })
+    expect(await may()).toEqual({ terminal: true, work: true, read: 'answered' })
+    await change(accessPreset('work').fields, 'work')
+    expect(await may()).toEqual({ terminal: false, work: true, read: 'answered' })
+    await change({ blocked: true }, 'none')
+    expect(await call('routed.threads.list')).toBe('policy_denied')
+    await change({ blocked: false }, 'work')
+    await change(accessPreset('view').fields, 'view')
+    expect(await may()).toEqual({ terminal: false, work: false, read: 'answered' })
+    await change(accessPreset('full').fields, 'full')
+    expect(await may()).toEqual({ terminal: true, work: true, read: 'answered' })
+    expect(await roleOf(host, laptop)).toBe('work')
+  }, 120_000)
 
-    // Narrowed: after the reconnect the edit causes, the admin no longer lists the host, its own helper signs no
-    // removal for it, and the phone stays.
-    await setLevel(host, adminOnHost, 'view')
-    await eventually(async () => {
-      await fabric.connect(admin, hostOnAdmin)
-      expect(await planned(admin, phone)).toBeUndefined()
-    }, 30_000)
-    await expect(confirm(phone, phoneGrant)).rejects.toThrow(/did not make this device an owner/)
-    expect((await grantOf(host, phone)).grant).toBe(phoneGrant)
+  it('takes the owner role from a grant an earlier version made, at the next start, and keeps the access', async () => {
+    const host = await computer(fabric, 'old-host')
+    const laptop = await computer(fabric, 'old-laptop')
+    const node = await pairAt(host, laptop, 'full')
+    const { grants } = await host.engine.request('grants.list')
+    const grant = (grants as Array<Record<string, unknown>>).find((one) => one.identity === laptop.endpoint)!
+    await host.engine.request('grant.set_role', { grant: grant.grant, expected_revision: grant.revision, role: 'owner' })
+    expect(await roleOf(host, laptop)).toBe('owner')
+    await fabric.restartEngine(host)
+    await eventually(async () => expect(await roleOf(host, laptop)).toBe('work'))
+    expect(host.mms.net.runtime().policy.get(node)).toMatchObject(accessPreset('full').fields)
+  }, 120_000)
 
-    // The viewer made Full control: after its reconnect it lists the host. (The host's first list on that
-    // connection arrives before the hello that says `owner`, so the grant is named from the host's next list.)
-    const viewerOnHost = rowFor(host, viewer)!.localId
-    await setLevel(host, viewerOnHost, 'full')
-    await eventually(async () => {
-      await fabric.connect(viewer, hostOnViewer)
-      expect(await planned(viewer, phone)).toBeDefined()
-    }, 30_000)
-
-    // Full control again: the edit changes the host's list, which now names the phone's grant to the viewer too.
-    await setLevel(host, adminOnHost, 'full')
-    await eventually(async () => {
-      await fabric.connect(admin, hostOnAdmin)
-      expect(await planned(admin, viewer)).toBeDefined()
-    }, 30_000)
-    await eventually(async () => expect((await planned(viewer, phone))?.grant).toBe(phoneGrant), 30_000)
-    // Its removal of the viewer applies and the viewer's grant is gone.
-    expect(await result(await confirm(viewer, viewerGrant))).toBe('applied')
-    await expect(grantOf(host, viewer)).rejects.toThrow(/holds no grant/)
-  }, 240_000)
+  it.runIf(REAL_HELPER)('gives no device the list of the other devices here, or a way to remove them', async () => {
+    const host = await computer(fabric, 'list-host')
+    const admin = await computer(fabric, 'list-admin'),
+      phone = await computer(fabric, 'list-phone')
+    await pairAt(host, admin, 'full')
+    await pairAt(host, phone, 'work')
+    await fabric.connect(admin, rowFor(admin, host)!.localId)
+    const { hosts } = await admin.engine.request('removal.plan', { identity: phone.endpoint })
+    expect((hosts as Array<Record<string, unknown>>).find((one) => one.host === host.endpoint)).toBeUndefined()
+    const { grants } = await host.engine.request('grants.list')
+    const { grant } = (grants as Array<Record<string, unknown>>).find((one) => one.identity === phone.endpoint)!
+    await expect(
+      admin.engine.request('removal.confirm', { identity: phone.endpoint, name: 'phone', hosts: [{ host: host.endpoint, grant }] })
+    ).rejects.toThrow()
+    expect(await roleOf(host, phone)).toBe('work')
+  }, 120_000)
 })

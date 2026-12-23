@@ -56,6 +56,22 @@ export type GroupPage = Channel & {
     mentions?: string[]
   }[]
 }
+/** Reads the messages of a channel this computer kept from earlier reads (MMS only; the Group's client is not asked). */
+export const GROUP_CACHED = 'groups.cached'
+export type GroupCachedInput = Channel & { includeMeta?: true }
+/** The kept messages, and the people and bots that wrote them. */
+export type GroupCachedPage = Pick<GroupPage, 'groupId' | 'channelId' | 'head' | 'floor' | 'messages'> & {
+  myMemberId: string
+  members: GroupInfo['members']
+  bots: GroupInfo['bots']
+}
+/** `null` when nothing is kept, or this run of Mousse has not yet read that the Group and channel are still open to it. */
+export type GroupCachedReply = { page: GroupCachedPage | null }
+/**
+ * Kept messages MMS deleted, so every window drops them too: of one channel, of a Group (no `channelId`) or all (no
+ * `groupId`). `before`: only the messages before this sequence, which are past the Group's retention.
+ */
+export type GroupForgotten = { groupId?: string; channelId?: string; before?: string }
 const maxGroupMessageBytes = 16 * 1024
 const groupTextEncoder = new TextEncoder()
 export const groupMessageTooLong = (text: string) =>
@@ -246,14 +262,51 @@ export const GROUP_BOT_RUNNER_METHODS = [
 ] as const satisfies readonly (keyof GroupBotCalls)[]
 /**
  * A Group bot this profile runs, answered by one of this computer's own Mousse bots, and the members whose mentions
- * invoke it. Anyone else's mention is read and skipped.
+ * invoke it. Anyone else's mention is read and skipped. `tools`: what the bot may use when it answers in that Group, as
+ * its owner chose (`GroupBotTool` ids); absent: nothing.
  */
-export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[] }
+export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[]; tools?: string[] }
+/** The web, as Mousse's own search and page tools. */
+export const GROUP_TOOL_WEB = 'web'
+/** The folders the owner allowed the bot, to read: never its own files folder, which holds their private chat's files. */
+export const GROUP_TOOL_FOLDERS = 'folders'
+/** One connected app (an MCP server, by its exact identity), to read. */
+export const GROUP_TOOL_APP = 'app:'
+/**
+ * The bot's memory in that Group, by the account that switched it on (`local` when this computer never signed in): what
+ * the bot saved in its memory, to read, and that Group's own notes. Signed in as someone else, it gives nothing.
+ */
+export const GROUP_TOOL_MEMORY = 'memory:'
+export const isGroupMemoryChoice = (id: string): boolean => id.startsWith(GROUP_TOOL_MEMORY)
+/**
+ * Whether `id`, saved in a binding, is the memory choice `choice` of one account. Saved, it ends with a mark of its own for
+ * each time it was switched on (`memory:<account>:<mark>`): what was read under an earlier one stays taken back.
+ */
+export const isMemoryChoiceOf = (id: string, choice: string | undefined): boolean => choice !== undefined && (id === choice || id.startsWith(choice + ':'))
+/** `GROUP_TOOL_MEMORY` itself in `off`: every memory choice there is when this is saved, but the one in `on`. */
+export type GroupBotToolsChange = { groupId: string; botId: string; mousseBotId: string; on: string[]; off: string[] }
+export type GroupBotMemoryTarget = { groupId: string; botId: string; mousseBotId: string }
+/** One thing its owner may let a bot use in a Group: only what the bot may already use. */
+export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: string; folders?: string[] }
 /** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
 export type GroupBotBindingCalls = {
-  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[] }]
+  /** `memory`: the memory choice of the account signed in now (`GROUP_TOOL_MEMORY`); any other in a binding gives nothing. */
+  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[]; memory?: string }]
   'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
   'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
+  /** What a bot of this computer could be let use in a Group. */
+  'groups.bots.bindings.tools': [{ mousseBotId: string }, { tools: GroupBotTool[] }]
+  /** Switch tools on and off for a bound bot; everything else of the binding stays as it is when this is saved. */
+  'groups.bots.bindings.tools.set': [GroupBotToolsChange, { binding: GroupBotBindingRecord }]
+  /**
+   * The memory choice of a bound bot in that Group: its id for `tools.set` (absent: whose Groups these are is not known
+   * now, so it can't be switched on), and how many notes it keeps of that Group
+   * (null: they can't be read now; they can still be deleted, and memory switched off). `unprotected`: this computer has
+   * no OS vault now, so no notes are kept or read.
+   */
+  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number | null; unprotected?: true }]
+  /** Delete the notes it keeps of that Group, of the account `id` was answered for: refused once another is signed in. */
+  'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget & { id: string }, Record<string, never>]
   /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
   'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
 }
@@ -261,6 +314,10 @@ export const GROUP_BOT_BINDING_METHODS = [
   'groups.bots.bindings.list',
   'groups.bots.bindings.set',
   'groups.bots.bindings.remove',
+  'groups.bots.bindings.tools',
+  'groups.bots.bindings.tools.set',
+  'groups.bots.bindings.memory',
+  'groups.bots.bindings.memory.clear',
   'groups.bots.own.remove'
 ] as const satisfies readonly (keyof GroupBotBindingCalls)[]
 /**
@@ -570,6 +627,11 @@ export type HostedGroupsState = {
   usage?: GroupUsage
   available: boolean
   linked: boolean
+  /**
+   * Whose Groups this computer holds: a short hash of the account, or `local` for none. The same while the helper is
+   * away. Null while an account's Groups are being cleared, or when it can't be told. Missing from an older service.
+   */
+  groupsOwner?: string | null
   recoveryScope: string
   displayName: string
 }
@@ -583,7 +645,6 @@ export type HostedGroupCalls = {
   'groups.hosted.status': [{ operationId: string }, CreationResult]
   'groups.hosted.cancel': [{ operationId: string }, CancelCreation]
   'groups.hosted.sync': [Record<string, never>, HostedSyncResult]
-  'groups.hosted.clear': [Record<string, never>, { cleared: number }]
 }
 export type HostedGroupMethod = keyof HostedGroupCalls
 export const HOSTED_GROUP_METHODS = [
@@ -592,6 +653,5 @@ export const HOSTED_GROUP_METHODS = [
   'groups.hosted.create',
   'groups.hosted.status',
   'groups.hosted.cancel',
-  'groups.hosted.sync',
-  'groups.hosted.clear'
+  'groups.hosted.sync'
 ] as const satisfies readonly HostedGroupMethod[]

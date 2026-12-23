@@ -3,7 +3,7 @@
  * fork's first message resolving it — portable `full_summary` with the fork's own worktree seeded
  * from the source's checkpoint, and a native-capable adapter whose `forkSession` stub falls back.
  */
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -86,7 +86,7 @@ describe('thread fork (SPEC §16.2)', () => {
   })
 
   const plainHome = () => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-fork-'))
+    home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-fork-')))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
     return home
@@ -216,7 +216,7 @@ describe('thread fork (SPEC §16.2)', () => {
       writeFileSync(join(input.cwd!, 'value.txt'), 'fork checkpoint\n')
       return 'done'
     })
-    const service = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'daemon', requireOwnership: false })
+    const service = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'daemon' })
     try {
       service.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: service.threads.lifecycleStore.profileHome }))
       await service.start()
@@ -259,7 +259,7 @@ describe('thread fork (SPEC §16.2)', () => {
     let lock: string | undefined
     let service: MousseMainService | undefined
     const boot = async () => {
-      service = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'daemon', requireOwnership: false })
+      service = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'daemon' })
       service.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: service.threads.lifecycleStore.profileHome }))
       await service.start()
       service.afterReady()
@@ -405,7 +405,7 @@ describe('fork point seeding (M5)', () => {
     foundation = gitFoundationFixture()
     const f = foundation
     const pi = piAdapter(onTurn)
-    const service = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'daemon', requireOwnership: false })
+    const service = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'daemon' })
     service.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: service.threads.lifecycleStore.profileHome }))
     await service.start()
     service.afterReady()

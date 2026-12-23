@@ -85,7 +85,7 @@ export interface CursorChatInput {
   prepareImages?: PrepareImages
   /**
    * The turn's queued messages (`TurnControl.delivery`). Text alone goes into the running run (`Run.steer`); a batch
-   * with images waits for the run's end, or Interrupt & send, so its images travel intact with the next run.
+   * with images waits for the run's end, or Send now, so its images travel intact with the next run.
    */
   delivery?: TurnDeliveryPort
   /** A batch is read: the reply's rows split there. */
@@ -363,6 +363,7 @@ interface DrainedSteer {
   text: string
   token: string
   images?: ChatImageAttachment[]
+  person: boolean
 }
 
 /** What a turn produced so far; kept when it ends early. */
@@ -756,6 +757,17 @@ export class CursorSessions {
     let running = false
     let currentRun: string | undefined
     let interruptRun: (() => void) | undefined
+    // Each open call of the run, with its title and name, so the run's end closes it as the call it was.
+    const tools = new Map<string, { title: string; toolName?: string; useToolTarget?: string }>()
+    // The run in flight reported something, so Cursor has its prompt: one cancelled before that could be lost.
+    let working = false
+    // The run in flight is a follow-up the server started: the host reports none of its calls, so one may run unseen.
+    let unseen = false
+    // Cursor takes a steer only at the run's next safe step, after the calls the model is writing. A person's message
+    // the next run carries cancels this one instead, as soon as it works and while no call runs.
+    const cutIfWaiting = (): void => {
+      if (running && working && !unseen && !tools.size && !stop.aborted && pendingSteers.some((entry) => entry.person)) interruptRun?.()
+    }
     let loopDone = false
     // However the turn ends early (a Stop, a failure, the host gone): batches no run carried go back (held after a
     // Stop), and a follow-up the server queued that never started is uncertain.
@@ -771,16 +783,24 @@ export class CursorSessions {
       if (!delivery) return
       if (stop.aborted) return delivery.held(batch.token)
       if (steerFailure || loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
-      const entry: DrainedSteer = { text: batch.text, token: batch.token, ...(batch.images.length ? { images: [...batch.images] } : {}) }
+      const entry: DrainedSteer = { text: batch.text, token: batch.token, person: batch.person, ...(batch.images.length ? { images: [...batch.images] } : {}) }
       // Between runs (the boundary): the next run carries it.
       if (trigger === 'boundary' || !running) {
+        // An interrupt for what the provider already holds brings no text: that goes in anyway.
+        if (!batch.messages.length) return delivery.consumed(batch.token)
         pendingSteers.push(entry)
         return delivery.providerOwned(batch.token)
       }
       if (trigger === 'interrupt') {
         // Checked right before the cancel: a question or a compaction since the click keeps the run going.
         if (!batch.canProceed()) return delivery.rejected(batch.token)
-        // Interrupt & send for what Cursor already holds carries nothing of its own.
+        // Only a person's click stops a run whose calls Mousse does not see: one may be running.
+        if (unseen && batch.automatic) {
+          if (!batch.messages.length) return delivery.rejected(batch.token)
+          delivery.providerOwned(batch.token)
+          return steerUnseen(entry)
+        }
+        // Send now for what Cursor already holds carries nothing of its own.
         if (!batch.messages.length) delivery.consumed(batch.token)
         else {
           pendingSteers.push(entry)
@@ -789,7 +809,19 @@ export class CursorSessions {
         interruptRun?.()
         return
       }
-      // A batch with images waits for the run's end (or Interrupt & send): `Run.steer` takes text alone.
+      if (batch.person && !tools.size && !unseen) {
+        if (!batch.canProceed()) return delivery.rejected(batch.token)
+        pendingSteers.push(entry)
+        delivery.providerOwned(batch.token)
+        cutIfWaiting()
+        return
+      }
+      if (unseen) {
+        if (!batch.canProceed()) return delivery.rejected(batch.token)
+        delivery.providerOwned(batch.token)
+        return steerUnseen(entry)
+      }
+      // A batch with images waits for the run's end (or Send now): `Run.steer` takes text alone.
       if (batch.images.length || !currentRun) return delivery.rejected(batch.token, { until: 'turn_end' })
       if (!batch.canProceed()) return delivery.rejected(batch.token)
       const runId = currentRun
@@ -813,12 +845,50 @@ export class CursorSessions {
       // `revert_to_followup`, or a run that cannot be steered: it goes as the next run, at this one's end.
       delivery.rejected(batch.token, { until: 'turn_end' })
     }
+    /**
+     * Into a follow-up run whose calls the host does not report: by `Run.steer`, at its next safe step. Never a cancel,
+     * which could end a call Mousse does not see. What it does not take waits for its end, as the next run.
+     */
+    const steerUnseen = (entry: DrainedSteer): Promise<void> => {
+      const sent = sendUnseen(entry).finally(() => unseenSteers.delete(sent))
+      unseenSteers.add(sent)
+      return sent
+    }
+    // Those Cursor has not answered yet: the turn goes on after the run only once it did.
+    const unseenSteers = new Set<Promise<void>>()
+    const sendUnseen = async (entry: DrainedSteer): Promise<void> => {
+      const runId = currentRun
+      const ack = entry.images?.length || !runId ? undefined : await host.request('steer', { runId, text: entry.text }).catch(() => undefined)
+      if (ack?.outcome === 'complete_delivered' || (ack?.outcome === 'queued' && !ack.runId)) {
+        input.onSteerRead?.()
+        input.delivery?.consumed(entry.token)
+      } else if (ack?.outcome === 'queued' && ack.runId && !loopDone) {
+        followUps.push({ runId: ack.runId, token: entry.token })
+        input.delivery?.providerOwned(entry.token, { until: 'turn_end' })
+      } else if (ack?.outcome === 'queued') input.delivery?.uncertain(entry.token)
+      else if (stop.aborted) input.delivery?.held(entry.token)
+      else if (loopDone) input.delivery?.rejected(entry.token)
+      else {
+        // It waits for the run's end, and Send now is offered meanwhile.
+        pendingSteers.push(entry)
+        input.delivery?.providerOwned(entry.token, { until: 'turn_end' })
+      }
+    }
     const unregister = input.delivery?.register({ offer })
     let adopt: { runId: string; token: string } | undefined
     try {
     for (;;) {
       if (stop.aborted) throw new TurnStopped()
       if (steerFailure) throw steerFailure
+      // What came while the agent opened, or a run was being prepared, goes in with the run.
+      while (!adopt && pendingSteers.length) {
+        const waiting = pendingSteers.splice(0)
+        carried.push(...waiting)
+        prompt += `\n\nAdditional guidance:\n${waiting.map((entry) => entry.text).join('\n')}`
+        images = [...images, ...(await stoppable(prepareSteerImages(input.prepareImages, waiting.flatMap((entry) => entry.images ?? [])), stop)).map((image) => ({ data: image.data, mimeType: image.mimeType }))]
+      }
+      working = false
+      unseen = Boolean(adopt)
       const params = { agentId, text: prompt, ...(images.length ? { images } : {}), model, mode: 'agent' as const, ...(mcpServers ? { mcpServers } : {}) }
       // The run is registered before it is sent: a Stop while the send is in flight cancels it as
       // soon as its id is known (and the gateway's deadline ends the host when that never comes).
@@ -865,12 +935,10 @@ export class CursorSessions {
         const { headEntryId: _stale, ...rest } = saved
         store.setSaved(input.threadId, { ...rest, runIds: [...rest.runIds, runId].slice(-RECORDED_RUNS) })
       }
-      // Each open call's title and name, so the run's end closes it as the call it was.
-      const tools = new Map<string, { title: string; toolName?: string; useToolTarget?: string }>()
       const base = progress.text ? `${progress.text}\n\n` : ''
       if (base) input.onTextSeparator?.(progress.text.length, '\n\n')
       let runText = ''
-      host.watchRun(runId, {
+      const listener: CursorRunListener = {
         update: (update) => {
           switch (update.type) {
             case 'text-delta':
@@ -920,8 +988,8 @@ export class CursorSessions {
           }
         },
         end: (end) => endRun(end)
-      })
-      // Interrupt & send: cancel the run (with the gateway's deadline) and send the batch as the next one.
+      }
+      // Send now: cancel the run (with the gateway's deadline) and send the batch as the next one.
       let cancelling = false
       interruptRun = () => {
         if (!running || cancelling) return
@@ -941,6 +1009,20 @@ export class CursorSessions {
         }, { provider: '', sessionId: agentId }, { threadId: input.threadId, ...(this.options.cancelDeadlineMs !== undefined ? { deadlineMs: this.options.cancelDeadlineMs } : {}) })
           .catch((error: unknown) => { steerFailure ??= error instanceof Error ? error : new Error(String(error)) })
       }
+      // Watched last: updates that came before this are handed over at once, and the run is cut only once all of them
+      // are in (a later one may be a call that already runs).
+      let caughtUp = false
+      host.watchRun(runId, {
+        ...listener,
+        update: (update) => {
+          listener.update(update)
+          working = true
+          if (caughtUp) cutIfWaiting()
+        }
+      })
+      caughtUp = true
+      cutIfWaiting()
+      if (unseen) for (const entry of pendingSteers.splice(0)) void steerUnseen(entry)
       let end: RunEnd
       try {
         end = await ended
@@ -952,6 +1034,7 @@ export class CursorSessions {
       }
       for (const [callId, { title, toolName, useToolTarget }] of tools)
         input.onTool?.({ phase: 'complete', callId, title, ...(toolName ? { toolName } : {}), ...(useToolTarget ? { useToolTarget } : {}), status: 'unfinished' })
+      tools.clear()
       if ('hostExited' in end) {
         if (steerFailure) throw steerFailure
         throw new CursorHostExitedError('while the run streamed')
@@ -968,6 +1051,7 @@ export class CursorSessions {
       }
       if (stop.aborted) throw new TurnStopped()
       if (steerFailure) throw steerFailure
+      if (unseenSteers.size) await stoppable(Promise.all(unseenSteers), stop)
       // A follow-up the server queued for a steered batch runs next: the turn goes on with it.
       adopt = followUps.shift()
       if (adopt) continue

@@ -1,0 +1,226 @@
+/**
+ * `./fixture` over the older networking: the two computers belong to one user's signed list and talk over a TLS session,
+ * and the target serves the methods phones and computers call there (`RemoteApi`). For the tests of that networking
+ * itself (`./oldNetOnly.test.ts`); this file goes with it.
+ */
+import { MousseMainService } from '../../../../src/mms/MousseMainService'
+import { FileKeyStore, NetIdentityService } from '../../../../src/mms/net/identity'
+import { NetDatabase } from '../../../../src/mms/net/store/database'
+import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
+import { FileBlobStore } from '../../../../src/mms/net/store/blobs'
+import { SqliteExecutionLedger } from '../../../../src/mms/net/store/executions'
+import { DurableRpcDispatcher } from '../../../../src/mms/net/sync/rpcDispatcher'
+import { NetSyncSession } from '../../../../src/mms/net/sync/session'
+import { openSecureChannel } from '../../../../src/mms/net/link/secureChannel'
+import { fingerprint } from '../../../../src/mms/net/link/selfSignedCert'
+import { systemClock } from '../../../../src/mms/net/clock'
+import { RemoteApi, MmsRemoteBackend } from '../../../../src/mms/bridge/remote'
+import { BridgeArtifacts } from '../../../../src/mms/bridge/artifacts'
+import { BridgeHub } from '../../../../src/mms/bridge/hub'
+import { newId, type NodeCapability } from '../../../../src/shared/net'
+import { memoryPair } from '../../harness/MemoryTransport'
+import { HUB_METHODS } from '../../../../src/mms/bridge/hub/validation'
+import { resources, temp } from './fixture'
+
+export async function oldNetFixture(caps: NodeCapability[] = ['read', 'chat', 'write']) {
+  const home = temp(),
+    mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  await mms.start()
+  resources.push(() => mms.stop())
+  const targetPath = mms.getProfileHomeDir(),
+    callerPath = temp(),
+    targetDb = new NetDatabase({ profileDir: targetPath }),
+    targetKeys = new FileKeyStore(targetPath),
+    targetIdentity = new NetIdentityService({
+      database: targetDb.database,
+      keys: targetKeys,
+      clock: systemClock,
+      coordinator: targetDb
+    })
+  resources.push(() => targetDb.close())
+  await targetIdentity.bootstrapAuthority('Hub target')
+  const callerKeys = new FileKeyStore(callerPath)
+  await callerKeys.initialize({ asAuthority: false })
+  const user = targetIdentity.self()!.user,
+    node = newId('node')
+  targetIdentity.issueNodeDelegation({
+    node,
+    keys: callerKeys.nodeKeys(),
+    name: 'Hub caller',
+    caps
+  })
+  const targetStore = new SqliteStreamStore(targetDb),
+    targetBlobs = new FileBlobStore(targetDb),
+    targetLedger = new SqliteExecutionLedger(targetDb),
+    targetRpc = new DurableRpcDispatcher({
+      db: targetDb,
+      executions: targetLedger,
+      identity: targetIdentity,
+      clock: systemClock
+    }),
+    backend = new MmsRemoteBackend(mms),
+    api = new RemoteApi(backend, systemClock)
+  api.register(targetRpc)
+  resources.push(
+    () => api.close(),
+    () => targetStore.close(),
+    () => targetBlobs.close()
+  )
+  let targetSession: NetSyncSession | undefined,
+    callerSession: NetSyncSession | undefined,
+    hub!: BridgeHub,
+    callerArtifacts!: BridgeArtifacts,
+    callerDb!: NetDatabase,
+    callerIdentity!: NetIdentityService,
+    callerStore!: SqliteStreamStore,
+    callerBlobs!: FileBlobStore
+  const targetArtifacts = new BridgeArtifacts({
+    db: targetDb,
+    identity: targetIdentity,
+    keys: targetKeys,
+    store: targetStore,
+    blobs: targetBlobs,
+    rpc: targetRpc,
+    clock: systemClock
+  })
+  function openCaller() {
+    callerDb = new NetDatabase({ profileDir: callerPath })
+    resources.push(() => callerDb.close())
+    callerIdentity = new NetIdentityService({
+      database: callerDb.database,
+      keys: callerKeys,
+      clock: systemClock,
+      coordinator: callerDb,
+      self: { user, node }
+    })
+    callerIdentity.pinUser(user, targetKeys.rootKey()!)
+    callerIdentity.acceptRoster(targetIdentity.roster()!, targetKeys.rootKey()!)
+    callerStore = new SqliteStreamStore(callerDb)
+    callerBlobs = new FileBlobStore(callerDb)
+    resources.push(
+      () => callerStore.close(),
+      () => callerBlobs.close()
+    )
+    const callerRpc = new DurableRpcDispatcher({
+      db: callerDb,
+      executions: new SqliteExecutionLedger(callerDb),
+      identity: callerIdentity,
+      clock: systemClock
+    })
+    for (const [method, meta] of Object.entries(HUB_METHODS)) {
+      if (method === 'bridge.artifacts.open') continue
+      callerRpc.register({
+        method,
+        ...meta,
+        ...(method === 'bridge.dispatch' ? { uploadEnabled: true } : {}),
+        handle: async () => {
+          throw new Error('never execute on caller')
+        }
+      })
+    }
+    hub = new BridgeHub({
+      db: callerDb,
+      identity: callerIdentity,
+      keys: callerKeys,
+      session: () => callerSession!,
+      resolveResult: (...args) => callerArtifacts.resolveResult(...args)
+    })
+    resources.push(async () => {
+      hub.close()
+      await hub.drain()
+    })
+    callerArtifacts = new BridgeArtifacts({
+      db: callerDb,
+      identity: callerIdentity,
+      keys: callerKeys,
+      store: callerStore,
+      blobs: callerBlobs,
+      rpc: callerRpc,
+      clock: systemClock,
+      ownsRequest: (...args) => hub.ownsRequest(...args),
+      canonicalRequest: (...args) => hub.canonicalRequest(...args)
+    })
+  }
+  openCaller()
+  async function connect() {
+    const transport = memoryPair(),
+      [targetChannel, callerChannel] = await Promise.all([
+        openSecureChannel(transport.b, {
+          role: 'server',
+          credentials: targetKeys.tlsCredentials(),
+          deadlineMs: 2000
+        }),
+        openSecureChannel(transport.a, {
+          role: 'client',
+          credentials: callerKeys.tlsCredentials(),
+          expectedPeerFingerprint: fingerprint(
+            Buffer.from(targetKeys.nodeKeys().transport, 'base64url')
+          ),
+          deadlineMs: 2000
+        })
+      ])
+    targetSession = new NetSyncSession({
+      channel: targetChannel,
+      identity: targetIdentity,
+      store: targetStore,
+      blobs: targetBlobs,
+      rpc: targetRpc,
+      authority: targetArtifacts
+    })
+    callerSession = new NetSyncSession({
+      channel: callerChannel,
+      identity: callerIdentity,
+      store: callerStore,
+      blobs: callerBlobs,
+      capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1'],
+      canReceive: (descriptor, peer) => callerArtifacts.canReceive(descriptor, peer),
+      verifyRecord: (record, descriptor) => callerArtifacts.verifyRecord(record, descriptor)
+    })
+    const a = targetSession,
+      b = callerSession
+    resources.push(
+      () => a.close(),
+      () => b.close(),
+      () => transport.cut()
+    )
+    await Promise.all([a.opened, b.opened])
+    return { target: a, caller: b, transport }
+  }
+  async function restartCaller() {
+    hub.close()
+    await hub.drain()
+    callerSession?.close()
+    targetSession?.close()
+    callerStore.close()
+    callerBlobs.close()
+    callerDb.close()
+    openCaller()
+    return connect()
+  }
+  return {
+    mms,
+    targetPath,
+    callerPath,
+    targetDb,
+    targetKeys,
+    targetIdentity,
+    targetStore,
+    targetBlobs,
+    callerKeys,
+    targetRpc,
+    targetLedger,
+    targetArtifacts,
+    backend,
+    api,
+    connect,
+    restartCaller,
+    target: () => targetSession!,
+    caller: () => callerSession!,
+    hub: () => hub,
+    callerDb: () => callerDb,
+    callerIdentity: () => callerIdentity,
+    callerStore: () => callerStore,
+    targetNode: targetIdentity.self()!.node,
+    callerNode: node
+  }
+}

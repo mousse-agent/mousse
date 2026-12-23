@@ -66,7 +66,7 @@ function look(value: unknown): BotLook {
   return { colour: given.colour, accessory: given.accessory, ...(given.kind !== undefined ? { kind: given.kind } : {}), ...(given.eyes !== undefined ? { eyes: given.eyes } : {}), ...(given.eyeColour !== undefined ? { eyeColour: given.eyeColour } : {}) }
 }
 
-/** A bot's rows (#673): some of Talk, Light, Medium and Hard work (all four with `all`), each a pick on an entry. */
+/** A bot's rows (#673): Talk, Work or both (`all`: Talk at least), each a pick on an entry, or null for Work. */
 function slots(value: unknown, options: { all?: boolean } = {}): void {
   const problem = modelRowsProblem(value, options)
   if (problem) throw new DomainRpcError('invalid_params', problem)
@@ -124,9 +124,7 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.pick !== null) imagePick(p.pick)
       break
     case 'bots.model.setSlots':
-      if ((p.slots === undefined) === (p.oneWork === undefined)) throw new DomainRpcError('invalid_params', 'Give the rows, or oneWork')
-      if (p.slots !== undefined) slots(p.slots)
-      if (p.oneWork !== undefined && p.oneWork !== true) throw new DomainRpcError('invalid_params', 'oneWork is true')
+      slots(p.slots)
       break
     case 'bots.update':
       if (p.name === undefined && p.look === undefined && p.description === undefined) throw new DomainRpcError('invalid_params', 'Give a name, a look or a description')
@@ -181,6 +179,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       // One emoji (a flag or a family is several code points), or null to remove it.
       if (p.emoji !== null && !isReaction(p.emoji)) throw new DomainRpcError('invalid_params', 'The reaction is one emoji, or null')
+      break
+    case 'bots.settings.undo':
+      if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       break
     case 'bots.asks.answer':
       if (typeof p.askId !== 'string' || !ASK_ID.test(p.askId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
@@ -326,6 +327,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.typing': return bots.typing(botId)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
+    case 'bots.settings.undo': return bots.undoSettings(botId, p.messageId as string)
     case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES, p.width as number | undefined)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
     case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')
@@ -338,7 +340,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.model.get': return bots.modelGet(botId)
     case 'bots.model.choices': return bots.modelChoices()
     case 'bots.reach.list': return bots.reachList(botId)
-    case 'bots.model.setSlots': return bots.modelSlotsSet(botId, p.oneWork === true ? { oneWork: true } : { slots: p.slots as Partial<BotModelSlots> })
+    case 'bots.model.setSlots': return bots.modelSlotsSet(botId, p.slots as Partial<BotModelSlots>)
     case 'bots.model.setImage': return bots.modelImageSet(botId, p.pick as BotModelPick | null)
     case 'bots.model.setCustom': return bots.modelCustomSet(botId, p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)
     case 'bots.chat.clear': return bots.chatClear(botId)

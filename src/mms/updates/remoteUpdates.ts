@@ -156,7 +156,8 @@ export class RemoteUpdates {
       if (job.phase !== 'waiting') this.set(job, { phase: 'waiting' })
       return { go: false, wait: true, job: this.view(job) }
     }
-    this.set(job, { phase: 'installing' })
+    // Counted anew: an install ends with this service, so one still here after that long never happened.
+    this.set(job, { phase: 'installing', expiresAt: this.now() + this.limits.returnMs })
     return { go: true }
   }
 
@@ -208,8 +209,9 @@ export class RemoteUpdates {
     if (running && !isFinishedPhase(running.phase)) {
       // The same ask again (a retry) gets the same request.
       if (running.node === from.node && running.version === version && running.rollout === rollout && !!running.rollback === rollback)
-        return this.status(from.node, running.id)
-      return this.refusal('busy')
+        return this.status(running.id)
+      // Which version, so the asking computer can leave this update alone and follow it (`status`).
+      return { ...this.refusal('busy', running.id), version: running.version }
     }
     if (!this.accepts()) return this.refusal('not_accepting')
     if (rollback && this.app !== this.fallback) return this.refusal('version_unavailable')
@@ -227,13 +229,16 @@ export class RemoteUpdates {
     }
     this.job = job
     this.changed()
-    return this.status(from.node, job.id)
+    return this.status(job.id)
   }
 
-  /** `update.status`: what changes, for the computer that asked only. */
-  status(node: string, id: string): RemoteUpdateStatus {
+  /**
+   * `update.status`: what changes, for a computer that knows the request: the one that asked, or one refused because of
+   * it (`prepare`'s `busy`). Only the one that asked installs or cancels it.
+   */
+  status(id: string): RemoteUpdateStatus {
     const job = this.live()
-    if (!job || job.id !== id || job.node !== node) return this.refusal('unknown_job', id)
+    if (!job || job.id !== id) return this.refusal('unknown_job', id)
     return {
       job: job.id,
       phase: job.phase,
@@ -259,7 +264,7 @@ export class RemoteUpdates {
     // The service stops only when the countdown ends, long after this answer is saved and sent.
     if (job.phase === 'ready')
       this.set(job, { phase: 'countdown', installAt: this.now() + (job.local ? 0 : this.limits.countdownMs), consentedTurns })
-    return this.status(node, id)
+    return this.status(id)
   }
 
   /** `update.cancel` from the asking computer; an install under way can't be taken back. */
@@ -267,7 +272,7 @@ export class RemoteUpdates {
     const job = this.live()
     if (!job || job.id !== id || job.node !== node) return this.refusal('unknown_job', id)
     if (job.phase !== 'installing' && !isFinishedPhase(job.phase)) this.finish(job, 'cancelled', 'cancelled')
-    return this.status(node, id)
+    return this.status(id)
   }
 
   // ------------------------------------------------------------------ internals
@@ -275,8 +280,8 @@ export class RemoteUpdates {
   /** The request, after its time ran out if it did. */
   private live(): Job | null {
     const job = this.job
-    if (job && !isFinishedPhase(job.phase) && job.phase !== 'installing' && this.now() > job.expiresAt)
-      this.finish(job, 'failed', 'expired')
+    if (job && !isFinishedPhase(job.phase) && this.now() > job.expiresAt)
+      this.finish(job, 'failed', job.phase === 'installing' ? 'install_failed' : 'expired')
     return this.job
   }
 

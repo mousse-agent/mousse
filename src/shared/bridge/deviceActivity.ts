@@ -30,7 +30,7 @@ export const DEVICE_ACTIVITY_ROWS = 40
 /** One call a device made here, with the names of the thread and project it was about. */
 export interface DeviceActivityEntry {
   at: number
-  /** The protocol method (`files.write`), or a notice row (`thread.first_use`, `pty.first_open`, `project.first_open`, `pty.close`). */
+  /** The protocol method (`files.save`), or a notice row (`thread.first_use`, `pty.first_open`, `project.first_open`, `pty.close`). */
   method: string
   kind: 'change' | 'refused'
   /** `ok`, `uncertain`, the code a refusal gave, or for a closed terminal how it ended and how much went through. */
@@ -290,7 +290,6 @@ const PHRASES: Record<string, Phrase> = {
   'workspace.discardPendingChanges': DISCARD,
   'operations.abort': OPERATION,
   'operations.recover': OPERATION,
-  'files.write': SAVE,
   'files.save': SAVE,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
@@ -335,6 +334,7 @@ const PHRASES: Record<string, Phrase> = {
   'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,
   'sourceControl.clone': CLONE,
+  'sourceControl.cancelClone': OPERATION,
   'sourceControl.connect': SOURCE_CONTROL,
   'sourceControl.cancel': SOURCE_CONTROL,
   'scheduled.create': AUTOMATION,
@@ -413,7 +413,6 @@ const TERMINAL_ENDS: Record<string, string> = {
   setting_off: 'other computers were switched off',
   access_lost: 'the device lost access',
   net_off: 'networking was turned off',
-  device_away: 'the device was away',
   create_failed: 'it could not finish starting'
 }
 

@@ -1,4 +1,5 @@
 import { appendedAttachedFilesMarker, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
+import { parseRef } from '../../shared/ref'
 import { unqualifyId } from '../../shared/threadRef'
 
 /**
@@ -37,7 +38,7 @@ const HAS_MOUSSE_LINK = /mousse:\/\/(?:thread|bot)\//i
  * `bridge/routedIds.ts`), and is still the message sent.
  */
 function withPlainLinks(content: string): string {
-  return content.replace(MOUSSE_LINKS, (_whole, prefix: string, id: string) => `${prefix}${unqualifyId(id)}`)
+  return content.replace(MOUSSE_LINKS, (_whole, prefix: string, id: string) => `${prefix}${parseRef(id)?.id ?? unqualifyId(id)}`)
 }
 
 function sameSentFiles(shown: string, saved: string): boolean {

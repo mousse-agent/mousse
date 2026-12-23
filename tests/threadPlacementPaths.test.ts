@@ -86,7 +86,7 @@ describe('where a thread works', () => {
     expect(workspace === undefined || isProjectFolderWorkspace(workspace)).toBe(true)
     expect(worktrees()).toBe(1)
   }
-  /** Undo of the thread's latest turn, confirming the diff when the provider's containment asks for a review. */
+  /** Undo of the thread's latest turn, confirming the files it would change. */
   const undo = async (threadId: string) => {
     const first = await dispatchMethod(ctx(), 'actions.undoLatest', { threadId }) as { requiresReview?: true; diffSha?: string }
     if (first?.requiresReview) return dispatchMethod(ctx(), 'actions.undoLatest', { threadId, reviewedDiffSha: first.diffSha })
@@ -110,9 +110,10 @@ describe('where a thread works', () => {
     expect(turnFolders.at(-1)).toBe(repo)
     noWorktree(off.id)
 
-    // File write: the file lands in the project folder.
-    await dispatchMethod(ctx(), 'files.write', { threadId: off.id, path: 'written.txt', content: 'from files.write\n' })
-    expect(readFileSync(join(repo, 'written.txt'), 'utf8')).toBe('from files.write\n')
+    // Save: the file is saved in the project folder.
+    const { content: _content, ...opened } = await dispatchMethod(ctx(), 'files.read', { threadId: off.id, path: 'value.txt' }) as { content: string }
+    await dispatchMethod(ctx(), 'files.save', { threadId: off.id, ...opened, content: 'saved\n' })
+    expect(readFileSync(join(repo, 'value.txt'), 'utf8')).toBe('saved\n')
     noWorktree(off.id)
 
     // Terminal: it starts in the project folder (the shell itself is not started here).
@@ -155,7 +156,7 @@ describe('where a thread works', () => {
     expect(sent.error).toBeUndefined()
     noWorktree(off.id)
     expect(workspaceOf(off.id)).toMatchObject({ kind: 'project-folder', branch: '' })
-    const turn = new ThreadActionService(main.threads.getThreadDir(off.id)).list().filter((action) => !action.turnId.startsWith('user-changes:')).at(-1)!
+    const turn = new ThreadActionService(main.threads.getThreadDir(off.id)).list().at(-1)!
     expect(turn.changedPaths.map((change) => change.path).sort()).toEqual(['agent-new.txt', 'value.txt'])
     expect(gitState()).toEqual(before)
 

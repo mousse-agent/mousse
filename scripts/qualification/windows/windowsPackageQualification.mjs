@@ -361,9 +361,8 @@ async function withClient(ctx, fn) {
 async function waitForOwnedReady({ homeDir, protocol }, timeoutMs = 20_000) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
-    const runtime = protocol.readRuntimeRecord(homeDir)
     const owner = protocol.readOwnerRecord(homeDir)
-    if (runtime && owner?.endpoint && runtime.pid === owner.pid && runtime.token === owner.token) {
+    if (owner?.endpoint) {
       return { pid: owner.pid, waitedMs: Date.now() - started }
     }
     await sleep(150)
@@ -376,8 +375,8 @@ async function waitPtyOutput(client, ptyId, needle, timeoutMs) {
   let scrollback = ''
   while (Date.now() - started < timeoutMs) {
     const alive = await client.request('pty.isAlive', { ptyId })
-    const out = await client.request('pty.scrollback', { ptyId })
-    scrollback = typeof out?.scrollback === 'string' ? out.scrollback : ''
+    const out = await client.request('pty.outputSince', { ptyId, afterSequence: 0 })
+    scrollback = out.scrollback ?? out.chunks.map((chunk) => chunk.data).join('')
     if (scrollback.includes(needle)) return { scrollback, alive: Boolean(alive?.alive) }
     await sleep(150)
   }
@@ -680,11 +679,11 @@ export async function runWindowsPackageQualification(input) {
         const created = await session.client.request('pty.create', {
           threadId,
           agentId: 'q04-fixture',
-          cwd: workRoot,
-          command
+          cwd: workRoot
         })
         const ptyId = created.ptyId
         if (!ptyId) throw new Error('pty.create did not return ptyId')
+        await session.client.request('pty.write', { ptyId, data: `${command}\r` })
         await waitPtyOutput(session.client, ptyId, 'Q04-PTY-READY', 20_000)
         await session.client.request('pty.write', { ptyId, data: 'hello-q04\r' })
         const echoed = await waitPtyOutput(session.client, ptyId, 'Q04-PTY-ECHO:hello-q04', 15_000)

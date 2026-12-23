@@ -49,6 +49,9 @@ export const messageStart = (uuid?: string): Frame => ({
   event: { type: 'message_start', message: { id: `msg-${uuid ?? 'next'}`, type: 'message', role: 'assistant', content: [] } }
 })
 
+/** The top-level assistant message is whole: no more calls follow in it. */
+export const messageStop = (): Frame => ({ type: 'stream_event', session_id: SESSION, parent_tool_use_id: null, event: { type: 'message_stop' } })
+
 export const toolStart = (id: string, name: string, uuid?: string): Frame => ({
   type: 'stream_event',
   session_id: SESSION,

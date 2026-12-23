@@ -134,17 +134,6 @@ export interface McpToolDescriptor {
   readOnlyHint?: boolean
 }
 
-export interface McpToolCallLog {
-  serverId: string
-  serverName: string
-  toolName: string
-  providerName: string
-  arguments: Record<string, unknown>
-  status: 'started' | 'completed' | 'failed'
-  resultSummary?: string
-  error?: string
-}
-
 export type SkillSource =
   | 'cursor-global'
   | 'cursor-project'
@@ -293,11 +282,11 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'skill_load', label: 'skill_load', description: 'Load a skill’s instructions by name or id.', group: 'skills' },
   { id: 'web_search', label: 'web_search', description: 'Search the public web with Exa or Parallel.', group: 'web' },
   { id: 'web_fetch', label: 'web_fetch', description: 'Fetch bounded readable content from an HTTP(S) URL.', group: 'web' },
-  { id: 'browser_open', label: 'browser_open', description: 'Open a new tab for the thread, at a web address if given.', group: 'browser' },
-  { id: 'browser_tabs', label: 'browser_tabs', description: 'List the thread\'s tabs and who holds each, and pick the current one.', group: 'browser' },
+  { id: 'browser_open', label: 'browser_open', description: 'Load a web address in the thread\'s browser and read the page.', group: 'browser' },
+  { id: 'browser_tabs', label: 'browser_tabs', description: 'List the thread\'s tabs and who holds each, pick the current one or close one.', group: 'browser' },
   { id: 'browser_observe', label: 'browser_observe', description: 'Read visible text of a tab and capture a fresh picture when supported.', group: 'browser' },
   { id: 'browser_act', label: 'browser_act', description: 'Click, scroll, type or press a key in a tab, at the latest picture\'s pixels.', group: 'browser' },
-  { id: 'browser_request_human', label: 'browser_request_human', description: 'Ask a person to handle a step in a tab (such as a captcha or 2FA) and wait until they hand it back.', group: 'browser' },
+  { id: 'browser_request_human', label: 'browser_request_human', description: 'Ask a person to handle a step in a tab (such as a captcha or 2FA) and go on when they say it is done.', group: 'browser' },
   { id: 'mousse_gui_screenshot', label: 'mousse_gui_screenshot', description: 'Dev only: capture the live Electron window.', group: 'devgui' },
   { id: 'mousse_gui_console', label: 'mousse_gui_console', description: 'Dev only: read the renderer console buffer.', group: 'devgui' },
   { id: 'mousse_gui_reload', label: 'mousse_gui_reload', description: 'Dev only: reload the renderer (Ctrl+R).', group: 'devgui' },
@@ -308,7 +297,7 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'theme_set', label: 'theme_set', description: 'Create or update a theme and switch to it, or switch themes.', group: 'appearance' },
   { id: 'voice_settings_read', label: 'voice_settings_read', description: 'Read voice chat settings, such as speaking speed. Voice chat only.', group: 'appearance' },
   { id: 'voice_settings_set', label: 'voice_settings_set', description: 'Change speaking speed and voice chat settings when asked. Voice chat only.', group: 'appearance' },
-  { id: 'voice_chat_end', label: 'voice_chat_end', description: 'End voice chat after asking the user to confirm. Voice chat only.', group: 'appearance' }
+  { id: 'voice_chat_end', label: 'voice_chat_end', description: 'End voice chat when the user asks. Voice chat only.', group: 'appearance' }
 ]
 
 export const MOUSSE_BUILTIN_TOOL_IDS: string[] = MOUSSE_BUILTIN_TOOLS.map((tool) => tool.id)

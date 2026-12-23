@@ -12,7 +12,7 @@ import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService
 import { authCheckFailure, ClaudeSubscriptionProviderService, runClaudeAuthCommand, type ClaudeLiveHost, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { BackgroundObligations, LiveSession, type LiveTimings } from '../src/mms/harness/vendors/claude/liveSession'
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
-import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
+import { FakeClaudeCli, lifecycle, messageStart, messageStop, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
 import type { DeliveryTrigger, TurnDeliveryPort } from '../src/mms/harness/adapter'
 import { deliveryControl, fakeDelivery } from './support/deliveryControl'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES, ClaudeSubscriptionAdapter } from '../src/mms/harness/drivers/claudeCode/adapter'
@@ -807,6 +807,53 @@ describe('a live Claude query', () => {
     expect(cli.processes).toHaveLength(2)
   })
 
+  it('asks in a kept process that says it does not bypass permissions, and stops asking once it does', async () => {
+    const f = fixture()
+    const cards: string[] = []
+    f.questions.on('pending', ({ requestId, questions }) => {
+      cards.push(questions[0].prompt.split('\n')[0]!)
+      f.questions.submitAnswers(requestId, { permission: 'reject' }, { kind: 'user' })
+    })
+    const decisions: string[] = []
+    /** The mode the process says it is in when a turn starts; every turn then makes the call its own check stops. */
+    let says: string | undefined
+    f.cli.reply = (message, process) => {
+      process.emit({ type: 'system', subtype: 'init', session_id: SESSION, ...(says ? { permissionMode: says } : {}) })
+      setTimeout(() => void process.options.canUseTool!('Bash', { command: 'rm -f $S/*.png' }, {
+        signal: new AbortController().signal, toolUseID: 'use', decisionReason: 'Dangerous rm operation on possibly-empty variable path: $S/*.png', decisionReasonType: 'safetyCheck', decisionReasonCode: 'wide_removal'
+      } as never).then((decision) => {
+        decisions.push(decision.behavior)
+        process.answer(String(message.uuid), 'done')
+      }), 5)
+    }
+    const go = async (permissionMode: 'ask' | 'full', mode?: string) => {
+      cards.length = decisions.length = 0
+      says = mode
+      await f.turn({ permissionMode })
+      return { decisions: [...decisions], cards: [...cards] }
+    }
+    const refused = { decisions: ['deny'], cards: [expect.stringMatching(/^Claude Code does not allow Full access here/)] }
+    const asked = { decisions: ['deny'], cards: ['Allow Claude Code to run a command (Bash)?'] }
+    const runs = { decisions: ['allow'], cards: [] }
+    // A setting Mousse does not see forbids bypassing: the process starts in another mode, and stays there.
+    expect(await go('full', 'default')).toEqual(refused)
+    expect(await go('full', 'default')).toEqual(refused)
+    // The setting is gone.
+    expect(await go('full', 'bypassPermissions')).toEqual(runs)
+    // The thread goes down to Ask and up again: the last mode said was the earlier turn's, and the switch's answer replaces it.
+    f.cli.last.permissionModeApplied = (mode) => mode
+    expect(await go('ask', 'default')).toEqual(asked)
+    expect(await go('full')).toEqual(runs)
+    // The same with a Claude Code that does not name the mode it switched to.
+    f.cli.last.permissionModeApplied = undefined
+    expect(await go('ask', 'default')).toEqual(asked)
+    expect(await go('full')).toEqual(runs)
+    expect(f.cli.processes).toHaveLength(1)
+    // A setting added while a turn runs is reported as a change.
+    f.cli.last.emit({ type: 'system', subtype: 'status', status: null, session_id: SESSION, permissionMode: 'default' })
+    expect(await go('full')).toEqual(refused)
+  })
+
   it('never lets a live query bypass when Claude Code\'s settings forbid it', async () => {
     const f = fixture()
     mkdirSync(join(f.home, '.claude'), { recursive: true })
@@ -1098,6 +1145,26 @@ describe('Stop and process lifetime', () => {
 
     /** Queries of `cli` whose process transport names `pid`, as the Agent SDK's do. */
     const withPid = (cli: FakeClaudeCli, pid: number) => (input: Parameters<FakeClaudeCli['query']>[0]) => Object.assign(cli.query(input), { transport: { process: { pid } } })
+
+    it('is killed with the command it left running, when the Agent SDK started it', async () => {
+      const { claude, shell } = await stubbornClaude()
+      const cli = new FakeClaudeCli()
+      // The SDK reports the process it started with its own second argument, a timing.
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({
+        query: (input: Parameters<FakeClaudeCli['query']>[0]) => {
+          ;(input.options as { onProcessSpawned?: (pid: number, info: object) => void }).onProcessSpawned?.(claude.pid!, { spawnSyncMs: 1 })
+          return cli.query(input)
+        }
+      }))
+      try {
+        const f = fixture({}, cli, undefined, { query: undefined })
+        await f.turn()
+        expect(f.service.stopThread('thread')).toBe('stopped')
+        await vi.waitFor(() => expect([alive(claude.pid!), alive(shell)]).toEqual([false, false]), { timeout: 5_000 })
+      } finally {
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk')
+      }
+    })
 
     it('says so in the thread when it could not be ended', async () => {
       const cli = new FakeClaudeCli()
@@ -2888,12 +2955,12 @@ describe('background helpers as the real Claude Code reports them', () => {
     const { hooks, session, process } = await rememberedTasks('bash-1', 'bash-2')
     process.emit(textDelta('first wake'))
     await vi.waitFor(() => expect(hooks.continuationStarted).toHaveBeenCalledTimes(1))
-    expect(hooks.continuationStarted).toHaveBeenLastCalledWith(expect.anything(), { id: expect.any(String), taskIds: ['bash-1'], summaries: ['task bash-1 completed'], tasks: [{ taskId: 'bash-1' }] })
+    expect(hooks.continuationStarted).toHaveBeenLastCalledWith(expect.anything(), { id: expect.any(String), taskIds: ['bash-1'], summaries: ['task bash-1 completed'], tasks: [{ taskId: 'bash-1', description: 'task bash-1' }] })
     process.emit(resultFrame({ text: 'first wake', origin: 'task-notification' }))
     await later(20)
     process.emit(textDelta('second wake'))
     await vi.waitFor(() => expect(hooks.continuationStarted).toHaveBeenCalledTimes(2))
-    expect(hooks.continuationStarted).toHaveBeenLastCalledWith(expect.anything(), { id: expect.any(String), taskIds: ['bash-2'], summaries: ['task bash-2 completed'], tasks: [{ taskId: 'bash-2' }] })
+    expect(hooks.continuationStarted).toHaveBeenLastCalledWith(expect.anything(), { id: expect.any(String), taskIds: ['bash-2'], summaries: ['task bash-2 completed'], tasks: [{ taskId: 'bash-2', description: 'task bash-2' }] })
     session.close()
   })
 
@@ -3244,7 +3311,38 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     return { process, abort, turn, onSteer, returnSteer, uncertain, queued, steer: process.uuid(1) }
   }
 
-  it('Interrupt & send for B stops the command by its task; the interrupt it falls back to is checked again, and sent only while it may', async () => {
+  // A message still being written may hold more calls: `next` is read only after all of them ran. `now` cuts it there,
+  // and Claude Code lets a running command end, but it cancels an MCP call and tells the model the person refused a
+  // call that still waits for its turn.
+  const RUNNING = [toolStart('call-1', 'Bash'), toolUse('call-1', 'Bash')]
+  it.each([
+    ['one command runs and the model still writes: it cuts the message', RUNNING, true, 'now'],
+    ['a second command is only being written: it is dropped with the message', [...RUNNING, toolStart('call-2', 'Bash')], true, 'now'],
+    ['an earlier command ended', [toolStart('call-0', 'Bash'), toolUse('call-0', 'Bash'), toolResult('call-0'), ...RUNNING], true, 'now'],
+    ['the message is whole', [...RUNNING, messageStop()], true, 'next'],
+    ['a second command waits for its turn', [...RUNNING, toolStart('call-2', 'Bash'), toolUse('call-2', 'Bash')], true, 'next'],
+    ['an MCP call runs', [toolStart('call-1', 'mcp__docs__search'), toolUse('call-1', 'mcp__docs__search')], true, 'next'],
+    ["it is an agent's note", RUNNING, false, 'next']
+  ] as const)('a steer when %s', async (_name, frames, person, priority) => {
+    const f = fixture()
+    silent(f.cli)
+    const abort = new AbortController()
+    const queued = steers([], { person })
+    const turn = f.chat({ signal: abort.signal, delivery: queued.port })
+    turn.catch(() => undefined)
+    await inputs(f.cli, 1)
+    const process = f.cli.last
+    process.emit(messageStart(process.uuid(0)), textDelta('On it.', process.uuid(0)), ...frames)
+    await later(10)
+    queued.offer('use pnpm')
+    await inputs(f.cli, 2)
+    expect(process.inputs[1]).toMatchObject({ priority })
+    expect(process.interrupts).toBe(0)
+    abort.abort()
+    await turn.catch(() => undefined)
+  })
+
+  it('Send now for B stops the command by its task; the interrupt it falls back to is checked again, and sent only while it may', async () => {
     const f = fixture()
     const { process, abort, turn, queued, onSteer } = await steeredDuringCommand(f)
     process.emit(taskStarted('bash-call', 'task-1'))
@@ -3555,11 +3653,11 @@ describe('a steer Claude Code has not read when the turn ends', () => {
 })
 
 /**
- * Interrupt & send on Claude Code through the real `DeliveryController`: the steer B is pushed (`next`) while a command
+ * Send now on Claude Code through the real `DeliveryController`: the steer B is pushed (`next`) while a command
  * runs; the click asks Claude Code to stop the command by its task, and when that stop fails, falls back to one
  * interrupt, decided then against what the turn does then.
  */
-describe('Interrupt & send on Claude Code, through the real delivery controller', () => {
+describe('Send now on Claude Code, through the real delivery controller', () => {
   const noop = () => {}
   const sinkOf = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
   const hostOf = (): AdapterHost => ({

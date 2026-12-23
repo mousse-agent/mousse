@@ -7,7 +7,7 @@ import { BrowserHostClient } from '../../../src/main/browser/BrowserHostClient'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 app.whenReady().then(async () => {
@@ -25,7 +25,7 @@ app.whenReady().then(async () => {
 
   // Mount desktop Tab A in `panel` and focus its input before MMS drives hidden Tab B.
   const desktopTab = host.background.openTab(
-    { threadId: process.env.TEST_DESKTOP_THREAD!, session: { kind: 'thread' }, url: process.env.TEST_URL! },
+    { threadId: process.env.TEST_DESKTOP_THREAD!, session: { kind: 'thread' }, openedBy: 'person', url: process.env.TEST_URL! },
     { profileId: process.env.TEST_PROFILE!, requestId: 'br_desktop_open', signal: new AbortController().signal }
   )
   const desktopPage = tabs.contents(desktopTab.id)

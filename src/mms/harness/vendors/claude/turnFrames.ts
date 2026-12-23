@@ -26,6 +26,12 @@ function isAbortedResult(message: SDKMessage): boolean {
   return reason === 'aborted_streaming' || reason === 'aborted_tools'
 }
 
+/**
+ * Tools whose running call a `now` message leaves alone while it cuts the reply (seen on Claude Code 2.1.354): the call
+ * ends on its own and its result is kept. An MCP call is cancelled instead, and so is WebFetch.
+ */
+const RUNS_ON_THROUGH_A_CUT: ReadonlySet<string> = new Set(['Bash', 'Write'])
+
 /** Where a turn's frames are reported; the slice of the chat input the stream needs. */
 export interface TurnFrameSink {
   onText: (text: string) => void
@@ -44,9 +50,10 @@ export interface TurnFrameSink {
   onRetry?: (retry: { attempt: number; maxAttempts?: number; delayMs?: number; noResponse?: boolean; cause?: string }) => void
   /**
    * Claude Code compacts the session inside the turn: `start` at its `compacting` status, `complete` at its compact
-   * boundary (the conversation before it is now a summary).
+   * boundary (the conversation before it is now a summary), `unchanged` when it found too little to compact, `failed`
+   * when it gave up; after either it goes on with the full history.
    */
-  onCompaction?: (phase: 'start' | 'complete') => void
+  onCompaction?: (phase: 'start' | 'complete' | 'unchanged' | 'failed') => void
 }
 
 /**
@@ -89,6 +96,8 @@ export class TurnFrames {
    * ran (an immediate message cut its input as it streamed, spike S1): no result will ever come for it.
    */
   private readonly inputComplete = new Set<string>()
+  /** The turn's own assistant message is still being written: more calls may follow the ones it has issued. */
+  private writing = false
   /** Where the text of the current segment starts (a steer starts a new one); a result fills it in when it streamed nothing. */
   segmentStart = 0
   /**
@@ -103,6 +112,8 @@ export class TurnFrames {
   readonly rateLimits = new RejectedWindows()
   /** A frame of this turn arrived. */
   private heard = false
+  /** Claude Code compacts the session now. */
+  private compacting = false
   /**
    * The retries Claude Code made of the turn's current request (`api_retry`), until the provider answers it: a result
    * that fails after them failed after that many retries.
@@ -166,6 +177,32 @@ export class TurnFrames {
     return false
   }
 
+  /**
+   * One `start` and one end for each compaction. Claude Code says `compacting`, then clears the status with a
+   * `compact_result`; its boundary follows a success. A model reply or a result with neither means it is over too:
+   * nothing may wait for a compaction that ended unseen.
+   */
+  private observeCompaction(message: SDKMessage): void {
+    const frame = message as { type: string; subtype?: unknown; status?: unknown; compact_result?: unknown; compact_error?: unknown; parent_tool_use_id?: unknown; event?: { type?: unknown } }
+    if (frame.type === 'system' && frame.subtype === 'status' && frame.status === 'compacting') {
+      if (this.compacting) return
+      this.compacting = true
+      this.sink.onCompaction?.('start')
+      return
+    }
+    if (frame.type === 'system' && frame.subtype === 'compact_boundary') {
+      this.compacting = false
+      this.sink.onCompaction?.('complete')
+      return
+    }
+    if (!this.compacting) return
+    const failed = frame.type === 'system' && frame.subtype === 'status' && frame.compact_result === 'failed'
+    const wentOn = frame.type === 'result' || (frame.type === 'stream_event' && frame.parent_tool_use_id == null && frame.event?.type === 'message_start')
+    if (!failed && !wentOn) return
+    this.compacting = false
+    this.sink.onCompaction?.(failed && frame.compact_error === 'too_few_groups' ? 'unchanged' : 'failed')
+  }
+
   private isSubagent(callId: string): boolean {
     const name = this.tools.get(callId)
     return this.contexts.get(callId)?.kind === 'subagent' || name === 'Agent' || name === 'Task'
@@ -201,6 +238,21 @@ export class TurnFrames {
         const toolName = this.tools.get(callId)!
         return taskId ? { callId, taskId, toolName } : { callId, toolName }
       })
+  }
+
+  /**
+   * Whether a person's steer goes in as `now` (it cuts the reply being written) rather than `next` (Claude Code reads it
+   * once the whole message is written and every call in it has run). `now` with none of the turn's own calls running.
+   * Also `now` while the model still writes and exactly one call it issued runs, if that call survives the cut: it ends
+   * on its own, no further call starts, and the steer is read right after it. With a second call issued, Claude Code
+   * would tell the model the person refused the waiting one, so those run first.
+   */
+  steerCutsReply(): boolean {
+    if (this.foregroundCalls().length === 0) return true
+    if (!this.writing) return false
+    const issued = [...this.tools].filter(([callId]) =>
+      !this.parents.get(callId) && !this.handedOff.has(callId) && !this.backgrounded.has(callId) && (this.inputComplete.has(callId) || this.taskIds.has(callId)))
+    return issued.length === 1 && RUNS_ON_THROUGH_A_CUT.has(issued[0]![1])
   }
 
   /** Claude Code could not move the subagent call `callId` to the background: the turn waits for it. */
@@ -245,15 +297,16 @@ export class TurnFrames {
       this.closeDropped(message.type === 'result')
       this.flushNextMessage()
     }
+    if (message.type === 'result') this.writing = false
+    if (message.type === 'stream_event' && !message.parent_tool_use_id) {
+      if (message.event.type === 'message_start') this.writing = true
+      else if (message.event.type === 'message_stop' || (message.event.type === 'message_delta' && message.event.delta.stop_reason)) this.writing = false
+    }
     this.waiting()
     // The provider answered: the retries before were of a request that went through.
     if (message.type === 'stream_event' && !message.parent_tool_use_id) this.retries = undefined
     if (message.type === 'system' && (message as { subtype?: unknown }).subtype === 'api_retry') this.observeRetry(message as unknown as Record<string, unknown>)
-    if (message.type === 'system') {
-      const subtype = (message as { subtype?: unknown }).subtype
-      if (subtype === 'status' && (message as { status?: unknown }).status === 'compacting') this.sink.onCompaction?.('start')
-      else if (subtype === 'compact_boundary') this.sink.onCompaction?.('complete')
-    }
+    this.observeCompaction(message)
     if (message.type === 'stream_event') {
       const event = message.event
       if (event.type === 'content_block_delta' && !message.parent_tool_use_id) {

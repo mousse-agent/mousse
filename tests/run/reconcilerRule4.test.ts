@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { NOTICE_TASK_CHARS } from '../../src/mms/run/delegation/notice'
 import { planWakeNotice } from '../../src/mms/run/delegation/notice'
+import { markSetupFailed, redeliverAfterSetup } from '../../src/mms/run/delegation/wake'
 import type { AgentNotePayload, WakeTurnPayload } from '../../src/mms/run/types'
 import { delegationFixture, QUEUE_ONLY_CAPABILITIES, type DelegationFixture } from './delegationFixture'
 
@@ -242,6 +243,23 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
     const events = f.store.listEvents('parent').filter((event) => event.type === 'reconcile.delivery_failed')
     expect(events).toHaveLength(1)
     expect(events[0].payload).toMatchObject({ inboxId: row.inboxId, attempts: 4 })
+  })
+
+  it.each([['the last', 4, 'pending'], ['only the first', 1, 'delivered']])('a row given up on comes back after a setup when %s of its wakes failed at setup', async (_, failedAtSetup, status) => {
+    const { f } = await childFinished()
+    const [row] = f.engine.inbox.listPending('parent')
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      const [runId] = f.reconciler.runOnce().wakes.wakes
+      f.engine.markStarting(runId)
+      if (attempt === failedAtSetup) markSetupFailed(f.store, f.outbox, runId)
+      f.engine.markTerminal(runId, 'failed', { error: 'it broke' })
+      f.outbox.cancel(f.outbox.listForRun(runId)[0].effectId, f.now(), 'it broke')
+      f.advance(60_000)
+    }
+    f.reconciler.runOnce()
+    expect(f.engine.inbox.get(row.inboxId)!.payload).toMatchObject({ deliveryFailed: true })
+    redeliverAfterSetup(f.store, 'parent')
+    expect(f.engine.inbox.get(row.inboxId)!.status).toBe(status)
   })
 
   describe('what counts as a delivery attempt', () => {

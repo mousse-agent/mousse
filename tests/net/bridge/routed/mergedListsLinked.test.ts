@@ -30,25 +30,14 @@ describe('another computer’s lists over a real link', () => {
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
   }, 90_000)
 
-  it('does not list a phone, and lists a computer again when its kind is computer', async () => {
-    // On the owner, which is the authority: the caller is a computer; marking it a phone takes it out.
+  it('lists a device whose access here is off: that says nothing of what this computer may do there', async () => {
     const ownerLists = t.owner.bridge.router
     expect(ownerLists.pairedComputers()?.map((row) => row.node)).toContain(t.callerNode)
-    await t.owner.net.request('bridge.setKind', { node: t.callerNode, kind: 'phone' })
-    expect(ownerLists.pairedComputers()?.map((row) => row.node) ?? []).not.toContain(t.callerNode)
-    await t.owner.net.request('bridge.setKind', { node: t.callerNode, kind: 'computer' })
-    // A phone loses "Works on threads"; the computer gets it back.
-    await t.owner.net.request('bridge.setCaps', {
-      node: t.callerNode,
-      caps: ['read', 'chat', 'write', 'settings']
-    })
-    expect(ownerLists.pairedComputers()?.map((row) => row.node)).toContain(t.callerNode)
-    // A device this computer blocks is not listed either.
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })
+    await t.policy({ blocked: true })
     try {
-      expect(ownerLists.pairedComputers()?.map((row) => row.node) ?? []).not.toContain(t.callerNode)
+      expect(ownerLists.pairedComputers()?.map((row) => row.node)).toContain(t.callerNode)
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: false })
+      await t.policy({ blocked: false })
     }
   }, 60_000)
 })

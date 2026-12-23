@@ -8,12 +8,14 @@ import { rootedInWebhook, runEngineTreeFacts } from '../../webhookProvenance'
 import type { ThreadAddresses } from './addressedCall'
 import type { ThreadHomes } from './threadHomes'
 import { appearanceTools } from './appearance'
+import { settingsTools } from './settings'
 import { voiceTools } from './voice'
 import { appletTools } from './applets'
 import { handedFileTools } from './handedFiles'
 import { askUserTools } from './askUser'
 import { botMemoryTools, type BotMemoryToolHost } from './botMemory'
 import { botItemTools } from './botItems'
+import { groupMemoryTools, type GroupMemoryToolHost } from './groupMemory'
 import { botFileTools } from './botFiles'
 import { botCatalogueTools } from './botCatalogue'
 import { botTools, type BotAppToolDeps } from './bots'
@@ -65,7 +67,9 @@ export type { BotAppToolDeps } from './bots'
 export { AUTOMATION_TOOL_NAMES, type AutomationToolHost } from './automations'
 export { THEME_READ_TOOL, THEME_SET_TOOL, type AppearanceToolHost } from './appearance'
 export { VOICE_CHAT_END_TOOL, VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES, type VoiceSettings, type VoiceSettingsToolHost } from './voice'
+export type { SettingsToolHost } from './settings'
 export type { BotMemoryToolHost } from './botMemory'
+export type { GroupMemoryToolHost } from './groupMemory'
 export { TERMINAL_READ_TOOL } from './terminals'
 export { MONITOR_PERMISSION_KEY, MONITOR_TOOL_NAMES } from './monitors'
 export { projectGitToolDefinitions, runProjectGitTool } from './projectGit'
@@ -172,7 +176,6 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       const found = resolveSubagent({ delegations: engine.delegations, titleOf }, callerThreadId, ref)
       return found.ok ? found.childThreadId : undefined
     },
-    runsElsewhere: (threadId) => Boolean(host.threadMeta?.(threadId)?.runsOn),
     working: (threadId) => engine.getActiveRun(threadId) !== null || engine.store.getPausedRun(threadId) !== null || engine.store.listQueuedRuns(threadId).length > 0,
     family: (callerThreadId) => {
       const { members, complete } = familyOf(sources, callerThreadId)
@@ -195,6 +198,8 @@ export function createAppToolRegistry(input: {
   bots?: () => BotAppToolDeps | undefined
   /** The bots' memory tools (WP6), read at call time (the memory store opens with `bots.db`, later); absent: not registered. */
   botMemory?: BotMemoryToolHost | (() => BotMemoryToolHost | undefined)
+  /** A bot's memory while it answers in a chat Group. */
+  groupMemory?: () => GroupMemoryToolHost | undefined
   /**
    * Extension panels for `extension_panel_list` / `extension_panel_open`, read at call time; absent: whatever
    * `bindExtensionToolHost` later binds to the registry, else the tools answer unavailable.
@@ -213,8 +218,9 @@ export function createAppToolRegistry(input: {
     reportLacks: host.reportLacks ? (report) => host.reportLacks!(report) : undefined,
     botRole: host.botRole ? (threadId) => host.botRole!(threadId) : undefined,
     permissionModeFor: host.permissionModeFor ? (runId) => host.permissionModeFor!(runId) : undefined,
-    // The one provenance rule (`WEBHOOK_ROOTED_REFUSED`), read from the run engine's record of what caused each run.
-    rootedInWebhook: engine ? (runId) => rootedInWebhook(runEngineTreeFacts(engine), runId) : undefined,
+    // The one provenance rule (`WEBHOOK_ROOTED_REFUSED`), read from the run engine's record of what caused each run, and
+    // from the bots' for a bot's.
+    rootedInWebhook: engine ? (runId) => rootedInWebhook(runEngineTreeFacts(engine, (run) => input.bots?.()?.host.webhookRun?.(run)), runId) : undefined,
     askApproval: host.askApproval ? (threadId, questions, options) => host.askApproval!(threadId, questions, options) : undefined,
     turns: input.turns,
     access: engine ? agentAccessPolicy(host, engine) : undefined,
@@ -267,10 +273,10 @@ export function createAppToolRegistry(input: {
   add('computer', computerTools(host))
   add('applets', [...appletTools(host), ...handedFileTools()])
   // `wake`, `reminder_list` and `reminder_cancel` serve a bot's turn and any thread's (`shareWakeTools`).
-  add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : [])])
+  add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : []), ...(input.groupMemory ? groupMemoryTools(input.groupMemory) : [])])
   add('projectGit', projectGitTools(host))
   add('profiler', profilerTools(host, engine))
-  add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots)])
+  add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots), ...settingsTools(host, input.bots)])
   add('terminals', terminalTools(host))
   const extensions = typeof input.extensions === 'function' ? input.extensions : () => input.extensions as ExtensionToolHost | undefined
   add('extensions', extensionPanelTools(extensions, () => registry))

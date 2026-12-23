@@ -11,9 +11,10 @@ import { SqliteNodePolicy } from '../../../src/mms/net/store/nodePolicy'
 import { encodeEnvelope, parseProtocolJson } from '../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../src/mms/net/clock'
 import type { Clock, StreamAuthority } from '../../../src/mms/net/contracts'
-import { type BlobId, newId, type NodeCapability, type NodeDelegation, type NodeId, type Roster, type Signed, type StoredRecord, type StreamDescriptor } from '../../../src/shared/net'
+import { type BlobId, newId, type NodeCapability, type NodeDelegation, type NodeId, type Roster, type Signed, type StoredRecord } from '../../../src/shared/net'
 import type { BridgeNodePolicy } from '../../../src/shared/net/local'
 import type { Device } from '../../../src/renderer/lib/netDevices'
+import { carriesOwnStreams, ownStream } from '../streamAuthority'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -26,7 +27,7 @@ function directory(prefix: string): string {
   return path
 }
 function service(options: Partial<ConstructorParameters<typeof NetService>[0]> = {}): NetService {
-  const net = new NetService({ profileDir: directory('net-policy-'), ...options })
+  const net = new NetService({ profileDir: directory('net-policy-'), composeRuntime: carriesOwnStreams, ...options })
   cleanups.push(() => net.shutdown())
   return net
 }
@@ -262,14 +263,9 @@ describe('a re-signed delegation and a fast authority clock', () => {
 })
 
 describe('blocking a device on a computer', () => {
-  function threadStream(a: NetService, b: NetService) {
+  function sharedStream(a: NetService, b: NetService) {
     const self = a.runtime().identity.self()!
-    const descriptor: StreamDescriptor = {
-      id: newId('stream'),
-      kind: 'node.thread',
-      authority: self.node,
-      createdAt: systemClock.now()
-    }
+    const descriptor = ownStream(self.node, self.user, b.runtime().identity.self()!.node)
     a.runtime().streams.createStream(descriptor, 1)
     b.runtime().streams.createStream(descriptor, 1)
     const record = (seq: number): StoredRecord => {
@@ -378,7 +374,7 @@ describe('blocking a device on a computer', () => {
   it('closes the open subscription of a blocked device and refuses a new one, until unblocked', async () => {
     const { a, join } = await authority()
     const laptop = await join(await inviteText(a), 'laptop')
-    const stream = threadStream(a, laptop.net)
+    const stream = sharedStream(a, laptop.net)
     const session = () => laptop.net.session(a.runtime().identity.self()!.node)
     const received = vi.fn(),
       failed = vi.fn()
@@ -431,7 +427,7 @@ describe('blocking a device on a computer', () => {
     }
     const { a, join } = await authority({ composeRuntime: () => ({ authority: authorityStub }) })
     const laptop = await join(await inviteText(a), 'laptop')
-    const stream = threadStream(a, laptop.net)
+    const stream = sharedStream(a, laptop.net)
     const self = a.runtime().identity.self()!
     const bytes = Buffer.alloc(2_000, 7)
     const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}` as BlobId
@@ -523,7 +519,17 @@ describe('net_node_policy', () => {
     db = new NetDatabase({ profileDir })
     cleanups.push(() => db.close())
     policy = new SqliteNodePolicy(db, systemClock)
-    expect(policy.get(node)).toMatchObject({ blocked: true, terminal: true })
+    // The settings are kept as they were; what applies while blocked is nothing.
+    expect(policy.saved(node)).toMatchObject({ blocked: true, terminal: true })
+    expect(policy.get(node)).toMatchObject({
+      blocked: true,
+      terminal: false,
+      editor: false,
+      work: false,
+      bots: 'off',
+      agentReach: 'none',
+      maxPermissionMode: 'ask'
+    })
     expect(policy.isBlocked(node)).toBe(true)
     // A mode this build does not know reads as the strictest one.
     db.database

@@ -26,7 +26,7 @@ import { RemoteThreadRefusal } from '../../src/mms/orchestrator/RemoteLaunchedTh
 
 const NOW = '2026-11-13T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
-const SWITCHED_OFF_TEXT = 'Your owner has switched that off for now. Do not ask for it. Carry on without it and say what you skipped.'
+const SWITCHED_OFF_TEXT = 'Your owner has switched that off for now. Carry on without it and say what you skipped.'
 
 describe('a message a person sent (what answers a plan review, and what the Automation manager takes as the request)', () => {
   const user = (patch: Partial<ChatMessage>): ChatMessage => ({ id: 'm', role: 'user', content: 'Change step 1.', timestamp: NOW, ...patch }) as ChatMessage
@@ -59,7 +59,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
    * owner started), `read` (another bot's message), or none (a consult). `disabled` is the
    * owner's switch as the engine reads it at each call (`BotEngine.permissionOff`).
    */
-  const world = async (options: { granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false } = {}) => {
+  const world = async (options: { granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false; webhook?: boolean } = {}) => {
     fx = delegationFixture()
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-threads-')))
     const profile = join(base, 'profile')
@@ -79,7 +79,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     })
     // The engine's re-check after a wait (`BotEngine.authorityFor`), as the test says it answers.
     const authority: BotAuthority = options.stillHolds ? { ...created, stillHolds: options.stillHolds } : created
-    const homeRun = await fx.runningRun('home')
+    const homeRun = await fx.runningRun('home', undefined, 'bot')
     // The owner's threads: one in each of two projects, one with no project, one private, an archived one, a subagent, the
     // Automation manager's, and two bot threads (its own chat and another bot's).
     const threads = new Map<string, Thread>([
@@ -94,7 +94,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       ['manager', thread('manager', { name: 'Automation manager', automationManager: true } as Partial<Thread>)]
     ])
     const onAppResult = vi.fn()
-    const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
+    const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), webhookRun: () => options.webhook === true, ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
     const fake = fakeAppToolHost({
       threadMeta: (id) => threads.get(id),
       listThreads: () => [...threads.values()],
@@ -180,6 +180,16 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     ['the Automation manager\'s thread', 'manager', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a thread that does not exist', 'missing', { read: false, send: false, wait: false, stop: false, archive: false }]
   ]
+  // Thrown from the wait's timer, the error would reach no caller and stop the whole service.
+  it('a wait whose check that the bot still holds the tool can\'t read the database ends with that error', async () => {
+    let broken = false
+    const { call } = await world({ threads: 'all', stillHolds: () => { if (broken) throw new Error('database is closed'); return undefined } })
+    await fx!.runningRun('mine')
+    const waited = call('thread_wait', { threadId: 'mine', timeoutMs: 20_000 }).then((outcome) => outcome.text, (error: Error) => error.message)
+    broken = true
+    expect(await waited).toContain('database is closed')
+  })
+
   it.each(reach)('reaching %s', async (_name, threadId, ok) => {
     const { text, host } = await world({ threads: 'all' })
     const calls = {
@@ -244,18 +254,20 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   // What a bot's thread_send does by the thread's state and what it asks for: it joins a running turn unless it asks to
   // queue; a running turn that can't take it (ended, not started, looser mode) gets a turn instead;
-  // a question waiting on the owner makes it wait in the queue behind it.
-  const joins: Array<[string, { running: boolean; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send', string?]> = [
+  // a question waiting on the owner makes it wait in the queue behind it; what a webhook request's turn says never joins.
+  const joins: Array<[string, { running: boolean; webhook?: true; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send', string?]> = [
     ['a working thread: it joins the running turn', { running: true }, 'steer'],
     ['a working thread, queue: true: it waits behind the turn', { running: true, args: { queue: true } }, 'send'],
     ['an idle thread: it starts a turn', { running: false }, 'send'],
     ['the run ended meanwhile: it starts a turn', { running: true, steer: { status: 'ignored', reason: 'not_active', activeRunId: null, runStatus: 'completed' } }, 'send', 'run_not_active'],
     ['the run has not started its turn: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'steer_target_not_ready' } }, 'send', 'steer_target_not_ready'],
     ['the run is looser than the bot\'s turn: it waits behind it', { running: true, steer: { status: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } }, 'send', 'ceiling_exceeded'],
-    ['a question waits on the owner: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'send', 'questions_pending']
+    ['a question waits on the owner: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'send', 'questions_pending'],
+    ['a working thread, from a webhook request\'s turn: it gets a turn of its own', { running: true, webhook: true }, 'send', 'started_by_webhook'],
+    ['an idle thread, from a webhook request\'s turn: it starts a turn', { running: false, webhook: true }, 'send']
   ]
   it.each(joins)('a bot\'s message to %s', async (_name, input, outcome, conflict) => {
-    const { text, host } = await world({ threads: 'all' })
+    const { text, host } = await world({ threads: 'all', webhook: input.webhook })
     const run = input.running ? await fx!.runningRun('mine') : undefined
     host.steerRun = vi.fn(async (_threadId, runId) => (input.steer ?? { status: 'accepted', runId, sequence: 2, replayed: false }) as never)
     const result = await text('thread_send', { threadId: 'mine', content: 'Use staging instead.', ...input.args })
@@ -268,6 +280,9 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       return
     }
     expect(host.sendToThread).toHaveBeenCalledTimes(1)
+    // Where it has to wait it goes first in the queue, and at the back only when the bot asks to queue.
+    expect(vi.mocked(host.sendToThread!).mock.calls[0]![2].joinRunning).toBe(input.args?.queue ? undefined : false)
+    if (!input.steer) expect(host.steerRun).not.toHaveBeenCalled()
     expect(body.delivery).toBe('started')
     expect(body.notJoined).toBe(conflict)
   })

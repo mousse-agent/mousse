@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { BotLook } from '../../../shared/bots/personal/look'
-import type { GroupBotBindingRecord } from '../../../shared/groups'
+import { isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord } from '../../../shared/groups'
 import { Plus, Search, X } from '../../lib/icons'
 import { useGroupsStore, type GroupBotWrite, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
@@ -9,6 +9,8 @@ import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { buildGroupBotLooks } from './groupBotLooks'
 import { RosterAvatar } from './GroupEditors'
+import { GroupBotMemoryDialog } from './GroupBotMemoryDialog'
+import { GroupBotToolsDialog } from './GroupBotToolsDialog'
 
 type Request = (method: string, input: unknown) => Promise<unknown>
 type Member = GroupView['group']['members'][number]
@@ -94,10 +96,13 @@ export function GroupBots({
   const { group } = view
   const runs = group.bots.filter((b) => b.ownerMemberId === group.myMemberId)
   const [bindings, setBindings] = useState<GroupBotBindingRecord[]>([])
+  const [memoryChoice, setMemoryChoice] = useState<string>()
   const looks = buildGroupBotLooks(group.bots, bindings, localBots)
   const [loaded, setLoaded] = useState(false)
   const [form, setForm] = useState<BotForm | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<GroupBot | null>(null)
+  const [toolsOf, setToolsOf] = useState<{ entry: GroupBot; bound: GroupBotBindingRecord } | null>(null)
+  const [memoryOf, setMemoryOf] = useState<{ entry: GroupBot; bound: GroupBotBindingRecord } | null>(null)
   const [memberQuery, setMemberQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [alert, setAlert] = useState<string | null>(null)
@@ -111,9 +116,11 @@ export function GroupBots({
     const targetGroupId = group.groupId
     const bound = (await request('groups.bots.bindings.list', {})) as {
       bindings: GroupBotBindingRecord[]
+      memory?: string
     }
     if (groupRef.current !== targetGroupId) return
     setBindings(bound.bindings.filter((b) => b.groupId === targetGroupId))
+    setMemoryChoice(bound.memory)
     setLoaded(true)
     setAlert((prev) => (prev === 'Could not read your bots here.' ? null : prev))
   }, [group.groupId, request])
@@ -123,6 +130,8 @@ export function GroupBots({
     setLoaded(false)
     setForm(null)
     setConfirmRemove(null)
+    setToolsOf(null)
+    setMemoryOf(null)
     setMemberQuery('')
     setDialogError(null)
     setAlert(null)
@@ -418,6 +427,7 @@ export function GroupBots({
         )}
         {runs.map((entry) => {
           const bound = bindings.find((b) => b.botId === entry.botId)
+          const tools = bound?.tools?.filter((id) => !isGroupMemoryChoice(id)).length
           const description = entry.inactive
             ? 'Inactive'
             : bound
@@ -436,15 +446,41 @@ export function GroupBots({
               <div className="group-bot-actions">
                 {!entry.inactive &&
                   (bound ? (
-                    <button
-                      type="button"
-                      className="settings-btn"
-                      aria-label={'Who can mention ' + entry.name}
-                      disabled={busy || !online}
-                      onClick={() => openPermissions(entry, bound)}
-                    >
-                      Who can mention
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="settings-btn"
+                        aria-label={'Who can mention ' + entry.name}
+                        disabled={busy || !online}
+                        onClick={() => openPermissions(entry, bound)}
+                      >
+                        People
+                      </button>
+                      <button
+                        type="button"
+                        className="settings-btn"
+                        aria-label={'Tools for ' + entry.name}
+                        disabled={busy || !online}
+                        onClick={() => {
+                          setAlert(null)
+                          setToolsOf({ entry, bound })
+                        }}
+                      >
+                        Tools{tools ? ` · ${tools}` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        className="settings-btn"
+                        aria-label={'Memory for ' + entry.name}
+                        disabled={busy || !online}
+                        onClick={() => {
+                          setAlert(null)
+                          setMemoryOf({ entry, bound })
+                        }}
+                      >
+                        Memory{bound.tools?.some((id) => isMemoryChoiceOf(id, memoryChoice)) ? ' · On' : ''}
+                      </button>
+                    </>
                   ) : (
                     loaded &&
                     localBots.length > 0 && (
@@ -510,7 +546,6 @@ export function GroupBots({
             }
             className="group-dialog settings-scope"
             closeDisabled={busy}
-            keepOnBackdrop
             onClose={closeForm}
             footer={
               <>
@@ -567,6 +602,34 @@ export function GroupBots({
           </Modal>,
           document.body
         )}
+      {toolsOf && (
+        <GroupBotToolsDialog
+          name={toolsOf.entry.name}
+          groupName={group.name}
+          bound={toolsOf.bound}
+          online={online}
+          request={request}
+          onClose={() => setToolsOf(null)}
+          onSaved={() => {
+            setToolsOf(null)
+            void load().catch(() => setAlert('Could not read your bots here.'))
+          }}
+        />
+      )}
+      {memoryOf && (
+        <GroupBotMemoryDialog
+          name={memoryOf.entry.name}
+          groupName={group.name}
+          bound={memoryOf.bound}
+          online={online}
+          request={request}
+          onClose={() => setMemoryOf(null)}
+          onSaved={() => {
+            setMemoryOf(null)
+            void load().catch(() => setAlert('Could not read your bots here.'))
+          }}
+        />
+      )}
       {confirmRemove &&
         createPortal(
           <Modal
@@ -574,7 +637,6 @@ export function GroupBots({
             title={'Remove ' + confirmRemove.name + '?'}
             className="group-dialog settings-scope"
             closeDisabled={busy}
-            keepOnBackdrop
             onClose={() => {
               if (!busy) setConfirmRemove(null)
             }}

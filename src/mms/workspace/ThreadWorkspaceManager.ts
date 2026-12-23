@@ -23,8 +23,8 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIdentity'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
 import { getMousseHomeDir } from '../data/paths'
-import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolder, defaultWorktreeBase, folderConnected, notConnectedPlacementNote, placeThreadWorktree, worktreeRegistrationOf, worktreeRegistrationOfSync } from '../worktree/worktreeLayout'
-import { acquireRepositoryLease, describeLeaseHolder, olderBuildText, RepositoryLeaseBusyError, stoppedGitText, type RepositoryLeaseHandle } from '../git/RepositoryLease'
+import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolder, defaultWorktreeBase, folderConnected, notConnectedPlacementNote, placeThreadWorktree, worktreeRegistrationOf } from '../worktree/worktreeLayout'
+import { acquireRepositoryLease, RepositoryLeaseBusyError, type RepositoryLeaseHandle } from '../git/RepositoryLease'
 import { resolveRepositoryIdentity, resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireForkCheckpoint, readForkCheckpointPin } from './forkCheckpointPin'
 import {
@@ -132,11 +132,8 @@ async function acquireWorkspaceRepositoryLease(identity: RepositoryIdentity, sig
     return await acquireRepositoryLease(identity, { signal, maxWaitMs: WORKSPACE_REPOSITORY_WAIT_MS })
   } catch (error) {
     if (!(error instanceof RepositoryLeaseBusyError)) throw error
-    // Who holds it, so a stuck holder can be found; a stopped Git command still running is said as what to do.
-    const stopped = stoppedGitText(error.holder)
-    const older = olderBuildText(error.holder, error.leasePath)
-    const message = stopped ?? `${REPOSITORY_BUSY_TEXT}${error.holder ? ` It is ${describeLeaseHolder(error.holder)}.` : ''}${older ? ` ${older}` : ''}`
-    throw new RepositoryLeaseBusyError(message, { ...(error.holder ? { holder: error.holder } : {}), cause: error, ...(error.leasePath ? { leasePath: error.leasePath } : {}) })
+    // A stopped Git command still running is said as what to do.
+    throw new RepositoryLeaseBusyError(error.stoppedGit ?? REPOSITORY_BUSY_TEXT, { cause: error })
   }
 }
 
@@ -904,12 +901,14 @@ export class ThreadWorkspaceManager {
     if (!previousRelease) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'planned', details: { branch: metadata.branch } })
     const lease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), undefined)
     try {
-      // Checked again under both leases, and right before the folder is renamed aside.
+      const list = worktreeListFor(getMousseHomeDir())
+      // Checked again under both leases, and right before the folder is renamed aside: a terminal of any thread or none
+      // that is open in the folder keeps it.
       const untouched = async (): Promise<string | undefined> => {
         const status = await tryGit(metadata!.worktreePath, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'])
         return status.ok && status.stdout === '' ? undefined : 'The prepared worktree was written to.'
       }
-      const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, filters: true, untouched, stillDue: () => eligible() ? undefined : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
+      const released = await releaseUnusedWorktreeAsync({ list, path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, filters: true, untouched, stillDue: () => eligible() ? list.pathInUse(metadata!.worktreePath) : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
       if ('kept' in released) {
         if (await pathExists(metadata.worktreePath)) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
         return 'kept'
@@ -1425,28 +1424,6 @@ export class ThreadWorkspaceManager {
     return this.journal.unsettled().some((entry) => ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && entry.operationType !== 'publish' && !settlesItself(entry.operationType) && !inFlight?.(entry))
   }
 
-  /**
-   * {@link verify}, blocking: only for the chat workspace check that the synchronous chat and browser APIs make
-   * (`AgentChatService.workspace`). Everything else uses `verify`.
-   */
-  verifySync(metadata = this.load()): ThreadWorkspaceMetadata {
-    if (!metadata) throw new Error('Thread workspace metadata is missing')
-    if (metadata.lifecycle === 'provisioning') return metadata
-    if (this.rebuildUnfinished(metadata)) return { ...metadata, lifecycle: 'missing' as const, lastVerifiedAt: new Date().toISOString() }
-    if (!existsSync(metadata.worktreePath)) return { ...metadata, lifecycle: 'missing' as const, lastVerifiedAt: new Date().toISOString() }
-    if (!isProjectFolderWorkspace(metadata) && chosenFolderHolding(metadata.worktreePath) && 'problem' in worktreeRegistrationOfSync(metadata.worktreePath)) {
-      return { ...metadata, lifecycle: 'recovery_required' as const, lastVerifiedAt: new Date().toISOString() }
-    }
-    try {
-      gitSync(metadata.worktreePath, ['rev-parse', '--show-toplevel'])
-      if (this.hasPendingOperation()) throw new Error('A Mousse operation is waiting for recovery.')
-      let headSha: string
-      try { headSha = gitSync(metadata.worktreePath, ['rev-parse', 'HEAD']) || metadata.headSha } catch (error) { rethrowGitPolicyError(error); headSha = metadata.headSha }
-      return { ...metadata, lifecycle: 'ready' as const, headSha, lastVerifiedAt: new Date().toISOString() }
-    } catch {
-      return { ...metadata, lifecycle: 'recovery_required' as const, lastVerifiedAt: new Date().toISOString() }
-    }
-  }
 
   /** Reads the worktree with Git and async calls, never blocking the daemon. */
   /**
@@ -1543,10 +1520,8 @@ export class ThreadWorkspaceManager {
     if (files) return branchOfHeadRef(files.headRef)
     const facts = await repositoryFacts(metadata.worktreePath)
     if (facts) return branchOfHeadRef(await facts.headRef())
-    // A plain read: a branch name when HEAD is on one; detached HEAD answers nothing.
     if (!(await tryGit(metadata.worktreePath, ['rev-parse', '--git-dir'])).ok) return metadata.branch
-    const current = await tryGit(metadata.worktreePath, ['symbolic-ref', '-q', '--short', 'HEAD'])
-    return current.ok ? current.stdout.replace(/^heads\//, '') || undefined : undefined
+    return branchOfHeadRef((await tryGit(metadata.worktreePath, ['symbolic-ref', '-q', 'HEAD'])).stdout)
   }
 
   /**

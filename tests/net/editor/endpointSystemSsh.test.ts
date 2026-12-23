@@ -16,7 +16,7 @@ vi.mock('../../../src/mms/net/editor/sshConfig', async (importOriginal) => ({
 
 /**
  * The system's own `ssh`, `sftp` and `scp` against the endpoint, through the real path an editor takes: ssh starts
- * a ProxyCommand, the proxy asks the daemon for a tunnel, the tunnel crosses a Mousse Net session to the owner, and
+ * a ProxyCommand, the proxy asks the daemon for a tunnel, the tunnel crosses the newer networking to the owner, and
  * the owner's endpoint answers. Loopback only; a temporary home and a config of its own are used, and nothing in
  * `~/.ssh` is read. Programs that run on the owner are real programs of the user the tests run as.
  */
@@ -211,7 +211,7 @@ describe.skipIf(!unix)('the system ssh against the endpoint', () => {
     expect(wildcard.code).not.toBe(0)
     expect(wildcard.stderr).toMatch(/remote port forwarding failed/iu)
     // The refusal is in the owner’s audit, with the device and the kind of request, and no address.
-    const rows = b.ownerNet.runtime().audit.recent(100, b.self)
+    const rows = b.owner.net.runtime().audit.recent(100, b.self)
     expect(
       rows.filter((row) => row.method === 'editor.refused' && row.outcome === 'tcpip-forward')
     ).toHaveLength(1)
@@ -321,7 +321,7 @@ describe.skipIf(!unix)('the system ssh against the endpoint', () => {
     expect(results.map((result) => result.stdout.toString().trim())).toEqual(
       Array.from({ length: 10 }, (_, i) => `m${i}`)
     )
-    expect(b.ownerNet.editorTunnelList()).toHaveLength(1)
+    expect(b.tunnels()).toHaveLength(1)
   })
 
   it('ends an editor’s programs when the owner blocks the device, and refuses the next login', async () => {

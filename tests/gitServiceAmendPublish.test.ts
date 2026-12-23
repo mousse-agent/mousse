@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -71,11 +71,63 @@ describe('GitService mutations', () => {
     })
     // Every commit after the first finds nothing left to stage, so only the first may succeed;
     // none may fail on Git's index lock, which concurrent `git add` runs would hit.
-    const results = await Promise.allSettled([...writes, service.push(cwd, USER)])
+    const results = await Promise.allSettled(writes)
     const lockErrors = results.filter((result) => result.status === 'rejected' && /index\.lock/.test(String(result.reason)))
     expect(lockErrors).toEqual([])
     expect(git(cwd, 'status', '--porcelain')).toBe('')
+  })
+
+  it('pushes and fetches while another change holds the repository', async () => {
+    const { cwd, origin } = fixture(); git(cwd, 'remote', 'add', 'origin', origin)
+    commitFile(cwd, 'a.txt', 'first'); git(cwd, 'push', '-u', 'origin', 'main')
+    commitFile(cwd, 'b.txt', 'second')
+    const held = await acquireRepositoryLease(resolveRepositoryIdentity(cwd))
+    try {
+      await new GitService().push(cwd, USER)
+      await new GitService().fetch(cwd, USER)
+    } finally { held.release() }
     expect(git(origin, 'rev-parse', 'refs/heads/main')).toBe(git(cwd, 'rev-parse', 'HEAD'))
+  })
+})
+
+describe('Push and a rewrite of its branch', () => {
+  /** A push that waits in its hook, with an unpushed commit on `main`. */
+  async function pushing() {
+    const { root, cwd, origin } = fixture(); git(cwd, 'remote', 'add', 'origin', origin)
+    commitFile(cwd, 'a.txt', 'first'); git(cwd, 'push', '-u', 'origin', 'main'); commitFile(cwd, 'b.txt', 'second')
+    const hooks = join(root, 'hooks'); mkdirSync(hooks)
+    writeFileSync(join(hooks, 'pre-push'), `#!/bin/sh\n: > '${hooks}/started'\nwhile [ ! -f '${hooks}/go' ]; do sleep 0.05; done\n`)
+    chmodSync(join(hooks, 'pre-push'), 0o755); git(cwd, 'config', 'core.hooksPath', hooks)
+    const push = new GitService().push(cwd, USER)
+    while (!existsSync(join(hooks, 'started'))) await new Promise((resolve) => setTimeout(resolve, 20))
+    return { root, cwd, origin, push, letGo: () => writeFileSync(join(hooks, 'go'), '') }
+  }
+
+  it('an amend from another profile waits for the push, however the folder is named', async () => {
+    const { root, cwd, origin, push, letGo } = await pushing()
+    const linked = join(root, 'linked'); symlinkSync(cwd, linked, 'junction')
+    // Each profile has a service of its own.
+    const amend = new GitService().commit(linked, USER, 'rewrite', { amend: true })
+    void amend.catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    letGo()
+    await push
+    await expect(amend).rejects.toMatchObject({ code: 'git_amend_pushed' })
+    expect(git(origin, 'rev-parse', 'main')).toBe(git(cwd, 'rev-parse', 'main'))
+  })
+
+  it.each(['an amend', 'Undo last commit'])('%s that waited for the push refuses a branch it was not asked for', async (what) => {
+    const { cwd, push, letGo } = await pushing()
+    const service = new GitService()
+    const rewrite = what === 'an amend' ? service.commit(cwd, USER, 'rewrite', { amend: true }) : service.undoLastCommit(cwd, USER, git(cwd, 'rev-parse', 'HEAD'))
+    void rewrite.catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    git(cwd, 'checkout', '-q', '-b', 'other'); commitFile(cwd, 'c.txt', 'third')
+    const head = git(cwd, 'rev-parse', 'HEAD')
+    letGo()
+    await push
+    await expect(rewrite).rejects.toMatchObject({ code: 'git_branch_changed' })
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
   })
 })
 
@@ -117,6 +169,22 @@ describe('GitService lease', () => {
     await withGitMutationLocks(threadDir, cwd, 'test-push', () => new GitService().push(cwd, USER))
     expect(git(origin, 'rev-parse', 'refs/heads/main')).toBe(git(cwd, 'rev-parse', 'HEAD'))
   })
+
+  it('a step of an action that holds the lease goes ahead of a change in line for it', async () => {
+    const { root, cwd } = fixture(); commitFile(cwd, 'a.txt', 'first')
+    const threadDir = join(root, 'thread'); mkdirSync(threadDir)
+    const service = new GitService()
+    let held!: () => void
+    const inLine = new Promise<void>((resolve) => { held = resolve }).then(() => service.createBranch(cwd, USER, 'later'))
+    await withGitMutationLocks(threadDir, cwd, 'test-commit', async () => {
+      held()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      writeFileSync(join(cwd, 'b.txt'), 'b\n')
+      await service.commit(cwd, USER, 'second')
+    })
+    await inLine
+    expect(git(cwd, 'log', '-1', '--format=%s', 'main')).toBe('second')
+  }, 15_000)
 
   it('covers two service instances, as the desktop app and the background service run', async () => {
     const { cwd, origin } = fixture(); git(cwd, 'remote', 'add', 'origin', origin)

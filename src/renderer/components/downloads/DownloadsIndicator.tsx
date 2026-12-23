@@ -333,7 +333,8 @@ export function downloadDetail(entry: DownloadEntry, notApplied = false): string
   const updating = entry.operation === 'update'
   switch (entry.phase) {
     case 'downloading': {
-      if (updating && entry.percent === undefined) return 'Updating…'
+      // An update that waits (for running chats) says for what; one that runs says "Updating…".
+      if (updating && entry.percent === undefined) return (entry.waiting && entry.message) || 'Updating…'
       const percent = `${entry.percent ?? 0}%`
       return entry.totalBytes ? `${percent} · ${formatDownloadBytes(entry.receivedBytes ?? 0, entry.totalBytes)}` : percent
     }
@@ -465,7 +466,9 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
   } else if (offer && entry.phase === 'available') {
     if (!offer.manual) actions.push(<IconAction key="update" label={`Update ${entry.label} · applies to new runs`} accent onClick={() => void downloadsActions.updateAgent(entry)}><ArrowUp size={14} /></IconAction>)
   } else if ((offer || entry.kind === 'driver') && active) {
-    // An agent update runs a package manager to the end, and Cua Driver's its installer; neither is cancelled from here.
+    // An agent update runs a package manager to the end, and Cua Driver's its installer: only an update still waiting
+    // (for running chats), with nothing changed yet, is cancelled from here.
+    if (offer && entry.waiting) actions.push(<IconAction key="cancel" label="Cancel update" onClick={() => downloadsActions.cancel(entry)}><X size={14} /></IconAction>)
   } else if (active) {
     actions.push(<IconAction key="cancel" label="Cancel download" onClick={() => downloadsActions.cancel(entry)}><X size={14} /></IconAction>)
   } else if (entry.phase === 'failed') {
@@ -474,7 +477,9 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
   } else if (entry.phase === 'done' && !offer && entry.kind !== 'driver') {
     actions.push(<IconAction key="open" label="Open Speech settings" onClick={() => onOpen('speech')}><Settings size={14} /></IconAction>)
   } else if (entry.phase === 'cancelled') {
-    actions.push(<IconAction key="again" label="Download again" onClick={() => downloadsActions.retry(entry)}><Download size={14} /></IconAction>)
+    actions.push(entry.operation === 'update'
+      ? <IconAction key="again" label="Try again" onClick={() => downloadsActions.retry(entry)}><RotateCcw size={14} /></IconAction>
+      : <IconAction key="again" label="Download again" onClick={() => downloadsActions.retry(entry)}><Download size={14} /></IconAction>)
   }
 
   return (
@@ -483,7 +488,7 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
         <span className="downloads-row-glyph">{glyph}</span>
         <span className="downloads-row-text" title={KIND_LABEL[entry.kind]}>
           <span className="downloads-row-name">{entry.label}</span>
-          <span title={bad ? entry.error : undefined} className={`downloads-row-detail${bad ? ' downloads-bad' : ''}`} role={bad ? 'alert' : undefined}>
+          <span title={bad ? entry.error : active ? entry.message : undefined} className={`downloads-row-detail${bad ? ' downloads-bad' : ''}`} role={bad ? 'alert' : undefined}>
             {downloadDetail(entry, notApplied)}
           </span>
           {offer?.manual && entry.phase === 'available' && <span className="downloads-row-note">Update manually</span>}

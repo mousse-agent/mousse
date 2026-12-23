@@ -80,6 +80,16 @@ function backgroundTaskName(rawInput: unknown, subagent: boolean): string {
   return subagent ? subagentRole(rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS) : commandLine(rawInput).slice(0, 1000)
 }
 
+/**
+ * Whether a `session/update` says a call is over. It is usually a `tool_call_update`, but a `tool_call` may come with
+ * its end in it and nothing after: agy 1.6.1 sends one `failed` for each call it cancels because a parallel one was
+ * refused.
+ */
+function isCallEnd<T extends { sessionUpdate?: string; toolCallId?: string; status?: string }>(event: T): event is T & { toolCallId: string; status: 'completed' | 'failed' } {
+  return (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') &&
+    Boolean(event.toolCallId) && (event.status === 'completed' || event.status === 'failed')
+}
+
 /** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
 function commandActivity(rawInput: unknown, title: string | undefined) {
   return {
@@ -669,6 +679,8 @@ export interface AcpChatInput {
    * history in its first prompt, as Codex starts a new thread.
    */
   bot?: true
+  /** Mousse keeps nothing said in the turn, and it goes on from no other (`TurnInput.unwritten`). Antigravity still saves its own copy. */
+  unwritten?: true
   /** The bot's authority (`AdapterHost.bot`): it answers the turn's permission and file requests (`botApprovals.ts`). */
   botAuthority?: Pick<BotAuthority, 'check' | 'sandbox'>
   /** True when the thread is a delegated child (`TurnInput.child`): shorter idle grace and evicted first under cap pressure. */
@@ -1076,12 +1088,14 @@ export class AcpSessions {
     if (kind && (PROMPT_WORK_UPDATES.has(kind) || kind === 'usage_update')) {
       this.clearContinuationTimers(cont)
     }
-    if (kind === 'tool_call' && event.toolCallId) {
+    if (isCallEnd(event)) {
+      // A call that comes already over opens nothing: the model is still past the commands it left running.
+      cont.openTools.delete(event.toolCallId)
+      if (kind === 'tool_call') cont.sawUsage = false
+    } else if (kind === 'tool_call' && event.toolCallId) {
       cont.openTools.set(event.toolCallId, event.name ?? '')
       cont.modelMovedPastOpenTools = false
       cont.sawUsage = false
-    } else if (kind === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
-      cont.openTools.delete(event.toolCallId)
     } else if (kind === 'agent_message_chunk' && event.content?.type === 'text' && event.content.text) {
       cont.sawText = true
       if (cont.openTools.size > 0) cont.modelMovedPastOpenTools = true
@@ -1769,7 +1783,9 @@ export class AcpSessions {
     const headNow = input.headEntryId ?? null
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
     // A native session belongs to the instance that opened it; another instance starts fresh.
-    const stored = store.saved(input.threadId)
+    // A chat Group's turn reopens none, so nothing another turn there was told comes into it, also where the agent keeps
+    // its own copy (Antigravity). Its ID is noted as ever: deleting the thread finds that copy by it.
+    const stored = input.unwritten ? undefined : store.saved(input.threadId)
     let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId ? stored : undefined
     let active = this.sessions.get(input.threadId)
     let claimedContinuation: AcpContinuation | undefined
@@ -1922,6 +1938,8 @@ export class AcpSessions {
       description: string
       startedAt: number
       textResponses: number
+      /** A steer went in while it ran, so `textResponses` may count answers to the steer. */
+      steeredSince?: boolean
       sawTextInStep: boolean
     }
     const openTools = new Map<string, TrackedTool>()
@@ -2167,7 +2185,8 @@ export class AcpSessions {
           ...(updateActivity ? { activity: updateActivity } : {})
         })
       }
-      if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
+      // The call is over, in an update or in the `tool_call` that opened its row just above.
+      if (isCallEnd(event)) {
         const tracked = openTools.get(event.toolCallId)
         const bg = current.backgroundTasks?.get(event.toolCallId)
         if (!tracked && bg) {
@@ -2332,10 +2351,22 @@ export class AcpSessions {
       })
       let cancelSent = false
       const turnProcess = active
-      // While a prompt runs, an agent that steers natively takes a batch as a second prompt into the running work; any
-      // other refuses it until the prompt ends. Interrupt & send cancels the running prompt; between prompts (the
+      // While a prompt runs, an agent that steers natively takes a batch as a second prompt into the running work (a
+      // person's while no call runs cancels the prompt instead, `cutsForSteer`); any other refuses it until the prompt ends. Send now cancels the running prompt; between prompts (the
       // boundary), a batch joins the next prompt.
       const native = () => prompting && !cancelSent && steersNatively(quirks, turnProcess)
+      /**
+       * Whether a person's steer cancels the running prompt and goes in as the next one, rather than as a second prompt.
+       * The agent reads a second prompt only once the message it is writing is whole and every call in it has run (seen on
+       * agy 1.6.1, which also keeps a prompt cancelled the moment it was sent), so while no call runs a cancel keeps new
+       * ones from starting first. Not with background work, which the cancel could end too. A subagent the agent answered
+       * twice since is over, as at the turn's end, but not once a steer went in: an answer may then be the steer's.
+       */
+      const cutsForSteer = () => !openTools.size && !turnProcess.backgroundTasks?.size && ![...launchedSubagents.values()].some((sub) => sub.textResponses < 2 || sub.steeredSince)
+      /** A steer goes in: the agent's next answers no longer tell whether a subagent still running is over. */
+      const markSubagentsSteered = (): void => {
+        for (const sub of launchedSubagents.values()) if (sub.textResponses < 2) sub.steeredSince = true
+      }
       /** Cancels the running prompt for the drained steers: the next prompt carries them. */
       const cut = (): void => {
         cancelSent = true
@@ -2368,6 +2399,7 @@ export class AcpSessions {
        */
       const sendNative = (): void => {
         const steers = pendingSteers.splice(0)
+        markSubagentsSteered()
         const reply = sendWithPreparedImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? []), (images) => turnProcess.connection.agent.request(methods.agent.session.prompt, { sessionId: turnProcess.sessionId!,
           prompt: [{ type: 'text' as const, text: steers.map((entry) => entry.text).join('\n') }, ...steerImageBlocks(images)] }))
         const sent = { reply, steers }
@@ -2383,7 +2415,7 @@ export class AcpSessions {
           riding = undefined
           turnProcess.nativeSteerRefused = true
           console.warn('[acp] the agent refused a steer sent as a second prompt; it waits for the prompt to end', { code })
-          // The agent never took it: it waits for the prompt's end (or Interrupt & send).
+          // The agent never took it: it waits for the prompt's end (or Send now).
           for (const entry of sent.steers.splice(0)) input.delivery?.rejected(entry.token, { until: 'turn_end' })
         })
       }
@@ -2397,6 +2429,8 @@ export class AcpSessions {
         try {
           // Between prompts, at the boundary, or behind a cancel already sent: the next prompt carries it.
           if (trigger === 'boundary' || !prompting || cancelSent) {
+            // An interrupt for what the provider already holds brings no text: that goes in anyway.
+            if (!batch.messages.length) return input.delivery?.consumed(batch.token)
             pendingSteers.push(entry)
             input.delivery?.providerOwned(batch.token)
             return
@@ -2404,7 +2438,7 @@ export class AcpSessions {
           if (trigger === 'interrupt') {
             // Checked right before the cancel: a question or a compaction since the click keeps the prompt running.
             if (!batch.canProceed()) return input.delivery?.rejected(batch.token)
-            // Interrupt & send for what the agent already holds carries nothing of its own.
+            // Send now for what the agent already holds carries nothing of its own.
             if (!batch.messages.length) input.delivery?.consumed(batch.token)
             else {
               pendingSteers.push(entry)
@@ -2424,7 +2458,8 @@ export class AcpSessions {
             if (!batch.canProceed()) return input.delivery?.rejected(batch.token)
             pendingSteers.push(entry)
             input.delivery?.providerOwned(batch.token)
-            sendNative()
+            if (batch.person && cutsForSteer()) cut()
+            else sendNative()
             return
           }
           // An agent that takes nothing into a running prompt (an older one, or one that refused): its end.
@@ -2541,6 +2576,8 @@ export class AcpSessions {
           reply = active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId,
             prompt: [...blocks.map((block) => ({ type: 'text' as const, text: block })), ...attachments] })
         }
+        // The agent works on what this prompt carries from here on.
+        for (const entry of carried) input.delivery?.taken(entry.token)
         const request: Promise<unknown> = reply
         active.prompting ??= request.then(() => undefined, () => undefined)
         let outcome: unknown
@@ -2624,6 +2661,7 @@ export class AcpSessions {
         }
         const steers = pendingSteers.splice(0)
         carried.push(...steers)
+        markSubagentsSteered()
         blocks = [steers.map((entry) => entry.text).join('\n')]
         commandTurn = false
         attachments = steerImageBlocks(await prepareSteerImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? [])))
@@ -2658,7 +2696,8 @@ export class AcpSessions {
       if (quirks.backgroundWork && !input.bot) {
         for (const sub of launchedSubagents.values()) {
           active.mayWake = true
-          if (sub.textResponses >= 2) {
+          // After a steer an answer may be the steer's: the subagent may still run, so it stays named as running.
+          if (sub.textResponses >= 2 && !sub.steeredSince) {
             try {
               this.liveHost?.taskEnded?.(input.threadId, {
                 toolUseId: sub.callId,

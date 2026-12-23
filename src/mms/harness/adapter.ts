@@ -162,6 +162,12 @@ export interface TurnInput {
    */
   session?: 'thread' | 'ephemeral'
   /**
+   * Nothing of the turn may stay on disk (a bot's turn in a chat Group): the runtime runs it in a session it does not
+   * save, and resumes none. The turn brings all it needs. Antigravity has no such session: it saves its own copy, which
+   * the owner accepted (docs/group-chats.md).
+   */
+  unwritten?: true
+  /**
    * The turn's own instructions (an agent definition's system prompt): they replace the runtime's
    * default instructions or are appended to them. Only an `exact` runtime is given them.
    */
@@ -179,7 +185,7 @@ export interface TurnSink {
   thinking(event: StreamingLlmThinkingEvent): void
   tool(event: StreamingLlmToolEvent): void
   nativeMessages?(messages: Message[]): void
-  compaction(phase: 'start' | 'complete' | 'unchanged'): void
+  compaction(phase: 'start' | 'complete' | 'unchanged' | 'failed'): void
   /**
    * A failed provider request is tried again; `detail` says how many attempts there are and how long until this one
    * starts, when the runtime says. `noResponse`: the provider answered nothing in time.
@@ -277,7 +283,7 @@ export interface PlanWindowUse {
 /**
  * When the orchestrator offers queued messages to a live turn (`TurnDelivery.offer`):
  * - `mid_turn`: while the turn runs, as the provider's `humanSteerMode` / `agentNoticeDelivery` allow;
- * - `interrupt`: Interrupt & send: stop what runs and continue with the batch now. A person pressed it, or the batch holds
+ * - `interrupt`: Send now: stop what runs and continue with the batch now. A person pressed it, or the batch holds
  *   a person's message and stopping what runs is cheap (the model only thinks or writes, or every running call only
  *   reads or waits), so the orchestrator sends it the same way with no click;
  * - `boundary`: the provider's own turn ended (`TurnDeliveryPort.atBoundary`): continue with the batch as its next turn.
@@ -306,7 +312,7 @@ export interface OwnedDelivery {
 export interface DeliveryBatch {
   readonly token: string
   readonly messages: readonly DeliveryMessage[]
-  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction first). */
+  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction, then takeaways, first). */
   readonly text: string
   readonly images: readonly ChatImageAttachment[]
   /** A person's message is in it. */
@@ -354,11 +360,17 @@ export interface TurnDeliveryPort {
    * send, as a queued one does.
    */
   providerOwned(token: string, opts?: { until?: 'turn_end' }): void
+  /**
+   * The provider works on the batch now: its next output answers it, and it has shown none yet. For display only (the
+   * message takes its place in the reply and no longer looks like it waits). Its fate is still open: a Stop or a failure
+   * before that output hands it back as before.
+   */
+  taken(token: string): void
   /** The provider read the batch: it is written to the transcript once. */
   consumed(token: string): void
   /**
    * The provider refused or never received the batch: it is queued again. `until: 'turn_end'`: the provider can take
-   * nothing more mid-turn; it waits for `atBoundary` (or Interrupt & send).
+   * nothing more mid-turn; it waits for `atBoundary` (or Send now).
    */
   rejected(token: string, opts?: { until?: 'turn_end' }): void
   /** Whether the provider read the batch cannot be established (a cancel nobody confirmed). A person resends or dismisses it. */
@@ -405,8 +417,9 @@ export interface TurnResult {
    */
   drain?: { mousseCalls?: number; toolCalls?: number; toolsSettled?: boolean }
   /**
-   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), so a turn with no
-   * text has no reply to show: the thread gets no "Done." placeholder.
+   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), or was opened for a
+   * finished background task the runtime then never answered, so a turn with no text has no reply to show: the thread
+   * gets no "Done." placeholder.
    */
   noReply?: boolean
   /**

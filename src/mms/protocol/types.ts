@@ -148,12 +148,11 @@ export interface ProtocolEvent {
 export type DaemonProtocolEvent = ProtocolEvent & { type: ProtocolEventType }
 
 /**
- * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
+ * What a connection event can carry: MCP sign-in, the live output of the Git action this socket started,
  * and extension panel traffic for the one window holding a panel's attachment lease (`extension.panelCommand` opens,
  * focuses or closes a panel; `extension.panelEvent` carries a live event from the extension's MCP server to the attached panel).
  */
 export type ProtocolConnectionEventType =
-  | 'bridge.hub.thread'
   | 'mcp.auth-url'
   | 'git.operation'
   | 'speech.remote.progress'
@@ -162,7 +161,6 @@ export type ProtocolConnectionEventType =
   | 'groups.watch'
   | 'browser.host.message'
 export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = [
-  'bridge.hub.thread',
   'mcp.auth-url',
   'git.operation',
   'speech.remote.progress',
@@ -189,9 +187,6 @@ export const GIT_OPERATIONS_CAPABILITY = 'git.operations.v1'
  * window's as one it cannot make ("update Mousse").
  */
 export const FIRST_SEND_BINDING_CAPABILITY = 'threads.firstSendBinding.v1'
-
-/** A local editor can bind reads and saves to the resolved thread workspace. */
-export const FILE_WORKSPACE_BINDING_CAPABILITY = 'files.workspaceBinding.v1'
 
 /**
  * Granted to every session by a service that makes and deletes incognito chats (`threads.create` with `incognito`,
@@ -273,7 +268,7 @@ export type ProtocolEnvelope =
  * Remote/HTTP is out of scope.
  */
 export const PROTOCOL_METHODS = [
-  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
+  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export', 'applets.picture',
   'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.resume', 'meetings.transcribe', 'meetings.interrupt',
   'meetings.finish', 'meetings.get', 'meetings.list', 'meetings.active',
   'meetings.audio.append', 'meetings.audio.read', 'meetings.audio.delete',
@@ -426,7 +421,6 @@ export const PROTOCOL_METHODS = [
   'pty.detach',
   'pty.isAlive',
   'pty.lookup',
-  'pty.scrollback',
   'pty.agentRead',
   'pty.outputSince',
   'pty.bot.create',
@@ -560,14 +554,12 @@ export const PROTOCOL_METHODS = [
   'storage.browserPartitions',
   'files.list',
   'files.read',
-  'files.write',
   'files.save',
-  'files.stat',
   'files.root',
   'files.drives',
   'files.readAsset',
-  'files.writeDirect',
   'files.search',
+  'files.follow',
   'files.grep',
   'git.status',
   'git.heads',
@@ -632,7 +624,6 @@ export const PROTOCOL_METHODS = [
 export type ProtocolMethod = (typeof PROTOCOL_METHODS)[number]
 
 export const PROTOCOL_CAPABILITIES = [
-  FILE_WORKSPACE_BINDING_CAPABILITY,
   INCOGNITO_THREADS_CAPABILITY,
   KEEP_AWAKE_CAPABILITY,
   BOT_TELLING_CAPABILITY,
@@ -664,7 +655,6 @@ export type ProtocolEventType =
   | 'thread.message-appended'
   | 'net.updated'
   | 'bots.changed'
-  | 'chats.changed'
   | 'bots.message'
   | 'bots.activity'
   | 'bots.reply'
@@ -678,8 +668,7 @@ export type ProtocolEventType =
   | 'threads.row'
   | 'threads.touched'
   | 'pullRequests.updated'
-  | 'git.selectionChanged'
-  | 'git.headsChanged'
+  | 'files.changed'
   | 'thread.title-generation-failed'
   | 'subagents.updated'
   | 'thread.backgroundWork'
@@ -700,7 +689,6 @@ export type ProtocolEventType =
   | 'agents.updated'
   | 'tasks.updated'
   | 'agent.spawned'
-  | 'terminal.activated'
   | 'questions.pending'
   | 'questions.cleared'
   | 'secrets.requests.changed'
@@ -710,6 +698,7 @@ export type ProtocolEventType =
   | 'secrets.changed'
   | 'pty.data'
   | 'pty.exit'
+  | 'pty.used'
   | 'pty.created'
   | 'scheduled.updated'
   | 'scheduled.status'
@@ -724,7 +713,6 @@ export type ProtocolEventType =
   | 'providers.usage'
   | 'mcp.changed'
   | 'extensions.changed'
-  | 'ui.focus-intent'
   | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'

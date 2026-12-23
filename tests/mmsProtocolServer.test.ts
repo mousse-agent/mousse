@@ -1,6 +1,6 @@
 import { BOT_TELLING_CAPABILITY, type BotTelling } from '../src/shared/bots/personal/telling'
 import { createConnection, type Socket } from 'net'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { FIRST_SEND_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolEvent
 import { MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS, MMS_PROTOCOL_MAX_COMPLETED_RESPONSE_BYTES, NON_REPLAYED_METHODS, keepsResponseForReplay } from '../src/mms/protocol/replayCache'
 import { ROUTED_METHODS } from '../src/shared/bridge/routed'
 import { parseEnvelope, asChatMode, asChatImages, asStringArray } from '../src/mms/protocol/validators'
-import { scriptTurns } from './net/bridge/hub/fixture'
+import { scriptTurns } from './run/scriptTurns'
 import { qualifyId } from '../src/shared/threadRef'
 
 /** Turns run on a scripted pi adapter that answers with `chatImpl` (or a short default reply). */
@@ -671,29 +671,26 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     }
   }, 15_000)
 
-  it('start failure disposes orchestrator listeners and leaves endpoint free', async () => {
-    // Wire a spy by creating a server that fails listen (EADDRINUSE on same path).
+  it.skipIf(process.platform === 'win32')('a start that cannot listen leaves no listeners, and the next one serves', async () => {
+    await server.stop()
     const orch = mms.orchestrator
     const listenerCountBefore = orch.listenerCount('thread-message')
-
+    // A folder in the socket's place: it cannot be cleared away or listened on.
+    mkdirSync(endpoint)
     const bad = new MmsProtocolServer({ mms, ownerToken, version: 'fail' })
-    // First server already listening on endpoint — second must not unlink / must fail.
     await expect(bad.start()).rejects.toThrow()
-    // Listeners should not leak from failed start
     expect(orch.listenerCount('thread-message')).toBe(listenerCountBefore)
-    // Original server still works
-    const client = new LocalMmsClient({
-      homeDir: home,
-      ownerToken,
-      endpoint,
-      clientType: 'test'
-    })
+    // Stopping a server that never started is idempotent.
+    await bad.stop()
+    await bad.stop()
+
+    rmdirSync(endpoint)
+    server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
+    await server.start()
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
     await client.connect()
     await expect(client.request('health')).resolves.toMatchObject({ ok: true })
     await client.close()
-    // Failed server stop is idempotent
-    await bad.stop()
-    await bad.stop()
   })
 
   it('strict invalid payload rejection (mode/images/orderedIds/booleans)', async () => {

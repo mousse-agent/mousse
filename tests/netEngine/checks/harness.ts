@@ -41,7 +41,7 @@ import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections
 import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
-import type { GrantWay } from '../../../src/shared/netEngine/local'
+import type { AccessPresetFields } from '../../../src/shared/net/accessPresets'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
@@ -367,14 +367,20 @@ export class Fabric {
     this.tap.hold = hold
   }
 
-  /** A fresh profile with its engine on; `prepare` runs on its service before the engine starts (test hooks). */
-  async computer(name: string, prepare?: (mms: MousseMainService) => void): Promise<Computer> {
+  /**
+   * A fresh profile with its engine on; `prepare` runs on its service before the engine starts (test hooks). Its fake
+   * helper's `identity` follows from its name when none is given.
+   */
+  async computer(
+    name: string,
+    prepare?: (mms: MousseMainService) => void,
+    identity = Buffer.from(`endpoint-${name}`).toString('hex')
+  ): Promise<Computer> {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'engine-check-')))
     const mms = await MousseMainService.create({
       homeDir: home,
       repoRoot: home,
       headless: true,
-      requireOwnership: false
     })
     this.cleanups.push(
       () => {
@@ -416,7 +422,6 @@ export class Fabric {
         return { ...launched, pipe: tapPipe(launched.pipe, () => endpoint, this.tap) }
       }
     } else {
-      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
       this.routeFor(identity, ++this.made)
       mms.netEngine.launcher = async () => {
         // Hex, as a real identity is: tickets carry it as bytes.
@@ -879,28 +884,6 @@ export class Fabric {
    */
   async settle(): Promise<void> {
     if (this.settled) return
-    // An invitation lets its device in over its own way only: each pairing's owner turns Relay on for it in Routes.
-    if (REAL_HELPER)
-      for (const { owner, caller } of this.pairs)
-        for (const [host, peer] of [
-          [owner, caller],
-          [caller, owner]
-        ] as const) {
-          // The ways are read from the helper after the pairing: wait for them, and fail here if they never come.
-          let node: NodeId | undefined
-          let ways: GrantWay[] | undefined
-          await step('relay_not_ready', () =>
-            eventually(() => {
-              node = rowFor(host, peer)?.localId
-              ways = host.mms.netEngine.status().devices.find((device) => device.node === node)?.inbound?.ways
-              if (!node || !ways) throw new Error(`${host.name} has not read the ways it lets ${peer.name} in over`)
-            }, 30_000)
-          )
-          if (!ways!.includes('relay'))
-            await step('relay_not_ready', () =>
-              host.dispatch('netEngine.grant.setWays', { node, ways: [...ways!, 'relay'] }, true)
-            )
-        }
     if (REAL_HELPER)
       await step('relay_not_ready', () =>
         eventually(async () => {
@@ -956,16 +939,17 @@ export class Fabric {
 
   /**
    * Pairs two computers through their windows and waits for both rows to read Connected. By default the caller
-   * also pairs back. Answers each computer's local id for the other.
+   * also pairs back. The owner's window allows `access` (Work on threads when none is named). Answers each computer's
+   * local id for the other.
    */
   async pair(
     owner: Computer,
     caller: Computer,
-    { back = true } = {}
+    { back = true, access }: { back?: boolean; access?: AccessPresetFields } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
     const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
-    const stopApproving = approveAll(owner)
+    const stopApproving = approveAll(owner, access)
     let joined: { node: NodeId }
     try {
       joined = await caller.dispatch(
@@ -1103,8 +1087,8 @@ function fakeNetwork(): FakeNetwork {
   return network
 }
 
-/** Says Yes to every computer asking to join `owner`, as its window would, until stopped. */
-export function approveAll(owner: Computer): () => void {
+/** Says Yes to every computer asking to join `owner`, as its window would, until stopped; `access` is what it allows. */
+export function approveAll(owner: Computer, access?: AccessPresetFields): () => void {
   const answered = new Set<string>()
   const timer = setInterval(() => {
     let approvals: Array<{ request: string }> = []
@@ -1117,7 +1101,7 @@ export function approveAll(owner: Computer): () => void {
       if (!answered.has(approval.request)) {
         answered.add(approval.request)
         void owner
-          .dispatch('netEngine.approve', { request: approval.request, yes: true }, true)
+          .dispatch('netEngine.approve', { request: approval.request, yes: true, ...(access ? { access } : {}) }, true)
           .catch(() => undefined)
       }
   }, 25)

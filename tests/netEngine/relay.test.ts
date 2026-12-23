@@ -212,6 +212,11 @@ describe('relays (Phase 3)', () => {
   }, 60_000)
 
   it('reads each changed list once for a burst of relay events', async () => {
+    // The restart before this reads the lists too: the count starts once that is over.
+    for (let seen = -1; seen !== b.fake!.requests.length; ) {
+      seen = b.fake!.requests.length
+      await new Promise((resolve) => setTimeout(resolve, 700))
+    }
     const before = b.fake!.requests.length
     for (let i = 0; i < 5; i++) b.fake!.emit({ ev: 'peer.relay.offered', identity: a.endpoint, destination: OTHER })
     b.fake!.emit({ ev: 'peer.keys', identity: a.endpoint })
@@ -230,6 +235,7 @@ describe('relays (Phase 3)', () => {
       b.fake!.emit({ ev: 'peer.relay.offered', identity: a.endpoint, destination: OTHER })
       await new Promise((resolve) => setTimeout(resolve, 250))
       b.fake!.emit({ ev: 'peer.relay.offered', identity: a.endpoint, destination: OTHER })
+      await eventually(() => expect(b.fake!.requests.slice(before).filter((request) => request.op === 'peers.list')).toHaveLength(2))
       await new Promise((resolve) => setTimeout(resolve, 1_500))
       const ops = b.fake!.requests.slice(before).map((request) => request.op)
       expect(ops.filter((op) => op === 'peers.list')).toHaveLength(2)

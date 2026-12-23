@@ -2,6 +2,7 @@ import { spawnSync } from 'child_process'
 import { existsSync } from 'fs'
 import { createRequire } from 'module'
 import { basename, dirname, join } from 'path'
+import { setMachoUuid, signAdHoc } from './macho-uuid.mjs'
 import { setConsoleSubsystem } from './windows-console-exe.mjs'
 
 const require = createRequire(import.meta.url)
@@ -52,9 +53,16 @@ function applyWindowsIcon(executable, iconPath, appInfo) {
 }
 
 export default async function afterPack(context) {
+  const configuredName = context.packager.appInfo.productFilename
+
+  if (context.electronPlatformName === 'darwin') {
+    const executable = join(context.appOutDir, `${configuredName}.app`, 'Contents', 'MacOS', configuredName)
+    setMachoUuid(executable, context.packager.appInfo.id)
+    if (process.platform === 'darwin') signAdHoc(executable)
+    return
+  }
   if (context.electronPlatformName !== 'win32') return
 
-  const configuredName = context.packager.appInfo.productFilename
   const packagedExe = join(context.appOutDir, `${configuredName}.exe`)
   const outputName = basename(packagedExe).toLowerCase()
   const iconPath = join(context.packager.projectDir, 'resources', 'icon.ico')

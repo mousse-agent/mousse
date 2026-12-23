@@ -21,7 +21,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineConnection, type EngineStream } from '../../src/mms/netEngine/session/transport'
-import type { NodeId, StreamId } from '../../src/shared/net'
+import type { NodeId } from '../../src/shared/net'
 
 /** A pipe whose helper side is the test: frames the app wrote, and frames pushed to the app. */
 function pipe() {
@@ -163,6 +163,32 @@ describe('the helper, as the app sees it', () => {
     for (const signal of signals) p.push(jsonFrame({ re: signal.id, ready: signal.ready }))
   })
 
+  // An Allow: the call that checks it (`served`) still runs as this computer starts to use the other one.
+  it.each([true, false])('a cut call back is tried again when this computer uses the other one by then: %s', async uses => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => void vi.useRealTimers())
+    const p = pipe()
+    const node = 'account' as NodeId
+    const calls: Array<(error?: Error) => void> = []
+    let used = false
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: endpoint => ({ node, endpoint, grant: '2', uses: used }) },
+      attach: connection => connection.direction === 'inbound' ? Promise.resolve()
+        : new Promise((resolve, reject) => calls.push(error => (error ? reject(error) : resolve()))),
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true }))
+    const served = helper.served('ab', node)
+    used = uses
+    // The dial joins the call that runs.
+    if (uses) await expect(helper.dial('ab', node)).resolves.toEqual({ conn: 2, already: true })
+    expect(calls).toHaveLength(1)
+    calls[0]!(new Error('cut'))
+    expect(await served).toBe(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(calls).toHaveLength(uses ? 2 : 1)
+  })
+
   it('passes a restored preference to the first outbound session without a reopen event', async () => {
     const p = pipe()
     const attached: EngineConnection[] = []
@@ -292,6 +318,21 @@ describe('the helper, as the app sees it', () => {
     expect(helper.callBack('ab', direct)).toBeUndefined()
     expect(helper.callBack('ab', account)).toBe(2)
     expect(attached).toEqual([account, account])
+  })
+
+  it('never calls back on a relay’s bulk companion, whose dialler refuses every stream there', () => {
+    const p = pipe()
+    const attached: string[] = []
+    const node = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint) => ({ node, endpoint, grant: '2' }) },
+      attach: async (connection) => void attached.push(`${connection.id} ${connection.direction}`),
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true, route: { kind: 'relay', class: 'relay_bulk' } }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 7, label: 'mousse.rpc', class: 'bulk' }))
+    expect(helper.callBack('ab', node)).toBeUndefined()
+    expect(attached).toEqual(['2 inbound'])
   })
 
   it.each([false, true])('attaches the requested pairing by connection number, event first %s', async (early) => {
@@ -479,6 +520,35 @@ describe('the helper, as the app sees it', () => {
     }
   })
 
+  it('uses a computer that connects before the helper answers hello only once it knows its own identity', async () => {
+    const p = pipe()
+    const attached: Array<{ conn: string; identity: unknown }> = []
+    const helper: EngineHelper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint) => ({ node: 'node' as NodeId, grant: '1', endpoint }) },
+      attach: async (connection) => void attached.push({ conn: connection.id, identity: helper.info.identity }),
+      name: () => 'Desk'
+    })
+    const heard: unknown[] = []
+    helper.onEvent((event) => heard.push(event.conn))
+    const up = (conn: number) => p.push(jsonFrame({ ev: 'conn.up', conn, identity: 'ab', dir: 'in', grant: 1 }))
+    const hello = helper.hello()
+    up(1)
+    up(2)
+    p.push(jsonFrame({ ev: 'conn.down', conn: 2 }))
+    expect(attached).toEqual([])
+    const { id } = JSON.parse(p.written[0]!.body.toString('utf8')) as { id: number }
+    // In one piece with the answer, as the helper may write them.
+    p.push(Buffer.concat([
+      jsonFrame({ re: id, proto: [1, 2], identity: 'cd' }),
+      jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'in', grant: 1 })
+    ]))
+    await hello
+    expect(attached.map((each) => each.identity)).toEqual(['cd', 'cd', 'cd'])
+    expect(attached.map((each) => each.conn)).toEqual(['1', '2', '3'])
+    expect(heard).toEqual([1, 2, 2, 3])
+    expect(helper.holds('ab', 'in')).toBe(true)
+  })
+
   it('says its name and profile in hello, and keeps whether networking is paused', async () => {
     const p = pipe()
     const helper = new EngineHelper(new AppChannel(p.app), {
@@ -503,7 +573,7 @@ describe('the helper, as the app sees it', () => {
     expect(seen).toEqual(['journal', undefined, 'disk'])
   })
 
-  it('closes both halves on unsubscribe so repeated subscribe/unsubscribe never leaks past the stream cap', async () => {
+  it('closes both halves of a view that ends, so opening and closing one again and again never leaks past the stream cap', async () => {
     const cap = engineLimits().appStreamsPerConnection
     // Wire two real AppChannel/EngineHelper stacks through a strict helper pair that enforces `STREAMS_PER_CONNECTION`
     // across both halves: a stream keeps its slot until BOTH sides send FIN (or either resets).
@@ -526,21 +596,16 @@ describe('the helper, as the app sees it', () => {
     clientPipe.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'host', dir: 'out' }))
     hostPipe.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'client', dir: 'in', grant: 1 }))
 
-    const head = { epoch: 1, seq: 0 }
-    const store = {
-      head: () => head,
-      cursor: () => head,
-      snapshotReason: () => undefined,
-      read: () => ({ records: [] }),
-      openSnapshot: () => ({ target: head, next: () => ({ records: [], done: true }), close: () => undefined })
-    }
     new EngineHost(hostConn, {
       caller: () => ({ node: 'client' as NodeId }) as never,
       name: () => 'Host',
-      assertReadable: () => undefined,
-      store
+      view: async (_caller: unknown, channel: Channel) => {
+        // As a view's stream does: it ends its half when the device ended the other.
+        channel.onEnd(() => channel.end())
+        channel.send({ t: 'batch', run: 'r', seq: 0, full: true }, [Buffer.from('{}')])
+      }
     } as never)
-    const client = new EngineClient(clientConn, { store: store as never, verify: () => undefined })
+    const client = new EngineClient(clientConn, {})
 
     interface RelayStream {
       handle: number
@@ -650,14 +715,15 @@ describe('the helper, as the app sees it', () => {
       await new Promise((resolve) => setImmediate(resolve))
     }
 
-    // Run well past `STREAMS_PER_CONNECTION` (32) subscribe → unsubscribe cycles.
+    // Run well past `STREAMS_PER_CONNECTION` (32) views, one after another.
     for (let i = 0; i < cap + 12; i += 1) {
       let caughtUp = false
-      const sub = client.subscribe(`str_sub_${i}` as StreamId, {
-        onRecord: () => undefined,
-        onCaughtUp: () => void (caughtUp = true),
-        onError: (code) => {
-          throw new Error(`unexpected subscription error: ${code}`)
+      const sub = client.view({ kind: 'thread', threadId: `t${i}` }, {
+        after: () => undefined,
+        batch: () => void (caughtUp = true),
+        notice: () => undefined,
+        ended: (error) => {
+          throw new Error(`unexpected end of the view: ${error.code}`)
         }
       })
       for (let step = 0; step < 8 && !caughtUp; step += 1) {
@@ -794,9 +860,15 @@ describe('the helper, as the app sees it', () => {
       'mousse.botview bulk'
     ])
     // The bot places fill on their own; a thread open still waits for a thread place.
-    for (let i = 3; i <= botCap; i += 1) outbound.open('mousse.botsub')
+    const bots = () => opens().filter((open) => open.label?.startsWith('mousse.bot'))
+    // Chats being read stop short of a quarter of them, so a call to a bot always finds one.
+    const lasting = botCap - botCap / 4
+    for (let i = 2; i <= lasting; i += 1) outbound.open('mousse.botsub')
+    expect(bots()).toHaveLength(lasting + 1)
+    for (let i = 1; i <= botCap / 4; i += 1) outbound.open('mousse.botrpc', 'bots.chat.send')
+    expect(bots().filter((open) => open.label === 'mousse.botrpc')).toHaveLength(botCap / 4)
+    expect(bots()).toHaveLength(botCap)
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(cap)
-    expect(opens().filter((open) => open.label?.startsWith('mousse.bot'))).toHaveLength(botCap)
     channel.close()
   })
 
@@ -909,14 +981,12 @@ describe('the helper, as the app sees it', () => {
         close: () => undefined,
         isOpen: () => true
       }
-      const client = new EngineClient(connection, {
-        store: { cursor: () => ({ epoch: 1, seq: 0 }) } as never,
-        verify: () => undefined
-      })
-      const sub = client.subscribe('str_old_peer' as StreamId, {
-        onRecord: () => undefined,
-        onCaughtUp: () => undefined,
-        onError: () => undefined
+      const client = new EngineClient(connection, {})
+      const sub = client.view({ kind: 'lists' }, {
+        after: () => undefined,
+        batch: () => undefined,
+        notice: () => undefined,
+        ended: () => undefined
       })
       sub.close()
       expect(endsSeen).toHaveLength(1)

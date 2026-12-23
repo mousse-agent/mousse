@@ -8,6 +8,10 @@
 export const BOT_MEMORY_TOOLS = ['memory_search', 'memory_read', 'memory_list', 'memory_save', 'memory_forget'] as const
 export type BotMemoryTool = (typeof BOT_MEMORY_TOOLS)[number]
 
+/** A bot's memory while it answers in a chat Group, where its owner switched it on (`groupMemory.ts`). */
+export const GROUP_MEMORY_TOOLS = ['group_memory_read', 'group_memory_save', 'group_memory_forget'] as const
+export type GroupMemoryTool = (typeof GROUP_MEMORY_TOOLS)[number]
+
 /** The memory tool a call names, bare or as Mousse's MCP tool (`mcp__mousse__memory_save`); undefined for any other. */
 export function memoryToolOf(tool: string): BotMemoryTool | undefined {
   const name = /(?:^|__)(memory_[a-z]+)$/.exec(tool)?.[1]
@@ -36,6 +40,8 @@ export const BOT_MEMORY_CAPS: Readonly<Record<BotMemoryKind, number>> = { owner:
 export const BOT_CORE_MEMORY_TOKENS = 2_000
 /** Longest text of one `memory_save`. */
 export const MAX_BOT_MEMORY_TEXT_CHARS = 400
+/** Longest password, key or code kept with an entry (a private key fits). */
+export const MAX_BOT_MEMORY_SECRET_CHARS = 8_000
 /** A tool row keeps at most this much text, head and tail. Owner and bot messages are never cut. */
 export const MAX_BOT_JOURNAL_TOOL_TEXT_BYTES = 16 * 1024
 
@@ -120,6 +126,8 @@ export interface BotMemoryEntry {
   kind: BotMemoryKind
   /** Null once forgotten. */
   text: string | null
+  /** A password, key or code is kept with it. Only `memory_read` of its ref gives the value. */
+  secret?: true
   /** When it became true (`valid_from`, else when it was learned), and when it stops being true. */
   since: string
   until?: string
@@ -160,6 +168,8 @@ export interface BotMemoryHit {
   kind: string
   who: string
   snippet: string
+  /** Text from outside: what a tool answered (`BotAuthority.readsOutside`). Never shown to the bot. */
+  outside?: true
 }
 
 export type BotMemorySearchKind = 'chat' | 'run' | 'tool' | 'memory'
@@ -180,6 +190,10 @@ export interface BotMemoryRow {
   kind: string
   who: string
   text: string
+  /** The password, key or code kept with a memory entry. */
+  secret?: string
+  /** Text from outside, as `BotMemoryHit.outside`. */
+  outside?: true
 }
 
 export type BotMemoryReadInput = { ref: string; before?: number; after?: number } | { activationId: string; cursor?: string }
@@ -187,6 +201,8 @@ export type BotMemoryReadInput = { ref: string; before?: number; after?: number 
 export interface BotMemorySaveInput {
   /** At most `MAX_BOT_MEMORY_TEXT_CHARS`, absolute dates only. */
   text: string
+  /** A password, key or code to keep with it. */
+  secret?: string
   kind: 'owner' | 'note'
   /** The current id of the entry this replaces; an older version gets `stale`. */
   replaces?: string

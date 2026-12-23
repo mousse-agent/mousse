@@ -30,8 +30,12 @@ const click = async (element: Element | null | undefined) => {
   await flush()
 }
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent === label)
-const radio = (group: string, label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)].find((entry) => entry.textContent === label)
+/** The select named `name`, and picking `label` in it. */
+const select = (name: string) => document.querySelector<HTMLElement>(`[role="combobox"][aria-label="${name}"]`)
+const choose = async (name: string, label: string) => {
+  await click(select(name))
+  await click(options().find((entry) => entry.textContent?.startsWith(label)))
+}
 const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
 
 const ONLINE = { kind: 'online', since: 0, revision: 1, links: { out: 'ready', in: true }, facts: { calls: true, accepted: true } }
@@ -39,8 +43,8 @@ const computer = (node: string, name: string, extra: Record<string, unknown> = {
   ({ node, name, caps: ['read', 'chat', 'write', 'settings'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open', source: 'engine', computerStatus: ONLINE, ...extra })
 
 const row = (device: string, name: string, policy: RemoteDevice['policy'], extra: Partial<RemoteDevice> = {}): RemoteDevice =>
-  ({ device, name, kind: 'computer', direction: 'both', online: true, version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy).length}-${policy.bots}`, ...extra })
-const full = { blocked: false, ...accessPreset('full').fields }
+  ({ device, name, kind: 'computer', direction: 'both', online: true, version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy)}`, ...extra })
+const full = { blocked: false, ...accessPreset('full').fields, bots: 'full' as const }
 let view: RemoteDevicesView
 let pendingWrite: { params: Record<string, unknown>; resolve: (receipt: RemoteDevicesReceipt) => void; reject: (error: unknown) => void } | undefined
 
@@ -67,7 +71,7 @@ beforeEach(() => {
   view = {
     v: 1,
     level: 'full',
-    devices: [row('nod_pc', 'PC', full, { caller: true }), row('nod_laptop', 'Laptop', { ...full, bots: 'full' })],
+    devices: [row('nod_pc', 'PC', full, { caller: true }), row('nod_laptop', 'Laptop', full)],
     workOnThreads: { on: true, revision: 'w1' }
   }
   useRemoteDevicesStore.setState({ byNode: {} })
@@ -101,39 +105,47 @@ const pick = async (name: string) => {
   await flush()
   await openPicker()
   await click(options().find((option) => option.textContent?.startsWith(name)))
-  await click(document.querySelector('[data-device-node="nod_laptop"] button[aria-label="Laptop"]'))
+  await click(document.querySelector('button[data-device-node="nod_laptop"]'))
 }
 
 describe('Settings → Devices of another computer', () => {
   it('checks a lost answer with the same request, and shows what is stored there now, not the old receipt', async () => {
     await pick('Mac mini')
-    await click(radio('Bots on Mac mini for Laptop', 'Use'))
+    await choose('Access', 'Work on threads')
     const first = pendingWrite!
     await act(async () => first.reject(Object.assign(new Error('lost'), { code: 'outcome_uncertain' })))
     await flush()
     expect(document.body.textContent).toContain('May have happened')
-    // Meanwhile Mac mini's own page set Off; the check replays the first receipt, which said Use.
-    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'off' }, revision: 'r-newer' }] }
+    // Meanwhile Mac mini's own page set View and chat; the check replays the first receipt, which said Work on threads.
+    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, policy: { ...full, ...accessPreset('view').fields }, revision: 'r-newer' }] }
     await click(button('Check'))
     expect(pendingWrite!.params.clientRequestId).toBe(first.params.clientRequestId)
-    const replayed = { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'use' as const }, revision: 'r-old' }
+    const replayed = { ...view.devices[1]!, policy: { ...full, ...accessPreset('work').fields }, revision: 'r-old' }
     await act(async () => pendingWrite!.resolve({ applied: true, device: replayed }))
     await flush()
     expect(document.body.textContent).not.toContain('May have happened')
-    expect(radio('Bots on Mac mini for Laptop', 'Off')!.getAttribute('aria-checked')).toBe('true')
+    expect(select('Access')?.textContent).toBe('View and chat')
   })
 
   it("asks before lowering this computer's own access there, and sends nothing on Cancel", async () => {
     await pick('Mac mini')
-    await click(document.querySelector('[data-device-node="nod_pc"] button[aria-label="PC"]'))
-    await click(button('Work on threads'))
+    await click(document.querySelector('button[data-device-node="nod_pc"]'))
+    await choose('Access', 'Work on threads')
     expect(document.body.textContent).toContain('PC will lose Full control on Mac mini')
     expect(document.body.textContent).toContain('Only Mac mini itself can give it back.')
     await click(button('Cancel'))
     expect(calls('devices.policy')).toHaveLength(0)
 
-    await click(button('Work on threads'))
+    await choose('Access', 'Work on threads')
     await click(button('Lower access'))
     expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, change: accessPreset('work').fields })
+
+    // Its threads still run there: that is asked next, and the answer goes with the yes already given.
+    await act(async () => pendingWrite!.reject(Object.assign(new Error('running'), { code: 'work_running', details: { count: 2, runs: 'a b' } })))
+    await flush()
+    expect(document.body.textContent).toContain('PC is working on Mac mini')
+    expect(document.body.textContent).toContain('2 threads from PC are still running with the access it had.')
+    await click(button('Let them finish'))
+    expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, running: { then: 'finish', runs: 'a b' }, change: accessPreset('work').fields })
   })
 })

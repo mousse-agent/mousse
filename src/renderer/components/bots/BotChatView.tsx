@@ -5,7 +5,8 @@ import { findSentChips } from '../../../shared/inlineAttachments'
 import { isImageFile } from '../../../shared/replyImages'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
-import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { showChatOnly } from '../../../shared/chatOnly'
+import { chatCard, waitsForCard, withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { plainOfferName } from '../../../shared/bots/personal/offers'
@@ -19,7 +20,7 @@ import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatG
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
 import { providerComputers } from '../../lib/netDevices'
 import { useComputersStore } from '../../lib/computers'
-import { showToast } from '../ui/Toast'
+import { showToast, useToastObstruction } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import type { SpeechAttachments } from '../../readAloud/speechText'
@@ -28,6 +29,7 @@ import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BubbleTime, clampBotTools, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
+import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
@@ -354,7 +356,8 @@ export function BotReplyQuote({ botId, quote, botName, source }: { botId: string
 /** A message as a reply quote: who wrote it, its applets by name and its first line (as the service quotes it). */
 export function quoteOf(message: BotChatMessage): BotChatQuote {
   // Its words without the plain copy of its cards, else its cards as text, as the service quotes it.
-  const own = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
+  const written = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
+  const own = message.author === 'bot' ? showChatOnly(written) : written
   const words = (own || message.error?.text || plainCards(message.cards) || message.attachments?.map((file) => file.name).join(', ') || '').trim().split('\n').find((part) => part.trim())?.trim() ?? ''
   const line = withAppletNames(words, shownApplets(message.applets))
   return { id: message.id, author: message.author, text: line.length > 160 ? `${line.slice(0, 159)}…` : line }
@@ -405,10 +408,10 @@ export function workedMs(message: Pick<BotChatMessage, 'at'>, asked: Pick<BotCha
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
-interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; unsent?: boolean; onRetrySend?(id: string): void; botName: string; quote: boolean; asked?: BotChatMessage; starts: boolean; time: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; unsent?: boolean; onRetrySend?(id: string): void; botName: string; quote: boolean; asked?: BotChatMessage; starts: boolean; time: boolean; waits?: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 // Messages render again only when they change: a poll, a live chip or the bot starting work leaves them alone.
-const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, asked, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
+const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, asked, starts, time, waits = false, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
   const quoted = quote && message.replyTo
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
@@ -434,6 +437,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
       </div>
     </div>
     {unsent && onRetrySend && <NotSentLine onRetry={() => onRetrySend(message.id)} />}
+    {waits && <p className="bot-receipt">Waiting for your answer</p>}
     {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
     {/* A tag of a bot of another computer that was not delivered: a quiet mark, never a line in the chat. */}
     {delivery && <DeliveryMark delivery={delivery} />}
@@ -490,9 +494,15 @@ function findSenderBot(bots: readonly BotSummary[], from: Pick<BotMessageFrom, '
  * A message as its bubble shows it: when cards, an answerable question (`answering`) or applets draw under its words,
  * its words stop at their plain copy (`plainFrom`), and the pictures a gallery shows are not its attached files again.
  * What the chat finds a file's first preview by ("Same file as above") is read from this too, so it points only at a
- * preview that is drawn.
+ * preview that is drawn. The bot's `chat-only` text is part of its words.
  */
 export function shownRow(row: BotChatMessage, answering: boolean): BotChatMessage {
+  const own = ownWords(row, answering)
+  const text = own.author === 'bot' ? showChatOnly(own.text) : own.text
+  return text === own.text ? own : { ...own, text }
+}
+
+function ownWords(row: BotChatMessage, answering: boolean): BotChatMessage {
   const cards = row.cards?.length ? row.cards : undefined
   if ((!(answering && row.question) && !cards && !shownApplets(row.applets)) || row.plainFrom === undefined) return row
   const inGallery = galleryPaths(cards)
@@ -584,6 +594,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
+  // Copy takes its cards too, as text.
+  const copied = from ? showChatOnly(from.message) : cards ? showChatOnly(row.text) : message.text
   const readAloudAttachments = useMemo((): SpeechAttachments | undefined => {
     const appletTitles = applets?.map((entry) => entry.reference.title) ?? []
     const imageCount = shownImages.length
@@ -628,8 +640,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
         {(words || readAloudAttachments) && (
           <ReadAloudButton speechKey={`bot:${message.id}`} markdown={words} botId={bot.id} attachments={readAloudAttachments} />
         )}
-        {/* Copy takes its cards too, as text. */}
-        {(from ? from.message : cards ? row.text : message.text) && <CopyButton text={from ? from.message : cards ? row.text : message.text} />}
+        {copied && <CopyButton text={copied} />}
         {!away && <ReplyButton onReply={() => onReply(message)} />}
       </span>
     </span>}
@@ -885,7 +896,7 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
   const reply = live.work ? undefined : streamed
   // Each reply of the turn is paced from its own start. Until the next reply's first word is whole, the words before it
   // stay: once words show, the bubble never goes back to the dots while the turn writes.
-  const flowing = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
+  const flowing = useFlowingText(showChatOnly(reply?.text ?? '', { live: true }), true, reply?.messageId ?? '')
   const before = useRef('')
   if (!reply) before.current = ''
   else if (flowing) before.current = flowing
@@ -1173,7 +1184,7 @@ function TypingDots({ status, still: hold = false }: { status: string; still?: b
  */
 /** The face's pose while voice chat runs; null keeps the bot's own state (starting, muted). */
 function voiceFaceState(state: VoiceSessionState | null): BotFaceState | null {
-  if (state === 'listening' || state === 'hearing') return 'listening'
+  if (state === 'listening' || state === 'hearing' || state === 'needs-you') return 'listening'
   if (state === 'thinking' || state === 'speaking') return state
   return null
 }
@@ -1494,6 +1505,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     if (!bot.homeThreadId || !showBotOwnBrowser(bot.id, bot.homeThreadId)) showSide('browser')
   }, [showSide, bot.id, bot.homeThreadId])
   const composerArea = useRef<HTMLDivElement>(null)
+  // Toasts sit above the composer instead of over what you type.
+  useToastObstruction(composerArea)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
   const setGrant = chatGrant.set
@@ -1560,6 +1573,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // draw).
   const needsYou = useMemo(() => new NeedsYouStore(), [bot.id])
   const waiting = chat?.open ?? EMPTY
+  const card = useMemo(() => chatCard(waiting, messages), [waiting, messages])
   const plainAnswers = useMemo(() => new Map(waiting.flatMap((message) => { const answer = plainAnswerOf(message); return answer ? [[message.id, answer] as const] : [] })), [waiting])
   // Retry sits on the newest failed chat turn only, while nothing the owner wrote came after it.
   const retryOn = useMemo(() => {
@@ -1799,7 +1813,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
               {row.expiredReviews.map(message => <BotMessage key={message.id} bot={bot} message={message} onAction={act} quote={false} starts={true} time={false} onReply={reply} onApplet={openApplet} />)}
             </details>
             : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedOverrides.get(row.id) ?? false} onToggleExpand={setMessageExpanded} />
-            : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} /> : <SystemLine row={row} />}</Fragment>
+            : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} />
+            : row.settings ? <BotSettingsLine botId={bot.id} id={row.id} card={row.settings} away={Boolean(bot.lives?.offline)} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
           const key = replyKeys.keys.get(message.id) ?? work.keys.get(message.id) ?? message.id
           // Another bot's message, in its run's fold: the line sits on the first row of the run that is drawn, the
@@ -1830,7 +1845,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {heading}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>

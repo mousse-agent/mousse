@@ -31,7 +31,7 @@ describe.skipIf(process.platform !== 'win32')('console windows on Windows', () =
     const results = JSON.parse(out) as Record<string, unknown>
     // The parent stands for the daemon only if it has no console of its own.
     expect(results.parent).toEqual({ window: false })
-    const backends = ['child_process', 'spawnGit helper', 'Git launcher', 'Git launcher, detached', 'provider job']
+    const backends = ['child_process', 'spawnGit helper', 'Git launcher', 'Git launcher, detached']
     for (const backend of backends) {
       expect(results[backend], backend).toMatchObject({ self: hidden, grandchild: hidden })
     }

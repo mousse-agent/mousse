@@ -19,6 +19,7 @@ import { splitMcpName } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
 import { getToolStatus } from '../components/agent-elements/utils/format-tool'
 import { steerStateOf } from '../../lib/pendingSteers'
+import { isTakenCopy } from '../../lib/sentCopies'
 
 // Provider (ChatMessage.toolCall) -> standardize (UIMessage parts) -> 21st Agent Elements.
 
@@ -42,9 +43,6 @@ function extractServer(details: string[]): string | undefined {
   const name = raw?.replace('Server:', '').trim().split(/\s+/)[0]
   return name || undefined
 }
-
-// Moved to the shared activity module; re-exported for in-flight branches.
-export { normalizeToolName }
 
 function toolState(status?: string, streaming?: boolean): string {
   if (status === 'processing' || streaming) return 'input-available'
@@ -683,6 +681,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // A steer the turn has not read yet (or one whose delivery is uncertain) says so: the Steer block shows why it waits.
     const steerState = msg.role === 'user' && msg.steered ? steerStateOf(msg) : undefined
     if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(steerState ? { steerState } : {}) }
+    // A copy of a sent message the service has: no clock while it waits to be saved.
+    if (msg.role === 'user' && isTakenCopy(msg)) base.metadata = { ...(base.metadata as object | undefined), taken: true }
     // The turn a person on another of the user's computers sent says so (the sender is kept on the run, not on the message).
     const sender = msg.role === 'user' && msg.turnId && !msg.steered ? senders?.[msg.turnId] : undefined
     if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: { name: sender.name } }

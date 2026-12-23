@@ -28,6 +28,7 @@ import {
   type SshProbeOutcome
 } from './remoteEditorFlow'
 import { runSshProbe } from './sshProbe'
+import { programEnvironment } from '../mms/terminals/programEnvironment'
 
 interface EditorDefinition {
   id: string
@@ -380,19 +381,6 @@ export function builtInExtensionDirectories(
 }
 
 /**
- * Environment variables of this process that would send the editor's command to another editor, or make it
- * run as a plain Node program. An editor that launched Mousse (a development terminal) leaves them behind.
- */
-export function editorLaunchEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const clean: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(source)) {
-    if (/^(?:VSCODE_|ELECTRON_)/iu.test(key) || /^NODE_OPTIONS$/iu.test(key)) continue
-    clean[key] = value
-  }
-  return clean
-}
-
-/**
  * What opens the folder: the editor's command with its arguments, or a link the system hands to `handler`
  * (JetBrains Toolbox), the program that must be installed for it.
  */
@@ -421,7 +409,7 @@ export interface RemoteOpenIo {
   openLink: (link: string) => Promise<void>
   /** The editor's extension folders, or undefined when one cannot be read. */
   list: (path: string) => string[] | undefined
-  /** The environment of this process, given to the editor's command without the variables that redirect it. */
+  /** The environment of this process, given to the editor's command as the person's own (`programEnvironment`). */
   processEnv: () => NodeJS.ProcessEnv
   forgetDetected: () => void
   /** Whether Mousse's own SSH names reach a computer. */
@@ -473,7 +461,7 @@ export async function checkConnection(
   if (!tunnel.ok) return tunnel
   if (io.signedIn.has(node)) return { ok: true, via: tunnel.via }
   io.signedIn.add(node)
-  const login = await io.sshProbe(alias, config, editorLaunchEnvironment(io.processEnv())).catch((): SshProbeOutcome => ({ skipped: true }))
+  const login = await io.sshProbe(alias, config, programEnvironment(io.processEnv())).catch((): SshProbeOutcome => ({ skipped: true }))
   const advice = 'ok' in login && !login.ok ? sshSignInAdvice(login.stderr, alias, env.platform === 'win32') : undefined
   return { ok: true, via: tunnel.via, ...(advice ? { advice } : {}) }
 }
@@ -522,7 +510,7 @@ export async function openRemoteInEditor(
       advice = checked.advice
     }
     if ('link' in plan) await io.openLink(plan.link)
-    else await io.launch(plan.command, plan.args, editorLaunchEnvironment(io.processEnv()))
+    else await io.launch(plan.command, plan.args, programEnvironment(io.processEnv()))
     // Only a hint: the editor asks for the extension itself when it is really missing.
     const hint = remoteExtensionHint(editor.id, env.home, builtInExtensionDirectories(editor), io.list)
     return { ok: true, ...(hint ? { hint } : {}), ...(via ? { via } : {}), ...(advice ? { advice } : {}) }

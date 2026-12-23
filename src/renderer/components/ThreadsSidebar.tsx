@@ -15,6 +15,7 @@ import { openBotMessage } from '../lib/botMessageLink'
 import { BotFace } from './bots/face/BotFace'
 
 import type { Project, Thread, ThreadActivitySnapshot, ThreadActivityState } from '../../shared/types'
+import { lastMessageFailure } from '../../shared/setupFailure'
 import { isDefaultThreadName, isThreadStarted } from '../../shared/threadTitle'
 import { arrangeThreadFeed, sortArchivedThreads, sortSidebarThreads, sortThreadFeed } from '../../shared/threadSidebarSort'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
@@ -69,7 +70,7 @@ import { StartFromPullRequestDialog } from './StartFromPullRequestDialog'
 import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
 import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { hasTooltipTarget } from './AppTooltip'
-import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers, useOfflineComputerName } from '../lib/computers'
 import { groupComputers, groupFolderMissing, groupOnSeveralComputers, groupProjects, newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
@@ -401,6 +402,7 @@ export function ThreadCardBody({
 }) {
   const titlePending = !unsent && (isRegeneratingTitle || thread.titleSource === 'provisional')
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
+  const offline = useOfflineComputerName(thread) !== undefined
   const pause = useOffscreenPause<HTMLSpanElement>(titlePending && shimmerAnimations)
   return (
     <>
@@ -421,7 +423,7 @@ export function ThreadCardBody({
           {unsent ? (
             <ThreadRowStatusIcon threadId={threadId} live={false} awaitsApproval={false} draft />
           ) : (
-            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} linkStatus={linkStatus} terse={terseStatus} />
+            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={lastMessageFailure(thread)} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} linkStatus={linkStatus} terse={terseStatus} offline={offline} />
           )}
           <ThreadModelIcon thread={thread} />
         </span>
@@ -551,14 +553,15 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   const hoverCard = !actionless
   const isRenaming = renamingName !== null
   const pullRequests = threadPullRequestsOf(thread)
+  const offline = useOfflineComputerName(thread) !== undefined
   // A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. A chat
   // not sent yet has no status or age.
   const statusNode = layout === 'row' && !unsentChat ? (
-    <ThreadCardStatus threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} terse icon={false} />
+    <ThreadCardStatus threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} setupFailed={lastMessageFailure(thread)} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} terse icon={false} offline={offline} />
   ) : null
   // A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
   // row keeps a second line for them.
-  const wordy = !!statusNode && (!!thread.setupFailure || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(activity, awaitsApproval)))
+  const wordy = !!statusNode && (!!lastMessageFailure(thread) || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(activity, awaitsApproval)))
   const menuTarget: ThreadsContextMenuTarget = {
     type: 'thread', id: thread.id, name: thread.name, pinned: Boolean(thread.pinnedAt), archived: isArchived,
     ...(thread.node ? { node: thread.node, computerName: computerName ?? UNKNOWN_COMPUTER_NAME } : {}),
@@ -736,7 +739,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           with its time and model after the title (ThreadBranchLine's data-single). The gap shows that it is read
           aloud, else its status, else its unsent draft. */}
       <span className="threads-sidebar-thread-gutter">{speaking ? <ThreadSpeechMark /> : (
-        <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} />
+        <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={lastMessageFailure(thread)} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} offline={offline} />
       )}</span>
       <span className="threads-sidebar-thread-text">
         <span className="threads-sidebar-thread-line">
@@ -860,8 +863,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const pendingDeletes = usePendingDeletes((s) => s.pending)
   useEffect(() => forgetListedDeletes(storeThreads), [storeThreads])
   const listedInStore = useMemo(() => withoutPendingDeletes(withPendingArchives(storeThreads, pendingArchives), pendingDeletes), [storeThreads, pendingArchives, pendingDeletes])
-  const agentChats = useChatsStore((s) => s.snapshot.chats)
-  const agentThreadIds = useMemo(() => new Set(agentChats.map((chat) => chat.threadId)), [agentChats])
 
   // A thread being opened is highlighted from the click on, while the chat still shows the one before (`openingThreadId`).
   // Only a thread on screen is: the list looked at from a bot's chat marks none, unless that chat shows the thread.
@@ -891,8 +892,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const pendingRowKeys = usePendingThreadRows((s) => s.rowKeys)
   const { threads, activity: threadActivity, openRowId: activeThreadId, rowKeys, unmade: unmadeRows } = useMemo(
     // A bot's chat thread is never taken for a pending send's thread.
-    () => withPendingRows(listedInStore, pendingRows.filter((row) => row.profileId === shownProfileId), storeActivity, storeActiveThreadId, pendingRowKeys, agentThreadIds),
-    [listedInStore, pendingRows, shownProfileId, storeActivity, storeActiveThreadId, pendingRowKeys, agentThreadIds]
+    () => withPendingRows(listedInStore, pendingRows.filter((row) => row.profileId === shownProfileId), storeActivity, storeActiveThreadId, pendingRowKeys),
+    [listedInStore, pendingRows, shownProfileId, storeActivity, storeActiveThreadId, pendingRowKeys]
   )
   // A pending row goes once the service shows the same (its thread listed, named and with a state); its key a minute on.
   useEffect(() => {
@@ -1169,8 +1170,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // A new chat is composer state, not a conversation, until its first message is sent: before that it is listed
   // only by its draft (`unsentChats`).
   const availableThreads = useMemo(
-    () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
-    [unarchivedListThreads, agentThreadIds]
+    () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && isThreadStarted(thread))),
+    [unarchivedListThreads]
   )
   // New chats whose composer holds unsent text. One not sent yet is listed once it has some, in both tabs: in its
   // project, and in the Threads tab where a chat sent from it would land. A started thread's draft only marks its own
@@ -1179,8 +1180,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds))
   const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
   const unsentChats = useMemo(
-    () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && !isThreadStarted(thread) && !agentThreadIds.has(thread.id) && draftedIds.has(thread.id))),
-    [unarchivedListThreads, agentThreadIds, draftedIds]
+    () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && !isThreadStarted(thread) && draftedIds.has(thread.id))),
+    [unarchivedListThreads, draftedIds]
   )
   const projectListThreads = useMemo(() => withUnsentChats(availableThreads, unsentChats), [availableThreads, unsentChats])
   // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. A thread of
@@ -1189,9 +1190,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // The Projects tree's unticked projects are left out of Archived too, so the footer lists what the tree above it does.
   const archivedThreads = useMemo(() => {
     const hidden = contentView === 'projects' ? new Set(hiddenProjectIds) : undefined
-    return sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) && !agentThreadIds.has(thread.id) &&
+    return sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) &&
       !(hidden?.size && thread.projectId && hidden.has(groupOf.get(thread.projectId) ?? thread.projectId))))
-  }, [archivedListThreads, agentThreadIds, contentView, hiddenProjectIds, groupOf])
+  }, [archivedListThreads, contentView, hiddenProjectIds, groupOf])
   // The Threads tab: in the order its rows were dragged into, with threads started since on top, newest
   // first. Later messages do not move a row. With the filter's Archived on, both tabs list the archived threads instead.
   const feedThreads = useMemo(
@@ -1202,7 +1203,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const attentionOf = (threadId: string) => threadAttention(rolledUpGroupActivity[threadId] ?? groupActivity[threadId])
   // Threads that wait for an answer or an approval, from every project and computer, at the top of the list.
   const notifyBotThreads = useAppStore((s) => s.notifyBotThreads)
-  const needsMe = useMemo(() => needsMeThreads(threads, listedActivity, agentThreadIds, notifyBotThreads), [threads, listedActivity, agentThreadIds, notifyBotThreads])
+  const needsMe = useMemo(() => needsMeThreads(threads, listedActivity, notifyBotThreads), [threads, listedActivity, notifyBotThreads])
   // With one thread in all, its own row already says it: a group of it would only repeat it.
   // While the filter narrows the list, the threads it keeps list in it, Needs me or not.
   const showNeedsMe = needsMe.length > 0 && availableThreads.length > 1 && !filtering
@@ -1216,8 +1217,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const groupByStatus = feedByStatus && !filterArchived && !filterHidden
   // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
   const heldRenameId = renaming?.type === 'thread' && !renaming.inNeedsMe ? renaming.id : null
-  // The open thread stays in its section too: a send from it does not fold it away into a closed Working section.
-  // It moves once another thread is opened.
+  // The open thread, while at work, stays in the section it was in: a send from it does not fold it away into a
+  // closed Working section. It folds once another thread is opened, and leaves Working as soon as its work ends.
   const heldOpenId = openSubagentParentId ?? activeThreadId
   const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
   const { feedRows, workingRows, waitingIds } = useMemo(() => {
@@ -1234,7 +1235,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
       if (needsInput) waiting.add(thread.id)
       // A pin moves the open thread up at once; a row being renamed waits for the rename to end.
-      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput && !thread.pinnedAt)
+      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput && !thread.pinnedAt && attention === 'working')
       const atWork = held ? lastWorkingIds.current.has(thread.id) : !thread.pinnedAt && !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }
@@ -1283,7 +1284,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }, [threads, bots, selfNode])
   const computerOptions = useMemo((): ComputerOption[] => {
     const nodes = new Set<string>()
-    for (const thread of listedThreads) if (thread.node && !agentThreadIds.has(thread.id)) nodes.add(thread.node)
+    for (const thread of listedThreads) if (thread.node) nodes.add(thread.node)
     for (const project of projects) if (project.node) nodes.add(project.node)
     for (const node of Object.keys(computers)) nodes.add(node)
     for (const id of filterComputerIds) if (id !== LOCAL_COMPUTER_ID) nodes.add(id)
@@ -1297,7 +1298,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         lastUsed: lastUsed.get(node)
       }))
     ]
-  }, [listedThreads, agentThreadIds, projects, computers, filterComputerIds, threads])
+  }, [listedThreads, projects, computers, filterComputerIds, threads])
   const nameOfComputer = (node: string): string => computers[node]?.name ?? UNKNOWN_COMPUTER_NAME
   // With projects of several computers, a project's tooltip names this one too.
   const selfName = hasRemoteProjects ? devices.find((device) => device.self)?.name : undefined
@@ -1326,7 +1327,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // The group in focus: the open thread's (a draft's project too), whose header stays bright while the other
   // groups dim (threads-sidebar.css). None for a Chats thread or with nothing open, and then nothing dims.
   const focusedThread = listedThreads.find((thread) => thread.id === (openSubagentParentId ?? activeThreadId))
-  const activeGroupId = focusedThread && !agentThreadIds.has(focusedThread.id) && inFilter(focusedThread) ? listGroupOf(focusedThread.projectId) : undefined
+  const activeGroupId = focusedThread && inFilter(focusedThread) ? listGroupOf(focusedThread.projectId) : undefined
   // The Threads tab dims its other cards only while the open thread has a card there.
   const feedHasActive = Boolean(focusedThread && feedRows.some((thread) => thread.id === focusedThread.id))
 
@@ -1340,7 +1341,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     if (!shownId || revealedRow.current === shownId) return
     const shown = threads.find((thread) => thread.id === shownId)
     // A hidden bot thread has no row to reveal.
-    if (!shown || !isThreadStarted(shown) || agentThreadIds.has(shown.id) || !inFilter(shown)) return
+    if (!shown || !isThreadStarted(shown) || !inFilter(shown)) return
     revealedRow.current = shownId
     if (shown.archivedAt) {
       setArchivedExpanded(true)
@@ -1359,7 +1360,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     }
     // listGroupOf reads groupOf and groupById, which are listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeThreadId, openSubagentParentId, threads, availableThreads, agentThreadIds, groupOf, groupById, inFilter])
+  }, [activeThreadId, openSubagentParentId, threads, availableThreads, groupOf, groupById, inFilter])
 
   const toggleProject = (projectId: string) => {
     toggledProjectRef.current = projectId

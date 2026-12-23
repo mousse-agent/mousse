@@ -21,7 +21,9 @@
  *   offline or its answer lost, that computer older than the marked archive (stand-in and qualified id); a thread there
  *   by its qualified id (launched, a person's with the default reach, still working); a person's Archive of the
  *   stand-in while its task runs there, with that computer offline (sent once it answers), with it older; a parent's
- *   archive, which does not reach its subagent's thread there.
+ *   archive, which does not reach its subagent's thread there;
+ * - what that computer records of a webhook request that started the sender's work: a first message, one to an idle
+ *   thread, one that waits behind a running turn, a note its turn never read, a subagent's task.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -38,6 +40,9 @@ import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
+import { scheduledReceiptId, webhookOccurrenceKey } from '../../../../src/mms/scheduled/ScheduledJobStore'
+import { enqueueMessage } from '../../../../src/mms/queue/ThreadMessageQueue'
+import { rootedInWebhook, runEngineTreeFacts } from '../../../../src/mms/run/webhookProvenance'
 import { bumpStopGenerations, currentStopGeneration } from '../../../../src/mms/run/stopGeneration'
 import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
 import { cleanups, cleanupAll, holdTurn, homeOf, linked } from './routerFixture'
@@ -95,17 +100,24 @@ function standInForTurns(): void {
     open({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
-/** A thread on the caller with a live run in `mode`, and its agent's tools. */
-async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'ask'; localOnly?: boolean } = {}) {
+/**
+ * A thread on the caller with a live run in `mode`, and its agent's tools. `webhook`: a webhook request started the run;
+ * `bot`: it is a bot's, and whether the bots say a webhook request started it.
+ */
+async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'ask'; localOnly?: boolean; webhook?: boolean; bot?: boolean } = {}) {
   const project = t.caller.projects.openProject(repo.path)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: options.mode ?? 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `launcher-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, ...(options.webhook
+    ? { clientRequestId: scheduledReceiptId(`job-${seq}`, webhookOccurrenceKey('delivery-1')), source: 'schedule' }
+    : { clientRequestId: `launcher-send-${seq}`, source: options.bot === undefined ? 'gui' : 'bot' }) })
   if (sent.status !== 'accepted') throw new Error('launcher run not accepted')
+  if (options.bot !== undefined) t.caller.orchestrator.setBotAppTools({ bots: { host: { webhookRun: (runId: string) => (runId === sent.runId ? options.bot : undefined) } } } as never)
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)
   const mode = options.mode ?? 'auto'
-  const real = t.caller.orchestrator.runPermissionMode.bind(t.caller.orchestrator)
-  vi.spyOn(t.caller.orchestrator, 'runPermissionMode').mockImplementation((id) => (id === sent.runId ? mode : real(id)))
+  const { runPermissionMode } = t.caller.orchestrator
+  const before = (vi.isMockFunction(runPermissionMode) && runPermissionMode.getMockImplementation()) || runPermissionMode.bind(t.caller.orchestrator)
+  vi.spyOn(t.caller.orchestrator, 'runPermissionMode').mockImplementation((id) => (id === sent.runId ? mode : before(id)))
   const host = (t.caller.orchestrator as unknown as { mcpToolHost(): AppToolHost }).mcpToolHost()
   const { registry, turns: appTurns, request } = appToolRegistry(t.caller.runEngine, host)
   appTurns.register(appTurn({ threadId: thread.id, runId: sent.runId }))
@@ -147,13 +159,23 @@ async function personRun(farThreadId: string, mode: 'accept_edits' | 'auto' | 'f
 }
 
 describe('the thread tools on a thread launched on another computer (issue #1160)', () => {
+  it('a message names a thread here so that its link opens there, and leaves an id no thread has', async () => {
+    standInForTurns()
+    const { thread, tool, launch } = await launcher()
+    const { id } = await launch()
+    const sent = await tool('thread_send', { threadId: id, content: `See mousse://thread/${thread.id}. Links look like mousse://thread/some-id.` })
+    expect(sent.isError, sent.text).toBeUndefined()
+    await vi.waitFor(() => expect(turns.length).toBeGreaterThan(0))
+    expect(turns.at(-1)!.input.content).toContain(`See mousse://thread/${t.caller.computer.id()}:${thread.id}. Links look like mousse://thread/some-id.`)
+  }, 120_000)
+
   it('a bot\'s retry under the same request id finds its first message after the bot was renamed (#2010)', async () => {
     standInForTurns()
     const { thread, runId, launch } = await launcher()
     const { far, id } = await launch()
     const target = remoteOf().reach(thread.id, id)
     if (!target.ok) throw new Error(target.message)
-    const mark = { thread: thread.id, run: runId, title: thread.name, hops: 1, mode: 'auto' }
+    const mark = { thread: thread.id, run: runId, title: thread.name, hops: 1, mode: 'auto', webhookRooted: false }
     const first = await remoteOf().send(target, { content: 'Ship it.' }, { clientRequestId: 'bot-send-1', mark, bot: { id: 'bot-pip', name: 'Pip' } })
     expect(first).toMatchObject({ status: 'sent', runId: expect.any(String), replayed: false })
     // Its name and face are display only: renamed, or sent without them (to a computer before they were taken), the
@@ -268,6 +290,75 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     }
   }, 120_000)
 
+  describe('a Stop that waits for that computer, when a later message is sent there (#3835)', () => {
+    /** Work running there, and the person's Stop of its launcher waiting because that computer is offline. */
+    async function waitingStop() {
+      const turn = holdTurn(t.owner, 'Built.')
+      const launched = await launcher()
+      const { far, id, runId } = await launched.launch('Build it.')
+      expect(await turn.entered).toBe(runId)
+      const offline = t.statusIs('offline')
+      const key = t.caller.runEngine.remoteLaunches.listForLauncher(launched.thread.id)[0]!.creationKey
+      const stop = () => t.caller.runEngine.remoteLaunches.get(key)!.stop
+      await t.caller.orchestrator.stopThread(launched.thread.id, 'user', { clientRequestId: `person-stop-${++seq}` })
+      await vi.waitFor(() => expect(stop()).toMatchObject({ state: 'pending', result: expect.stringContaining('undelivered') }), { timeout: 20_000 })
+      const target = remoteOf().reach(launched.thread.id, id)
+      if (!target.ok) throw new Error(target.message)
+      const mark = { thread: launched.thread.id, run: launched.runId, title: launched.thread.name, hops: 1, mode: 'auto', webhookRooted: false }
+      const send = () => remoteOf().send(target, { content: 'Build this too.' }, { clientRequestId: `later-${++seq}`, mark })
+      return { ...launched, far, runId: runId!, offline, stop, send, turn }
+    }
+
+    it('it still goes out when the message is refused', async () => {
+      const { runId, offline, stop, send } = await waitingStop()
+      await expect(send()).rejects.toMatchObject({ code: 'computer_offline' })
+      expect(stop()).toMatchObject({ state: 'pending', result: expect.stringContaining('undelivered') })
+      offline.restore()
+      await vi.waitFor(() => expect(stop()).toMatchObject({ state: 'sent' }), { timeout: 20_000 })
+      expect(t.owner.runEngine.getRun(runId)?.outcome).toMatchObject({ stopRequested: true })
+    }, 120_000)
+
+    it('it still goes out when the message is held there for a person', async () => {
+      const { stop, send, offline } = await waitingStop()
+      const real = portOf().call.bind(portOf())
+      vi.spyOn(portOf(), 'call').mockImplementation((node, method, params, options) =>
+        method === 'orchestrator.send' ? Promise.resolve({ status: 'held', holdId: 'hold-1', note: 'Held.' }) : real(node, method, params, options))
+      expect(await send()).toMatchObject({ status: 'held' })
+      expect(stop()).toMatchObject({ state: 'pending' })
+      offline.restore()
+      await vi.waitFor(() => expect(stop()).toMatchObject({ state: 'sent' }), { timeout: 20_000 })
+    }, 120_000)
+
+    it.each([
+      ['that computer takes it', false],
+      ['nobody can tell whether it arrived', true]
+    ])('it never ends the new work when %s', async (_name, unsure) => {
+      const { thread, far, runId, offline, stop, send } = await waitingStop()
+      // Nothing but the message goes there until it was sent.
+      remoteOf().close()
+      offline.restore()
+      const real = portOf().call.bind(portOf())
+      vi.spyOn(portOf(), 'call').mockImplementation(async (node, method, params, options) => {
+        const answer = await real(node, method, params, options)
+        if (unsure && method === 'orchestrator.send') throw new DomainRpcError('outcome_uncertain', 'It may have happened.')
+        return answer
+      })
+      try {
+        expect(await send()).toMatchObject({ status: unsure ? 'uncertain' : 'sent' })
+      } finally {
+        remoteOf().start()
+      }
+      await remoteOf().pass()
+      expect(stop()).toMatchObject({ state: 'expired' })
+      expect(t.owner.runEngine.getRun(runId)?.outcome?.stopRequested).toBeUndefined()
+      expect(t.owner.orchestrator.listQueue(far)).toHaveLength(1)
+      const notes = t.caller.orchestrator.getMessages(thread.id).filter((message) => message.role === 'system').map((message) => String(message.content))
+      expect(notes.filter((text) => text.includes('did not send your Stop'))).toHaveLength(unsure ? 1 : 0)
+      // Nothing of it runs into the next test.
+      await t.owner.orchestrator.stopThread(far, 'user', { clearQueue: true, clientRequestId: `clear-${++seq}` })
+    }, 120_000)
+  })
+
   it('archiving the launcher leaves the thread it handed work to there running', async () => {
     const turn = holdTurn(t.owner, 'Built.')
     const { thread, launch } = await launcher()
@@ -335,8 +426,8 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     const theirs = personThread(`Person ${++seq}`)
     const calls = vi.spyOn(portOf(), 'call')
     const sent = await tool('thread_send', { threadId: t.qualified(theirs.id), content: 'Please run the tests.' })
-    expect(sent).toMatchObject({ isError: true, body: { ok: false, code: 'outside_agent_reach', reach: 'launched', computer: nameOf() } })
-    expect(sent.body.message).toMatch(/only the threads they started/)
+    expect(sent).toMatchObject({ isError: true, body: { ok: false, code: 'outside_agent_reach', reach: 'launched', level: 'work', computer: nameOf() } })
+    expect(sent.body.message).toContain(`${nameOf()} gives this computer “Work on threads” access, which lets agents here change only the threads they started there.`)
     expect(sent.body.message).toContain('Settings → Devices')
     // Asked once, marked, and never again unmarked.
     const sends = calls.mock.calls.filter(([, method]) => method === 'orchestrator.send')
@@ -353,7 +444,7 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     const theirs = personThread(`Person ${++seq}`)
     const person = await personRun(theirs.id)
     const sent = await tool('thread_send', { threadId: t.qualified(theirs.id), content: 'Hello.' })
-    expect(sent).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none' } })
+    expect(sent).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none', level: 'custom' } })
     expect(sent.body.message).toMatch(/any thread there/)
     const steered = await tool('thread_send', { intent: 'note', threadId: t.qualified(theirs.id), runId: person, content: 'Faster.' })
     expect(steered).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none' } })
@@ -386,21 +477,75 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
   }, 120_000)
 })
 
+/** A subagent its parent started on the owner: its stand-in here, its task's run here, and its thread there. */
+async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
+  service().pause()
+  const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+  if (started.isError) throw new Error(JSON.stringify(started.body))
+  const launched = await service().launch(started.body.delegationId)
+  if (launched.ok !== true) throw new Error(JSON.stringify(launched))
+  const childThreadId = started.body.childThreadId as string
+  const task = t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId)[0]!
+  return { childThreadId, childRunId: task.childRunId, far: launched.remoteThreadId, farRunId: launched.remoteRunId }
+}
+const service = (): RemoteSubagents => (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
+
+describe('what the other computer records of a webhook request that started the sender\'s work', () => {
+  it.each([['a webhook request', true], ['a person', false]] as const)('work of a run %s started', async (_who, webhook) => {
+    const turn = holdTurn(t.owner, 'Built.')
+    const { tool, launch } = await launcher({ webhook })
+    /** What that computer keeps of it, and goes by when the run asks for one of its owner's actions. */
+    const said = (runId: string) => {
+      const kept = t.owner.runEngine.getRun(runId)!.outcome?.webhookRooted
+      expect(rootedInWebhook(runEngineTreeFacts(t.owner.runEngine), runId)).toBe(kept)
+      return kept
+    }
+    expect(said((await launch('Start here.')).runId!), 'the first message').toBe(webhook)
+    const { far, id } = await launch()
+    const next = await tool('thread_send', { threadId: id, content: 'Go on.' })
+    expect(said(next.body.runId), 'a message to an idle thread').toBe(webhook)
+    // The same from one of the owner's bots, whose messages carry a mark of their own: what the bots say of its run.
+    const pip = await launcher({ bot: webhook })
+    const forBot = await pip.launch()
+    const bot = vi.spyOn(t.caller.orchestrator as unknown as Loose, 'botSenderOf').mockReturnValue({ botId: 'bot-1', name: 'Alpha', activationId: 'activation-1' } as never)
+    const fromBot = await pip.tool('thread_send', { threadId: forBot.id, content: 'Hi.' })
+    bot.mockRestore()
+    expect(said(fromBot.body.runId), 'a bot\'s message').toBe(webhook)
+    // A run takes a note only once its turn has started, and another thread's may start first.
+    await turn.holds(next.body.runId)
+    const queued = await tool('thread_send', { threadId: id, content: 'And then this.', queue: true })
+    expect(queued.body.delivery, JSON.stringify(queued.body)).toBe('queued')
+    expect(said(queued.body.runId), 'a message that waits').toBe(webhook)
+    // A message kept there with no run yet, such as a note its turn ended before it read, runs as its sender's.
+    const waiting = t.owner.runEngine.queue.list(far).find((item) => item.runId === queued.body.runId)!
+    const kept = enqueueMessage([], { threadId: far, content: waiting.content, source: 'steer-late', origin: waiting.origin }).items[0]!
+    const late = await (t.owner.orchestrator as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(kept)
+    expect(said(late), 'a note kept with no run').toBe(webhook)
+    expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)
+    const note = await tool('thread_send', { intent: 'note', threadId: id, runId: next.body.runId, content: 'Faster.' })
+    expect(note.isError, note.text).toBeFalsy()
+    turn.release()
+    const ended = (runId: string) => vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)!.status).toBe('completed'), { timeout: 20_000 })
+    await Promise.all([next.body.runId, queued.body.runId, fromBot.body.runId].map(ended))
+    // The turn ended without reading the note, so it became a turn of its own.
+    const followUp = await vi.waitFor(() => {
+      const run = t.owner.runEngine.listRuns(far, { limit: 20 }).find((row) => row.source === 'steer-followup')
+      expect(run?.status).toBe('completed')
+      return run!
+    }, { timeout: 20_000 })
+    expect(said(followUp.runId), 'a note its turn never read, sent into it').toBe(webhook)
+  }, 120_000)
+})
+
 describe('archiving a subagent that runs on another computer, and a thread there by its qualified id', () => {
-  const service = (): RemoteSubagents => (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
   const archivedThere = (farThreadId: string): boolean => Boolean(t.owner.threads.getThread(farThreadId)?.archivedAt)
 
-  /** A subagent its parent started on the owner: its stand-in here, its task's run here, and its thread there. */
-  async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
-    service().pause()
-    const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
-    if (started.isError) throw new Error(JSON.stringify(started.body))
-    const launched = await service().launch(started.body.delegationId)
-    if (launched.ok !== true) throw new Error(JSON.stringify(launched))
-    const childThreadId = started.body.childThreadId as string
-    const task = t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId)[0]!
-    return { childThreadId, childRunId: task.childRunId, far: launched.remoteThreadId, farRunId: launched.remoteRunId }
-  }
+  it('a subagent there is told to read its parent by an id that opens there', async () => {
+    standInForTurns()
+    const { thread, tool } = await launcher()
+    await farSubagent(tool)
+    expect(JSON.stringify(turns.at(-1)!.input)).toContain(`(thread_read ${t.caller.computer.id()}:${thread.id})`)
+  }, 120_000)
 
   /** The task ends here and the passes take its Stop there, as they do once its run there is over. */
   async function finish(sub: Awaited<ReturnType<typeof farSubagent>>): Promise<void> {
@@ -750,12 +895,16 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
 
     const home = homeOf.get(t.caller)!
     await t.caller.stop()
-    const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true, requireOwnership: false })
+    const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true })
     cleanups.push(() => restarted.stop())
-    await restarted.start()
-    await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })
+    // Kept across the restart: read before it starts, as from then on that computer may answer at any moment.
     expect(restarted.threads.getThread(childThreadId)?.archivedAt).toBeTruthy()
     expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ archived: true, state: 'pending' })
+    expect(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt).toBeFalsy()
+    restarted.netEngine.launcher = t.caller.netEngine.launcher
+    await restarted.start()
+    await restarted.netEngine.startHelper()
+    await t.fabric.connect({ ...t.callerComputer, mms: restarted }, t.node)
     // Its own passes send it, once the link is up again.
     await vi.waitFor(() => expect(Boolean(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt)).toBe(true), { timeout: 60_000, interval: 500 })
     // Recorded here once that computer's answer arrives, a moment after it archived the thread.

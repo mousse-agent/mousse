@@ -1440,7 +1440,7 @@ describe('CodexAdapter', () => {
     const asked: Array<Promise<unknown>> = []
     /**
      * Cue actions: `steer` (a person's message arrives), `held` (it waits in the queue for the person), `owned` (Codex
-     * has it, unread), `waiting` (the wait shows the running command), `interrupt` (Interrupt & send), `stop`, `ask`,
+     * has it, unread), `waiting` (the wait shows the running command), `interrupt` (Send now), `stop`, `ask`,
      * `answer` (the person answers the pending question on its card).
      */
     const cues = (dc: DeliveryControl, stop: AbortController) => async (frame: unknown) => {
@@ -1585,7 +1585,7 @@ describe('CodexAdapter', () => {
       expect(dc.read).toEqual(['Match this', 'And this'])
     })
 
-    it('Interrupt & send while Codex holds the steer behind a command cuts the turn; the next turn carries it', async () => {
+    it('Send now while Codex holds the steer behind a command cuts the turn; the next turn carries it', async () => {
       const { dc, events, sent } = await run([
         ...head(),
         started('cmd-1', 'sleep 20'),
@@ -1606,7 +1606,7 @@ describe('CodexAdapter', () => {
       expect(dc.read).toEqual([STEER])
     })
 
-    it('a steer Codex shows it read while its Interrupt & send lands is read once, never sent again by the next turn', async () => {
+    it('a steer Codex shows it read while its Send now lands is read once, never sent again by the next turn', async () => {
       const { dc, sent } = await run([
         ...head(),
         started('cmd-1', 'sleep 20'),

@@ -72,9 +72,8 @@ export function chooseCommandPaletteItem(item: PaletteItem): void {
     if (item.kind === 'command') runCommand(item.id, 'palette')
     else if (item.kind === 'thread') void selectThread(item.id)
     else if (item.kind === 'bot') void useChatsStore.getState().openBot(item.id)
-    else if (item.kind === 'chat') void useChatsStore.getState().openChat(item.id)
-    // A hit in a bot's or a chat's own thread opens that chat, in the Chats tab (scrolling to the hit in a bot chat).
-    else if (item.kind === 'message' && item.place) void (item.place.kind === 'bot' ? openBotMessage(item.place.id, item.id) : useChatsStore.getState().openChat(item.place.id))
+    // A hit in a bot's own thread opens its chat, in the Chats tab, scrolled to the hit.
+    else if (item.kind === 'message' && item.place) void openBotMessage(item.place.id, item.id)
     else if (item.kind === 'message') void openMessage(item.threadId, item.id)
     else if (item.threadId) void selectThread(item.threadId)
     else void runWithToast('start a thread', () => createAndSelectProjectThread(item.id), { retry: true })
