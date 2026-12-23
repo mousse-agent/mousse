@@ -27,6 +27,8 @@ export interface DeliveryControl {
   interrupt(): { ok: boolean; reason?: string }
   /** What waits now, and why. */
   wait(): SteerWaitState | undefined
+  /** The ids of the steers the provider works on and has not answered yet. */
+  taken(): string[]
   /** The ownership of the steer with this text now (undefined: read and gone, or never queued). */
   state(text: string): QueueOwnership | undefined
   /** The texts read, in the order the turn read them (one entry per batch). */
@@ -77,6 +79,7 @@ export function deliveryControl(
   const offers: Array<{ token: string; text: string; trigger: DeliveryTrigger }> = []
   const waits: Array<SteerWaitState | undefined> = []
   let wait: SteerWaitState | undefined
+  let taken: string[] = []
   const byText = new Map<string, string>()
   let batches = 0
   const controller = new DeliveryController({
@@ -103,8 +106,9 @@ export function deliveryControl(
         queue.finishConsumed(item.id, token)
       }
     },
-    publish: (next) => {
+    publish: (next, ids) => {
       wait = next
+      taken = ids
       waits.push(next)
     },
     ...(options.countedTokens ? { newToken: () => `batch-${++batches}` } : {})
@@ -125,6 +129,7 @@ export function deliveryControl(
       }),
       atBoundary: () => controller.atBoundary(),
       providerOwned: logged('providerOwned', (token: string, opts?: { until?: 'turn_end' }) => controller.providerOwned(token, opts)),
+      taken: (token: string) => controller.taken(token),
       consumed: logged('consumed', (token) => controller.consumed(token)),
       rejected: logged('rejected', (token, opts?: { until?: 'turn_end' }) => controller.rejected(token, opts)),
       uncertain: logged('uncertain', (token) => controller.uncertain(token)),
@@ -173,6 +178,7 @@ export function deliveryControl(
     },
     interrupt: () => (wait ? controller.interrupt(wait.waitRev) : { ok: false, reason: 'nothing waits' }),
     wait: () => wait,
+    taken: () => taken,
     state: (text) => {
       const id = byText.get(text)
       return id ? queue.ownership(id)?.state : undefined
@@ -214,6 +220,7 @@ export function fakeDelivery() {
     },
     atBoundary: async () => false,
     providerOwned: (token) => void reports.push(['providerOwned', token]),
+    taken: () => {},
     consumed: (token) => void reports.push(['consumed', token]),
     rejected: (token) => void reports.push(['rejected', token]),
     uncertain: (token) => void reports.push(['uncertain', token]),

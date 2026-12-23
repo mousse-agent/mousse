@@ -8,7 +8,9 @@ import { FIND_REVEAL_EVENT } from '../../src/renderer/chat/components/agent-elem
 import { messageElement } from '../../src/renderer/chat/components/agent-elements/reveal-message'
 import { SteerGroup } from '../../src/renderer/chat/components/agent-elements/steer-group'
 import { UserMessage } from '../../src/renderer/chat/components/agent-elements/user-message'
-import type { AgentOrigin, ChatMessage } from '../../src/shared/types'
+import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computers'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import type { AgentOrigin, ChatMessage, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -57,6 +59,22 @@ describe('a message another agent sent', () => {
     await act(async () => row.click())
     expect(seen(`one-${kind}`)).toBe(true)
     expect(text(`one-${kind}`).textContent).toContain('The last words.')
+  })
+
+  // The new networking lists no device for this computer: its own id comes from `net.status` alone.
+  const ME = `nod_${'1'.repeat(26)}`
+  it('in a thread of another computer, links to the thread here whose agent sent it', async () => {
+    useComputersStore.setState({ selfNode: ME as never })
+    useAppStore.setState({ activeThreadId: `nod_${'2'.repeat(26)}:t1`, threads: [{ id: 'writer', name: 'Changelog writer' } as Thread] })
+    try {
+      const origin: AgentOrigin = { kind: 'agent', from: { node: ME, thread: 'writer', run: 'r', title: 'Its title then' }, body: agent.body }
+      await act(async () => root.render(createElement(UserMessage, { message: message('mine', LONG, origin) })))
+      expect(host.querySelector('a.agent-message-link')?.textContent).toBe('Changelog writer')
+      expect(host.textContent).toContain('on This computer')
+    } finally {
+      useComputersStore.setState(NO_COMPUTERS)
+      useAppStore.setState({ activeThreadId: null, threads: [] })
+    }
   })
 
   it('opens, with the group it is folded in, when find lands in it', async () => {

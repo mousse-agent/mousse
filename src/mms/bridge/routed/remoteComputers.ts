@@ -4,6 +4,7 @@ import { ROUTED_AGENT_METHODS } from '../../../shared/bridge/routed'
 import type { QualifyContext } from '../../../shared/bridge/routedIds'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { RemoteComputer, RemoteComputersPort } from '../../protocol/remoteComputersPort'
+import { placeOfComputer } from '../../refs/threadRefs'
 import { repositoryIdentitiesFor } from '../remote/repositoryIdentity'
 import type { RoutedClient } from './RoutedClient'
 
@@ -38,6 +39,7 @@ export function remoteComputersPort(options: {
     outgoing: options.outgoing,
     // Read from the merged lists, so where a plain link points is known without asking any computer.
     locate: (id) => services.remoteLists?.locate?.(id) ?? [],
+    placeOf: (computer) => placeOfComputer(services, computer),
     // Read through the client, gated on the computer's status like any call and kept per session: never a probe of
     // its own, and never a reason picked here from the status.
     versions: (node, signal) => client.versionsOrRefusal(node as NodeId, signal),

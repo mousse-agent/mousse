@@ -13,6 +13,7 @@ import type {
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { isComputerId } from '../../shared/ref'
 import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { readSettleNotice, type SettleNoticeItem } from '../../shared/settleNotice'
 
@@ -269,7 +270,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
-      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title, ...(typeof from.webhookRooted === 'boolean' ? { webhookRooted: from.webhookRooted } : {}) }, ...hops, ...words, ...(bot ? { bot } : {}) }
+      return { kind: 'agent', from: { node: from.node!, ...(isComputerId(from.computer) ? { computer: from.computer } : {}), thread: from.thread!, run: from.run!, title: from.title, ...(typeof from.webhookRooted === 'boolean' ? { webhookRooted: from.webhookRooted } : {}) }, ...hops, ...words, ...(bot ? { bot } : {}) }
     }
     if (typeof agent.threadId !== 'string' || !agent.threadId || typeof agent.runId !== 'string' || !agent.runId) return undefined
     return {
@@ -362,6 +363,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
+      ...(item.sentNow === true ? { sentNow: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
@@ -600,6 +602,8 @@ export function editQueuedMessage(
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
   if (content !== current.content) delete item.spoken
+  // An agent's words were not sent with Send now.
+  if (patch.origin) delete item.sentNow
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }
@@ -608,6 +612,7 @@ export function editQueuedMessage(
 /**
  * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
  * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
+ * A Stop holds it no more, also when that run hands it back.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
@@ -626,8 +631,9 @@ export function promoteQueuedMessageToSteer(
   if (current.state !== 'pending' && current.state !== 'steering') {
     throw new QueueValidationError(`Queue item ${id} is not pending.`)
   }
+  const { heldAfterStop: _held, ...sent } = current
   const item: QueuedMessage = {
-    ...current,
+    ...sent,
     intent: 'steer',
     state: 'steering',
     claim: undefined,
@@ -776,7 +782,18 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
 export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedMessage) => boolean): QueuedMessage[] {
   const holds = (item: QueuedMessage): boolean => !item.heldAfterStop && (!only || only(item)) &&
     (item.state === 'pending' || item.state === 'steering' || (item.state === 'claimed' && item.intent === 'normal'))
-  return items.some(holds) ? items.map((item) => (holds(item) ? { ...item, heldAfterStop: true as const } : item)) : items
+  return items.some(holds) ? items.map((item) => (holds(item) ? heldByStop(item) : item)) : items
+}
+
+/** `item` held by a Stop, which also ends a Send now it had. */
+export function heldByStop(item: QueuedMessage): QueuedMessage {
+  const { sentNow: _sent, ...rest } = item
+  return { ...rest, heldAfterStop: true }
+}
+
+/** The item `id` was sent with Send now. */
+export function markSentNow(items: QueuedMessage[], id: string): QueuedMessage[] {
+  return items.map((item) => (item.id === id ? { ...item, sentNow: true as const } : item))
 }
 
 /** What a Stop holds goes behind what it does not, each in its own order. */

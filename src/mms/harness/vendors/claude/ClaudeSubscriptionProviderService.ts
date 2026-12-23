@@ -351,7 +351,7 @@ export type ClaudeSubscriptionChatInput = {
   /** Claude Code tries a failed request again. */
   onRetry?: (retry: { attempt: number; maxAttempts?: number; delayMs?: number; noResponse?: boolean; cause?: string }) => void
   /** Claude Code compacts the session inside the turn (`TurnFrameSink.onCompaction`). */
-  onCompaction?: (phase: 'start' | 'complete') => void
+  onCompaction?: (phase: 'start' | 'complete' | 'unchanged' | 'failed') => void
   onMetrics?: (report: ClaudeSubscriptionMetrics) => void
   onLineEdits?: (lines: number) => void
   /**
@@ -4531,6 +4531,10 @@ export class ClaudeSubscriptionProviderService {
       }
       if (live && liveRun) {
         liveRun.onRead = steerRead
+        liveRun.onTaken = (id) => {
+          const entry = pushedSteers.get(id)
+          if (entry && !entry.settled) input.delivery?.taken(entry.token)
+        }
         startSteering()
         const aborted = new Promise<never>((_, reject) => {
           const fail = () => reject(controller.signal.reason ?? new Error('Turn cancelled'))
@@ -4713,6 +4717,7 @@ export class ClaudeSubscriptionProviderService {
           const sending = [...(carried?.steers ?? []), ...steers.splice(0)]
           const guidanceId = randomUUID()
           carried = { id: guidanceId, steers: sending }
+          for (const steer of sending) input.delivery?.taken(steer.token)
           const preparedGuidanceImages = await new Promise<readonly ChatImageAttachment[]>((resolve, reject) => {
             const onAbort = () => reject(controller.signal.reason ?? new Error('aborted'))
             if (controller.signal.aborted) { onAbort(); return }
@@ -4778,6 +4783,7 @@ export class ClaudeSubscriptionProviderService {
         // and only a request that starts from it continues on this process (see `reusableLive`).
         if (!success && liveRun.ids.size > 0) live.meta.pushedFailed = true
         liveRun.onRead = undefined
+        liveRun.onTaken = undefined
       } else query?.close()
       // A bot's warm process outlives only a turn that finished: one that failed, was stopped or reached its deadline ends
       // with its process, and the next turn starts a fresh one. So does one asked to close meanwhile (`releaseBotProcess`).

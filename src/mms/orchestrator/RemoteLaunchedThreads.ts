@@ -381,8 +381,9 @@ export class RemoteLaunchedThreads {
 
   /** A result named as this computer names things: that computer's threads qualified, this computer's own plain. */
   private named(node: string, method: string, value: unknown): unknown {
-    const self = this.deps.port()?.self?.()
-    return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}) }), self)
+    const port = this.deps.port()
+    const self = port?.self?.()
+    return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}), placeOf: (computer) => port?.placeOf?.(computer) }), self)
   }
 
   private async read(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'record'>, method: string, params: Record<string, unknown>, what: string, options: { signal?: AbortSignal; known?: boolean } = {}): Promise<{ value: unknown }> {
@@ -570,8 +571,14 @@ export class RemoteLaunchedThreads {
    * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
    */
   async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
-    // A later message from here is new work: a Stop still on its way there from before must not end it.
-    if (target.record?.stop?.state === 'pending') this.deps.records.settleStop(target.record.creationKey, target.record.stop.key, 'expired', 'A later message from this computer superseded it.')
+    // A later message from here is new work: a Stop still on its way there from before must not end it. So the Stop is
+    // set aside while the message is on its way, and waits again when that computer does not take the message.
+    const stop = target.record ? this.deps.records.setStopAside(target.record.creationKey, 'A later message from this computer superseded it.') : undefined
+    const stopWaitsAgain = (): void => {
+      if (!stop) return
+      this.deps.records.resumeStop(target.record!.creationKey, stop)
+      this.kick()
+    }
     let result: unknown
     try {
       result = await this.call(target, 'orchestrator.send', {
@@ -584,13 +591,21 @@ export class RemoteLaunchedThreads {
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.clientRequestId, what: 'the message' })
     } catch (error) {
-      if (codeOf(error) === 'outcome_uncertain' || codeOf(error) === 'cancelled')
+      if (codeOf(error) === 'outcome_uncertain' || codeOf(error) === 'cancelled') {
+        // The Stop could end the work of a message that did arrive, so it is not sent, and the person is told.
+        if (stop?.reason === 'stopped')
+          this.safeNote(target.record!.launcherThreadId, `Mousse did not send your Stop to «${target.record!.title}» on ${target.computer}: a later message may have arrived there, and the Stop would end that work too. Its earlier run there may still be going.`)
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the message. Call thread_send again with the same clientRequestId to learn what became of it; it is never sent twice.` }
+      }
+      stopWaitsAgain()
       throw remoteReachRefusal(error, target.computer, 'the message', { known: Boolean(target.record) })
     }
     const sent = isRecord(result) ? result : {}
-    if (sent.status === 'held' && typeof sent.holdId === 'string')
+    if (sent.status === 'held' && typeof sent.holdId === 'string') {
+      // It waits for a person there and has started nothing the Stop could end.
+      stopWaitsAgain()
       return { status: 'held', holdId: sent.holdId, replayed: sent.replayed === true, ...(sent.joined === true ? { joined: true as const } : {}), note: typeof sent.note === 'string' ? sent.note : '' }
+    }
     return {
       status: 'sent',
       ...(typeof sent.runId === 'string' ? { runId: sent.runId } : {}),

@@ -24,6 +24,29 @@ const invite: NetEngineInvite = { invitation: 'inv-link', kind: 'link', way: 'la
 const asking = (request: string, name: string, id: string, extra: Partial<NetEngineApproval> = {}): NetEngineApproval =>
   ({ request, invitation: 'inv-link', name, device: id, identity: 'ff', state: 'connected', ...extra }) as NetEngineApproval
 
+describe('You can use it', () => {
+  const card = () => document.querySelector('[aria-label="What you can do on Studio"]')!
+  const toggle = () => part('You can use Studio') as HTMLButtonElement
+
+  it.each<[string, Record<string, unknown>, boolean, string]>([
+    ['a computer of the Mousse ID', { fromAccount: true, other: { offer: 'ask' } }, true, 'Someone may have to say yes on Studio.'],
+    ['one paired by hand', { other: { offer: 'ask' } }, true, 'Studio is asked first.'],
+    ['one that can’t be asked', {}, false, 'Studio can’t be asked right now.'],
+    ['one paired by hand and away', { other: { offer: 'ask', blocked: 'Not connected right now.' } }, false, 'Studio isn’t connected right now.'],
+    ['one that wasn’t reached', { fromAccount: true, other: { offer: 'ask', asked: 'away' } }, true, 'Couldn’t reach Studio. Open Mousse on it and try again.'],
+    ['one nobody answered on', { fromAccount: true, other: { offer: 'ask', asked: 'expired' } }, true, 'No one said yes on Studio.'],
+    ['one that stopped letting this one in', { fromAccount: true, outEnded: 'there', other: { offer: 'ask' } }, true, 'Studio doesn’t let this computer in right now.']
+  ])('off, says what holds for %s, and asks only where it can', async (_, extra, can, line) => {
+    const seen = { node: 'n1', name: 'Studio', self: false, revoked: false, caps: [], kind: 'computer', platform: 'linux', state: 'open', source: 'engine', routes: [] }
+    const d = daemon({ devices: [device({ node: 'n1', direction: 'in', ...extra })] }, { 'bridge.nodes': () => ({ nodes: [seen] }) })
+    await page()
+    expect(text(card())).toContain(line)
+    expect(toggle().disabled).toBe(!can)
+    await click(toggle())
+    expect(d.called('netEngine.access.ask')).toEqual(can ? [{ node: 'n1' }] : [])
+  })
+})
+
 describe('a device asks to be let in', () => {
   it('answers the one that was picked when two ask on the same link, with the access picked for it', async () => {
     const d = daemon({
@@ -86,6 +109,54 @@ describe('a device asks to be let in', () => {
     await choose('Access', 'View and chat')
     await click(button('Allow', document.querySelector('.dp-pair')))
     expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: given('view') }])
+  })
+})
+
+describe('a device that was here before', () => {
+  const custom = { ...given('work'), terminal: true }
+
+  it.each([
+    ['Full control', given('full')],
+    ['Custom', custom]
+  ] as const)('asks with the level it had, %s, and a yes that picks nothing leaves it to that', async (label, access) => {
+    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access } as never)
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+    await page()
+    expect(text()).toContain(`It keeps “${label}”.`)
+    await click(pill('Laptop'))
+    expect(text(document.querySelector('.dp-pair'))).toContain(label)
+    await click(button('Allow', document.querySelector('.dp-pair')))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true }])
+  })
+
+  it('gets another level when one is picked', async () => {
+    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access: given('full') } as never)
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+    await page()
+    await click(pill('Laptop'))
+    await choose('Access', 'View and chat')
+    await click(button('Allow', document.querySelector('.dp-pair')))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true, access: given('view') }])
+  })
+
+  it('keeps its level too when it asks over its own connection, which has to be told', async () => {
+    const d = daemon({
+      devices: [device({ node: 'n1', direction: 'out', other: { offer: 'let' } })],
+      accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', access: custom }]
+    })
+    await page()
+    await click(button('Allow', document.querySelector('.dp-pair')))
+    expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: custom }])
+  })
+
+  it('is said when it can do less here than before, until its owner reads it or gives it back', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' }), device({ node: 'n2', name: 'Laptop', hadAccess: given('full') })] })
+    await page()
+    expect(text()).toContain('Laptop can do less here than before')
+    await click(button('OK'))
+    expect(d.called('netEngine.accessNotice.dismiss')).toEqual([{ node: 'n2' }])
+    await click(button('Give back “Full control”'))
+    expect(d.called('bridge.policy')).toEqual([{ node: 'n2', ...given('full'), running: 'ask' }])
   })
 })
 

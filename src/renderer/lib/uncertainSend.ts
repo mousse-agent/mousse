@@ -9,6 +9,24 @@ export function isOutcomeUncertain(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'outcome_uncertain')
 }
 
+/** The other computer a failed send names. */
+function computerOf(error: unknown): string | undefined {
+  const name = (error as { details?: { name?: unknown } } | undefined)?.details?.name
+  return typeof name === 'string' && name ? name : undefined
+}
+
+/** What the composer says while a send its computer did not confirm is looked into; undefined for any other failure. */
+export function unconfirmedLine(error: unknown): string | undefined {
+  const name = isOutcomeUncertain(error) ? computerOf(error) : undefined
+  return name && `No answer from ${name} yet. Mousse is checking if your message arrived.`
+}
+
+/** What is said once it is known that a send did not arrive, in place of what was not known before. */
+export function notArrivedLine(error: unknown, subject = 'Your message'): string {
+  const name = computerOf(error)
+  return `${subject} didn’t ${name ? `reach ${name}` : 'arrive'}.`
+}
+
 export interface UncertainSendDeps {
   /** Reads the thread again from the computer that runs it. */
   refresh: () => Promise<unknown>
