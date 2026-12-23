@@ -491,10 +491,13 @@ export class HelperConnection implements EngineConnection {
 /** The pairing a helper identity belongs to, and the grant it holds on this computer. */
 export interface HelperPeers {
   hasAlternates?(identity: string): boolean
-  /** `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true. */
+  /**
+   * `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true.
+   * `idle`: the account links the two by itself, and this computer's owner turned using that one off.
+   */
   byIdentity(
     identity: string, grant?: string, requested?: NodeId
-  ): { node: NodeId; grant: string; endpoint: string; uses?: boolean } | undefined
+  ): { node: NodeId; grant: string; endpoint: string; uses?: boolean; idle?: boolean } | undefined
 }
 
 /**
@@ -985,6 +988,9 @@ export class EngineHelper {
         this.moveOwners(old, connection)
       }
     }
+    // The helper keeps a connection to each computer the account links by itself. This one's owner does not use that
+    // computer: it may call here over it, and nothing is called there until `reattach`.
+    if (direction === 'outbound' && peer.idle) return connection.close('cancelled')
     void this.options.attach(connection).then(
       () => this.clearAttachRetry(conn),
       () => {
