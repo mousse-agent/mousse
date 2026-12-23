@@ -58,6 +58,12 @@
   font-weight: 600;
   color: var(--text-primary);
 }
+.group-link > .group-off {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
 .group-branches {
   margin: 0 0 8px 22px;
   padding-left: 12px;

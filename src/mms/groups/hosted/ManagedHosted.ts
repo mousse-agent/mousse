@@ -261,7 +261,7 @@ export class ManagedHosted {
     let journal: Journal | undefined
     try {
       journal = this.load()
-      const own = groups.flatMap((group) => (group.discovered ? [] : (this.spaces.get(group.groupId) ?? [])))
+      const own = groups.flatMap((group) => (group.discovered || group.unreachable ? [] : (this.spaces.get(group.groupId) ?? [])))
       const joined = [...new Set([...(journal.joined ?? []), ...own])]
       if (joined.length > (journal.joined?.length ?? 0)) this.write((journal = { ...journal, joined }))
     } catch {
@@ -937,7 +937,9 @@ export class ManagedHosted {
     ])
     if (creationOpId) request.set(5, bytes(creationOpId))
     if (inviteId) request.set(7, bytes(inviteId))
-    const reply = await this.transport.post('resolve', encodeCbor(request))
+    const reply = await this.transport.post('resolve', encodeCbor(request)).catch((error: unknown) => {
+      throw new SpacesTransportError(String((error as { code?: unknown })?.code ?? 'unavailable'), true)
+    })
     const body = map(reply)
     if (reply.status !== 200 || !body) {
       const rawCode = body?.get(1)
@@ -946,7 +948,7 @@ export class ManagedHosted {
         status: reply.status,
         code: logCode(rawCode)
       })
-      throw new SpacesTransportError(String(rawCode ?? 'unavailable'))
+      throw new SpacesTransportError(String(rawCode ?? 'unavailable'), reply.status === 401)
     }
     const origin = typeof body.get(1) === 'string' ? childOrigin(body.get(1) as string) : undefined
     const serverKey = hex(body.get(2), 65)

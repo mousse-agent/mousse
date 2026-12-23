@@ -365,7 +365,8 @@ function conversation(
       if (!drafts.size && !history.size && !liveMentions.size && !held.size) return
       const kept = new Map([...drafts].filter(([id]) => allowed.has(id)))
       // A Group that is not listed can be back. One listed without the channel, or with another membership, says it is gone.
-      const listed = new Set(groups.filter((g) => !g.discovered).map((g) => g.groupId))
+      // One without any channel says nothing: it is only offered, or cannot be read right now.
+      const listed = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
       for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, join(held.get(id), text))
       for (const [id, text] of [...held]) {
         if (!listed.has(JSON.parse(id)[0]) || (allowed.has(id) && unsure)) continue

@@ -14,7 +14,11 @@ export type SpacesReply = { status: number; body: Uint8Array }
 
 /** A failure before Plus answered, by the helper's fixed code (`not_linked`, `unavailable`, ...). */
 export class SpacesTransportError extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    /** About this computer or its account, so it holds for every hosted Group: Plus gave no answer, or refused the sign-in. */
+    readonly everyGroup = false
+  ) {
     super(code)
   }
 }

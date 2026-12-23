@@ -69,6 +69,7 @@ function server() {
     floor: 0,
     denied: new Set<string>(),
     discovered: new Set<string>(),
+    unreachable: new Map<string, string>(),
     groups: new Map([[G, [GENERAL, DESIGN]], [G2, [GENERAL]]]),
     messages: new Map([[`${G}/${GENERAL}`, texts(3)], [`${G}/${DESIGN}`, texts(2, 'd')], [`${G2}/${GENERAL}`, texts(1, 'x')]]),
     texts,
@@ -98,7 +99,7 @@ function reply(s: Server, op: string, input: Record<string, string>): unknown {
     const at = input.cursor ? ids.indexOf(input.cursor) + 1 : 0
     const id = ids[at]
     if (!id) return { result: { groups: [] } }
-    const row = s.discovered.has(id) ? { groupId: id, spaceId: id, name: 'Team', discovered: true, owned: false, epoch: 0, channels: [] } : summary(id)
+    const row = s.unreachable.has(id) ? { groupId: id, name: 'Team', unreachable: s.unreachable.get(id), channels: [] } : s.discovered.has(id) ? { groupId: id, spaceId: id, name: 'Team', discovered: true, owned: false, epoch: 0, channels: [] } : summary(id)
     return { result: { groups: [row], ...(at + 1 < ids.length ? { next: id } : {}) } }
   }
   if (op === 'groups.info')
@@ -212,6 +213,7 @@ describe('kept Group messages', () => {
   it.each<[string, (s: Server, app: ReturnType<typeof start>) => unknown, Record<string, string[] | null>]>([
     ['is no longer listed', (s, app) => (s.groups.delete(G), app.list()), loseGroup],
     ['is only offered to this device', (s, app) => (s.discovered.add(G), app.list()), loseGroup],
+    ['cannot be read because this device was refused', (s, app) => (s.unreachable.set(G, 'access_denied'), app.list()), loseGroup],
     ['lists another member', (s, app) => ((s.me = hex(0xe7)), app.list()), { [G]: null, [G2]: null }],
     ['refuses its details', (s, app) => (s.denied.add('groups.info'), app.groups.call('groups.info', { groupId: G })), loseGroup],
     ['refuses the list', (s, app) => (s.denied.add('groups.list'), app.list()), { [G]: null, [G2]: null }],
@@ -232,6 +234,7 @@ describe('kept Group messages', () => {
     // Access given back starts from nothing.
     s.denied.clear()
     s.discovered.clear()
+    s.unreachable.clear()
     s.me = ME
     s.groups.set(G, [GENERAL, DESIGN])
     const again = start(s)
@@ -257,6 +260,10 @@ describe('kept Group messages', () => {
     const s = server()
     const app = await readAll(s)
     await expect(app.read(GENERAL, G, '99')).rejects.toMatchObject({ code: 'invalid_request' })
+    s.unreachable.set(G, 'no_capacity')
+    await app.list()
+    expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
+    s.unreachable.clear()
     s.groups = new Map([[G2, [GENERAL]], [hex(0xa3), [GENERAL]]])
     await app.groups.call('groups.list', {})
     expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
