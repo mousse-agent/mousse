@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { dropForeignAppImageMounts, forgetForeignAppImage, withoutForeignAppImageMounts } from '../src/cli/appImageMounts'
 
 // The service's environment on 2026-11-13, started by a window (mount DYEa68) that had inherited
-// T3 Code's search paths. The window had quit, so `git` failed with `spawn ENOTCONN`.
+// another app's search paths. The window had quit, so `git` failed with `spawn ENOTCONN`.
 const started = () => ({
   APPDIR: '/tmp/.mount_MoussenGM5FX',
   HOME: '/home/u',
-  PATH: '/tmp/.mount_MoussenGM5FX:/tmp/.mount_MoussenGM5FX/usr/sbin:/tmp/.mount_MousseDYEa68:/tmp/.mount_MousseDYEa68/usr/sbin:/home/u/.local/bin:/tmp/.mount_T3-CodLDjNnp:/usr/local/bin:/usr/bin:/bin',
-  LD_LIBRARY_PATH: '/tmp/.mount_MousseDYEa68/usr/lib:/tmp/.mount_T3-CodLDjNnp/usr/lib',
+  PATH: '/tmp/.mount_MoussenGM5FX:/tmp/.mount_MoussenGM5FX/usr/sbin:/tmp/.mount_MousseDYEa68:/tmp/.mount_MousseDYEa68/usr/sbin:/home/u/.local/bin:/tmp/.mount_EditorLDjNnp:/usr/local/bin:/usr/bin:/bin',
+  LD_LIBRARY_PATH: '/tmp/.mount_MousseDYEa68/usr/lib:/tmp/.mount_EditorLDjNnp/usr/lib',
   XDG_DATA_DIRS: '/tmp/.mount_MousseDYEa68/usr/share/:/usr/local/share:/usr/share',
   GSETTINGS_SCHEMA_DIR: '/tmp/.mount_MousseDYEa68/usr/share/glib-2.0/schemas'
 })
