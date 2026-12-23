@@ -6,7 +6,7 @@ import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId, type StreamId } from '../../shared/net'
 import { parsePrivateKey } from '../bridge/remote/privateStreams'
 import type { NetDatabase } from '../net/store/database'
-import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
+import { accessLowered, accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
@@ -514,7 +514,7 @@ export class DeviceRegistry {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL,had_access TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -526,6 +526,8 @@ export class DeviceRegistry {
       for (const column of ADDED_COLUMNS)
         if (!columns.has(column))
           db.database.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
+      if (!db.database.prepare('PRAGMA table_info(net_engine_pending_access)').all().some((row) => row.name === 'had_access'))
+        db.database.exec('ALTER TABLE net_engine_pending_access ADD COLUMN had_access TEXT')
       // One column said both that a row is a phone and whether the owner had answered about its bots.
       if (columns.has('phone_bots')) {
         db.database.exec("UPDATE net_engine_peers SET device_kind='phone',bots_picked=CASE phone_bots WHEN 'saved' THEN 'true' END WHERE phone_bots IN ('pending','saved')")
@@ -591,6 +593,7 @@ export class DeviceRegistry {
       const earlier = older && this.hasAccess(older) ? older : this.earlierAccess(row.endpoint)
       const reserved = reservedFor ? this.reserved(reservedFor) : undefined
       const back = row.localId ? undefined : this.endedRow(row.endpoint)
+      const lost = reserved && !back ? this.lostAccess(reserved) : undefined
       if (back) {
         const held = back.grant || back.revoking
         saved = {
@@ -654,6 +657,10 @@ export class DeviceRegistry {
         this.update(saved.localId, change)
         saved = this.get(saved.localId)!
       }
+      if (lost) {
+        this.update(saved.localId, { hadAccess: lost })
+        saved = this.get(saved.localId)!
+      }
       if (earlier && earlier !== saved.localId) {
         this.carryAccess(earlier, saved.localId)
         saved = this.get(saved.localId)!
@@ -674,6 +681,7 @@ export class DeviceRegistry {
       this.db.database
         .prepare('UPDATE net_node_policy SET max_permission_mode=?,terminal=0,editor=0,agent_reach=?,work=1 WHERE node=?')
         .run(fields.maxPermissionMode, fields.agentReach, kept)
+      this.db.database.prepare('UPDATE net_engine_pending_access SET had_access=NULL WHERE invitation=?').run(key)
     } else this.dropPendingAccess((reservation) => reservation === key)
     this.db.afterCommit(() => this.policyMoved?.())
   }
@@ -711,8 +719,8 @@ export class DeviceRegistry {
     if (!this.hasAccess(from)) return
     this.db.transaction(() => {
       this.db.charge(1)
-      const noted = this.get(from)?.hadAccess
       const picked = this.hasAccess(to)
+      const had = this.lostAccess(to) ?? this.lostAccess(from) ?? (picked ? this.savedAccess(from) : undefined)
       if (!picked) {
         this.db.database
           .prepare(
@@ -721,9 +729,19 @@ export class DeviceRegistry {
           .run(to, from)
         this.db.afterCommit(() => this.policyMoved?.())
       }
-      const had = noted ?? (picked ? this.savedAccess(from) : undefined)
       if (had) this.update(to, { hadAccess: had })
     })
+  }
+
+  /**
+   * What the device of `localId` (a pairing, or an id kept for it) could do before and cannot now, until its owner reads
+   * it or sets the access anew. A later pairing goes on saying this one, not a level in between.
+   */
+  lostAccess(localId: NodeId): AccessPresetFields | undefined {
+    const kept = this.db.database.prepare('SELECT had_access FROM net_engine_pending_access WHERE local_id=?').get(localId)?.had_access
+    const had = this.get(localId)?.hadAccess ?? (typeof kept === 'string' ? (JSON.parse(kept) as AccessPresetFields) : undefined)
+    const now = this.savedAccess(localId)
+    return had && (!now || accessLowered(had, now)) ? had : undefined
   }
 
   /** The access saved for `localId`, as an access choice sets it; undefined when none was. */
@@ -1335,8 +1353,10 @@ export class DeviceRegistry {
       const kept = key && this.db.database.prepare('SELECT blocked FROM net_node_policy WHERE node=?').get(localId)
       const keepsAll = keepAccess && computer
       if (key && kept && (keepsAll || Number(kept.blocked) === 1)) {
+        const lost = keepsAll ? this.lostAccess(localId) : undefined
         const pending = this.pendingAccess(key)
         this.db.charge(2)
+        this.db.database.prepare('UPDATE net_engine_pending_access SET had_access=? WHERE invitation=?').run(lost ? JSON.stringify(lost) : null, key)
         this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(pending)
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
         this.db.afterCommit(() => this.policyMoved?.())

@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest'
 import { accessLowered, accessPreset, type AccessPresetFields } from '../../src/shared/net/accessPresets'
-import type { NodeId } from '../../src/shared/net'
+import { newId, type NodeId } from '../../src/shared/net'
 import { computerIdOf } from '../../src/mms/identity/computer'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { SqliteNodePolicy } from '../../src/mms/net/store/nodePolicy'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
-import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
+import { computerReservation, EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
 import { eventually, rowFor, type Computer } from './checks/harness'
 import { computer, device, fabricOf } from './linkStateKit'
 
@@ -20,6 +20,7 @@ const FULL = accessPreset('full').fields
 const WORK = accessPreset('work').fields
 const VIEW = accessPreset('view').fields
 const saved = (on: Computer, node: NodeId) => on.mms.net.runtime().policy.saved(node)
+const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 const give = (on: Computer, node: NodeId, change: object) => on.dispatch('bridge.policy', { node, ...change }, true)
 
 describe('a computer paired again by hand', () => {
@@ -70,6 +71,19 @@ describe('a computer paired again at another level', () => {
     return rowFor(owner, caller)!.localId
   }
 
+  /** `caller` leaves by itself, so nobody at `owner` took anything from it, and comes back on a link made with `access`. */
+  const joinLink = async (owner: Computer, caller: Computer, access: AccessPresetFields) => {
+    await caller.dispatch('netEngine.remove', { node: rowFor(caller, owner)!.localId }, true)
+    await eventually(() => expect(rowFor(owner, caller)?.state).toBe('ended'))
+    const link = await owner.dispatch('netEngine.invite', { kind: 'link', way: 'lan', access }, true)
+    const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link' }, true)
+    await eventually(() => expect(caller.mms.netEngine.status().joins?.find((item) => item.invitation === link.invitation)?.needsCode).toBe(true))
+    const { code } = owner.mms.netEngine.pairing().inviteShare(link.invitation)
+    await caller.dispatch('netEngine.join.code', { invitation: link.invitation, code }, true)
+    await joined
+    return rowFor(owner, caller)!.localId
+  }
+
   it('shows its level in Allow, takes the one picked there, and says nothing: its owner just chose it', async () => {
     const { owner, caller, node } = await two('picked')
     await give(owner, node, FULL)
@@ -82,19 +96,7 @@ describe('a computer paired again at another level', () => {
   it('says so when the level of a link made it less, until its owner reads it or gives the old one back', async () => {
     const { owner, caller, node } = await two('link')
     await give(owner, node, FULL)
-    // Its own side ended the pairing: it lost its place here, and nobody here took anything from it.
-    const joinLink = async (access: AccessPresetFields) => {
-      await caller.dispatch('netEngine.remove', { node: rowFor(caller, owner)!.localId }, true)
-      await eventually(() => expect(rowFor(owner, caller)?.state).toBe('ended'))
-      const link = await owner.dispatch('netEngine.invite', { kind: 'link', way: 'lan', access }, true)
-      const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link' }, true)
-      await eventually(() => expect(caller.mms.netEngine.status().joins?.find((item) => item.invitation === link.invitation)?.needsCode).toBe(true))
-      const { code } = owner.mms.netEngine.pairing().inviteShare(link.invitation)
-      await caller.dispatch('netEngine.join.code', { invitation: link.invitation, code }, true)
-      await joined
-      return rowFor(owner, caller)!.localId
-    }
-    const lowered = await joinLink(WORK)
+    const lowered = await joinLink(owner, caller, WORK)
     expect(saved(owner, lowered)).toMatchObject(WORK)
     expect(device(owner, lowered)?.hadAccess).toEqual(FULL)
     // Paired once more before anyone read it, it is still said, and what it had is still what a person chose.
@@ -109,12 +111,32 @@ describe('a computer paired again at another level', () => {
     await give(owner, again, VIEW)
     expect(device(owner, again)?.hadAccess).toBeUndefined()
     await give(owner, again, FULL)
-    const last = await joinLink(VIEW)
+    const last = await joinLink(owner, caller, VIEW)
     expect(device(owner, last)?.hadAccess).toEqual(FULL)
     await owner.dispatch('netEngine.accessNotice.dismiss', { node: last }, true)
     expect(device(owner, last)?.hadAccess).toBeUndefined()
     expect(saved(owner, last)).toMatchObject(VIEW)
   }, 90_000)
+
+  it('goes on offering what its owner chose, not a level in between, when it comes back with less once more', async () => {
+    const { owner, caller, node } = await two('twice')
+    await give(owner, node, FULL)
+    expect(device(owner, await joinLink(owner, caller, WORK))?.hadAccess).toEqual(FULL)
+    const last = await joinLink(owner, caller, VIEW)
+    expect(saved(owner, last)).toMatchObject(VIEW)
+    expect(device(owner, last)?.hadAccess).toEqual(FULL)
+  }, 60_000)
+
+  it('says nothing of a level picked in Allow, also when a pairing from before a new network key had more', async () => {
+    const [owner, caller] = await Promise.all([computer(fabric, 'old-key-owner'), computer(fabric, 'old-key-caller')])
+    const old = owner!.mms.netEngine.pair({ endpoint: caller!.endpoint, fingerprint: caller!.endpoint.slice(0, 8), grant: '', name: 'Mac', state: 'key_replaced' })
+    owner!.mms.net.runtime().policy.set(old.localId, FULL)
+    expect(await pairedAgain(owner!, caller!, VIEW)).toEqual(FULL)
+    const again = await nowOn(owner!, caller!, old.localId)
+    await eventually(() => expect(peersOf(owner!).get(old.localId)?.state).toBe('removed'))
+    expect(saved(owner!, again)).toMatchObject(VIEW)
+    expect(device(owner!, again)?.hadAccess).toBeUndefined()
+  }, 60_000)
 
   it('starts from the default when its owner removed it here, and one of the same name was never given anything', async () => {
     const { owner, caller, node } = await two('removed')
@@ -188,6 +210,121 @@ describe('a computer of the Mousse ID that comes back', () => {
   }, 90_000)
 })
 
+describe('a computer of the Mousse ID that was blocked or removed', () => {
+  const fabric = fabricOf()
+  fabric.network.features!.push('account-computers')
+  fabric.network.strict = true
+  afterAll(() => fabric.close(), 60_000)
+  let grants = 9_950
+
+  /** The account lets `caller` in at `owner` under `binding`, and `caller` finds it there. Answers its row at `owner`. */
+  async function lists(owner: Computer, caller: Computer, binding: string): Promise<NodeId> {
+    const grant = (grants += 1)
+    fabric.network.accountGrants.add(String(grant))
+    fabric.network.computerBindings.set(String(grant), binding.repeat(64))
+    fabric.network.grant(owner.endpoint, caller.endpoint, grant, 'work')
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ state: 'connected', grant: String(grant) }))
+    return rowFor(owner, caller)!.localId
+  }
+  const automatic = async (owner: Computer, on: boolean) => {
+    await owner.dispatch('netEngine.account.automaticComputers', { on }, true)
+    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(on))
+  }
+
+  it('is blocked from the moment it is back, whichever way it comes, and no call of its is answered', async () => {
+    const [owner, caller] = await Promise.all([computer(fabric, 'shut-owner'), computer(fabric, 'shut-caller')])
+    let node = await lists(owner!, caller!, 'a')
+    const host = await lists(caller!, owner!, 'e')
+    const answer = async (): Promise<string> => {
+      try {
+        const client = caller!.mms.netEngine.client(host)
+        await client.rpc('routed.threads.list', {}, { id: newId('rpc'), deadlineMs: 2_000 })
+        return 'answered'
+      } catch (error) {
+        return String((error as { code?: string }).code ?? error)
+      }
+    }
+    const reach = () => {
+      fabric.network.dial(caller!.fake!, owner!.endpoint)
+      fabric.network.dial(owner!.fake!, caller!.endpoint)
+    }
+    reach()
+    await give(owner!, node, FULL)
+    await eventually(async () => expect(await answer()).toBe('answered'))
+    await give(owner!, node, { blocked: true })
+    expect(await answer()).not.toBe('answered')
+
+    // From here on: at every write of its row, and at every call it tries, it is blocked.
+    const peers = peersOf(owner!)
+    const { policy } = owner!.mms.net.runtime()
+    const open: string[] = []
+    let writes = 0
+    for (const name of ['add', 'update', 'updateReleasing', 'replaceWith', 'prune', 'advance'] as const) {
+      const run = (peers[name] as (...args: unknown[]) => unknown).bind(peers)
+      ;(peers as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        const done = run(...args)
+        const row = peers.byEndpoint(caller!.endpoint)
+        if (row) {
+          writes += 1
+          if (!policy.isBlocked(row.localId) || policy.get(row.localId).work) open.push(`${name} ${row.state}`)
+        }
+        return done
+      }
+    }
+    const answers = new Map<string, number>()
+    let trying = true
+    const tries = (async () => {
+      while (trying) {
+        const said = await answer()
+        answers.set(said, (answers.get(said) ?? 0) + 1)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+    })()
+    const back = async (binding: string, way: string) => {
+      node = await lists(owner!, caller!, binding)
+      expect(saved(owner!, node), way).toMatchObject({ ...FULL, blocked: true })
+      reach()
+      // Connected again, and still refused: not only out of reach.
+      await eventually(async () => expect(await answer(), way).toBe('policy_denied'))
+    }
+    try {
+      await back('b', 'another sign-in')
+      await automatic(owner!, false)
+      await automatic(owner!, true)
+      await back('b', 'automatic computers off and on')
+      owner!.mms.netEngine.pairing().endedByOther(node, 'signed_out_there')
+      await eventually(() => expect(peers.get(node)?.state).toBe('ended'))
+      await back('c', 'signed out there and in again')
+    } finally {
+      trying = false
+      await tries
+    }
+    expect(writes).toBeGreaterThan(0)
+    expect(open).toEqual([])
+    expect([...answers.keys()]).toContain('policy_denied')
+    expect([...answers.keys()]).not.toContain('answered')
+  }, 90_000)
+
+  it.each(['it joins this one', 'this one joins it'] as const)('starts from the default after a Remove, also when a level was kept for its account before: %s', async (way) => {
+    const name = way === 'it joins this one' ? 'in' : 'out'
+    const [owner, caller] = await Promise.all([computer(fabric, `took-${name}-owner`), computer(fabric, `took-${name}-caller`)])
+    const again = async () => (name === 'in' ? (await fabric.pair(owner!, caller!)).callerOnOwner : (await fabric.pair(caller!, owner!)).ownerOnCaller)
+    const first = await lists(owner!, caller!, 'd')
+    await give(owner!, first, FULL)
+    // Kept for its account, and nothing uses it up: no row of the account comes back.
+    await automatic(owner!, false)
+    expect(peersOf(owner!).reserved(computerReservation(caller!.endpoint))).toBeDefined()
+    const byHand = await again()
+    expect(saved(owner!, byHand)).toMatchObject({ ...FULL, blocked: false })
+    await owner!.dispatch('netEngine.remove', { node: byHand }, true)
+    expect(peersOf(owner!).earlierAccess(caller!.endpoint)).toBeUndefined()
+    const last = await again()
+    expect(saved(owner!, last)).toMatchObject({ ...WORK, blocked: false })
+    expect(device(owner!, last)?.hadAccess).toBeUndefined()
+  }, 90_000)
+})
+
 describe('which computer a level is kept for', () => {
   const PROVEN = computerIdOf(Buffer.alloc(32, 7))
   const KEY = '11'.repeat(32)
@@ -255,6 +392,57 @@ describe('which computer a level is kept for', () => {
     peers.prune(second)
     expect(peers.earlierAccess(KEY)).toBeUndefined()
     expect(policy.saved(peers.add(row()).localId)).toMatchObject(WORK)
+  })
+})
+
+describe('what it had before, while the account does not list it', () => {
+  const KEY = '55'.repeat(32)
+  const RESERVED = computerReservation(KEY)
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), 'level-kept-'))
+    const db = new NetDatabase({ profileDir: dir })
+    onTestFinished(() => {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    const policy = new SqliteNodePolicy(db, { now: () => 1 } as never)
+    const peers = new EnginePeerStore(db)
+    peers.policyMoved = () => policy.reread()
+    const add = (binding = 'a') =>
+      peers.add(
+        { endpoint: KEY, fingerprint: 'f', grant: String(Math.random()), name: 'Mac', state: 'connected', source: 'account', computerBinding: binding.repeat(64), pairedAt: 1 },
+        peers.reserved(RESERVED) ? RESERVED : undefined
+      ).localId
+    const node = add()
+    policy.set(node, VIEW)
+    peers.update(node, { hadAccess: FULL })
+    return { peers, policy, add, node }
+  }
+
+  it('comes along with its level when it is back', () => {
+    const { peers, policy, add, node } = setup()
+    peers.prune(node, true)
+    const back = add('b')
+    expect(policy.saved(back)).toMatchObject(VIEW)
+    expect(peers.get(back)?.hadAccess).toEqual(FULL)
+  })
+
+  it('goes with its level when its owner removes it, blocked or not', () => {
+    for (const blocked of [false, true]) {
+      const { peers, policy, add, node } = setup()
+      policy.set(node, { blocked })
+      peers.prune(node)
+      const back = add('b')
+      expect(policy.saved(back)).toMatchObject({ ...WORK, blocked })
+      expect(peers.get(back)?.hadAccess).toBeUndefined()
+    }
+  })
+
+  it('is said no more once its level is no less than that', () => {
+    const { peers, policy, add, node } = setup()
+    policy.set(node, FULL)
+    peers.prune(node, true)
+    expect(peers.get(add('b'))?.hadAccess).toBeUndefined()
   })
 })
 

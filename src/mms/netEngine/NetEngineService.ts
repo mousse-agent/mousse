@@ -1785,6 +1785,7 @@ export class NetEngineService implements EngineDirectoryPort {
         const earlier = started.peers.byEndpoint(request.joiner)
         const from = started.peers.earlierAccess(request.joiner)
         const kept = from && started.peers.savedAccess(from)
+        const lost = from && started.peers.lostAccess(from)
         if (earlier) started.peers.prune(earlier.localId)
         started.pairing.forgetOwed(request.joiner)
         const row = started.peers.add({
@@ -1800,6 +1801,7 @@ export class NetEngineService implements EngineDirectoryPort {
         })
         // A computer that added this one over SSH starts at Full control, saved before its grant.
         started.rt.policy.set(row.localId, { ...(kept ?? accessPreset('full').fields), blocked: false })
+        if (lost) started.peers.update(row.localId, { hadAccess: lost })
         this.helper?.claim(request.joiner)
         this.changed()
         return row.localId
@@ -2837,7 +2839,8 @@ export class NetEngineService implements EngineDirectoryPort {
       }
       const common = commonAccess(chosen.map((node) => policyView(rt.policy.saved(node))))
       const access = { ...common, work: common.work === true, agentReach: common.agentReach ?? 'none' }
-      const had = chosen.map((node) => peers.savedAccess(node)!).find((each) => accessLowered(each, access))
+      const lost = [to, ...from].map((node) => peers.lostAccess(node)).find(Boolean)
+      const had = lost ?? chosen.map((node) => peers.savedAccess(node)!).find((each) => accessLowered(each, access))
       rt.policy.set(to, { ...access, blocked })
       if (had && peers.get(to)) peers.update(to, { hadAccess: had })
     }

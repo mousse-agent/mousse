@@ -2065,6 +2065,7 @@ export class EnginePairing {
       const reserved = peers.reserved(reservedFor)
       if (letIn && reserved && this.port.levelSaved?.(reserved)) {
         this.port.copyAccess?.(reserved, existing.localId)
+        this.pickedNow(receipt, identity, existing.localId)
       } else if (letIn && access && !this.port.levelSaved?.(existing.localId)) {
         if (!this.port.applyAccess) return
         this.port.applyAccess(existing.localId, access)
@@ -2133,7 +2134,6 @@ export class EnginePairing {
       reservedFor ? { reservedFor } : {}
     )
     if (projection?.phone && !row.deviceKind) peers.update(row.localId, { deviceKind: 'phone' })
-    if (receipt && this.pickedFor.delete(`${receipt} ${identity}`) && row.hadAccess) peers.update(row.localId, { hadAccess: null })
     if (!account) this.port.unblock?.(row.localId)
     this.helper().claim(identity)
     if (older) {
@@ -2143,6 +2143,7 @@ export class EnginePairing {
     }
     this.port.granted?.(row.localId)
     this.clearOld(row.localId)
+    this.pickedNow(receipt, identity, row.localId)
     this.port.changed()
   }
 
@@ -2169,12 +2170,21 @@ export class EnginePairing {
       this.port.mergeAccess?.(reserved && !back.computerBinding ? [node, reserved] : [node], node, reserved ? [node, reserved] : [node])
     else {
       if (reserved && this.port.levelSaved?.(reserved)) {
-        const before = this.port.peers.savedAccess(node)
+        const before = this.port.peers.lostAccess(node) ?? this.port.peers.savedAccess(node)
         if (before) this.port.peers.update(node, { hadAccess: before })
         this.port.copyAccess?.(reserved, node)
       }
       if (!account) this.port.unblock?.(node)
     }
+  }
+
+  /**
+   * Its owner picked this access in the device's own Allow, which showed what it had: that is no news. Last, after what
+   * older pairings with it left was taken up.
+   */
+  private pickedNow(receipt: string | undefined, identity: string, node: NodeId): void {
+    if (receipt && this.pickedFor.delete(`${receipt} ${identity}`) && this.port.peers.get(node)?.hadAccess)
+      this.port.peers.update(node, { hadAccess: null })
   }
 
   /** The access saved here for the device `identity`, which a new pairing with it keeps. */
