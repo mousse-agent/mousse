@@ -5,6 +5,7 @@ import {
   PHONE_SPEECH_MAX_TEXT_BYTES,
   PHONE_SPEECH_METHODS,
   PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
+  type NamedSpeechModel,
   type PhoneSpeechAudioPart,
   type PhoneSpeechChoice,
   type PhoneSpeechDownloadProgress,
@@ -22,6 +23,8 @@ import { trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
 import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
+import { forOlderComputer } from './olderComputer'
+import { currentSpeechPreferences } from './speechPreferences'
 
 /** Error raised when a remote computer refuses a speech operation (e.g. `no_host`, `no_model`, `unavailable`). */
 export class RemoteSpeechError extends Error {
@@ -114,12 +117,26 @@ export async function remoteSpeechCall<T>(
   }
 }
 
+/** The model this computer asks `node` for; undefined for that computer's own choice. */
+function modelAskedOf(node: string, kind: PhoneSpeechKind): NamedSpeechModel | undefined {
+  const asked = currentSpeechPreferences().remoteModels?.[node]?.[kind]
+  return asked && { model: asked.model, ...(asked.voice ? { voice: asked.voice } : {}) }
+}
+
+/** What `node` offers for `kind`; with `model`, also the voice and voices of that model. */
 export async function fetchRemoteSpeechOptions(
   node: string,
   kind: PhoneSpeechKind,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  model?: PhoneSpeechChoice
 ): Promise<PhoneSpeechOptions> {
-  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.options, { kind }, { signal })
+  const ask = (params: Record<string, unknown>) => remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.options, params, { signal })
+  const params = { kind, ...(model ? { model } : {}) }
+  const answer = await ask(params).catch((error: unknown) => {
+    const fewer = forOlderComputer(params, error)
+    if (!fewer || signal?.aborted) throw error
+    return ask(fewer)
+  })
   return unwrapSpeechAnswer<PhoneSpeechOptions>(answer, 'Could not read speech settings from the remote computer.')
 }
 
@@ -212,11 +229,14 @@ export function normalizeRemoteAudioMime(mimeType: string | undefined): string {
   return 'audio/webm'
 }
 
-/** Uploads a recording in Net-frame-sized chunks and transcribes it on `node`. */
+/**
+ * Uploads a recording in Net-frame-sized chunks and transcribes it on `node`, with `model` or else the one this
+ * computer asks it for. The first piece names the model too, so `node` starts with it while the rest arrives.
+ */
 export async function transcribeOnRemoteComputer(
   node: string,
   recording: Blob,
-  options: { onPartial?: (text: string) => void; signal?: AbortSignal } = {}
+  options: { onPartial?: (text: string) => void; signal?: AbortSignal; model?: PhoneSpeechChoice } = {}
 ): Promise<string> {
   options.signal?.throwIfAborted()
   const bytes = new Uint8Array(await recording.arrayBuffer())
@@ -225,23 +245,27 @@ export async function transcribeOnRemoteComputer(
     throw new Error('The recording is too long to transcribe remotely. Record a shorter message.')
   }
   const upload = nextRequestId('rec')
+  let model = options.model ?? modelAskedOf(node, 'dictation')?.model
   const parts = Math.ceil(bytes.byteLength / RAW_UPLOAD_CHUNK_BYTES)
   for (let index = 0; index < parts; index += 1) {
     options.signal?.throwIfAborted()
     const slice = bytes.subarray(index * RAW_UPLOAD_CHUNK_BYTES, (index + 1) * RAW_UPLOAD_CHUNK_BYTES)
-    const uploadResult = await remoteSpeechCall<unknown>(
-      node,
-      PHONE_SPEECH_METHODS.upload,
-      { upload, index, data: bytesToBase64(slice) },
-      { signal: options.signal }
-    )
+    const send = (params: Record<string, unknown>) =>
+      remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.upload, params, { signal: options.signal })
+    const piece = { upload, index, data: bytesToBase64(slice), ...(model && index === 0 ? { model } : {}) }
+    const uploadResult = await send(piece).catch((error: unknown) => {
+      const fewer = forOlderComputer(piece, error)
+      if (!fewer || options.signal?.aborted) throw error
+      model = undefined
+      return send(fewer)
+    })
     unwrapSpeechAnswer<{ ok: true; bytes: number }>(uploadResult, 'Could not upload the recording.')
   }
   const mimeType = normalizeRemoteAudioMime(recording.type)
   const answer = await remoteSpeechCall<unknown>(
     node,
     PHONE_SPEECH_METHODS.transcribe,
-    { upload, parts, mimeType },
+    { upload, parts, mimeType, ...(model ? { model } : {}) },
     {
       signal: options.signal,
       onProgress: (data) => {
@@ -477,20 +501,13 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * comes back with clips missing is tried again after a short wait; the clips already kept are not sent to the
  * speakers twice.
  */
-function isSpeedParamRejected(error: unknown): boolean {
-  if (error instanceof RemoteSpeechError) return error.code === 'invalid'
-  if (error && typeof error === 'object') {
-    const code = (error as { code?: unknown }).code
-    if (code === 'bad_request' || code === 'invalid') return true
-  }
-  return false
-}
-
 function fetchSegment(
   node: string,
   text: string,
-  speed: number | undefined,
-  speedState: { unsupported: boolean },
+  /** The speed and the model to ask for. */
+  wishes: Record<string, unknown>,
+  /** Fields this computer turned out to be too old for; kept for the parts that follow. */
+  unsupported: Set<string>,
   signal: AbortSignal,
   retryDelays: readonly number[]
 ): SegmentFetch {
@@ -509,8 +526,8 @@ function fetchSegment(
       const skip = kept
       let seen = 0
       const assembler = new ClipAssembler()
-      const sendSpeed = speed !== undefined && !speedState.unsupported
-      const params: Record<string, unknown> = sendSpeed ? { text, speed } : { text }
+      const params: Record<string, unknown> = { text }
+      for (const [field, wish] of Object.entries(wishes)) if (wish !== undefined && !unsupported.has(field)) params[field] = wish
       try {
         const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.speak, params, {
           signal,
@@ -532,9 +549,9 @@ function fetchSegment(
         return null
       } catch (error) {
         if (signal.aborted) return null
-        // Older remote builds validate `speech.speak` with `exactKeys(['text'])` and reject `speed` with `bad_request`.
-        if (sendSpeed && kept === 0 && isSpeedParamRejected(error)) {
-          speedState.unsupported = true
+        const fewer = kept === 0 ? forOlderComputer(params, error) : null
+        if (fewer) {
+          for (const field of Object.keys(params)) if (!(field in fewer)) unsupported.add(field)
           attempt -= 1
           continue
         }
@@ -581,6 +598,8 @@ export interface RemoteSpeakTuning {
   retryDelays?: readonly number[]
   /** Waits out the silence after a part; resolves early when `signal` aborts. */
   wait?: (ms: number, signal: AbortSignal) => Promise<void>
+  /** The model to read with; null for the other computer's own choice. By default the one this computer asks it for. */
+  named?: NamedSpeechModel | null
 }
 
 /**
@@ -594,7 +613,7 @@ async function playRemoteSegments(
   node: string,
   nextSegment: (signal: AbortSignal) => Promise<RemoteSegment | null>,
   options: SpeakOptions,
-  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep }: RemoteSpeakTuning
+  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep, named = modelAskedOf(node, 'readAloud') }: RemoteSpeakTuning
 ): Promise<void> {
   let started = false
   let playError: unknown = null
@@ -615,13 +634,13 @@ async function playRemoteSegments(
     started = true
     options.onPlaying()
   }
-  const speedState = { unsupported: false }
+  const unsupported = new Set<string>()
   const fetchNext = async (): Promise<{ fetch: SegmentFetch; pauseAfter: number; spans?: readonly SpeechHighlightSpan[] } | null> => {
     const segment = await nextSegment(signal)
     if (!segment || signal.aborted) return null
     const speed = options.speed()
     return {
-      fetch: fetchSegment(node, segment.text, speed, speedState, signal, retryDelays),
+      fetch: fetchSegment(node, segment.text, { speed, ...named }, unsupported, signal, retryDelays),
       pauseAfter: segment.pauseAfter / Math.max(1, speed),
       spans: segment.spans
     }

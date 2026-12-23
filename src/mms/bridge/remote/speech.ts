@@ -37,7 +37,7 @@ export const PHONE_SPEECH_CAPABILITIES = {
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 /** Provider catalog ids, e.g. `whisper-1` or `canopylabs/orpheus-v1-english`; only compared with the offered list. */
-const MODEL_ID = /^[\w./:@+-]{1,256}$/
+const MODEL_ID = /^[^\p{Cc}]{1,256}$/u
 /** Local model ids from the manifests, e.g. `kokoro-82m`. */
 const LOCAL_MODEL_ID = /^[a-z0-9][a-z0-9.-]{0,63}$/
 /** Pieces in the longest recording, with room for a short last piece. */
@@ -92,7 +92,21 @@ function selectionChoice(value: unknown): void {
   } else bad()
 }
 
-const VOICE_ID = /^[\w.-]{1,128}$/
+/** Voices are named by whoever serves the model, e.g. `af_heart` or `English (US): Ava`; only compared with its list. */
+const VOICE_ID = /^[^\p{Cc}]{1,128}$/u
+
+/** The optional `model` of a request that names one, and its `voice` where one is taken. */
+function namedModel(p: Record<string, unknown>): void {
+  if (Object.hasOwn(p, 'model')) selectionChoice(p.model)
+  if (!Object.hasOwn(p, 'voice')) return
+  if (!Object.hasOwn(p, 'model') || typeof p.voice !== 'string' || !VOICE_ID.test(p.voice)) bad()
+}
+
+/** What a request says about its model, for the window that runs it. */
+const named = (p: Record<string, unknown>): Record<string, unknown> => ({
+  ...(p.model !== undefined ? { model: p.model } : {}),
+  ...(p.voice !== undefined ? { voice: p.voice } : {})
+})
 
 /** Exact DTO checks, before admission. Returns the params unchanged. */
 export function validatePhoneSpeechParams(method: string, value: unknown): Record<string, unknown> {
@@ -100,8 +114,9 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
   switch (method) {
     case PHONE_SPEECH_METHODS.options:
     case PHONE_SPEECH_METHODS.warm:
-      exactKeys(p, ['kind'])
+      exactKeys(p, ['kind'], ['model', 'voice'])
       kind(p.kind)
+      namedModel(p)
       return p
     case PHONE_SPEECH_METHODS.choose: {
       exactKeys(p, ['kind', 'selection'])
@@ -132,7 +147,8 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
       return p
     }
     case PHONE_SPEECH_METHODS.upload:
-      exactKeys(p, ['upload', 'index', 'data'])
+      exactKeys(p, ['upload', 'index', 'data'], ['model'])
+      namedModel(p)
       if (typeof p.upload !== 'string' || !UPLOAD_ID.test(p.upload)) bad()
       integer(p.index, 0, MAX_UPLOAD_PARTS - 1)
       if (
@@ -145,7 +161,8 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
         bad()
       return p
     case PHONE_SPEECH_METHODS.transcribe:
-      exactKeys(p, ['upload', 'parts', 'mimeType'])
+      exactKeys(p, ['upload', 'parts', 'mimeType'], ['model'])
+      namedModel(p)
       if (typeof p.upload !== 'string' || !UPLOAD_ID.test(p.upload)) bad()
       integer(p.parts, 1, MAX_UPLOAD_PARTS)
       if (
@@ -156,7 +173,8 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
         bad()
       return p
     case PHONE_SPEECH_METHODS.speak:
-      exactKeys(p, ['text'], ['speed'])
+      exactKeys(p, ['text'], ['speed', 'model', 'voice'])
+      namedModel(p)
       if (
         typeof p.text !== 'string' ||
         !p.text ||
@@ -195,7 +213,7 @@ async function handlePhoneSpeech(
     })
   switch (method) {
     case PHONE_SPEECH_METHODS.options:
-      return submit('options', params.kind as PhoneSpeechKind, {})
+      return submit('options', params.kind as PhoneSpeechKind, named(params))
     case PHONE_SPEECH_METHODS.choose:
       return submit('choose', params.kind as PhoneSpeechKind, { selection: params.selection })
     case PHONE_SPEECH_METHODS.download:
@@ -212,7 +230,8 @@ async function handlePhoneSpeech(
         params.upload as string,
         params.index as number,
         Buffer.from(params.data as string, 'base64'),
-        { node: context.caller.node, computer: isComputer(context.caller.node) }
+        { node: context.caller.node, computer: isComputer(context.caller.node) },
+        params.model
       )
     case PHONE_SPEECH_METHODS.transcribe: {
       const upload = params.upload as string
@@ -221,13 +240,14 @@ async function handlePhoneSpeech(
       // A window that transcribed the recording while it arrived has only its end left to do.
       const listened = await relay.listened(context.caller.node, upload, params.parts as number, {
         signal: context.signal,
-        progress: (data) => context.progress(data)
+        progress: (data) => context.progress(data),
+        model: params.model
       })
       if (listened) {
         relay.dropUpload(context.caller.node, upload)
         return listened
       }
-      const result = await submit('transcribe', 'dictation', { mimeType: params.mimeType }, audio)
+      const result = await submit('transcribe', 'dictation', { mimeType: params.mimeType, ...named(params) }, audio)
       // Keep the recording when no window ran it or no model was chosen, so the phone can open
       // Mousse or choose a model and try again. The upload expires on its own.
       const refused =
@@ -238,9 +258,9 @@ async function handlePhoneSpeech(
       return result
     }
     case PHONE_SPEECH_METHODS.speak:
-      return submit('speak', 'readAloud', { text: params.text, ...(params.speed !== undefined ? { speed: params.speed } : {}) })
+      return submit('speak', 'readAloud', { text: params.text, ...(params.speed !== undefined ? { speed: params.speed } : {}), ...named(params) })
     case PHONE_SPEECH_METHODS.warm:
-      return submit('warm', params.kind as PhoneSpeechKind, {})
+      return submit('warm', params.kind as PhoneSpeechKind, named(params))
     default:
       throw new NetError('forbidden')
   }

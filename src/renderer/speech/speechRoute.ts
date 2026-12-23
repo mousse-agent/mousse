@@ -5,6 +5,8 @@ import type { ReadAloudSelection } from '../../shared/readAloud'
 export interface RemoteSpeech {
   source: 'remote'
   node: string
+  /** Uses that computer's own choice, also when this one asks it for another model (`remoteModels`). */
+  ownChoice?: true
 }
 
 /** Where dictation runs: a model on this computer or a provider, or another computer. */
