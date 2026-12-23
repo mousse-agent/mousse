@@ -37,7 +37,8 @@ import type { GroupSendGuard } from '../GroupService'
  *   message ID: it is marked uncertain and never sent again.
  * - A bot that is no longer in the Group stops the binding for good: no further turns, and its pending replies are
  *   dropped. `access_denied` alone is no proof of that: Mousse Plus also answers it while the owner is signed out or
- *   their plan lapsed. So the Group's own list of bots decides, and anything else is tried again.
+ *   their plan lapsed. So the Group's own list of bots decides, and anything else is tried again. That list is read
+ *   again at each start for a bot noted as gone, as earlier versions noted that at any `access_denied`.
  * - Who may mention the bot, and which channels it is in, are read again for each mention, and before its answer is
  *   posted. The answer waits its turn, and maybe for a new pass, after that: they are read once more right before each
  *   write. Once written, it can't be taken back.
@@ -179,7 +180,7 @@ export interface GroupBotBridgeState {
   pending: PendingGroupReply[]
   /** opIds of replies that may or may not have been posted; never sent again (bounded). */
   uncertain?: string[]
-  /** The bot was removed or lost access: nothing more is done for this binding. */
+  /** The Group no longer lists the bot: nothing is done for this binding unless it lists it again. */
   revoked?: true
 }
 
@@ -868,7 +869,6 @@ export class GroupBotBridge {
 
   private async pollState(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
     let state = this.store.load(binding)
-    if (state.revoked) return 'revoked'
     /**
      * What was forgotten since this poll began. Each save takes it out of the whole state again, as words held elsewhere
      * during a wait come back into it; and nothing is sent but what the state has (`send`).
@@ -902,6 +902,14 @@ export class GroupBotBridge {
     })
     const offered = await this.groups.capabilities()
     if (!NEEDED.every((op) => offered.includes(op))) return 'unsupported'
+    if (state.revoked) {
+      // Earlier versions noted this at any `access_denied`. Only the Group's own list tells: one that can't be read is tried again.
+      const { bots } = await this.groups.call('groups.info', { groupId: binding.groupId })
+      if (!bots.some((bot) => bot.botId === binding.botId)) return 'revoked'
+      const { revoked: _revoked, ...rest } = state
+      state = rest
+      save()
+    }
     const revoke = () => {
       state = { ...state, pending: [], revoked: true }
       save()
