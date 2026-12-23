@@ -261,6 +261,8 @@ export type ClaudeSubscriptionChatInput = {
   cwd: string
   model: string
   prompt: string
+  /** A bot's turn Claude Code saves no session of, and none is resumed for (`TurnInput.unwritten`). */
+  unwritten?: true
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
   /** Immutable head entry ID before this turn (`latestModelHeadEntryId`), or `null`. */
@@ -3809,7 +3811,8 @@ export class ClaudeSubscriptionProviderService {
     if (previous && !input.continuation) previous.meta.pushedFailed = false
     const instanceId = input.instanceId ?? CLAUDE_INSTANCE_ID
     // A native session belongs to one instance; another instance starts fresh.
-    let stored = this.settings.sessions?.[input.threadId]
+    // A turn nothing is kept of goes on with nothing either.
+    let stored = input.unwritten ? undefined : this.settings.sessions?.[input.threadId]
     if (stored?.fork && (input.historyHandedOver || input.handoffUnplanned || locked)) {
       // The prompt carries the parent's history, or whether turns ran elsewhere since the branch was made
       // is unknown: the branch is not resumed beside it.
@@ -4214,7 +4217,9 @@ export class ClaudeSubscriptionProviderService {
         readOnlyChild,
         botWarm ? claudeBotLaunchKey(botWarm, claudeBotOptions(lockedTurn!, { env, mousseTools: Boolean(input.mcp) }), flags) : null,
         signIn.identity ?? null,
-        credentialKey ?? null
+        credentialKey ?? null,
+        // A process whose turns are not saved never takes one that is, nor the other way round.
+        input.unwritten ?? false
       ]
       const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, headNow)
       if (!resume && !branch && !reusable && candidate) {
@@ -4342,11 +4347,14 @@ export class ClaudeSubscriptionProviderService {
         for (const name of CLAUDE_BOT_REMOVED_OPTIONS) delete options[name]
         // The same thread's own session resumes; nothing else is carried over.
         if (resume) options.resume = resume
+        if (input.unwritten) options.persistSession = false
         return options
       }
       // A batch offered before the live run exists would have nowhere to go, so a turn takes queued messages only once
       // its message is pushed.
       const startSteering = (): void => {
+        // Without a saved session there is nothing to start over from for a message taken in on the way: it waits for the end.
+        if (input.unwritten) return
         unregister ??= input.delivery?.register({ offer })
         if (holdTimer) return
         holdTimer = setInterval(() => {
@@ -4697,6 +4705,7 @@ export class ClaudeSubscriptionProviderService {
       assertSignIn()
       const sessionId = frames.sessionId
       if (!success || !sessionId) throw new Error('Claude Code ended before completing the turn')
+      if (input.unwritten) return frames.text
       this.settings.sessions = {
         ...this.settings.sessions,
         [input.threadId]: { sessionId, cwd: resolve(input.cwd), model: selected.baseId, usageBaseline: metrics.snapshot(), instanceId, credentialIdentity, turns: withTurn(sessionId), ...ranEntrypoint() }
@@ -4769,7 +4778,7 @@ export class ClaudeSubscriptionProviderService {
         // that session, and the adapter may fingerprint it (`commitInterrupted`, `commitFailed`).
         const stopped = !success && sessionId !== undefined && (input.signal?.aborted === true || usageLimited)
         const savedSessionId = baseline?.sessionId ?? (stopped ? sessionId : undefined)
-        if (savedSessionId && this.configured()) {
+        if (savedSessionId && !input.unwritten && this.configured()) {
           const current = this.settings.sessions?.[input.threadId]
           // A fork's branch Claude Code made is the thread's session now, whatever became of the turn.
           const { fork: _made, entrypoint: _ranWith, ...kept }: Partial<SavedSession> = current?.sessionId === savedSessionId ? current : {}
