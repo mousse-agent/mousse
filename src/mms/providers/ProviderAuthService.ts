@@ -681,8 +681,8 @@ export class ProviderAuthService {
       try {
         await this.models.getAuth(model)
       } catch (error) {
-        // The sign-in could not be renewed (an `invalid_grant`, an expired refresh token): it has to be redone.
-        throw new UsageProblemError('session_expired', friendlyOAuthError(this.getProviderDisplayName(providerId), error))
+        // Refused (an `invalid_grant`, an expired refresh token): it has to be redone. Anything else may work next time.
+        throw new UsageProblemError(signInEnded(error) ? 'session_expired' : 'unavailable', friendlyOAuthError(this.getProviderDisplayName(providerId), error))
       }
     }
     const credential = this.credentials.get(providerId) as unknown as Record<string, unknown> | undefined
@@ -830,20 +830,17 @@ export class ProviderAuthService {
   }
 }
 
+/** Whether a sign-in that could not be renewed was refused, not merely out of reach: only a new sign-in helps then. */
+function signInEnded(error: unknown): boolean {
+  return /invalid_grant|invalid_token|refresh token|expired|HTTP 40[01]\b/i.test(error instanceof Error ? error.message : String(error))
+}
+
 /** Collapse verbose OAuth/stack traces into a short reconnect prompt. */
 export function friendlyOAuthError(providerLabel: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error)
-  const lower = detail.toLowerCase()
-  if (
-    lower.includes('invalid_grant') ||
-    lower.includes('refresh token') ||
-    lower.includes('token refresh') ||
-    lower.includes('oauth refresh failed') ||
-    lower.includes('expired')
-  ) {
-    return `${providerLabel} session expired. Reconnect it in Settings.`
-  }
-  if (lower.includes('network') || lower.includes('enotfound') || lower.includes('fetch failed')) {
+  if (signInEnded(error)) return `${providerLabel} session expired. Reconnect it in Settings.`
+  // A renewal that runs out of time ends as "Login cancelled".
+  if (/network|enotfound|fetch failed|timed? ?out|login cancelled|HTTP (?:429|5\d\d)\b/i.test(detail)) {
     return `Could not reach ${providerLabel}. Check your connection and try again.`
   }
   return `Could not refresh ${providerLabel} login. Reconnect it in Settings.`
