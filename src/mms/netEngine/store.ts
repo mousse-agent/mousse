@@ -278,10 +278,10 @@ export function directionOf(row: Pick<EnginePeerRow, 'deviceKind' | 'source' | '
 
 /**
  * Whether no pairing made by hand lets the computer of `row` in here: only the Mousse ID account does, or nothing. One
- * its owner paired by hand just to use it is such a row too, so a refusal by the account ends its level as well.
+ * its owner paired by hand just to use it, or added over SSH, is such a row too, so a refusal by the account ends its level as well.
  */
 export const notLetInByHand = (row: EnginePeerRow): boolean =>
-  !row.deviceKind && (row.source === 'account' || !!row.accountOnly || (!row.source && row.ways === 'out'))
+  !row.deviceKind && (row.source === 'account' || !!row.accountOnly || directionOf(row) === 'out')
 
 /**
  * A Send link joined from this computer (kind 2): its ticket, and what Connect approved and shares back, kept so a

@@ -678,6 +678,8 @@ describe('a level while its pairing is not one', () => {
     for (const [change, left] of [
       [{ accountGrant: 'a'.repeat(64), accountOnly: true }, WORK],
       [{ grant: '', ways: 'out' }, WORK],
+      [{ grant: '', source: 'ssh', ssh: { routeId: 'r' } }, WORK],
+      [{ source: 'ssh', ways: 'in' }, FULL],
       [{}, FULL],
       [{ ways: 'in' }, FULL]
     ] as const) {
