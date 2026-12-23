@@ -396,6 +396,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
 - Reminders under a bot's reply are compact rows with a live countdown, Pause, and Cancel with Undo. Asking a bot for its reminders shows the same rows.
+- Pause works on the reminders of a bot on another computer, and a row says why when Pause, Resume or Cancel fails.
 - A bot chat message's time sits at the end of its last line when there is room.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
