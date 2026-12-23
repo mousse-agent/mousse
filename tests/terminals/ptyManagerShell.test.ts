@@ -5,17 +5,21 @@ import { MAX_PTY_SCROLLBACK_CHARS, PtyManager } from '../../src/mms/terminals/Pt
 function terminals() {
   const started: Array<{ file: string; args: string[] | string; options: Record<string, any> }> = []
   let print: (data: string) => void = () => undefined
+  let foreground: string | undefined
   const manager = new PtyManager({
     treeSignaler: { signal() {} },
     spawnPty: ((file: string, args: string[], options: Record<string, unknown>) => {
       started.push({ file, args, options })
-      return { pid: 0, process: file, write() {}, resize() {}, kill() {}, onData: (listener: typeof print) => { print = listener }, onExit() {} }
+      return { pid: 0, get process() { return foreground ?? file }, write() {}, resize() {}, kill() {}, onData: (listener: typeof print) => { print = listener }, onExit() {} }
     }) as never
   })
-  return { manager, started, print: (data: string) => print(data) }
+  return { manager, started, print: (data: string) => print(data), runs: (program: string) => { foreground = program } }
 }
 
-afterEach(() => vi.unstubAllEnvs())
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+})
 
 describe('a terminal\'s shell', () => {
   it.runIf(process.platform !== 'win32')('is the person\'s own, started as this system\'s terminals start it, at the size of its view', () => {
@@ -29,6 +33,49 @@ describe('a terminal\'s shell', () => {
       options: { name: 'xterm-256color', cwd: '/', cols: 91, rows: 17, env: { SHELL: '/bin/zsh', COLORTERM: 'truecolor', TERM_PROGRAM: 'Mousse' } }
     })
     expect(started[0]!.options.env).not.toHaveProperty('CLAUDECODE')
+  })
+})
+
+describe('what tells a terminal from the others', () => {
+  it.runIf(process.platform !== 'win32')('is the program it runs, by name, and whether that is more than its shell', async () => {
+    vi.stubEnv('SHELL', '/bin/zsh')
+    const { manager, runs } = terminals()
+    const id = manager.create('shell', '/', { label: 'Dev server' })
+    expect((await manager.shownIn()).get(id)).toEqual({ program: 'zsh', busy: false, label: 'Dev server', cwd: '/' })
+    for (const [foreground, program, busy] of [['-zsh', 'zsh', false], ['/usr/bin/vim', 'vim', true], ['npm run dev', 'npm run dev', true]] as const) {
+      runs(foreground)
+      expect((await manager.shownIn()).get(id)).toMatchObject({ program, busy })
+    }
+  })
+
+  it('is its shell on Windows, which knows only the type of the terminal, and never says what runs in it', async () => {
+    vi.stubEnv('SHELL', '/bin/zsh')
+    vi.stubEnv('COMSPEC', 'C:\\Windows\\System32\\cmd.exe')
+    const { manager, started, runs } = terminals()
+    const id = manager.create('shell', '/', { threadId: 'thread' })
+    runs('xterm-256color')
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    const shown = (await manager.shownIn('thread')).get(id)!
+    expect(shown).not.toHaveProperty('busy')
+    expect(started[0]!.file.replace(/\.exe$/i, '').endsWith(shown.program)).toBe(true)
+    expect(manager.terminalsOf('thread')[0]).not.toHaveProperty('foreground')
+  })
+
+  it('is the last title its programs gave it, also in two pieces or long ago', async () => {
+    const { manager, print } = terminals()
+    const id = manager.create('shell', '/')
+    const title = async () => (await manager.shownIn()).get(id)!.title
+    expect(await title()).toBeUndefined()
+    print('\u001b]0;sam@studio: ~/work\u0007$ vim keys.ts\r\n\u001b]2;keys.ts - VIM\u001b\\\u001b[?1049h')
+    expect(await title()).toBe('keys.ts - VIM')
+    print('\u001b]0;half a ti')
+    expect(await title()).toBe('keys.ts - VIM')
+    print('tle\u0007')
+    expect(await title()).toBe('half a title')
+    for (let sent = 0; sent <= MAX_PTY_SCROLLBACK_CHARS; sent += 1_000) print(`${'x'.repeat(999)}\n`)
+    expect(await title()).toBe('half a title')
+    print('\u001b]0;\u0007')
+    expect(await title()).toBeUndefined()
   })
 })
 
