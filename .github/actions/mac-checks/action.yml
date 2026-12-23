@@ -1,0 +1,17 @@
+name: Mac checks
+description: The tests whose code differs on macOS and has no other macOS run. Needs npm ci, the Rust toolchain and a built voice engine.
+
+runs:
+  using: composite
+  steps:
+    - name: Test the voice engine
+      shell: bash
+      working-directory: native/voice-engine
+      run: cargo test --release --locked
+    - name: Test listing a bot's folder through its handle
+      shell: bash
+      run: npx vitest run tests/net/bridge/remote/botFolderListing.test.ts
+    # One at a time (tests/test-lanes.json).
+    - name: Test the real clipboard
+      shell: bash
+      run: npx vitest run --project clipboard

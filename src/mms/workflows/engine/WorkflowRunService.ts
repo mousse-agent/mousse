@@ -1515,7 +1515,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           inst.workspaceRevision = await mutationLease?.complete?.(signal.aborted ? 'stopped' : 'failed')
           throw error
         } finally {
-          if (mutationLease && !mutationLease.release()) throw new Error('Workflow workspace mutation lease ownership was lost')
+          mutationLease?.release()
         }
       }, signal)
     } catch (error) {

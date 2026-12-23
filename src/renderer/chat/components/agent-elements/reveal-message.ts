@@ -16,7 +16,7 @@ function escape(value: string): string {
 
 /**
  * The element that shows a message: a permission request's row, a reply's first text, a prompt's
- * bubble or a notice. Null when none is mounted (a message drawn only as tool calls).
+ * bubble, an agent's row or a notice. Null when none is mounted (a message drawn only as tool calls).
  */
 export function messageElement(root: ParentNode, messageId: string): HTMLElement | null {
   const id = escape(messageId);
@@ -30,7 +30,8 @@ export function messageElement(root: ParentNode, messageId: string): HTMLElement
   ];
   for (const selector of selectors) {
     const found = root.querySelector(selector);
-    if (found instanceof HTMLElement) return found;
+    // An agent's message keeps its words in the page while its row is closed: the row shows it.
+    if (found instanceof HTMLElement && !found.closest("[hidden]")) return found;
   }
   return null;
 }

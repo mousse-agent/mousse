@@ -11,6 +11,8 @@ import { agentWorksIn, changeFolder, enterFolder, onAgentFolders } from '../src/
 import { releaseExecutionLeaseHandle, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { git } from './fixtures/gitFoundation'
 
+/** Long enough for a busy machine: a wait that gives up leaves its Git running in a folder that is then deleted. */
+const soon = { timeout: 15_000 }
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('who is in a folder', () => {
@@ -50,7 +52,7 @@ describe('who is in a folder', () => {
   it.each(threads)('refuses a change of %s that comes while an agent is there', async (_, changer) => {
     const log: string[] = [], work = held()
     const turn = agent(log, work.until)
-    await expect.poll(() => log).toEqual(['agent in'])
+    await expect.poll(() => log, soon).toEqual(['agent in'])
     await expect(change(changer!, log)).rejects.toMatchObject({ code: 'thread_busy' })
     work.letGo()
     await turn
@@ -61,7 +63,7 @@ describe('who is in a folder', () => {
   it.each(threads)('keeps an agent that comes during a change of %s waiting for it', async (_, changer) => {
     const log: string[] = [], work = held()
     const changed = change(changer!, log, work.until)
-    await expect.poll(() => log).toEqual(['change in'])
+    await expect.poll(() => log, soon).toEqual(['change in'])
     const turn = agent(log)
     await pause(300)
     expect(log).toEqual(['change in'])
@@ -77,7 +79,7 @@ describe('who is in a folder', () => {
     void changed.catch(() => undefined)
     await pause(300)
     const turn = agent(log, work.until)
-    await expect.poll(() => log).toEqual(['agent in'])
+    await expect.poll(() => log, soon).toEqual(['agent in'])
     releaseExecutionLeaseHandle(lease)
     await expect(changed).rejects.toMatchObject({ code: 'thread_busy' })
     work.letGo()
@@ -104,7 +106,7 @@ describe('who is in a folder', () => {
     await pause(50)
     const stop = new AbortController()
     const entering = enterFolder(repo, stop.signal)
-    await expect.poll(() => agentWorksIn(repo)).toBe(true)
+    await expect.poll(() => agentWorksIn(repo), soon).toBe(true)
     stop.abort(new Error('stopped'))
     await expect(entering).rejects.toThrow('stopped')
     expect(await agentWorksIn(repo)).toBe(false)

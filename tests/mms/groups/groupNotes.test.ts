@@ -335,7 +335,7 @@ describe('notes an earlier form left readable', () => {
       const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
       const services = new MmsProfileServices(
         MousseConfigStore.loadProfile(home),
-        { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+        { homeDir: home, repoRoot: home, headless: true },
         null,
         home,
         { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID() }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { latestNightlyTag, nightlyDecision, nightlyVersion, ownMacPassed, previousStableTag } from './release-version.mjs';
+import { latestNightlyTag, nightlyDecision, nightlyVersion, previousStableTag } from './release-version.mjs';
 
 test('nightly versions carry the next stable version, the UTC date and the run number', () => {
   assert.equal(nightlyVersion('0.1.2', new Date('2026-10-21T23:30:00-05:00'), 17), '0.1.2-nightly.20261022.17');
@@ -24,15 +24,6 @@ test('a nightly builds only when forced, first, or behind master', () => {
   assert.equal(nightlyDecision({ previous: 'v0.1.2-nightly.20261021.3', aheadBy: 2, force: false }).build, true);
   assert.equal(nightlyDecision({ previous: 'v0.1.2-nightly.20261021.3', aheadBy: 0, force: true }).build, true);
   assert.equal(nightlyDecision({ previous: undefined, aheadBy: undefined, force: false }).build, true);
-});
-
-test('only a success of our own Mac counts as passed Mac checks', () => {
-  const statuses = (state, context = 'Mac checks (own Mac)') => ({ statuses: [{ context: 'CodeRabbit', state: 'success' }, { context, state }] });
-  assert.equal(ownMacPassed(statuses('success')), true);
-  assert.equal(ownMacPassed(statuses('failure')), false);
-  assert.equal(ownMacPassed(statuses('pending')), false);
-  assert.equal(ownMacPassed(statuses('success', 'Mac checks')), false);
-  assert.equal(ownMacPassed({ statuses: [] }), false);
 });
 
 test('stable notes start at the highest earlier stable tag, by version not by name', () => {

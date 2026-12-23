@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { randomBytes } from 'crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { BLOB_TEXT_THRESHOLD, blobPath, collectBlobs, encodeRow, missingPlaceholder, readBlob, writeBlob } from '../src/mms/data/threadDb/threadBlobs'
@@ -199,6 +199,20 @@ describe('thread blobs', () => {
     // Nothing refers to it, but it is fresh: collection keeps both the file and its folder.
     expect(collectBlobs(dir, new Set(), 60 * 60_000)).toBe(0)
     expect(existsSync(blobPath(dir, hash))).toBe(true)
+  })
+
+  it('a clean-up that fails after the rows are on disk does not fail the save', () => {
+    // A file where the blob folder should be: it cannot be read as a folder, on any system.
+    writeFileSync(join(dir, 'blobs'), '')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // The thread's first save, so the hourly clean-up is due with it.
+      expect(store.save(dir, { messages: [message('a', 'sent')] })).toMatchObject({ inserted: 1 })
+      expect(warn).toHaveBeenCalledWith('unused blobs of a thread could not be removed', expect.objectContaining({ dir }))
+      // What the store keeps in memory still follows the disk: the next save writes only what is new.
+      expect(store.save(dir, { messages: [message('a', 'sent'), message('b', 'next')] })).toMatchObject({ inserted: 1, updated: 0, deleted: 0 })
+    } finally { warn.mockRestore() }
+    expect(new ThreadDbStore(client).load(dir).messages.map((m) => m.content)).toEqual(['sent', 'next'])
   })
 
   it('collects blobs no row refers to once they are old, and never one a row refers to', () => {

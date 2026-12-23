@@ -176,7 +176,7 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
   describe('a request only a person may answer', () => {
     // The provider's reasons for asking itself (`ApprovalRecord.reason`), which no standing rule answers either.
     const REASONS = [
-      'Claude Code asks even in Full access: its own safety check.',
+      'One of your own Claude Code rules asks about this, so it asks in Full access too.',
       'Claude Code asks for this itself and does not allow it to be remembered.',
       'Claude Code asks for this itself and does not allow it to be remembered: Path is outside the allowed working directories',
       'Claude Code asks for this itself and does not allow it to be remembered: matched your ask rule Bash(git push:*)'

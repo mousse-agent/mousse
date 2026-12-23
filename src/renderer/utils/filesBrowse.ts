@@ -167,7 +167,7 @@ export function fileLocation(path: string): { path: string; root?: string } {
 export function folderErrorText(error: string): { text: string; detail: string } {
   const detail = error.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^\w*Error:\s*/, '')
   const text =
-    /not answering|folder_not_answering/i.test(detail) ? 'Drive not answering'
+    /(not|isn't) answering|folder_not_answering/i.test(detail) ? 'Drive not answering'
     : /older than this app|Restart Mousse/i.test(detail) ? 'Restart Mousse to browse here'
     : /Network and device paths/i.test(detail) ? 'Map the share to a drive first'
     : /Enter the full path|not a folder path|must be an absolute path/i.test(detail) ? 'Type the full path'

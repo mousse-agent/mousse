@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import {
   pullRequestIdentityKey,
+  sameLinkedPullRequest,
   type CreatePullRequestResult,
   type GitPullRequestInfo,
   type PullRequestActionResult,
@@ -372,14 +373,19 @@ export function clearViewedPullRequest(): void {
   useAppStore.setState({ viewedPullRequest: null })
 }
 
-/** The detail of a pull request opened from a chat link; null when none is selected. */
-export function useViewedPullRequestDetail(identity: ViewedPullRequest | null): PullRequestDetailEntry | null {
+/**
+ * The detail of a pull request read by its repository; null when there is none to read. With `following` it is read
+ * again on focus and run ends, as a thread's own pull request is; one opened from a chat link is not.
+ */
+export function useViewedPullRequestDetail(identity: ViewedPullRequest | null, following = false): PullRequestDetailEntry | null {
   const key = identity ? viewedPullRequestKey(identity) : null
   const entry = useGitPullRequestStore((state) => (key ? state.viewedDetails[key] ?? null : null))
   useEffect(() => {
     if (!identity) return
+    const release = following ? retainViewedPullRequest(identity) : undefined
     void refreshViewedPullRequest(identity)
-  }, [key])
+    return release
+  }, [key, following])
   return entry
 }
 
@@ -403,10 +409,11 @@ interface RetainedDetail {
 
 const retained = new Map<string, Retained>()
 const retainedDetails = new Map<string, RetainedDetail>()
+const retainedViewed = new Map<string, { viewed: ViewedPullRequest; count: number }>()
 let detach: (() => void) | null = null
 
 function refreshRetained() {
-  const { entries, details } = useGitPullRequestStore.getState()
+  const { entries, details, viewedDetails } = useGitPullRequestStore.getState()
   for (const { path, branch, projectId, threadId, tracked } of retained.values()) {
     // A branch that already has a pull request keeps refreshing, pushed with `-u` or not: its checks and merged state change.
     const known = entries[pullRequestKey(path, branch)]?.lookup
@@ -416,6 +423,9 @@ function refreshRetained() {
   for (const { path, number, projectId, threadId } of retainedDetails.values()) {
     // Merged is final; anything else can still get a review or a check.
     if (details[pullRequestDetailKey(path, number)]?.detail?.state !== 'merged') void refreshPullRequestDetail(path, number, { projectId, threadId })
+  }
+  for (const [key, { viewed }] of retainedViewed) {
+    if (viewedDetails[key]?.detail?.state !== 'merged') void refreshViewedPullRequest(viewed)
   }
 }
 
@@ -436,7 +446,7 @@ function attach() {
 }
 
 function detachIfIdle() {
-  if (retained.size === 0 && retainedDetails.size === 0 && detach) {
+  if (retained.size === 0 && retainedDetails.size === 0 && retainedViewed.size === 0 && detach) {
     detach()
     detach = null
   }
@@ -487,6 +497,19 @@ export function retainPullRequestDetail(path: string, number: number, projectId?
     if (!entry) return
     if (entry.count > 1) retainedDetails.set(key, { ...entry, count: entry.count - 1 })
     else retainedDetails.delete(key)
+    detachIfIdle()
+  }
+}
+
+function retainViewedPullRequest(viewed: ViewedPullRequest): () => void {
+  const key = viewedPullRequestKey(viewed)
+  retainedViewed.set(key, { viewed, count: (retainedViewed.get(key)?.count ?? 0) + 1 })
+  attach()
+  return () => {
+    const entry = retainedViewed.get(key)
+    if (!entry) return
+    if (entry.count > 1) retainedViewed.set(key, { ...entry, count: entry.count - 1 })
+    else retainedViewed.delete(key)
     detachIfIdle()
   }
 }
@@ -596,12 +619,23 @@ export interface ThreadPullRequestView {
   detailError: string | null
   /** The row's pull request is the thread's own link, not found by the branch name. */
   linked: boolean
+  /**
+   * The thread's link when it is not a pull request of the folder's repository: read by the repository the link names,
+   * and kept apart from `lookup`, so nothing that merges or closes by number in the folder can mean it.
+   */
+  elsewhere: LinkedElsewhere | null
+}
+
+export interface LinkedElsewhere {
+  viewed: ViewedPullRequest
+  detail: PullRequestDetail
 }
 
 /**
- * The pull request of a thread's folder. A pull request the thread is linked to is read by its number;
- * a thread with no link (or whose link cannot be read) finds it by its branch, and an open one found
- * that way is read in full too. Everything shares the store's flights and its 60 s age.
+ * The pull request of a thread's folder. A pull request the thread is linked to is read by its number there, and counts
+ * only when the answer is of the repository the link names; otherwise the link is read by that repository (`elsewhere`).
+ * A thread with no link of the folder's repository finds its pull request by its branch, and an open one found that way
+ * is read in full too. Everything shares the store's flights and its 60 s age.
  */
 export function useThreadPullRequest(input: {
   path: string | null
@@ -612,50 +646,46 @@ export function useThreadPullRequest(input: {
   /** The branch has an upstream; focus and run ends skip it unless it already has a pull request. */
   tracked?: boolean
   link?: ThreadPullRequestLink | null
+  /** The linked thread when it is on another computer: a link to another repository is read there first. */
+  remoteThreadId?: string | null
 }): ThreadPullRequestView {
   const { path, branch, projectId = null, threadId = null, tracked = true } = input
-  const linkNumber = input.link?.number ?? null
-  const linkedEntry = usePullRequestDetail(path, linkNumber, projectId, threadId)
-  const byBranch = findsByBranch(linkNumber, linkedEntry)
+  const link = input.link ?? null
+  const ownKey = path && link ? pullRequestDetailKey(path, link.number) : null
+  const ownEntry = useGitPullRequestStore((state) => (ownKey ? state.details[ownKey] ?? null : null))
+  // Known to be another repository's: the folder's pull request of that number is not read again for this thread.
+  const otherRepository = Boolean(link && ownEntry?.detail && !sameLinkedPullRequest(link, ownEntry.detail.identity))
+  usePullRequestDetail(otherRepository ? null : path, link?.number ?? null, projectId, threadId)
+  const viewed: ViewedPullRequest | null = link && ownEntry && (otherRepository || (!ownEntry.detail && ownEntry.error !== null))
+    ? { host: link.host, nameWithOwner: link.nameWithOwner, number: link.number, ...(input.remoteThreadId ? { threadId: input.remoteThreadId } : {}) }
+    : null
+  const viewedEntry = useViewedPullRequestDetail(viewed, true)
+  const byBranch = link === null || viewed !== null
   const lookup = usePullRequest(path, byBranch ? branch : null, projectId, threadId, tracked)
   const foundEntry = usePullRequestDetail(path, byBranch ? openFoundNumber(lookup) : null, projectId, threadId)
-  return composeThreadPullRequest({ linkNumber, linkedEntry, lookup, foundEntry })
-}
-
-/** A thread with no link, or whose linked pull request could not be read, finds its pull request by the branch. */
-export function findsByBranch(linkNumber: number | null, linkedEntry: PullRequestDetailEntry | null): boolean {
-  return linkNumber === null || (linkedEntry !== null && linkedEntry.detail === null && linkedEntry.error !== null)
-}
-
-/** The number of the open pull request a lookup found; a merged or closed one is not read in full. */
-export function openFoundNumber(lookup: GitPullRequestLookup | null): number | null {
-  return lookup?.state === 'found' && lookup.pullRequest.state === 'open' ? lookup.pullRequest.number : null
-}
-
-/** What the side card shows, from the reads of the linked pull request, the branch lookup and the found pull request's detail. */
-export function composeThreadPullRequest(input: {
-  linkNumber: number | null
-  linkedEntry: PullRequestDetailEntry | null
-  lookup: GitPullRequestLookup | null
-  foundEntry: PullRequestDetailEntry | null
-}): ThreadPullRequestView {
-  const { linkNumber, linkedEntry, lookup, foundEntry } = input
-  if (!findsByBranch(linkNumber, linkedEntry)) {
-    const detail = linkedEntry?.detail ?? null
+  if (!byBranch) {
+    const detail = ownEntry?.detail ?? null
     return {
       lookup: detail ? { state: 'found', pullRequest: detail } : null,
       detail,
-      detailError: linkedEntry?.error ?? null,
-      linked: true
+      detailError: ownEntry?.error ?? null,
+      linked: true,
+      elsewhere: null
     }
   }
   return {
     lookup,
     detail: foundEntry?.detail ?? null,
     // A link that could not be read says why, until the branch's own pull request has been read.
-    detailError: foundEntry ? foundEntry.error : linkNumber !== null ? linkedEntry?.error ?? null : null,
-    linked: false
+    detailError: foundEntry ? foundEntry.error : viewedEntry?.error ?? null,
+    linked: false,
+    elsewhere: viewed && viewedEntry?.detail ? { viewed, detail: viewedEntry.detail } : null
   }
+}
+
+/** The number of the open pull request a lookup found; a merged or closed one is not read in full. */
+export function openFoundNumber(lookup: GitPullRequestLookup | null): number | null {
+  return lookup?.state === 'found' && lookup.pullRequest.state === 'open' ? lookup.pullRequest.number : null
 }
 
 /** One pull request of a section: the folder and branch it was found for, and the thread or project it is read as. */

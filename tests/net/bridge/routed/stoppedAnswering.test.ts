@@ -33,8 +33,6 @@ function computer() {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     rpc: {
       dispatch: (method: string) => {
         if (method === 'net.info') return Promise.resolve({ routed: versions, bots: { 'bots.list': 1 } })
@@ -46,7 +44,7 @@ function computer() {
     }
   } as never)
   helloFirst(link.outbound)
-  const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const session = new EngineClient(link.outbound, {})
   const lookups: number[] = []
   const routed = new RoutedClient({
     // After the link closed there is no session: a lookup is what a wait for the link does.

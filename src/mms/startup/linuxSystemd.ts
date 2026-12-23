@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { OWNER_BUSY_EXIT_CODE } from '../../cli/mmsRuntime'
 import { StartupCommandError, formatManualCommand, runCommand } from './run'
 
 export const SYSTEMD_SERVICE_NAME = 'mousse-mms'
@@ -55,7 +56,10 @@ export function parseExecStart(value: string): { prefix: string; program: string
   return program ? { prefix, program, rest: value.slice(i) } : undefined
 }
 
-/** `environment` adds `Environment=` lines, e.g. the sandbox opt-out a headless Electron CLI needs. */
+/**
+ * Started again after a crash, but not when another service runs the home. `environment` adds
+ * `Environment=` lines, e.g. the sandbox opt-out a headless Electron CLI needs.
+ */
 export function buildSystemdUnitContent(
   cliPath: string,
   homeDir: string,
@@ -73,6 +77,7 @@ After=network.target
 [Service]
 ExecStart=${systemdWord(cliPath)} service run${execArguments.map((arg) => ` ${systemdWord(arg)}`).join('')}
 Restart=on-failure
+RestartPreventExitStatus=${OWNER_BUSY_EXIT_CODE}
 Environment=${systemdWord(`MOUSSE_HOME=${homeDir}`)}
 ${extra}
 [Install]

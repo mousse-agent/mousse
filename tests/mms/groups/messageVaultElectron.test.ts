@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import electron from 'electron'
@@ -47,3 +47,22 @@ it('keeps messages for the next start only where the OS protects the key, and ne
     expect(disk()).toEqual([])
   }
 }, 120_000)
+
+it('keeps a bot reply an earlier version wrote as plain text, encrypted by the real vault, for the next start', () => {
+  rmSync(join(directory, 'cache'), { recursive: true, force: true })
+  mkdirSync(join(directory, 'cache'))
+  const file = join(directory, 'cache', `${'a'.repeat(32)}-${'b'.repeat(32)}.json`)
+  const waiting = { opId: 'group-reply-1', channelId: 'c'.repeat(32), text: 'Lunch at the harbour', dispatched: false }
+  writeFileSync(file, JSON.stringify({ handled: [], pending: [waiting] }))
+  const first = run('reply-convert')
+  expect(first.kept).toMatchObject([{ text: 'Lunch at the harbour' }])
+  expect(readFileSync(file).includes('harbour')).toBe(false)
+  const next = run('reply').kept
+  expect(next).toHaveLength(1)
+  expect(next[0]!.text).toBe(first.protected ? 'Lunch at the harbour' : undefined)
+  // Another vault does not open it. The reply waits, unread.
+  if (process.platform === 'win32') {
+    expect(run('reply', 'other-user-data').kept[0]!.text).toBeUndefined()
+    expect(run('reply').kept[0]!.text).toBe('Lunch at the harbour')
+  }
+}, 180_000)

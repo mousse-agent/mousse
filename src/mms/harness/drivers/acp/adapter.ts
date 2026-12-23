@@ -143,6 +143,7 @@ export class AcpAdapter implements ProviderAdapter {
         mcp: host.bridge?.mcp ?? null,
         orchestrationInstructions: host.bridge?.sessionInstructions || undefined,
         ...(host.bot ? { bot: true as const, botAuthority: host.bot } : {}),
+        ...(input.unwritten ? { unwritten: true as const } : {}),
         ...(input.child && !host.bot ? { delegated: true as const } : {}),
         // A read-only subagent: every turn says so, so a change of the thread's access applies from its next turn.
         ...(input.child?.readOnly && !host.bot ? { readOnlyChild: true as const } : {}),

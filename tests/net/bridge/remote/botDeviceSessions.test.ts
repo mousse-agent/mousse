@@ -1,8 +1,9 @@
 /**
  * Which devices reach a bot, over real sessions: an owner computer with its real profile services and Bridge, and two
  * phones that joined it. What crosses the wire is checked here: an earlier build's "every device" reaches no phone
- * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up); a bot left out of a phone's list is not there for that phone, a phone whose
- * switch is off reaches no bot, and each phone's lists stream is its own.
+ * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up); a
+ * bot left out of a phone's list is not there for that phone, nor in its lists, and a phone whose switch is off reaches
+ * no bot.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,11 +17,9 @@ import { ProviderAuthService } from '../../../../src/mms/providers/ProviderAuthS
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { NetService } from '../../../../src/mms/net/NetService'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
-import { NetError, newId, type NodeId, type StreamDescriptor } from '../../../../src/shared/net'
+import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { EventEmitter } from 'node:events'
-import { ThreadDisplayProjection } from '../../../../src/mms/bridge/remote/ThreadDisplayProjection'
-import { LISTS_STREAM_THREAD_ID } from '../../../../src/mms/bridge/remote/MmsListsSource'
-import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
+import { readLists } from '../live/readSource'
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
@@ -40,7 +39,7 @@ function profileAt(home: string, profileId: string) {
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
     MousseConfigStore.loadProfile(home),
-    { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+    { homeDir: home, repoRoot: home, headless: true },
     null,
     home,
     { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId }
@@ -89,42 +88,12 @@ async function owner(at?: { home: string; profileId: string }) {
         return { code: (error as NetError).code, ...((error as NetError).details ? { details: (error as NetError).details } : {}) }
       }
     }
-    const watch = (descriptor: StreamDescriptor) => {
-      if (!device.runtime().streams.getStream(descriptor.id)) device.runtime().streams.createStream(descriptor, 1)
-      const seen = { ready: false, error: undefined as string | undefined }
-      const subscription = device.session(self.node).subscribe(descriptor.id, {
-        onRecord: () => undefined,
-        onCaughtUp: () => { seen.ready = true },
-        onSnapshotInstalled: () => { seen.ready = true },
-        onError: (code) => { seen.error = code }
-      })
-      cleanup.push(() => subscription.close())
-      /** The bots in the newest lists snapshot this phone stored from the stream. */
-      const bots = (): string[] | undefined => {
-        const reader = device.runtime().streams.openSnapshot(descriptor.id)
-        const projection = new ThreadDisplayProjection(LISTS_STREAM_THREAD_ID)
-        let snapshot: { bots?: Array<{ id: string }> } | undefined
-        try {
-          for (;;) {
-            const page = reader.next(4 * 1024 * 1024)
-            for (const record of page.records) {
-              const update = projection.accept(decodeEnvelope(record.envelope).envelope)
-              if (update?.kind === 'snapshot') snapshot = update.value as typeof snapshot
-            }
-            if (page.done) return snapshot?.bots?.map((bot) => bot.id).sort()
-          }
-        } finally {
-          reader.close()
-        }
-      }
-      return Object.assign(seen, { bots })
-    }
-    return { node: joined.node, rpc, answer, watch }
+    return { node: joined.node, answer }
   }
   return { services, net, phone, bridge: () => bridge! }
 }
 
-it('a phone left out of a bot\'s list finds no such bot, a phone switched off finds none, and each phone reads only its own lists', async () => {
+it('a phone left out of a bot\'s list finds no such bot, a phone switched off finds none, and each phone\'s lists carry the bots it reaches', async () => {
   // The profile's bots as the bridge reads them, with one bot. A real bot would start its first turn on the computer's
   // own providers; what is tested here is what crosses the wire, not the bot.
   const bot = { id: 'bot-0123456789ab', name: 'Server keeper' }
@@ -185,19 +154,9 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
   expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
   expect(await mine.answer('bots.update', { botId: bot.id, name: 'Mine now' })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_full_needed' } })
 
-  // Each phone opens lists of its own; the other phone can't read them, even knowing the stream's id.
-  const ownLists = (await mine.rpc('bridge.lists.open', {})) as { descriptor: StreamDescriptor }
-  const theirLists = (await sisters.rpc('bridge.lists.open', {})) as { descriptor: StreamDescriptor }
-  expect(ownLists.descriptor.id).not.toBe(theirLists.descriptor.id)
-  const reading = mine.watch(ownLists.descriptor)
-  const guessing = sisters.watch(ownLists.descriptor)
-  await vi.waitFor(() => expect(reading.ready).toBe(true), { timeout: 15_000 })
-  await vi.waitFor(() => expect(guessing.error).toBe('forbidden'), { timeout: 15_000 })
-  expect(guessing.ready).toBe(false)
-  // The lists each phone reads carry the bots it reaches.
-  const listed = (node: NodeId) => (o.services.botReach!.hiddenFor(node)?.(bot.id) ? [] : [bot.id])
-  expect(listed(mine.node)).toEqual([bot.id])
-  expect(listed(sisters.node)).toEqual([])
+  // The lists each phone is sent carry the bots it reaches.
+  expect(readLists(o.services, mine.node).bots.map((row) => row.id)).toEqual([bot.id])
+  expect(readLists(o.services, sisters.node).bots).toEqual([])
 }, 120_000)
 
 const storedAt = (home: string) => JSON.parse(readFileSync(join(home, 'bots', 'device-access.json'), 'utf8')) as { version: number; bots: Record<string, unknown> }

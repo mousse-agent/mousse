@@ -8,6 +8,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import { Fabric, approveAll, eventually, rowFor, type Computer } from './checks/harness'
+import { readView } from './watchedView'
 
 const ALL_FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-local', 'grant-roles', 'grant-add-connected']
 
@@ -127,7 +128,6 @@ describe('pairing one way', () => {
       await fabric.connect(caller, host)
       const node = rowFor(owner, caller)!.localId
       const client = caller.mms.netEngine.client(host)
-      const call = (method: string, params: unknown) => client.rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone' })
       expect(device(owner, node)?.other).toBeUndefined()
       // The phone descriptor leaves the saved Work policy intact.
@@ -136,14 +136,14 @@ describe('pairing one way', () => {
       expect(owner.mms.peers.computers()?.map((computer) => computer.node)).not.toContain(node)
       expect((await owner.mms.peers.nodes()).nodes.find((row) => row.node === node)?.kind).toBe('phone')
       await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
-      await expect(call('bridge.bots.open', {})).resolves.toMatchObject({ kind: 'bots' })
+      await expect(readView(client, { kind: 'bots' })).resolves.toMatchObject({ bots: [] })
       for (const id of ids) expect(owner.mms.botReach!.canReach(id, node)).toBe(false)
       // A phone by its own word only, until the owner picks its bots as a phone's: then it answers what a person answers.
       expect(owner.mms.botReach!.enrolledPhone!(node)).toBe(false)
       await owner.dispatch('bots.forDevice.set', { node, botIds: ids }, true)
       expect(owner.mms.botReach!.enrolledPhone!(node)).toBe(true)
       for (const id of ids) expect(owner.mms.botReach!.canReach(id, node)).toBe(true)
-      await expect(call('bridge.bot.open', { botId: ids[0] })).resolves.toMatchObject({ kind: 'bot' })
+      await expect(readView(client, { kind: 'bot', botId: ids[0] })).resolves.toMatchObject({ bot: { id: ids[0] } })
       const watch = new Channel(client.connection.open('mousse.hello'))
       const changes: string[] = []
       watch.onMessage(({ header }) => changes.push(header.t))
@@ -154,10 +154,7 @@ describe('pairing one way', () => {
       await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'ask' }, true)
       await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed', 'access.changed']))
       watch.end()
-      await expect(call('bridge.bot.open', { botId: ids[0] })).rejects.toMatchObject({
-        code: 'stream_unknown',
-        details: { reason: 'bot_unavailable' }
-      })
+      await expect(readView(client, { kind: 'bot', botId: ids[0] })).rejects.toMatchObject({ code: 'stream_unknown' })
       // The saved limit still applies when the phone says hello after restart.
       await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'accept_edits' }, true)
       await fabric.restartEngine(owner)

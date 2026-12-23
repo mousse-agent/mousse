@@ -25,8 +25,8 @@ export interface ApprovalSubject {
   action: PermissionAction
   permissionKey: string
   /**
-   * Why the provider asks, when it asks for something only a person may allow (Claude Code's own safety check under
-   * Full access, a path outside the allowed folders, one of the user's own ask rules, a refusal to be remembered).
+   * Why the provider asks, when it asks for something only a person may allow (Claude Code's own safety check
+   * outside Full access, a path outside the allowed folders, one of the user's own ask rules, a refusal to be remembered).
    * Any reason makes the request a person's alone: no agent answers it.
    */
   reason?: string | null

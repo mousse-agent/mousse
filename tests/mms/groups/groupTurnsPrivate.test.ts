@@ -69,7 +69,8 @@ it('shows and finds nothing of a Group turn in the private chat', async () => {
   await sync(group)
   const other = await fromBot()
   await sync(other)
-  expect(other.threadId).toBe(group.threadId)
+  // A Group's turns run apart, on a thread that keeps no words (`groupWordsOnDisk.test.ts`).
+  expect(other.threadId).not.toBe(group.threadId)
   const chat = JSON.stringify([f.bots.service.chatList(bot), f.bots.readBotChat(bot), f.bots.searchBotChats('GROUPWORD', 10), shown])
   expect(chat).toContain('PRIVATEWORD')
   expect(chat).not.toContain('Lisbon')
