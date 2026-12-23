@@ -1,9 +1,8 @@
 import { useCallback, useEffect } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
-import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
-import type { PermissionLimits } from '../../shared/permissionMode'
-import { legacyProviderForInstance, listingKey } from '../../shared/providerInstances'
+import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationKind, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
+import { legacyProviderForInstance, listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorLine } from './errorText'
@@ -407,15 +406,23 @@ export function operationOutcome(started: ProviderOperationStarted): Promise<Fin
  * Ends every running or awaited operation as failed: the service that ran them restarted (its
  * operations are gone), or the window moved to another profile. Their dialogs stop waiting.
  */
-export function failRunningOperations(message: string): void {
+export function failRunningOperations(message: (kind: ProviderOperationKind) => string): void {
   const { operations } = useProviderSnapshotsStore.getState()
   const running = new Map<string, ProviderOperationStarted>(awaited)
   for (const event of Object.values(operations)) {
     if (event.phase === 'progress' || event.phase === 'prompt') running.set(event.operationId, event)
   }
   for (const { operationId, instanceId, kind } of running.values()) {
-    applyOperationEvent({ operationId, instanceId, kind, phase: 'failed', error: { code: 'protocol', message, instanceId } })
+    applyOperationEvent({ operationId, instanceId, kind, phase: 'failed', error: { code: 'protocol', message: message(kind), instanceId } })
   }
+}
+
+/** What an operation's caller is told when the service connection came back and it may be gone. */
+const LOST: Record<ProviderOperationKind, string> = {
+  sign_in: 'The connection to the Mousse service was lost. Start the sign-in again.',
+  install: 'The connection to the Mousse service was lost during the install. Try again.',
+  update: 'The connection to the Mousse service was lost during the update. Try again.',
+  rollback: 'The connection to the Mousse service was lost while rolling back. Try again.'
 }
 
 function ensureListening(): void {
@@ -424,7 +431,7 @@ function ensureListening(): void {
   window.mousse.providers.onSnapshots(applySnapshotsEvent)
   window.mousse.providers.onOperation((event) => applyOperationEvent(event))
   window.mousse.providers.onServiceRestarted?.(() => {
-    failRunningOperations('The connection to the Mousse service was lost. Start the sign-in again.')
+    failRunningOperations((kind) => LOST[kind])
     // Changes pushed while the window was not connected never arrived: read every scope on screen again.
     void reloadLoadedScopes()
   })
@@ -591,7 +598,7 @@ export function stopPendingSignIns(node?: string): void {
 function ensureProfile(profileId: string): void {
   if (useProviderSnapshotsStore.getState().profileId === profileId) return
   // Operations of the other profile are not reported here any more: whoever waits on one stops.
-  failRunningOperations('The profile changed before the sign-in finished.')
+  failRunningOperations((kind) => (kind === 'sign_in' ? 'The profile changed before the sign-in finished.' : 'The profile changed before this finished.'))
   scopesByKey.clear()
   latestLoads.clear()
   earlyRemote.clear()
@@ -667,16 +674,18 @@ export function useRunningOperation(instanceId: string, node?: string): Provider
 // ---------------------------------------------------------------------------------------------
 // Model pickers
 
+/** What an entry says the agent can do: all of it from a snapshot, only its permission modes from a listing (`LlmProviderOption.caps`). */
+type PickerCaps = NonNullable<LlmProviderOption['caps']> & Partial<HarnessCaps>
+
 /** A catalog entry with what the instance's snapshot reports, when there is one. */
-export type ProviderWithStatus = LlmProviderOption & { caps?: HarnessCaps; permissionLimits?: PermissionLimits; status?: StatusDescription }
+export type ProviderWithStatus = LlmProviderOption & { caps?: PickerCaps; status?: StatusDescription }
 
 /** A picker entry: one provider instance and its visible models, with what the daemon reports. */
 export interface PickerProvider extends LlmProviderOption {
-  instanceId?: string
+  instanceId: string
   /** The `llmProvider` name a selection on this instance stores. */
   llmProvider: string
-  caps?: HarnessCaps
-  permissionLimits?: PermissionLimits
+  caps?: PickerCaps
   status?: StatusDescription
 }
 
@@ -733,7 +742,6 @@ const DRIVER_ORDER: Record<HarnessDriverKind, { rank: number; byName: boolean }>
   codex: { rank: 1, byName: false },
   antigravity: { rank: 2, byName: false },
   cursor: { rank: 3, byName: true },
-  grok: { rank: 4, byName: true },
   opencode: { rank: 5, byName: true },
   acp: { rank: 6, byName: true },
   pi: { rank: 7, byName: true }
@@ -780,16 +788,16 @@ const catalogProvidersMade = new WeakMap<readonly LlmProviderOption[], PickerPro
 
 function makePickerProviders(snapshots: readonly InstanceSnapshot[] | undefined, catalog: readonly LlmProviderOption[]): PickerProvider[] {
   if (!snapshots) {
-    return catalog.filter((provider) => provider.models.length > 0).map((provider) => ({
+    return catalog.flatMap((provider) => provider.instanceId && provider.models.length ? [{
       ...provider,
+      instanceId: provider.instanceId,
       llmProvider: provider.id,
       models: provider.models.flatMap((model) => withSpeedVariants(model, model.speeds))
-    }))
+    }] : [])
   }
   const providers: PickerProvider[] = []
   for (const snapshot of sortInstances(snapshots)) {
-    // A locked entry runs bot turns only.
-    if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') continue
+    if (!snapshot.enabled.effective) continue
     const listed = catalog.find((provider) => provider.instanceId === snapshot.instanceId)
     // Default agent entries can report fallback models before the user connects them.
     // Added accounts and model APIs remain visible while they need attention.
@@ -816,20 +824,13 @@ function makePickerProviders(snapshots: readonly InstanceSnapshot[] | undefined,
   return providers
 }
 
-/** The picker entry a stored selection names: by instance first, then by its provider name. */
+/** The picker label of a selected instance. */
 export function pickerIdFor(selection: { instanceId?: string; llmProvider: string }, providers: readonly PickerProvider[]): string {
   if (selection.instanceId) {
     const byInstance = providers.find((provider) => provider.instanceId === selection.instanceId)
     if (byInstance) return byInstance.id
   }
-  return selection.llmProvider || selection.instanceId || ''
-}
-
-/** A model the composer can start on, in the shape `threads.setModel` takes. */
-export interface PickerSelection {
-  instanceId?: string
-  llmProvider: string
-  model: string
+  return selection.instanceId ? selection.llmProvider || selection.instanceId : ''
 }
 
 /**
@@ -837,12 +838,12 @@ export interface PickerSelection {
  * order that is ready (else the first offered at all), on its first listed model, which a provider
  * lists as its default. Undefined while the picker offers nothing.
  */
-export function fallbackModel(providers: readonly PickerProvider[]): PickerSelection | undefined {
+export function fallbackModel(providers: readonly PickerProvider[]): ModelOverride | undefined {
   const offered = providers.filter((provider) => provider.models.length > 0)
   const provider = offered.find((entry) => entry.status?.tone === 'ready') ?? offered[0]
   if (!provider) return undefined
   return {
-    ...(provider.instanceId ? { instanceId: provider.instanceId } : {}),
+    instanceId: provider.instanceId,
     llmProvider: provider.llmProvider,
     model: provider.models[0]!.id
   }
@@ -851,8 +852,7 @@ export function fallbackModel(providers: readonly PickerProvider[]): PickerSelec
 /** The selection names a model on a provider the picker offers (a default on a provider switched off or removed does not). */
 export function pickerOffers(selection: { instanceId?: string; llmProvider: string; model: string }, providers: readonly PickerProvider[]): boolean {
   if (!selection.model) return false
-  const id = pickerIdFor(selection, providers)
-  return providers.some((provider) => provider.id === id)
+  return providers.some((provider) => provider.instanceId === selection.instanceId)
 }
 
 /**
@@ -861,11 +861,16 @@ export function pickerOffers(selection: { instanceId?: string; llmProvider: stri
  */
 export function pickerListsModel(selection: { instanceId?: string; llmProvider: string; model: string }, providers: readonly PickerProvider[]): boolean {
   if (!selection.model) return false
-  // By its instance when the picker lists it: two accounts of one provider can share a picker id.
-  const own = selection.instanceId ? providers.find((provider) => provider.instanceId === selection.instanceId) : undefined
-  if (own) return own.models.some((model) => model.id === selection.model)
-  const id = pickerIdFor(selection, providers)
-  return providers.some((provider) => provider.id === id && provider.models.some((model) => model.id === selection.model))
+  return providers.some((provider) => provider.instanceId === selection.instanceId && provider.models.some((model) => model.id === selection.model))
+}
+
+/**
+ * Whether what an instance offers is still to come: it is on and no check of it has finished. The service sends every
+ * instance each time one check ends, so in its first seconds a list can be there without this one's models.
+ */
+export function awaitsFirstCheck(instanceId: string | undefined, snapshots: readonly InstanceSnapshot[] | undefined): boolean {
+  const snapshot = snapshots?.find((entry) => entry.instanceId === instanceId)
+  return Boolean(snapshot?.enabled.effective && !snapshot.lastGoodAt && (!snapshot.checkedAt || snapshot.stale))
 }
 
 /**
@@ -876,9 +881,9 @@ export function pickerListsModel(selection: { instanceId?: string; llmProvider: 
 export function composerAutoModel(input: {
   remote: boolean
   threadModel: unknown
-  profileDefault: PickerSelection | undefined
+  profileDefault: ModelOverride | undefined
   providers: readonly PickerProvider[]
-}): PickerSelection | undefined {
+}): ModelOverride | undefined {
   if (input.remote || input.threadModel || !input.profileDefault) return undefined
   return pickerOffers(input.profileDefault, input.providers) ? undefined : fallbackModel(input.providers)
 }
@@ -888,24 +893,24 @@ export function composerAutoModel(input: {
  * one it starts on by itself, else the profile default. Undefined when there is none yet (no default,
  * providers still loading): the composer keeps the model it shows rather than reading "Select model".
  */
-export function composerSelection<T extends PickerSelection>(input: {
-  threadModel: T | undefined
-  profileDefault: T
+export function composerSelection(input: {
+  threadModel: ModelOverride | undefined
+  profileDefault: ModelOverride
   providers: readonly PickerProvider[]
-}): T | PickerSelection | undefined {
+}): ModelOverride | undefined {
   if (input.threadModel?.model) return input.threadModel
   const auto = composerAutoModel({ remote: false, threadModel: undefined, profileDefault: input.profileDefault, providers: input.providers })
   return auto ?? (input.profileDefault.model ? input.profileDefault : undefined)
 }
 
 /** Another computer's thread model, or the default its own picker offers. */
-export function remoteComposerSelection<T extends PickerSelection>(
-  threadModel: T | undefined,
+export function remoteComposerSelection(
+  threadModel: ModelOverride | undefined,
   remoteDefault: { instanceId?: string; llmProvider?: string; model: string; effort?: string } | null | undefined,
   providers: readonly PickerProvider[]
-): T | (PickerSelection & { effort?: string }) | undefined {
+): ModelOverride | undefined {
   if (threadModel) return threadModel
-  const known = remoteDefault && { ...remoteDefault, llmProvider: remoteDefault.llmProvider ?? '' }
+  const known = remoteDefault?.instanceId ? { ...remoteDefault, instanceId: remoteDefault.instanceId, llmProvider: remoteDefault.llmProvider ?? '' } : undefined
   return known && pickerOffers(known, providers) ? known : fallbackModel(providers)
 }
 
@@ -993,7 +998,7 @@ export interface SnapshotInstanceInfo {
 const snapshotInstanceInfoMade = new WeakMap<readonly InstanceSnapshot[], Map<string, SnapshotInstanceInfo>>()
 
 function isPickerVisibleSnapshot(snapshot: InstanceSnapshot): boolean {
-  if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') return false
+  if (!snapshot.enabled.effective) return false
   const hasVisibleModels = snapshot.models.entries.some((model) => !model.hidden)
   if (!hasVisibleModels) return false
   if (snapshot.builtIn && !isApiInstance(snapshot) && snapshot.auth.state === 'signed_out') return false
@@ -1002,7 +1007,7 @@ function isPickerVisibleSnapshot(snapshot: InstanceSnapshot): boolean {
 
 /**
  * Instance badges and display names computed from snapshots in picker order: active picker entries
- * come first so their badges match `ModelFamilyMenu`, followed by other non-locked entries so older
+ * come first so their badges match `ModelFamilyMenu`, followed by other entries so older
  * threads on a disabled second account still keep their badge. Indexed by `instanceId` and, for
  * built-in instances, also by their picker/legacy provider id.
  */
@@ -1010,7 +1015,7 @@ export function snapshotInstanceInfo(snapshots: readonly InstanceSnapshot[] | un
   if (!snapshots || snapshots.length === 0) return new Map()
   const cached = snapshotInstanceInfoMade.get(snapshots)
   if (cached) return cached
-  const sorted = sortInstances(snapshots).filter((snapshot) => snapshot.config?.profile !== 'locked')
+  const sorted = sortInstances(snapshots)
   const active = sorted.filter(isPickerVisibleSnapshot)
   const rest = sorted.filter((snapshot) => !isPickerVisibleSnapshot(snapshot))
   const ordered = [...active, ...rest]

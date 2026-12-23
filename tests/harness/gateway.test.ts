@@ -3,23 +3,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
+import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { RunStoreError } from '../../src/mms/run/db/RunStoreError'
 import { PiStubAdapter } from '../support/piStub'
-import type { ProviderAdapter } from '../../src/mms/harness/adapter'
+import type { ProviderAdapter, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { HarnessGatewayEvent } from '../../src/mms/harness/gateway'
 import { decodeInstanceConfig, type DriverRuntime, type HarnessDriver } from '../../src/mms/harness/driver'
 import { instanceStateDir } from '../../src/mms/harness/instances'
 import { LatestVersionCache } from '../../src/mms/harness/latest'
 import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
-import { describeStatus } from '../../src/shared/harness/status'
-import { asInstanceConfigPatch } from '../../src/mms/protocol/validators'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const pi = (): PiStubAdapter => new PiStubAdapter()
 
@@ -134,19 +132,9 @@ it.each(['active', 'retired'])('reports a failing %s provider runtime stop durin
 })
 
 describe('harness gateway: resolution (absorbs AdapterRegistry)', () => {
-  it('resolves each seeded instance to its driver', () => {
-    const { harness } = full(instances(undefined, ['openai']))
-    expect(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'm' }, { purpose: 'turn' })).toMatchObject({ instanceId: 'claude', llmProvider: 'claude-subscription', driver: 'claude' })
-    expect(harness.resolveStored({ instanceId: 'antigravity', llmProvider: '', model: 'm' }, { purpose: 'turn' })).toMatchObject({ llmProvider: 'antigravity', driver: 'antigravity' })
-    expect(harness.resolveStored({ instanceId: 'codex', llmProvider: '', model: 'm' }, { purpose: 'turn' })).toMatchObject({ llmProvider: 'codex', driver: 'codex' })
-    expect(harness.resolveStored({ instanceId: 'pi:openai', llmProvider: '', model: 'm' }, { purpose: 'turn' })).toMatchObject({ driver: 'pi', llmProvider: 'openai' })
-    expect(harness.resolveStored({ instanceId: 'pi:anthropic', llmProvider: '', model: 'm' }, { purpose: 'turn' })).toMatchObject({ llmProvider: 'anthropic', driver: 'pi' })
-  })
-
-  it('routes older llmProvider selections through the legacy mapping', () => {
+  it('requires an instance and ignores the provider name for routing', () => {
     const { harness } = full()
-    expect(harness.resolveStored({ llmProvider: 'claude-subscription', model: 'm' }, { purpose: 'turn' }).instanceId).toBe('claude')
-    expect(harness.resolveStored({ llmProvider: 'openai', model: 'm' }, { purpose: 'turn' }).instanceId).toBe('pi:openai')
+    expect(codeOf(() => harness.resolveStored({ llmProvider: 'claude-subscription', model: 'm' } as never, { purpose: 'turn' }))).toBe('no_model_selected')
     expect(harness.resolveStored({ instanceId: 'claude', llmProvider: 'openai', model: 'm' }, { purpose: 'turn' }).driver).toBe('claude')
   })
 
@@ -159,41 +147,6 @@ describe('harness gateway: resolution (absorbs AdapterRegistry)', () => {
     // The public resolve() reports harness codes.
     expect(codeOf(() => harness.resolve({ instanceId: 'codex', model: 'm' }, { kind: 'device' }, 'composer'))).toBe('instance_disabled')
     expect(codeOf(() => harness.resolve({ instanceId: 'nope', model: 'm' }, { kind: 'device' }, 'composer'))).toBe('instance_unknown')
-  })
-
-  it('reports a driver without a runtime as a bad request', () => {
-    const harness = testHarness({ adapters: [pi()], instances: instances(), profileHome: home() })
-    let error: unknown
-    try {
-      harness.resolveStored({ instanceId: 'antigravity', llmProvider: '', model: 'm' }, { purpose: 'turn' })
-    } catch (caught) {
-      error = caught
-    }
-    expect(error).toBeInstanceOf(RunStoreError)
-    expect((error as RunStoreError).code).toBe('bad_request')
-  })
-
-  it('has no bare pi route: a selection naming nothing, or the retired `pi` id, is no_model_selected', () => {
-    const { harness } = full()
-    for (const selection of [{ llmProvider: '' }, { instanceId: ' ', llmProvider: ' ' }, { instanceId: 'pi', llmProvider: '' }])
-      for (const options of [{ purpose: 'turn' as const }, { purpose: 'turn' as const, allowDisabled: true }])
-        expect(codeOf(() => harness.resolveStored({ ...selection, model: 'm' }, options))).toBe('no_model_selected')
-  })
-
-  it('offers only enabled, signed-in vendor instances as configured providers', () => {
-    const { harness } = full(instances({ antigravity: { driver: 'antigravity', enabled: false } }))
-    expect(harness.configuredProviderIds()).toEqual(['claude-subscription', 'codex'])
-    const signedOut = testHarness({ adapters: [pi(), fake('claude', false)], instances: instances(), profileHome: home() })
-    expect(signedOut.configuredProviderIds()).toEqual([])
-  })
-
-  it('refuses a second driver of the same kind', () => {
-    expect(() => testHarness({ adapters: [pi(), pi()], profileHome: home() })).toThrow(/already registered/)
-  })
-
-  it('keeps today\'s capability values and adds contextUsage', () => {
-    const { harness } = full()
-    expect(harness.resolveStored({ instanceId: 'pi:openai', llmProvider: '', model: 'm' }, { purpose: 'turn' }).caps).toMatchObject({ ...pi().capabilities, contextUsage: 'none' })
   })
 })
 
@@ -218,54 +171,6 @@ describe('harness gateway: scope and model prefs', () => {
     expect(codeOf(() => harness.resolve({ instanceId: 'claude', model: 'm' }, project, 'composer'))).toBe('instance_disabled')
     // The stored file is left as it was: nothing is deleted.
     expect(JSON.parse(readFileSync(join(profileHome, 'harness', 'scopes.json'), 'utf8'))).toEqual(stored)
-  })
-
-  it('lists models by name in one style, and keeps their names while the list is empty', async () => {
-    const listed = { codex: [{ id: 'gpt-6.1-sol', label: 'gpt-6.1-sol' }, { id: 'gpt-6-luna', label: 'GPT-6 Luna' }], claude: [{ id: 'opus', label: 'Opus 5.5' }] }
-    const { harness } = full(instances(), { models: listed })
-    const codexOf = async () => (await harness.instances.snapshots({ kind: 'device' })).find((entry) => entry.instanceId === 'codex')!
-    const claude = (await harness.instances.snapshots({ kind: 'device' })).find((entry) => entry.instanceId === 'claude')!
-    expect(claude.models.entries.map((entry) => entry.label)).toEqual(['Claude Opus 5.5'])
-    const first = await codexOf()
-    expect(first.models.entries.map((entry) => entry.label)).toEqual(['GPT-6.1 Sol', 'GPT-6 Luna'])
-    expect(first.models.names).toBeUndefined()
-    // Codex before its first listing, or after an account change: nothing listed, names kept.
-    listed.codex.splice(0)
-    const empty = await codexOf()
-    expect(empty.models.entries).toEqual([])
-    expect(empty.models.names).toEqual({ 'gpt-6.1-sol': 'GPT-6.1 Sol', 'gpt-6-luna': 'GPT-6 Luna' })
-  })
-
-  it('hidden models are rejected for every purpose and leave the pickers', async () => {
-    const store: Record<string, unknown> = {}
-    const { harness } = full(instances(undefined, []), { models: { claude: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }] } })
-    void store
-    await harness.instances.setModelPrefs('claude', { hidden: ['opus'], order: ['sonnet'], favorites: ['sonnet'], custom: [{ id: 'opus-x', capabilities: { efforts: ['high'], images: true } }] })
-    // Every effort representation of the hidden base: a suffix on the id, or the effort field.
-    const representations = [
-      { model: 'opus' },
-      ...['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((effort) => ({ model: `opus:${effort}` })),
-      { model: 'opus', effort: 'high' }
-    ]
-    for (const purpose of ['composer', 'default', 'delegate_task', 'definition', 'workflow', 'cli_model', 'turn'] as const)
-      for (const selection of representations)
-        expect(codeOf(() => harness.resolve({ instanceId: 'claude', ...selection }, { kind: 'device' }, purpose)), `${purpose} ${JSON.stringify(selection)}`).toBe('model_hidden')
-    for (const selection of representations)
-      expect(codeOf(() => harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: selection.model }, { purpose: 'turn' }))).toBe('model_hidden')
-    // The refusal names the model as the instance lists it, not its id.
-    expect(() => harness.resolve({ instanceId: 'claude', model: 'opus:low' }, { kind: 'device' }, 'turn')).toThrow(/^Claude Opus is hidden\. /)
-    // Another model at an effort still resolves; a colon that is not an effort is part of the id.
-    expect(harness.resolve({ instanceId: 'claude', model: 'sonnet:high' }, { kind: 'device' }, 'turn').driver).toBe('claude')
-    expect(harness.resolve({ instanceId: 'claude', model: 'opus:thinking' }, { kind: 'device' }, 'turn').driver).toBe('claude')
-    // Stopping or reading running work still resolves it.
-    expect(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'opus' }, { purpose: 'turn', allowDisabled: true }).driver).toBe('claude')
-
-    const models = harness.catalog.models('claude', { kind: 'device' })
-    expect(models.map((model) => [model.id, model.hidden, model.favorite, model.source])).toEqual([
-      ['sonnet', false, true, 'catalog'],
-      ['opus', true, false, 'catalog'],
-      ['opus-x', false, false, 'custom']
-    ])
   })
 
   it('overlapping prefs saves keep each other: a reorder and stars edit the stored lists', async () => {
@@ -380,9 +285,9 @@ describe('harness gateway: instances', () => {
     const turn = harness.startTurn({
       binding,
       input: { runId: 'r', attemptId: 'a', threadId: 't', cwd: null, instanceId, model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-      control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+      control: { delivery: noDelivery(), heartbeat: noop },
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
     })
     await vi.waitFor(() => expect(entered).toBe(true))
     const stateDir = instanceStateDir(profileHome, instanceId)
@@ -412,9 +317,28 @@ describe('harness gateway: instances', () => {
     await vi.waitFor(() => expect(existsSync(stateDir)).toBe(false))
   })
 
-  it('rejects a second instance of a single-instance driver', async () => {
-    const { harness } = full()
-    await expect(harness.instances.add({ driver: 'codex' })).rejects.toMatchObject({ code: 'unsupported' })
+  it.each([false, true])('ends a picture being made on an entry that is turned off, for a turn on any other, as one that may have been made (its settings changed meanwhile: %s)', async (changed) => {
+    let sent!: () => void
+    const asked = new Promise<void>((resolve) => { sent = resolve })
+    const codex = adapterDriver(fake('codex'), {
+      runtime: {
+        imageModels: () => [{ id: 'gpt-image-2', label: 'GPT Image 2', price: { input: 0, output: 0 } }],
+        generateImage: (_spec, signal) => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
+          sent()
+        })
+      }
+    })
+    const harness = testHarness({ drivers: [adapterDriver(pi()), codex], instances: instances(), profileHome: home() })
+    const picture = harness.generateImage({ instanceId: 'codex', model: 'gpt-image-2', prompt: 'A fox' }).catch((error: unknown) => error)
+    await asked
+    if (changed) {
+      await harness.instances.configure('codex', { env: { A: '1' } })
+      // Used again: a new runtime is built, and the one making the picture is kept until it ends.
+      expect(harness.imageModels('codex')).toHaveLength(1)
+    }
+    await harness.instances.setEnabled('codex', false)
+    expect(await picture).toMatchObject({ kind: 'no_answer' })
   })
 
   it('keeps unknown stored records and fields untouched', async () => {
@@ -423,68 +347,6 @@ describe('harness gateway: instances', () => {
     const harness = testHarness({ adapters: [pi(), fake('claude')], instances: source, profileHome: home() })
     await harness.instances.setEnabled('claude', false)
     expect(stored).toMatchObject({ future: { driver: 'acp', enabled: true, config: { x: 1 } }, claude: { driver: 'claude', enabled: false, extra: 'kept' } })
-  })
-
-  it('runs sign-in as an operation: prompts as events, answered with respondSignIn', async () => {
-    const claude = fake('claude')
-    let answer: string | undefined
-    const driver = adapterDriver(claude, {
-      runtime: {
-        signIn: async (session) => {
-          answer = await session.createAuthCallbacks().prompt({ type: 'select', message: 'Run `claude auth login`, then check again.', options: [{ id: 'check', label: 'Check sign-in' }] })
-          return { success: true }
-        }
-      }
-    })
-    const harness = testHarness({ drivers: [adapterDriver(pi()), driver], instances: instances(), profileHome: home() })
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    const started = await harness.instances.signIn('claude')
-    expect(started).toMatchObject({ instanceId: 'claude', kind: 'sign_in' })
-    await expect(harness.instances.signIn('claude')).rejects.toMatchObject({ code: 'operation_busy' })
-    await waitFor(() => events.some((event) => event.type === 'operation' && event.data.phase === 'prompt'))
-    const prompt = events.find((event) => event.type === 'operation' && event.data.phase === 'prompt')
-    const promptId = prompt?.type === 'operation' && prompt.data.phase === 'prompt' ? prompt.data.prompt.promptId : ''
-    expect(await harness.instances.respondSignIn(started.operationId, { promptId: 'wrong', kind: 'select', value: 'check' })).toBe(false)
-    expect(await harness.instances.respondSignIn(started.operationId, { promptId, kind: 'select', value: 'check' })).toBe(true)
-    await waitFor(() => events.some((event) => event.type === 'operation' && event.data.phase === 'completed'))
-    expect(answer).toBe('check')
-    expect(await harness.instances.respondSignIn(started.operationId, { kind: 'cancel' })).toBe(false)
-  })
-
-  it('accepts a pasted redirect URL from the browser-link prompt when the code prompt came first (and after a link retry)', async () => {
-    let pasted: string | undefined
-    const driver = adapterDriver(fake('antigravity'), {
-      runtime: {
-        // A code-first flow: the pasted-URL fallback waits before the link is printed, and the link
-        // is printed again on a retry.
-        signIn: async (session) => {
-          const callback = session.waitForCallbackUrl()
-          const notify = session.createAuthCallbacks().notify
-          notify({ type: 'auth_url', url: 'https://accounts.example/auth?try=1' })
-          notify({ type: 'auth_url', url: 'https://accounts.example/auth?try=2' })
-          pasted = await callback
-          return { success: pasted.includes('code=abc') }
-        }
-      }
-    })
-    const harness = testHarness({ drivers: [adapterDriver(pi()), driver], instances: instances(), profileHome: home() })
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    const started = await harness.instances.signIn('antigravity')
-    const prompts = () => events.flatMap((event) => (event.type === 'operation' && event.data.phase === 'prompt' ? [event.data.prompt] : []))
-    await waitFor(() => prompts().filter((prompt) => prompt.type === 'auth_url').length === 2)
-    const [input, , retry] = prompts()
-    expect(input.type).toBe('input')
-    expect(retry).toMatchObject({ type: 'auth_url', url: 'https://accounts.example/auth?try=2', acceptsRedirectPaste: true })
-    // A prompt of another operation's numbering is refused, and says so.
-    expect(await harness.instances.respondSignIn(started.operationId, { promptId: 'other', kind: 'redirect_url', value: 'x' })).toBe(false)
-    // The dialog answers the link it shows.
-    expect(await harness.instances.respondSignIn(started.operationId, { promptId: retry.promptId, kind: 'redirect_url', value: 'http://localhost:1/cb?code=abc' })).toBe(true)
-    await waitFor(() => events.some((event) => event.type === 'operation' && event.data.phase === 'completed'))
-    expect(pasted).toBe('http://localhost:1/cb?code=abc')
-    // Nothing waits any more.
-    expect(await harness.instances.respondSignIn(started.operationId, { promptId: retry.promptId, kind: 'redirect_url', value: 'again' })).toBe(false)
   })
 
   describe('Antigravity sign-in whose Google link arrives late', () => {
@@ -530,6 +392,7 @@ describe('harness gateway: instances', () => {
                     })
                     return {}
                   }
+                  if (method === methods.agent.session.new && !signedIn) throw RequestError.authRequired()
                   if (method === methods.agent.session.new) return { sessionId: 's', configOptions: [{ id: 'model', type: 'select', options: [{ value: 'm', name: 'M' }] }] }
                   return {}
                 },
@@ -540,8 +403,7 @@ describe('harness gateway: instances', () => {
         }
       })
       services.push(service)
-      // The 1.1.1 server from a manual path: it always signs in through Google.
-      vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ kind: 'legacy', binary: join(dir, 'agy_acp_server'), source: 'manual' })
+      vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ binary: join(dir, 'agy'), source: 'manual' })
       const driver = adapterDriver(fake('antigravity'), { runtime: { signIn: (session, cwd) => service.login(session, cwd) } })
       const harness = testHarness({ drivers: [adapterDriver(pi()), driver], instances: instances(), profileHome: home() })
       const events: HarnessGatewayEvent[] = []
@@ -561,10 +423,8 @@ describe('harness gateway: instances', () => {
       const flow = await lateLink()
       try {
         const started = await flow.harness.instances.signIn('antigravity')
-        await waitFor(() => flow.operation().some((data) => data.phase === 'progress'))
+        await waitFor(() => flow.operation().some((data) => data.phase === 'progress' && data.message === 'Starting Google sign-in…'))
         // Waiting on Google: starting, with no field to paste into yet.
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        expect(flow.operation().find((data) => data.phase === 'progress')).toMatchObject({ message: 'Starting Google sign-in…' })
         expect(flow.prompts()).toEqual([])
         expect(await flow.harness.instances.respondSignIn(started.operationId, { kind: 'redirect_url', value: `http://127.0.0.1:${flow.port}/?state=owned-state&code=early` })).toBe(false)
 
@@ -589,170 +449,13 @@ describe('harness gateway: instances', () => {
         expect(flow.prompts().some((prompt) => prompt.type !== 'auth_url')).toBe(false)
       } finally { await flow.close() }
     })
-
-    it('cancelled while starting, it ends without ever asking for a paste', async () => {
-      const flow = await lateLink()
-      try {
-        const started = await flow.harness.instances.signIn('antigravity')
-        await waitFor(() => flow.operation().some((data) => data.phase === 'progress'))
-        expect(await flow.harness.instances.respondSignIn(started.operationId, { kind: 'cancel' })).toBe(true)
-        await waitFor(() => flow.operation().some((data) => data.phase === 'cancelled'))
-        // A link printed by the closing agent is not shown.
-        flow.printLink()
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        expect(flow.prompts()).toEqual([])
-      } finally { await flow.close() }
-    })
   })
 
-  it('runs install as an operation: an id at once, progress as events, cancel ends it', async () => {
-    const antigravity = fake('antigravity')
-    let release: (() => void) | undefined
-    let cancelled = false
-    const driver = adapterDriver(antigravity, {
-      runtime: {
-        install: (onProgress) => new Promise<void>((resolve, reject) => {
-          onProgress({ message: 'Downloading' })
-          onProgress({ message: 'Downloading 57 MB of 136 MB', receivedBytes: 57_000_000, totalBytes: 136_000_000 })
-          release = () => (cancelled ? reject(new Error('Install cancelled')) : resolve())
-        }),
-        cancelInstall: () => {
-          cancelled = true
-          release?.()
-          return true
-        }
-      }
-    })
-    const harness = testHarness({ drivers: [adapterDriver(pi()), adapterDriver(fake('claude')), driver], instances: instances(), profileHome: home() })
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    expect(await harness.instances.cancelInstall('no-such-operation')).toBe(false)
-    const started = await harness.instances.install('antigravity')
-    expect(started).toMatchObject({ instanceId: 'antigravity', kind: 'install' })
-    await expect(harness.instances.install('antigravity')).rejects.toMatchObject({ code: 'operation_busy' })
-    await waitFor(() => events.some((event) => event.type === 'operation' && event.data.phase === 'progress' && event.data.fraction !== undefined))
-    // Byte progress reaches the downloads indicator with its bytes and their fraction; a plain step has neither.
-    const progress = events.flatMap((event) => (event.type === 'operation' && event.data.phase === 'progress' ? [event.data] : []))
-    expect(progress.map((data) => [data.message, data.fraction, data.receivedBytes, data.totalBytes]))
-      .toEqual([['Downloading', undefined, undefined, undefined], ['Downloading 57 MB of 136 MB', 57 / 136, 57_000_000, 136_000_000]])
-    expect(await harness.instances.cancelInstall(started.operationId)).toBe(true)
-    await waitFor(() => events.some((event) => event.type === 'operation' && event.data.phase === 'cancelled'))
-    expect(await harness.instances.cancelInstall(started.operationId)).toBe(false)
-    await expect(harness.instances.install('claude')).rejects.toMatchObject({ code: 'unsupported' })
-  })
 })
 
 describe('harness gateway: update available', () => {
   const device = { kind: 'device' } as const
   const response = (version: string) => new Response(JSON.stringify({ version }), { status: 200 })
-
-  it('shows a newer published version without checking the CLI again, and never fetches during the check', async () => {
-    let authChecks = 0
-    let release: (() => void) | undefined
-    const gate = new Promise<void>((resolve) => (release = resolve))
-    const fetchImpl = vi.fn(async () => {
-      await gate
-      return response('2.2.0')
-    }) as unknown as typeof fetch
-    const dir = home()
-    const base = adapterDriver(fake('claude'), {
-      runtime: {
-        managed: () => ({ path: process.execPath, version: '2.1.0' }),
-        auth: async () => {
-          authChecks += 1
-          return { state: 'signed_in' }
-        }
-      }
-    })
-    const driver: HarnessDriver = {
-      ...base,
-      latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' },
-      updateCommand: (owner) => (owner === 'managed' ? 'fakecli update' : undefined)
-    }
-    const harness = testHarness({ drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))], instances: instances(), profileHome: dir, latest: new LatestVersionCache(dir, { fetchImpl }) })
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    const spawned: string[] = []
-    const stops = observeHarnessSpawns((entry) => spawned.push(entry.command))
-
-    const before = (await harness.instances.snapshots(device)).find((snapshot) => snapshot.instanceId === 'claude')
-    expect(before?.update).toBeUndefined()
-    expect(authChecks).toBe(1)
-    release?.()
-    await waitFor(() => events.some((event) => event.type === 'snapshots' && event.data.snapshots.some((snapshot) => snapshot.instanceId === 'claude' && snapshot.update)))
-
-    const after = (await harness.instances.snapshots(device)).find((snapshot) => snapshot.instanceId === 'claude')
-    expect(after?.update).toEqual({ kind: 'advisory', command: 'fakecli update', latestVersion: '2.2.0' })
-    expect(describeStatus(after!).detail).toBe('Update available: 2.2.0.')
-    // The lookup ran once; the newer version needed no second check of the CLI.
-    expect(authChecks).toBe(1)
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
-    expect(spawned).toEqual([])
-    stops()
-    harness.stop()
-  })
-
-  it('an install whose owner is not proven shows the newer version, and Update says why it cannot act', async () => {
-    const fetchImpl = vi.fn(async () => response('2.2.0')) as unknown as typeof fetch
-    const dir = home()
-    const latest = new LatestVersionCache(dir, { fetchImpl })
-    await latest.refresh({ kind: 'npm', package: '@anthropic-ai/claude-code' })
-    const base = adapterDriver(fake('claude'), { runtime: { managed: () => ({ path: process.execPath, version: '2.1.0' }), auth: async () => ({ state: 'signed_in' }) } })
-    // No update command for the managed owner and no install: nothing to run or click.
-    const driver: HarnessDriver = { ...base, latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' } }
-    const harness = testHarness({ drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))], instances: instances(), profileHome: dir, latest })
-    const snapshot = (await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')
-    expect(snapshot?.update).toEqual({ kind: 'notice', latestVersion: '2.2.0' })
-    const status = describeStatus(snapshot!)
-    expect(status.detail).toBe('Update available: 2.2.0.')
-    expect(status.nextStep).toBeNull()
-    await expect(harness.instances.update('claude')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('2.2.0') })
-    harness.stop()
-  })
-
-  it('two instances of one driver share one lookup and one publish', async () => {
-    let release: (() => void) | undefined
-    const gate = new Promise<void>((resolve) => (release = resolve))
-    const fetchImpl = vi.fn(async () => {
-      await gate
-      return response('2.2.0')
-    }) as unknown as typeof fetch
-    const dir = home()
-    const base = adapterDriver(fake('claude'), { runtime: { managed: () => ({ path: process.execPath, version: '2.1.0' }), auth: async () => ({ state: 'signed_in' }) } })
-    const driver: HarnessDriver = { ...base, multiInstance: true, privateHome: true, latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' } }
-    const harness = testHarness({ drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))], instances: instances(), profileHome: dir, latest: new LatestVersionCache(dir, { fetchImpl }) })
-    await harness.instances.add({ driver: 'claude', config: { displayName: 'Work', home: 'private' } })
-    await harness.instances.snapshots(device)
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    release?.()
-    await waitFor(() => events.length > 0)
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(events.filter((event) => event.type === 'snapshots')).toHaveLength(1)
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
-    harness.stop()
-  })
-
-  it('a managed install older than the published version updates in one click, and that starts the install', async () => {
-    let installs = 0
-    const base = adapterDriver(fake('antigravity'), {
-      runtime: {
-        managed: () => ({ path: process.execPath, version: '1.0.0' }),
-        auth: async () => ({ state: 'signed_in' }),
-        install: async () => {
-          installs += 1
-        }
-      }
-    })
-    const driver: HarnessDriver = { ...base, canInstall: true, latestVersion: { kind: 'pinned', version: '1.1.0' } }
-    const harness = testHarness({ drivers: [adapterDriver(pi()), adapterDriver(fake('claude')), adapterDriver(fake('codex')), driver], instances: instances(), profileHome: home() })
-    const snapshot = (await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'antigravity')
-    expect(snapshot?.update).toEqual({ kind: 'one_click', owner: 'managed', latestVersion: '1.1.0' })
-    expect(await harness.instances.update('antigravity')).toMatchObject({ instanceId: 'antigravity', kind: 'update' })
-    await waitFor(() => installs === 1)
-    harness.stop()
-  })
 
   it('an install its owner made updates with the owner command, reports a failure, and is checked again', async () => {
     const fetchImpl = vi.fn(async () => response('2.2.0')) as unknown as typeof fetch
@@ -951,24 +654,6 @@ describe('harness gateway: update available', () => {
     stops()
     harness.stop()
   })
-
-  it('a current install and a driver without a source show no update, and nothing is fetched for them', async () => {
-    const fetchImpl = vi.fn(async () => response('9.9.9')) as unknown as typeof fetch
-    const dir = home()
-    const current = adapterDriver(fake('antigravity'), { runtime: { managed: () => ({ path: process.execPath, version: '1.1.0' }), auth: async () => ({ state: 'signed_in' }) } })
-    const driver: HarnessDriver = { ...current, canInstall: true, latestVersion: { kind: 'pinned', version: '1.1.0' } }
-    const harness = testHarness({
-      drivers: [adapterDriver(pi()), adapterDriver(fake('claude')), adapterDriver(fake('codex')), driver],
-      instances: instances(),
-      profileHome: dir,
-      latest: new LatestVersionCache(dir, { fetchImpl })
-    })
-    const snapshots = await harness.instances.snapshots(device)
-    expect(snapshots.filter((entry) => entry.update)).toEqual([])
-    await expect(harness.instances.update('antigravity')).rejects.toMatchObject({ code: 'unsupported' })
-    expect(fetchImpl).not.toHaveBeenCalled()
-    harness.stop()
-  })
 })
 
 async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
@@ -996,43 +681,6 @@ describe('harness gateway: a driver whose home depends on its setup (managed Cod
     }
   }
   const empty = () => instances({})
-
-  it('a managed entry is added with a private home and never as the own setup; the own setup never gets one', async () => {
-    const harness = testHarness({ drivers: [adapterDriver(pi()), setupDriver()], instances: empty(), profileHome: home() })
-    const managed = await harness.instances.add({ driver: 'codex', config: { setup: 'managed', home: 'default' } })
-    expect(managed).toMatchObject({ builtIn: false, config: { home: 'private', setup: 'managed' } })
-    expect(managed.instanceId).not.toBe('codex')
-    // Only one entry runs on the user's own setup (the seeded `codex`); another managed one is fine.
-    await expect(harness.instances.add({ driver: 'codex', config: { setup: 'existing' } })).rejects.toMatchObject({ code: 'unsupported' })
-    expect(await harness.instances.add({ driver: 'codex', config: { setup: 'managed', displayName: 'Second' } })).toMatchObject({ config: { home: 'private' } })
-    // Removed and added back, the user's own Codex takes its usual id and their home, beside the managed ones.
-    await harness.instances.remove('codex')
-    const own = await harness.instances.add({ driver: 'codex', config: { setup: 'existing', home: 'private' } })
-    expect(own).toMatchObject({ instanceId: 'codex', builtIn: true, config: { home: 'default' } })
-  })
-
-  it('patching the home against the setup, or the setup itself, fails unsupported', async () => {
-    const harness = testHarness({ drivers: [adapterDriver(pi()), setupDriver()], instances: empty(), profileHome: home() })
-    const managed = await harness.instances.add({ driver: 'codex', config: { setup: 'managed' } })
-    await expect(harness.instances.configure(managed.instanceId, { home: 'default' })).rejects.toMatchObject({ code: 'unsupported' })
-    await expect(harness.instances.configure(managed.instanceId, { setup: 'existing' })).rejects.toMatchObject({ code: 'unsupported' })
-    // The built-in entry is the user's own setup; it never becomes a managed one.
-    await expect(harness.instances.configure('codex', { setup: 'managed' })).rejects.toMatchObject({ code: 'unsupported' })
-    expect((await harness.instances.configure('codex', { setup: 'existing', displayName: 'Mine' })).displayName).toBe('Mine')
-  })
-
-  it('a runtime pinned to the Mousse install refuses launch settings', async () => {
-    const harness = testHarness({ drivers: [adapterDriver(pi()), setupDriver({ pinned: () => ({ version: '0.162.1' }) })], instances: empty(), profileHome: home() })
-    const managed = await harness.instances.add({ driver: 'codex', config: { setup: 'managed' } })
-    for (const patch of [{ binaryPath: '/usr/bin/codex' }, { args: ['--x'] }, { env: { A: '1' } }])
-      await expect(harness.instances.configure(managed.instanceId, patch)).rejects.toMatchObject({ code: 'unsupported' })
-  })
-
-  it('an added existing-setup entry cannot be patched to a private home', async () => {
-    const source = instances({ 'codex:mine': { driver: 'codex', enabled: true, config: { setup: 'existing' } } })
-    const harness = testHarness({ drivers: [adapterDriver(pi()), setupDriver()], instances: source, profileHome: home() })
-    await expect(harness.instances.configure('codex:mine', { home: 'private' })).rejects.toMatchObject({ code: 'unsupported' })
-  })
 
   it('binding fixes `default` to the first listed model; a reordered listing changes nothing already bound', async () => {
     let listing = ['gpt-a', 'gpt-b']
@@ -1080,59 +728,172 @@ describe('harness gateway: a driver whose home depends on its setup (managed Cod
     expect(order).toEqual(['delete:true', 'delete:true', 'deleted'])
     await waitFor(() => !existsSync(instanceStateDir(profileHome, instanceId)))
   })
-
-  it('a sign-in that succeeded with a warning reports it on completion', async () => {
-    const harness = testHarness({
-      drivers: [adapterDriver(pi()), setupDriver({ signIn: async () => ({ success: true, warning: 'Your previous sign-in is still waiting to be revoked.' }) })],
-      instances: empty(),
-      profileHome: home()
-    })
-    const { instanceId } = await harness.instances.add({ driver: 'codex', config: { setup: 'managed' } })
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    await harness.instances.signIn(instanceId)
-    await waitFor(() => events.some((event) => event.type === 'operation' && event.data.phase === 'completed'))
-    const completed = events.find((event) => event.type === 'operation' && event.data.phase === 'completed')
-    expect(completed?.type === 'operation' ? completed.data : undefined).toMatchObject({ phase: 'completed', warning: 'Your previous sign-in is still waiting to be revoked.' })
-  })
-
-  it('a completed sign-in, and a sign-out, reach clients as a snapshots event with the new sign-in, without a recheck', async () => {
-    let signedIn = false
-    const harness = testHarness({
-      drivers: [adapterDriver(pi()), setupDriver({
-        auth: async () => (signedIn ? { state: 'signed_in', account: { id: 'acct-1', label: 'Connection 1' } } : { state: 'signed_out' }),
-        signIn: async () => {
-          signedIn = true
-          return { success: true }
-        },
-        signOut: async () => {
-          signedIn = false
-        }
-      })],
-      instances: empty(),
-      profileHome: home()
-    })
-    const { instanceId } = await harness.instances.add({ driver: 'codex', config: { setup: 'managed' } })
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    const authIn = (event: HarnessGatewayEvent) => (event.type === 'snapshots' ? event.data.snapshots.find((entry) => entry.instanceId === instanceId)?.auth : undefined)
-    await waitFor(() => events.some((event) => authIn(event)?.state === 'signed_out'))
-    await harness.instances.signIn(instanceId)
-    await waitFor(() => events.some((event) => authIn(event)?.state === 'signed_in'))
-    const completedAt = events.findIndex((event) => event.type === 'operation' && event.data.phase === 'completed')
-    const signedInAt = events.findIndex((event) => authIn(event)?.state === 'signed_in')
-    expect(completedAt).toBeGreaterThanOrEqual(0)
-    expect(authIn(events[signedInAt]!)).toMatchObject({ state: 'signed_in', account: { label: 'Connection 1' } })
-    events.length = 0
-    await harness.instances.signOut(instanceId)
-    await waitFor(() => events.some((event) => authIn(event)?.state === 'signed_out'))
-    harness.stop()
-  })
 })
 
-describe('harness gateway: the removed Pi engine setting', () => {
-  it('takes an engine key from an older client over the protocol, and drops it', () => {
-    expect(asInstanceConfigPatch({ engine: 'legacy' })).toEqual({})
-    expect(asInstanceConfigPatch({ engine: 'fast', displayName: 'Router' })).toEqual({ displayName: 'Router' })
+/**
+ * An owner's update of a CLI replaced in place (here a package manager's copy) waits for the chats on it. Inputs that
+ * change the outcome: chats that keep overlapping, chats that all end, a newer version arriving another way, Cancel,
+ * and a chat that starts while the command replaces the files. The "CLI" is Node; its update command is a Node script
+ * (`hand-authored`) that records a run and writes the new version once the test lets it.
+ */
+describe('harness gateway: an update that waits for chats', () => {
+  const device = { kind: 'device' } as const
+  const noop = () => {}
+
+  async function fixture(options: { waitMs?: number } = {}) {
+    const dir = home()
+    const latest = new LatestVersionCache(dir, { fetchImpl: vi.fn(async () => new Response(JSON.stringify({ version: '2.2.0' }), { status: 200 })) as unknown as typeof fetch })
+    await latest.refresh({ kind: 'npm', package: '@anthropic-ai/claude-code' })
+    const versionFile = join(dir, 'version.txt')
+    const runs = join(dir, 'runs.txt')
+    const go = join(dir, 'go')
+    const script = join(dir, 'update.js')
+    const pidFile = join(dir, 'updater.pid')
+    writeFileSync(script, `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); const wait = () => fs.existsSync(${JSON.stringify(go)}) ? (fs.appendFileSync(${JSON.stringify(runs)}, 'run\\n'), fs.writeFileSync(${JSON.stringify(versionFile)}, '2.2.0')) : setTimeout(wait, 20); wait()`)
+    // Each chat runs until the test ends it.
+    const reached: string[] = []
+    const finishers = new Map<string, () => void>()
+    const adapter: ProviderAdapter = {
+      ...fake('claude'),
+      startTurn: async (input) => {
+        reached.push(input.attemptId)
+        await new Promise<void>((resolve) => finishers.set(input.attemptId, resolve))
+        return { text: 'ok', aborted: false, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [] } as unknown as TurnResult
+      }
+    }
+    const base = adapterDriver(adapter, {
+      runtime: {
+        managed: () => ({ path: process.execPath, version: existsSync(versionFile) ? readFileSync(versionFile, 'utf8') : '2.1.0' }),
+        auth: async () => ({ state: 'signed_in' })
+      }
+    })
+    const driver: HarnessDriver = { ...base, latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' }, updateCommand: () => `node ${script}` }
+    const harness = testHarness({
+      drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))],
+      instances: instances(),
+      profileHome: dir,
+      latest,
+      ...(options.waitMs !== undefined ? { ownerUpdateWaitMs: options.waitMs } : {})
+    })
+    const events: HarnessGatewayEvent[] = []
+    harness.instances.subscribe((event) => events.push(event))
+    expect((await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')?.update?.kind).toBe('advisory')
+    const binding = await harness.bind(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'm' }, { purpose: 'turn' }), { mode: 'agent' })
+    /** Starts a chat; `running` resolves once it reached the runtime. */
+    const chat = (name: string) => {
+      const handle = harness.startTurn({
+        binding,
+        input: { runId: name, attemptId: name, threadId: name, cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
+        sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+        control: { delivery: noDelivery(), heartbeat: noop },
+        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+      })
+      return {
+        result: handle.result,
+        running: () => waitFor(() => reached.includes(name), 5_000),
+        finish: async () => {
+          await waitFor(() => finishers.has(name), 5_000)
+          finishers.get(name)!()
+          await handle.result
+        }
+      }
+    }
+    const operation = (operationId: string) => events.flatMap((event) => (event.type === 'operation' && event.data.operationId === operationId ? [event.data] : []))
+    const ended = (operationId: string) => operation(operationId).find((event) => event.phase === 'completed' || event.phase === 'failed' || event.phase === 'cancelled')
+    const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8') : '')
+    return { harness, chat, operation, ended, ran, reached, go, versionFile, pidFile }
+  }
+
+  it('chats that keep overlapping do not hold it forever: past the limit it fails and says why, and no chat waited for it', async () => {
+    const { harness, chat, operation, ended, ran } = await fixture({ waitMs: 300 })
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    // A new chat starts at once while the update waits, then the first ends: one chat always runs.
+    const second = chat('second')
+    await second.running()
+    await first.finish()
+    await waitFor(() => Boolean(ended(started.operationId)), 5_000)
+    // It said what it waited for, as a wait that can be cancelled.
+    expect(operation(started.operationId)[0]).toMatchObject({ phase: 'progress', message: 'Waiting for 1 chat to finish', waiting: true })
+    expect(ended(started.operationId)).toMatchObject({ phase: 'failed', error: { message: expect.stringMatching(/ is still in use by 1 chat\. Try again when it finishes\.$/) } })
+    expect(ran()).toBe('')
+    await second.finish()
+    harness.stop()
+  })
+
+  it('runs once the chats end, cannot be cancelled while it replaces the CLI, and a chat that starts meanwhile waits for it', async () => {
+    const { harness, chat, operation, ended, ran, reached, go } = await fixture()
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    await first.finish()
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress' && event.message.startsWith('Running ')), 5_000)
+    expect(operation(started.operationId).at(-1)).not.toHaveProperty('waiting')
+    // A Cancel that arrives now is refused: the command is never stopped halfway through replacing the files.
+    expect(await harness.instances.cancelInstall(started.operationId)).toBe(false)
+    // The command is replacing the files: this chat reaches the runtime only once it ended.
+    const late = chat('late')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(reached).toEqual(['first'])
+    writeFileSync(go, '')
+    await late.running()
+    await waitFor(() => Boolean(ended(started.operationId)), 10_000)
+    expect(ended(started.operationId)).toMatchObject({ phase: 'completed' })
+    expect(ran()).toBe('run\n')
+    await late.finish()
+    harness.stop()
+  })
+
+  it.skipIf(process.platform === 'win32')('shutting down still stops a command that refuses a user\'s Cancel', async () => {
+    const { harness, operation, pidFile } = await fixture()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress' && event.message.startsWith('Running ')) && existsSync(pidFile), 5_000)
+    expect(await harness.instances.cancelInstall(started.operationId)).toBe(false)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    const alive = () => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    expect(alive()).toBe(true)
+    await harness.stop()
+    await waitFor(() => !alive(), 5_000)
+  })
+
+  it('ends as updated when the CLI reaches a newer version another way while it waits, without running the command', async () => {
+    const { harness, chat, operation, ended, ran, versionFile } = await fixture()
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    // Updated in a terminal; Mousse's next check sees it.
+    writeFileSync(versionFile, '2.2.0')
+    await harness.instances.recheck('claude')
+    await waitFor(() => Boolean(ended(started.operationId)), 5_000)
+    expect(ended(started.operationId)).toMatchObject({ phase: 'completed' })
+    expect(ran()).toBe('')
+    await first.finish()
+    harness.stop()
+  })
+
+  it('Cancel ends the wait at once, and the chat runs on', async () => {
+    const { harness, chat, operation, ended, ran } = await fixture()
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    expect(await harness.instances.cancelInstall(started.operationId)).toBe(true)
+    await waitFor(() => Boolean(ended(started.operationId)))
+    expect(ended(started.operationId)).toMatchObject({ phase: 'cancelled' })
+    expect(ran()).toBe('')
+    await first.finish()
+    await expect(first.result).resolves.toMatchObject({ aborted: false })
+    harness.stop()
   })
 })

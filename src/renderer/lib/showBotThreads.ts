@@ -9,7 +9,7 @@ import { startedBotIdHere } from './threadFilter'
 export function showBotThreads(botId: string): void {
   useThreadFilterStore.getState().showBot(botId)
   const app = useAppStore.getState()
-  app.setThreadsSidebarView('threads')
+  app.revealThreadsSidebarView('threads')
   if (!app.threadsSidebarOpen) app.setThreadsSidebarOpen(true)
 }
 

@@ -1,5 +1,5 @@
-/* A thread slow to open (components/ThreadOpening.tsx): the title while it is held, and the transcript's failed
-   state. Nothing here moves but the title's loader ring. */
+/* A thread slow to open (components/ThreadOpening.tsx): the title while it is held, and the transcript's loading
+   and failed states. */
 
 .titlebar-path-opening {
   position: absolute;
@@ -34,6 +34,11 @@
   max-width: min(420px, calc(100% - 48px));
   transform: translate(-50%, -50%);
   text-align: center;
+}
+
+.thread-opening-loading {
+  gap: 8px;
+  pointer-events: none;
 }
 
 .thread-opening-line {

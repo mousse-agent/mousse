@@ -2,7 +2,7 @@ import type { CounterScope } from '../../harness/counters'
 import type { SpendScope } from '../../harness/spend'
 import type { NeutralTool } from '../../harness/tools'
 import type { PermissionMode } from '../../permissionMode'
-import type { BotLane, BotModelPick, BotWorkLevel, BotWorkModelName } from './definition'
+import type { BotLane, BotModelPick, BotWorkModelName } from './definition'
 import type { BotLook } from './look'
 import type { BotSandboxPolicy, BotSandboxUnavailable } from './sandbox'
 import type { BotFileScope } from './fileAccess'
@@ -32,8 +32,8 @@ export interface BotThreads {
    * its face. Never throws.
    */
   botOf?(threadId: string): { botId: string; name: string; look?: BotLook } | undefined
-  /** The configured Work pick for a project thread, using the bot's usual level if left out. */
-  threadWorkModel?(botId: string, work: { level?: BotWorkLevel; slot?: string }): BotModelPick | null
+  /** The pick a project thread the bot starts runs on: the custom slot's, else its work's. */
+  threadWorkModel?(botId: string, work: { slot?: string }): BotModelPick | null
   /**
    * The turn (activation) when it may start, message, stop or archive the owner's threads (a chat turn its owner's
    * message or tapped answer started, or a run), with `limit`: the permission limit of the other device that message came from
@@ -61,17 +61,49 @@ export interface BotThreads {
    * answer to a question of one of their threads that the bot showed them. Absent: no bot relays.
    */
   ownerReplies?: OwnerReplyBindings
+  /** Searches active personal bots and their owner-visible chat messages (`thread_search`). */
+  searchBotChats?(query: string, limit: number, options?: { titlesOnly?: boolean }): BotChatSearchEntry[]
+  /** Reads an active personal bot's owner-visible chat by `bot:<id>`, `bot:<name>`, or `mousse://bot/<id>` (`thread_read`). */
+  readBotChat?(ref: string): BotChatTranscript | undefined
 }
 
-/** An owner's answer, bound in their bot's chat to one question of one of their threads, checked for a turn. */
+/** One hit from searching personal bots and their owner-visible chats. */
+export interface BotChatSearchEntry {
+  botId: string
+  botName: string
+  homeThreadId?: string
+  matchType: 'bot' | 'message'
+  messageId?: string
+  author?: 'owner' | 'bot'
+  at?: string
+  snippet?: string
+  updatedAt: string
+}
+
+/** An active personal bot's owner-visible chat, oldest first. */
+export interface BotChatTranscript {
+  botId: string
+  name: string
+  description: string
+  homeThreadId?: string
+  messages: Array<{ id: string; author: 'owner' | 'bot'; at: string; text: string }>
+}
+
+/**
+ * An owner's answer, bound in their bot's chat to one question of one of their threads (or to every question of a card
+ * of them, docs/plans/owner-answer-relay.md), checked for a turn.
+ */
 export interface OwnerReplyBinding {
-  target: { threadId: string; requestId: string; questionId: string }
-  /** Typed: the owner's saved message, exactly. Option: the id of the thread's option they tapped. */
-  answer: { kind: 'typed'; text: string } | { kind: 'option'; optionId: string; label: string }
+  target: { threadId: string; requestId: string }
+  /** One per question it answers, in the thread's order: one, or every question of a card. */
+  answers: Array<{ questionId: string; answer: OwnerReplyAnswer }>
   /** The owner's saved message in the bot's chat. */
   messageId: string
   botName: string
 }
+
+/** Typed: the owner's saved words, exactly. Option: the id of the thread's option they tapped. */
+export type OwnerReplyAnswer = { kind: 'typed'; text: string } | { kind: 'option'; optionId: string; label: string }
 
 /** Where a binding stands: reserved by a call that has not recorded its outcome yet, delivered, or closed undelivered. */
 export type OwnerReplyState =
@@ -313,6 +345,8 @@ export interface BotAuthority {
      * on a runtime that asks before calls (Claude Code, Codex on the owner's entries).
      */
     files?: string
+    /** A turn in a chat Group: Mousse's file tools reach neither of its own folders, only what `files` (the check) shares. */
+    sharedOnly?: true
   } | null
   /**
    * The owner's file access for this bot on this computer (`BotFileAccess`), read on every call: what the bot may open
@@ -341,6 +375,11 @@ export interface BotAuthority {
    * turn whose runtime counts no tool calls itself counts it here. Absent: nothing is counted here.
    */
   callRuns?(): void
+  /**
+   * Text from outside reaches the turn with this call: a connected tool's answer, or a memory row of what a tool said.
+   * From then on the turn asks before it looks up a password.
+   */
+  readsOutside?(): void
   /** The activation's request and tool-call counts: one atomic row, shared by its main run and consults. */
   counters: CounterScope
   time: ActiveTimeScope

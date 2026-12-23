@@ -2,13 +2,16 @@ import { useEffect } from 'react'
 import type { LocalSttModelId } from '../../shared/dictation'
 import type { LocalTtsModelId } from '../../shared/readAloud'
 import { useDictationStore } from '../dictation/dictationStore'
+import { warmLocalEngine as warmLocalDictation } from '../dictation/localEngine'
 import { transcribeRecording } from '../dictation/transcribe'
 import { useComputersStore } from '../lib/computers'
-import { synthesizeWithLocalModel } from '../readAloud/localEngine'
+import { synthesizeWithLocalModel, warmLocalEngine as warmLocalReadAloud } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { useAppStore } from '../stores/appStore'
+import { listenDictation } from './listenDictation'
 import type { PhoneSpeechDeps } from './phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from './startPhoneSpeechHost'
 
@@ -29,7 +32,7 @@ const windowDeps: PhoneSpeechDeps = {
   setReadAloudSelection: (selection) => useReadAloudStore.getState().setSelection(selection),
   preferences: currentSpeechPreferences,
   voiceFor,
-  providers: async () => (await window.mousse.settings.getOptions()).llmProviders,
+  onlineModels: (kind) => onlineVoiceModels(kind === 'dictation' ? 'listen' : 'speak'),
   localModels: (kind) => (kind === 'dictation' ? window.mousse.dictation.localModels() : window.mousse.readAloud.localModels()),
   download: (kind, modelId) =>
     kind === 'dictation'
@@ -52,8 +55,14 @@ const windowDeps: PhoneSpeechDeps = {
     currentSpeechPreferences()
     return transcribeRecording(...args)
   },
+  listen: (...args) => {
+    currentSpeechPreferences()
+    return listenDictation(...args)
+  },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
+  warmLocal: (kind, modelId, voice) =>
+    kind === 'dictation' ? warmLocalDictation(modelId as LocalSttModelId) : warmLocalReadAloud(modelId as LocalTtsModelId, voice),
   // A phone uses the computer this window runs speech on ("Run on"), as this window does.
   route: {
     call: (node, method, params, options) => remoteSpeechCall(node, method, params, options),
@@ -64,12 +73,17 @@ const windowDeps: PhoneSpeechDeps = {
 
 const request: SpeechHostRequest = (method, params) => window.mousse.platformRequest.request(method, params ?? {})
 
+/** Keeps this window at normal priority while it works for another device, even when it is hidden. */
+const working = (busy: boolean): void => {
+  void window.mousse.speech.setWorking(busy).catch(() => undefined)
+}
+
 /**
  * Mounted once at the app root: lets paired phones dictate and hear messages with this window's
  * speech models. Restarts when the window switches profile.
  */
 export function PhoneSpeechHost() {
   const profileId = useAppStore((state) => state.profileId)
-  useEffect(() => startPhoneSpeechHost(request, windowDeps), [profileId])
+  useEffect(() => startPhoneSpeechHost(request, windowDeps, working), [profileId])
   return null
 }

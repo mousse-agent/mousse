@@ -1,5 +1,3 @@
-import type { PrivateStreamKind } from '../bridge/routed'
-import type { StreamKind } from './streams'
 import { botMethodAccess } from '../bots/personal/methodTable'
 
 /**
@@ -17,8 +15,8 @@ import { botMethodAccess } from '../bots/personal/methodTable'
  *   bot's Devices choice in `remoteBotMethods`' one wrapper; no thread switch governs them.
  * - `speech`: dictation and read-aloud for any message, on this computer's speech models. Passes for every device this
  *   computer serves, View and chat included; it never follows bot access.
- * - `work`: starts, sends to, steers, stops or changes threads, their queue, settings, files and Git, projects,
- *   automations and agent chats; and reads that expose the computer's files (Files, Git, review).
+ * - `work`: starts, sends to, steers, stops or changes threads, their queue, settings, files and Git, projects
+ *   and automations; and reads that expose the computer's files (Files, Git, review).
  * - `terminal`: opens, reads or types into a terminal (the device's terminal switch governs it).
  * - `editor`: an editor connection or its folder (the device's editor switch governs it).
  * - `update`: installs an update of Mousse here, which stops every turn and the service. Only a device with Full
@@ -86,10 +84,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'threads.rename': 'work',
   'threads.pin': 'work',
   'threads.archive': 'work',
-  // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
-  'threads.settle': 'work',
   'threads.regenerateTitle': 'work',
   'threads.setExpiry': 'work',
+  'threads.setMute': 'work',
+  'threads.setHide': 'work',
   'threads.delete': 'work',
   'projects.setPath': 'work',
   'orchestrator.send': 'work',
@@ -115,29 +113,19 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.upload': 'speech',
   'speech.transcribe': 'speech',
   'speech.speak': 'speech',
+  'speech.warm': 'speech',
 
-  // ---------------------------------------------------------------- Bridge: streams, lists, agent chats, hub
-  'bridge.thread.open': 'view',
-  'bridge.lists.open': 'view',
+  // ---------------------------------------------------------------- Bridge: artifacts, hub
   // The method an artifact is for is checked again, with its own class, whenever the artifact is opened or read.
   'bridge.artifacts.open': 'view',
-  'chats.send': 'work',
-  'chats.cancel': 'work',
   'bridge.dispatch': 'work',
 
   // ---------------------------------------------------------------- personal bots: `BOT_METHODS`' remote rows
   ...botMethodAccess(),
-  // The bots feed and one bot's chat stream, opened by each device for itself (`remoteBotMethods`' one gate).
-  'bridge.bots.open': 'bots_use',
-  'bridge.bot.open': 'bots_use',
 
   // ---------------------------------------------------------------- routed: the transport
   ...routed({
     page: 'view',
-    // A terminal's stream is held to the terminal switch where it opens and on every record.
-    'stream.open': 'view',
-    'stream.close': 'view',
-    stage: 'work',
     // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
     'stage.open': 'work',
     'stage.part': 'work',
@@ -151,7 +139,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.markSeen': 'view',
     'thread.snapshot': 'view',
     'thread.messages': 'view',
-    'thread.changesSince': 'view',
     'thread.messageImage': 'view',
     // A picture a reply shows by its file's path, read only when that reply names it.
     'thread.replyImage': 'view',
@@ -186,6 +173,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'applets.get': 'view',
     'applets.state.get': 'view',
     'applets.export': 'view',
+    'applets.picture': 'view',
     'workflowRuns.list': 'view',
     'workflowRuns.get': 'view',
     'workflowRuns.trace': 'view',
@@ -205,7 +193,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'projects.list': 'view',
     'threads.list': 'view',
     'threads.search': 'view',
-    'threads.inventory': 'view',
     'activity.snapshot': 'view',
     'chatReferences.resolve': 'view',
     'providers.snapshots': 'view',
@@ -242,7 +229,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'files.list': 'work',
     'files.read': 'work',
     'files.readAsset': 'work',
-    'files.stat': 'work',
     'files.search': 'work',
     'files.grep': 'work',
     'editor.folder': 'editor',
@@ -250,18 +236,15 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'editor.ask': 'editor',
     'pty.list': 'terminal',
     'pty.lookup': 'terminal',
-    'pty.scrollback': 'terminal',
     'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',
-    // A thread agent's browser: watching it is reading the thread; taking it and using it is work on it.
+    // A thread's browser: watching it is reading the thread; taking it and using it is work on it.
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
+    'browser.view.resume': 'work',
     'browser.view.send': 'work',
     'browser.view.tab': 'work',
-    'browser.view.resume': 'work',
-    // Files for the page's file picker under the device's hold: work on the thread, as a message's files are.
-    'browser.view.files': 'work',
     'pty.bot.isAlive': 'terminal',
     'pty.bot.outputSince': 'terminal'
   }),
@@ -271,7 +254,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'orchestrator.send': 'work',
     'orchestrator.steer': 'work',
     'orchestrator.abort': 'work',
-    'orchestrator.steerNow': 'work',
     'orchestrator.retry': 'work',
     'orchestrator.retrySetup': 'work',
     'orchestrator.trustSetupFolder': 'work',
@@ -287,6 +269,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'queue.reorder': 'work',
     'queue.remove': 'work',
     'queue.promoteToSteer': 'work',
+    'queue.interrupt': 'work',
+    'queue.resolveUncertain': 'work',
     'threads.setModel': 'work',
     'threads.setPermissionMode': 'work',
     'threads.clearApprovalRules': 'work',
@@ -317,14 +301,14 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.rename': 'work',
     'threads.pin': 'work',
     'threads.archive': 'work',
-    // Legacy name of `threads.archive`, from a computer that runs an older Mousse.
-    'threads.settle': 'work',
     'threads.dismissArchiveKept': 'work',
     'threads.delete': 'work',
     'threads.regenerateTitle': 'work',
     'threads.setWorktreeEnabled': 'work',
     'threads.setExpiry': 'work',
     'threads.setHidden': 'work',
+    'threads.setMute': 'work',
+    'threads.setHide': 'work',
     'thread.fork': 'work',
     'thread.mergeBack': 'work',
     'actions.undoLatest': 'work',
@@ -339,7 +323,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'workspace.discardPendingChanges': 'work',
     'operations.abort': 'work',
     'operations.recover': 'work',
-    'files.write': 'work',
     'files.save': 'work',
     'publish.start': 'work',
     'git.checkout': 'work',
@@ -395,6 +378,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',
     'sourceControl.clone': 'work',
+    'sourceControl.cancelClone': 'work',
     'scheduled.create': 'work',
     'scheduled.update': 'work',
     'scheduled.run': 'work',
@@ -447,31 +431,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'devices.remove': 'devices_full',
     'devices.workOnThreads': 'devices_full'
   })
-})
-
-/**
- * Every stream kind. A Space's streams follow its membership; an artifact's stream is checked again against the
- * method it is for, with that method's class.
- */
-export const STREAM_ACCESS: Readonly<Record<StreamKind, AccessClass>> = Object.freeze({
-  'node.thread': 'view',
-  'node.artifact': 'view',
-  'space.meta': 'view',
-  'space.channel': 'view',
-  'space.thread': 'view',
-  'space.private': 'view'
-})
-
-/** Every kind of private stream one device opens on another (`routed.stream.open`, and the bot streams). */
-export const ROUTED_STREAM_ACCESS: Readonly<Record<PrivateStreamKind, AccessClass>> = Object.freeze({
-  thread: 'view',
-  lists: 'view',
-  // A Git action's progress, for the computer that started it.
-  channel: 'view',
-  terminal: 'terminal',
-  // The bots feed and a bot's chat: held to the bot level and each bot's Devices, never to thread sharing.
-  bots: 'bots_use',
-  bot: 'bots_use'
 })
 
 /** A method with no class counts as work: a device that may only view threads never reaches it. */

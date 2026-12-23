@@ -17,7 +17,7 @@ import {
   type ReviewRange,
   type ReviewSide
 } from '../../shared/review'
-import { gitEnv, guarded, tryGit, tryGitAsync } from '../actions/git'
+import { gitEnv, guarded, tryGitAsync } from '../actions/git'
 import { unchangedWorktreePaths } from './workingTreeStatus'
 import { timeGitChild } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from './gitExecutable'
@@ -132,11 +132,6 @@ export async function emptyTreeSha(cwd: string): Promise<string> {
   return format === 'sha256' ? hashEmptyTree(cwd) : EMPTY_TREE_SHA
 }
 
-/** Whether a commit object is still in the repository, for example after a receipt's refs were released. */
-export function commitExists(cwd: string, sha: string): boolean {
-  return tryGit(cwd, ['cat-file', '-e', `${sha}^{commit}`]).ok
-}
-
 /** {@link commitExists} without blocking the daemon. */
 export async function commitExistsAsync(cwd: string, sha: string): Promise<boolean> {
   return (await tryGitAsync(cwd, ['cat-file', '-e', `${sha}^{commit}`])).ok
@@ -204,7 +199,8 @@ async function inspectUntracked(cwd: string, entry: ReviewFileEntry): Promise<vo
   try {
     const info = await lstat(join(cwd, entry.path))
     if (!info.isFile() || info.size > REVIEW_MAX_FILE_BYTES) return
-    const counted = await countLinesBounded(join(cwd, entry.path), REVIEW_MAX_FILE_BYTES)
+    // An empty file is not opened: it may be the home's lock file, and closing it here would drop the lock (`OsLock`).
+    const counted = info.size ? await countLinesBounded(join(cwd, entry.path), REVIEW_MAX_FILE_BYTES) : { lines: 0, binary: false, truncated: false }
     if (counted.binary) { entry.binary = true; return }
     if (counted.truncated) return
     entry.additions = counted.lines

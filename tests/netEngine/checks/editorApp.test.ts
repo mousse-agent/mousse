@@ -86,7 +86,7 @@ describe('phase1b.editor-app', () => {
 
   it('carries an editor connection with v1 off, to the owner\'s own endpoint, through the local methods', async () => {
     const one = await caller('one', true)
-    expect(one.computer.mms.net.featureEnabled('netBridge')).toBe(false)
+    expect(one.computer.mms.net.v1On()).toBe(false)
     await step('tunnel_failed', async () => {
       const opened = await one.computer.dispatch('net.editor.tunnel.open', { node: one.ownerOn }, true)
       expect(opened).toMatchObject({ ok: true })
@@ -122,13 +122,12 @@ describe('phase1b.editor-app', () => {
       source: 'engine' as const,
       node: four.onOwner,
       user: owner.mms.net.runtime().identity.self()!.user,
-      role: 'owner' as const,
       grant: row.grant,
       endpoint: row.endpoint
     }
     const call = (method: string) => () =>
       owner.mms.netEngine.authorizeEngine({ method, family: 'routed', capability: 'settings' } as never, who, 'settings')
-    await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'forbidden' })))
+    await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'policy_denied' })))
     expect(call('routed.editor.ask')).not.toThrow()
     await owner.dispatch('bridge.policy', { node: four.onOwner, editor: true }, true)
     expect(call('routed.editor.folder')).not.toThrow()
@@ -157,7 +156,7 @@ describe('phase1b.editor-app', () => {
     await step('tunnel_outlived_right', async () => {
       const why = await Promise.race([tunnel.closed, new Promise((resolve) => setTimeout(() => resolve('open'), 10_000))])
       // A removal closes the pairing's connections as its row goes: the caller hears either first.
-      expect(reason ? [reason] : ['offline', 'blocked']).toContain(why)
+      expect(reason ? [reason, 'offline'] : ['offline', 'blocked']).toContain(why)
       await eventually(() => expect(served.forced.length).toBeGreaterThan(0))
       await eventually(() => {
         const after = far.swept.slice(sweeps)

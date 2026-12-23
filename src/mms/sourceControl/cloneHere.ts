@@ -7,13 +7,19 @@ import { execRunner, processMessage, type ExecutableRunner } from '../git/ghRunn
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { hasHiddenSegment, isNetworkOrDevicePath, remoteFolderProblem } from '../bridge/remote/remoteFolders'
 import type { FolderRuleEnvironment } from '../files/sensitiveFolders'
+import type { Live } from '../git/GitService'
+import { CLONE_SILENCE_MS, type CloneFollow } from '../git/GitHubService'
+import { cloneProgressOf } from '../git/cloneOutput'
+import type { GitLine } from '../git/gitProcess'
+import { cloneFailureReason, cloneFailureText, cloneVerdict } from '../../shared/cloneFailure'
+import type { CloneProgress } from '../../shared/cloneProgress'
 import { redactSecrets } from '../../shared/errors'
 import { redactGitText } from '../../shared/gitText'
 import type { Project } from '../../shared/types'
 
 /** What `cloneHere` needs of the profile: its GitHub clone, its projects, and its data folders. */
 export interface CloneHereServices {
-  clone(input: { repository: string; destination: string }, userRequested: UserAction): Promise<string>
+  clone(input: { repository: string; destination: string }, userRequested: UserAction, follow: CloneFollow): Promise<string>
   openProject(path: string): Project
   /** The Mousse data folders (the profile's and the installation's), which no project may be in or hold. */
   homes: readonly string[]
@@ -24,6 +30,10 @@ export interface CloneHereServices {
    * hidden, credential, home and Mousse-data folder rules are skipped. Network and device paths stay refused.
    */
   fullControl?: boolean
+  /** A window of this computer asks: any folder its user can write to will do, on a network drive too. */
+  local?: boolean
+  /** Where the clone reports how far it is, and what stops it. */
+  live?: Pick<Live, 'signal' | 'line' | 'progress' | 'stopCancelling'>
 }
 
 export interface CloneHereResult {
@@ -34,11 +44,27 @@ export interface CloneHereResult {
 
 const refuse = (message: string) => new DomainRpcError('project_refused', message)
 
-function cloneFailure(error: unknown): DomainRpcError {
+/** How many of Git's last lines a failure carries: as many as an error's details keep (`safeErrorDetails`). */
+const FAILURE_LINES = 16
+
+/**
+ * What Git printed, without its progress and without secrets, its end last. Progress goes first and each line is
+ * redacted alone: redacting shortens a long text at its end, which is where Git says why it failed.
+ */
+function gitOutputOf(error: unknown): string[] {
   const tokens = [process.env.GH_TOKEN, process.env.GITHUB_TOKEN, process.env.GH_ENTERPRISE_TOKEN, process.env.GITHUB_ENTERPRISE_TOKEN]
-  const text = stripVTControlCharacters(processMessage(error)).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
-  const message = redactGitText(redactSecrets(text, tokens.filter((token): token is string => Boolean(token)))).trim()
-  return new DomainRpcError('clone_failed', message.slice(0, 4_000) || 'Git could not finish cloning the repository.')
+    .filter((token): token is string => Boolean(token))
+  return stripVTControlCharacters(processMessage(error).replace(/^GitHub clone failed: /, '')).replace(/\r/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .split('\n')
+    .filter((line) => line.trim() && !(cloneProgressOf(line) && !line.trim().startsWith('Cloning into ')))
+    .map((line) => redactGitText(redactSecrets(line, tokens)).trim())
+}
+
+function cloneFailure(error: unknown): DomainRpcError {
+  const lines = gitOutputOf(error)
+  const stalled = [error, (error as { cause?: unknown } | undefined)?.cause].some((link) => (link as { stalled?: unknown } | undefined)?.stalled === true)
+  const reason = stalled ? 'stalled' : cloneFailureReason(lines.join('\n'))
+  return new DomainRpcError('clone_failed', cloneFailureText(reason, undefined, cloneVerdict(lines)), { reason, gitOutput: lines.slice(-FAILURE_LINES) })
 }
 
 const entryAt = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false })
@@ -111,11 +137,12 @@ function existingAncestor(folder: string): { real: string; missing: string[] } {
 }
 
 /**
- * Clones a repository into a new folder on this computer and adds it as a project, for a window on another computer.
+ * Clones a repository into a new folder on this computer and adds it as a project, for a window here or on another
+ * computer.
  * The folders the clone goes in are made when they are not there yet; the new folder must not exist, or be empty, and
- * must be one that computer could open as a project (`remoteFolderProblem`). With `branch`, the checkout moves to it
+ * must be one another computer could open as a project when one asks (`remoteFolderProblem`). With `branch`, the checkout moves to it
  * when the remote has it, and stays on the default branch otherwise. Git works in a temporary sibling folder, so a
- * failed checkout can leave partial files there without blocking another attempt at the chosen path.
+ * failed or cancelled clone leaves nothing at the chosen path and does not block another attempt there.
  */
 export async function cloneHere(
   input: { repository: string; path: string; branch?: string },
@@ -124,7 +151,7 @@ export async function cloneHere(
 ): Promise<CloneHereResult> {
   const path = input.path.trim()
   if (!path || path.includes('\0')) throw refuse('Choose a folder for the clone.')
-  if (isNetworkOrDevicePath(path)) throw refuse('Network and device paths cannot be used from another computer.')
+  if (!services.local && isNetworkOrDevicePath(path)) throw refuse('Network and device paths cannot be used from another computer.')
   if (!isAbsolute(path)) throw refuse('Choose a folder for the clone, by its full path.')
   const lexical = resolve(path)
   // On Windows a ":" past the drive names a stream: `gcloud::$INDEX_ALLOCATION` is the folder `gcloud`, spelled so the
@@ -133,16 +160,31 @@ export async function cloneHere(
   const parent = dirname(lexical)
   if (parent === lexical) throw refuse('Pick a folder, not the root of the disk.')
   const { real: realBase, missing } = existingAncestor(parent)
-  if (isNetworkOrDevicePath(realBase)) throw refuse('Network and device paths cannot be used from another computer.')
+  if (!services.local && isNetworkOrDevicePath(realBase)) throw refuse('Network and device paths cannot be used from another computer.')
   const destination = join(realBase, ...missing, basename(lexical))
   // A hidden folder is not offered when browsing, so naming one does not clone into it or make it either.
-  const full = services.fullControl === true
+  const full = services.fullControl === true || services.local === true
   if (!full && (hasHiddenSegment(lexical) || hasHiddenSegment(destination))) throw refuse('Hidden folders cannot be used from another computer.')
   const problem = full ? undefined : remoteFolderProblem([lexical, destination], services.homes, services.rules)
   if (problem?.kind === 'data') throw refuse('That folder is part of the Mousse data folder, or contains it.')
   if (problem) throw refuse(`That folder holds ${problem.holds}, or is inside or above a folder that does, so another computer cannot use it.`)
   const initial = emptyDestination(destination)
   const destinationParent = dirname(destination)
+  const live = services.live
+  const cancelled = (): void => { if (live?.signal?.aborted) throw new DomainRpcError('git_cancelled', 'The clone was cancelled.') }
+  // What was downloaded stays known through the steps after it, which report no size.
+  let received: number | undefined
+  const report = (progress: CloneProgress): void => {
+    received = progress.receivedBytes ?? received
+    live?.progress(received === undefined ? progress : { ...progress, receivedBytes: received })
+  }
+  const onLine = (line: GitLine): void => {
+    const progress = cloneProgressOf(line.text)
+    if (progress) report(progress)
+    else live?.line(line)
+  }
+  const follow: CloneFollow = { onLine, ...(live?.signal ? { signal: live.signal } : {}) }
+  report({ stage: 'checking' })
   let made: string | undefined
   let scratch: { path: string; entry: BigIntStats } | undefined
   let published = false
@@ -158,11 +200,20 @@ export async function cloneHere(
     }
     const staged = join(scratch.path, 'checkout')
     try {
-      await services.clone({ repository: input.repository, destination: staged }, userRequested)
+      await services.clone({ repository: input.repository, destination: staged }, userRequested, follow)
     } catch (error) {
+      cancelled()
       throw cloneFailure(error)
     }
-    const branch = await switchBranch(staged, input.branch, services.run ?? execRunner, userRequested)
+    cancelled()
+    const branch = await switchBranch(staged, input.branch, services.run ?? execRunner, userRequested, follow).catch((error: unknown) => {
+      cancelled()
+      throw error
+    })
+    // Nothing is awaited from here until the folder is in place, so a cancel is either seen here or refused.
+    cancelled()
+    live?.stopCancelling()
+    report({ stage: 'finishing' })
     if (!sameDirectory(entryAt(scratch.path), scratch.entry)) throw refuse('The temporary folder for the clone changed.')
     publish(staged, destination, initial)
     published = true
@@ -179,11 +230,11 @@ export async function cloneHere(
   }
 }
 
-async function switchBranch(path: string, branch: string | undefined, run: ExecutableRunner, userRequested: UserAction): Promise<string | undefined> {
+async function switchBranch(path: string, branch: string | undefined, run: ExecutableRunner, userRequested: UserAction, follow: CloneFollow): Promise<string | undefined> {
   if (!branch) return undefined
   try {
     // `switch` can find a remote branch like `checkout` can, and only accepts a branch, never a file path.
-    await run('git', ['switch', '--', branch], { cwd: path, userRequested, env: { LC_ALL: 'C' } })
+    await run('git', ['switch', '--progress', '--', branch], { cwd: path, userRequested, env: { LC_ALL: 'C' }, silenceMs: CLONE_SILENCE_MS, ...follow })
     return branch
   } catch (error) {
     if ((error as { code?: unknown } | undefined)?.code === 128 && processMessage(error) === `fatal: invalid reference: ${branch}`) {

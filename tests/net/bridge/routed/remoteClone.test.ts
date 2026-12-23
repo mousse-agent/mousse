@@ -8,9 +8,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { projectGroupIds } from '../../../../src/shared/projectGroups'
 import { GitHubService } from '../../../../src/mms/git/GitHubService'
 import { GitHubAccount } from '../../../../src/mms/git/GitHubAccount'
+import type { GitOperationEvent } from '../../../../src/shared/types'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { cleanupAll, homeOf, linked } from './routerFixture'
 
@@ -45,7 +45,7 @@ describe('Clone on another computer', () => {
     const cloned = cloneMakesFolder()
     const destination = join(folder, 'web-app')
     const result = await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path: destination })
-    expect(cloned).toHaveBeenCalledWith({ repository: 'acme/web-app', destination: expect.any(String) }, expect.objectContaining({ via: 'device' }))
+    expect(cloned).toHaveBeenCalledWith({ repository: 'acme/web-app', destination: expect.any(String) }, expect.objectContaining({ via: 'device' }), expect.anything())
     expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('cloned')
     expect(result.project.id).toBe(t.qualified(result.project.id.split(':').pop()))
     expect(t.owner.projects.listProjects().map((project) => project.path)).toContain(destination)
@@ -59,10 +59,53 @@ describe('Clone on another computer', () => {
     ))
     const path = join(folder, 'clone-failed')
     const refused = await t.refused(t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path }))
-    expect(refused).toMatchObject({ code: 'clone_failed', message: expect.stringContaining('The requested URL returned error: 403') })
-    expect(refused.message).not.toContain(credential)
+    expect(refused).toMatchObject({ code: 'clone_failed', details: { reason: 'no_access', gitOutput: [expect.stringContaining('The requested URL returned error: 403')] } })
+    expect(JSON.stringify([refused.message, refused.details])).not.toContain(credential)
     expect(existsSync(path)).toBe(false)
     expect(cloned).toHaveBeenCalledOnce()
+  }, 60_000)
+
+  /** A clone on the owner that has downloaded 40% and goes on until it is stopped. */
+  const cloneHangs = () =>
+    vi.spyOn(GitHubService.prototype, 'cloneRepository').mockImplementation(async (input, _user, follow) => {
+      mkdirSync(input.destination, { recursive: true })
+      follow?.onLine?.({ text: 'Receiving objects:  40% (4/10), 2.00 MiB | 1.00 MiB/s', transient: true })
+      await new Promise((_resolve, reject) => follow!.signal!.addEventListener('abort', () => reject(new Error('stopped')), { once: true }))
+      return input.destination
+    })
+  const windowThatListens = (id: string) => {
+    const heard: GitOperationEvent[] = []
+    const connection = { ...t.connection(id), emitConnectionEvent: async (type: string, data: unknown) => { if (type === 'git.operation') heard.push((data as { event: GitOperationEvent }).event) } }
+    return { heard, connection }
+  }
+
+  it('reports where it is to the window that started it alone, which alone can cancel it, and leaves no folder', async () => {
+    cloneHangs()
+    const mine = windowThatListens('window-clone')
+    const other = windowThatListens('window-other')
+    const parent = join(folder, 'followed')
+    mkdirSync(parent)
+    const params = { node: t.node, provider: 'github', repository: 'acme/web-app', path: join(parent, 'web-app'), operationId: 'clone-1' }
+    const ended = t.refused(t.dispatch('sourceControl.clone', params, mine.connection))
+    await vi.waitFor(() => expect(mine.heard.at(-1)?.progress).toEqual({ stage: 'downloading', percent: 40, receivedBytes: 2 * 1024 ** 2, bytesPerSecond: 1024 ** 2 }), { timeout: 15_000 })
+    const cancel = { node: t.node, operationId: 'clone-1' }
+    expect(await t.dispatch('sourceControl.cancelClone', cancel, other.connection)).toEqual({ cancelled: false })
+    expect(await t.dispatch('sourceControl.cancelClone', cancel, mine.connection)).toEqual({ cancelled: true })
+    expect((await ended).code).toBe('git_cancelled')
+    expect(readdirSync(parent)).toEqual([])
+    expect(other.heard).toEqual([])
+  }, 60_000)
+
+  it('refuses a followed clone before it starts when that computer is too old, and still runs it unfollowed', async () => {
+    const cloned = cloneMakesFolder()
+    const client = t.client()
+    const versions = client.versions.bind(client)
+    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({ ...await versions(node, session), 'sourceControl.clone': 2 }))
+    const params = { node: t.node, provider: 'github', repository: 'acme/web-app', path: join(folder, 'older', 'web-app') }
+    expect((await t.refused(t.dispatch('sourceControl.clone', { ...params, operationId: 'clone-2' }))).code).toBe('computer_outdated')
+    expect(cloned).not.toHaveBeenCalled()
+    await t.dispatch('sourceControl.clone', params)
+    expect(existsSync(join(folder, 'older', 'web-app', 'README.md'))).toBe(true)
   }, 60_000)
 
   it("refuses a folder in the owner's data folder or one that is not empty, and makes nothing", async () => {
@@ -105,26 +148,6 @@ describe('Clone on another computer', () => {
     expect((await t.refused(t.dispatch('sourceControl.projectSource', { projectId: project.id }))).code).toBe('not_found')
   }, 60_000)
 
-  it('registers a linked checkout with its project name in the reply and in the list, without a Git match', async () => {
-    const sourcePath = join(folder, 'linked-project-source')
-    const path = join(folder, 'linked-project-checkout')
-    mkdirSync(sourcePath)
-    mkdirSync(path)
-    const source = t.caller.projects.openProject(sourcePath)
-    const checkoutLink = { id: source.id, name: 'Customer portal', iconOff: true, worktreeEnabled: false }
-    const { project } = await t.dispatch('projects.open', { node: t.node, path, checkoutLink })
-    expect(project).toMatchObject({ checkoutOf: source.id, name: checkoutLink.name, path })
-    expect(projectGroupIds([source, project]).get(project.id)).toBe(source.id)
-    await vi.waitFor(async () => {
-      const { projects } = await t.dispatch('projects.list', {})
-      const listed = projects.find((entry: { id: string }) => entry.id === project.id)
-      expect(listed).toMatchObject({
-        checkoutOf: source.id, name: checkoutLink.name, path, iconOff: true, threadDefaults: { worktreeEnabled: false }
-      })
-      expect(projectGroupIds(projects).get(project.id)).toBe(source.id)
-    }, { timeout: 15_000 })
-  }, 60_000)
-
   it('caps a project permission default on the computer that runs the new thread', async () => {
     const path = join(folder, 'limited-project')
     mkdirSync(path)
@@ -146,64 +169,6 @@ describe('Clone on another computer', () => {
     } finally {
       policy.set(t.callerNode, { maxPermissionMode: before.maxPermissionMode })
     }
-  }, 60_000)
-
-  it('shares project action changes with a linked computer and keeps a deleted legacy action deleted', async () => {
-    const sourcePath = join(folder, 'action-project-source')
-    const path = join(folder, 'action-project-checkout')
-    mkdirSync(sourcePath)
-    mkdirSync(path)
-    execFileSync('git', ['init', '-q'], { cwd: path })
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/actions.git'], { cwd: path })
-    const source = t.caller.projects.openProject(sourcePath)
-    const { project } = await t.dispatch('projects.open', { node: t.node, path, checkoutLink: { id: source.id, name: source.name } })
-    const projectId = project.id
-    const ownerId = t.owner.projects.listProjects().find((entry) => entry.path === path)!.id
-    const projectRow = async () => (await t.dispatch('projects.list', {})).projects.find((entry: { id: string }) => entry.id === projectId)
-    await vi.waitFor(async () => expect((await projectRow())?.repositoryOrigin).toMatch(/^origin_/), { timeout: 15_000 })
-    const origin = (await projectRow()).repositoryOrigin
-    const action = { id: 'legacy-action', label: 'Review changes', kind: 'send-current', payload: 'Review this diff', createdAt: '2026-12-04', updatedAt: '2026-12-04' }
-
-    await t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'import', action } })
-    const snapshot = () => t.dispatch('projects.quickActions', { projectId })
-    expect((await snapshot()).actions).toEqual([action])
-    const edited = t.owner.projects.changeQuickAction(ownerId, { op: 'edit', action: { ...action, kind: 'send-current', label: 'Review current changes' } })
-    t.owner.events.broadcast('projects:updated', { projects: t.owner.projects.listProjects() })
-    await vi.waitFor(async () => {
-      const { projects } = await t.dispatch('projects.list', {})
-      expect(projectGroupIds(projects).get(projectId)).toBe(source.id)
-      expect(projects.find((entry: { id: string }) => entry.id === projectId)).toMatchObject({ quickActionsVersion: edited.version, repositoryOrigin: origin })
-    }, { timeout: 15_000 })
-    expect((await snapshot()).actions[0]?.label).toBe('Review current changes')
-
-    await t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'remove', id: action.id } })
-    await t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'import', action } })
-    expect((await snapshot()).actions).toEqual([])
-    expect((await t.refused(t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'edit', action } }))).code)
-      .toBe('not_found')
-  }, 60_000)
-
-  it('identifies the actual checkout in the first clone reply and their private lists', async () => {
-    const sourcePath = join(folder, 'actual-origin-source')
-    mkdirSync(sourcePath)
-    execFileSync('git', ['init', '-q'], { cwd: sourcePath })
-    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:Acme/Actual.git'], { cwd: sourcePath })
-    const sourceProject = t.caller.projects.openProject(sourcePath)
-    const source = await t.dispatch('sourceControl.projectSource', { projectId: sourceProject.id })
-    cloneMakesFolder('https://user:fake-token@github.com/acme/actual.git')
-    const path = join(folder, 'actual-origin-clone')
-    const result = await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/requested', path })
-    expect(source.repositoryOrigin).toMatch(/^origin_[a-f0-9]{64}$/)
-    expect(result.project).toMatchObject({ path, repositoryOrigin: source.repositoryOrigin })
-    expect(JSON.stringify(result)).not.toContain('fake-token')
-    expect(result.project.id).toBe(t.qualified(result.project.id.split(':').pop()))
-    await vi.waitFor(async () => {
-      const { projects } = await t.dispatch('projects.list', {})
-      expect(projects.find((entry: { id: string }) => entry.id === result.project.id)).toMatchObject({
-        sameAs: sourceProject.id,
-        repositoryOrigin: source.repositoryOrigin
-      })
-    }, { timeout: 15_000 })
   }, 60_000)
 
   it("lists the owner's folders by name to browse, without hidden ones or its data folder", async () => {

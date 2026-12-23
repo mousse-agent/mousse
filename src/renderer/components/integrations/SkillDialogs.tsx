@@ -5,7 +5,8 @@ import type { IntegrationPlatformClient } from '../../../shared/integrationPlatf
 import type { SkillDescriptor } from '../../../shared/integrations'
 import type { SkillEditorDto } from '../../../shared/integrations/lifecycle'
 import { MarkdownDocumentEditor } from '../editors/MarkdownDocumentEditor'
-import { IntegrationDisclosure as Disclosure, IntegrationField as Field, IntegrationModal as Modal, useIntegrationBoundary, useIntegrationDirtyGuard } from './dialogSupport'
+import { Modal } from '../ui/Modal'
+import { IntegrationDisclosure as Disclosure, IntegrationField as Field, useIntegrationBoundary, useIntegrationDirtyGuard } from './dialogSupport'
 import { asError, downloadPackage, errorCode, fileToPackage, filesToPackage, toBase64 } from './integrationUi'
 import { SkillModelPicker, type SkillModelBinding } from './SkillModelPicker'
 
@@ -51,7 +52,7 @@ export function AddSkillDialog({ client, profileId, projectId, scope, initialMod
 
   const choose = (next: 'create' | 'upload') => { setMode(next); setError(null) }
   // The Create / Upload choice names the task, so the title is for assistive tech only.
-  return <Modal title="Add skill" hideTitle onClose={close}>
+  return <Modal open title="Add skill" hideTitle className="integration-modal" onClose={close} closeDisabled={busy}>
     <div className="integrations-choice" role="radiogroup" aria-label="Add skill">
       <OptionTile role="radio" checked={mode === 'create'} disabled={busy} action="choose-create-skill" icon={Plus} title="Create skill" detail="Write reusable instructions." onClick={() => choose('create')} />
       <OptionTile role="radio" checked={mode === 'upload'} disabled={busy} action="choose-upload-skill" icon={Upload} title="Upload package" detail="Markdown, ZIP, or a folder." onClick={() => choose('upload')} />
@@ -143,7 +144,7 @@ export function SkillEditorDialog({ client, profileId, projectId, skill, onClose
     } finally { if (boundary.current(ticket)) setBusy(false) }
   }
 
-  return <Modal title={`Edit ${editor?.skill.name ?? skill.name}`} onClose={close} wide>
+  return <Modal open title={`Edit ${editor?.skill.name ?? skill.name}`} className="integration-modal wide" onClose={close} closeDisabled={busy}>
     <div className="integration-editor" data-skill-editor="">
       <div className="integration-editor__toolbar"><span>{dirty ? 'Unsaved changes' : 'Saved source'}</span><div>
         <button type="button" className="settings-icon-btn" title="Reload saved" aria-label="Reload saved" disabled={busy || loading} onClick={() => { if (mayLeave()) setReload((value) => value + 1) }}><RotateCcw size={14} /></button>

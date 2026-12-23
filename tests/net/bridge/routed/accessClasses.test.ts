@@ -1,5 +1,5 @@
 /**
- * Every remote method and stream kind has an access class (`shared/net/accessClasses.ts`), and "Work on threads from
+ * Every remote method has an access class (`shared/net/accessClasses.ts`), and "Work on threads from
  * this device" off (`net_node_policy.work`) leaves a device to view threads; its bot level is separate. Over two real daemons
  * linked by Bridge: the keeper (`owner`) and a member (`caller`), each the receiver in turn, so the switch holds on a
  * computer that is not the keeper too. What is checked is the receiver's dispatcher, the one place every call and every
@@ -7,13 +7,11 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { STREAM_KINDS, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
-import { ROUTED_STREAM_KINDS, type RoutedAgentMark } from '../../../../src/shared/bridge/routed'
+import { newId, type NodeId, type RpcId } from '../../../../src/shared/net'
+import type { RoutedAgentMark } from '../../../../src/shared/bridge/routed'
 import {
   ACCESS_CLASSES,
-  METHOD_ACCESS,
-  ROUTED_STREAM_ACCESS,
-  STREAM_ACCESS
+  METHOD_ACCESS
 } from '../../../../src/shared/net/accessClasses'
 import { ACCESS_PRESETS, accessPreset, accessPresetOf } from '../../../../src/shared/net/accessPresets'
 import type { MousseMainService } from '../../../../src/mms/MousseMainService'
@@ -32,17 +30,11 @@ describe('the access table', () => {
   it('classes every method another device can call here, in every family, and names none that is not there', () => {
     const registered = t.owner.net.runtime().rpc.methods()
     // Each family is there: Net's own, routed rows and transport, the phone API, lists, the hub, bots and speech.
-    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stream.open', 'routed.stage', 'thread.snapshot', 'bridge.lists.open', 'bridge.dispatch', 'bots.create', 'speech.transcribe'])
+    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stage.open', 'thread.snapshot', 'bridge.dispatch', 'bots.create', 'speech.transcribe'])
       expect(registered, name).toContain(name)
     expect(registered.filter((name) => !Object.hasOwn(METHOD_ACCESS, name))).toEqual([])
     expect(Object.keys(METHOD_ACCESS).filter((name) => !registered.includes(name))).toEqual([])
     for (const value of Object.values(METHOD_ACCESS)) expect(ACCESS_CLASSES).toContain(value)
-  })
-
-  it('classes every stream kind, and a terminal is never a view', () => {
-    for (const kind of STREAM_KINDS) expect(ACCESS_CLASSES, kind).toContain(STREAM_ACCESS[kind])
-    for (const kind of ROUTED_STREAM_KINDS) expect(ACCESS_CLASSES, kind).toContain(ROUTED_STREAM_ACCESS[kind])
-    expect(ROUTED_STREAM_ACCESS.terminal).toBe('terminal')
   })
 })
 
@@ -82,7 +74,7 @@ describe('speech (dictation and read-aloud)', () => {
 })
 
 const forbidden = (reason: string) => ({ code: 'forbidden', details: { reason } })
-const mark = (): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' })
+const mark = (): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false })
 const BOT = 'bot-0123456789ab'
 
 /** The receiver's bots as Bridge reads them: one bot, and a record of what reached it. No turn runs. */
@@ -161,13 +153,12 @@ describe('a device that may view threads only, at bot level Use', () => {
         ['routed.orchestrator.abort', { threadId: thread.id }],
         ['routed.orchestrator.abort', { threadId: thread.id, agent: mark() }],
         ['routed.files.read', { threadId: thread.id, path: 'a.txt' }],
-        // Taking the agent's browser there and using it is work too; watching it is not (its view stream is held to
+        // Taking the thread's browser there and using it is work too; watching it is not (its view stream is held to
         // `routed.browser.view.get`).
         ['routed.browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }],
-        ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
-        ['routed.browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }],
         ['routed.browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' }],
-        ['routed.browser.view.files', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'a.txt', data: 'aGk=' }] }],
+        ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
+        ['routed.browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab_1' } }],
         ['threads.create', { name: 'From a phone' }],
         ['orchestrator.send', { threadId: thread.id, content: 'From a phone' }]
       ]

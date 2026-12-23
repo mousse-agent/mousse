@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type { UserAction } from './gitPolicy'
 import { mousseGitEnv } from './gitEnv'
-import { execRunner, ghFallbackPaths, isMissingExecutable, processMessage, type ExecutableRunner } from './ghRunner'
+import { createGitHubCli, execRunner, isMissingExecutable, processMessage, withGitHubCli, type ExecutableRunner } from './ghRunner'
 import type {
   SourceControlInstall,
   SourceControlOperation,
@@ -61,9 +61,9 @@ export function parseDeviceCode(output: string): { code?: string; url?: string }
   return { ...(code ? { code } : {}), ...(url ? { url } : {}) }
 }
 
-/** The account `gh auth status` names for github.com, in the words of old and new gh. */
+/** The account `gh auth status` names for github.com. */
 export function parseAccount(output: string): string | undefined {
-  return /Logged in to github\.com (?:account|as) ([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/.exec(output)?.[1]
+  return /Logged in to github\.com account ([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/.exec(output)?.[1]
 }
 
 /** The last lines of gh's own error, for a failed sign-in or install. */
@@ -97,7 +97,7 @@ export class GitHubAccount {
   private readonly run: ExecutableRunner
   private readonly spawnLogin: LoginSpawner
   private readonly platform: NodeJS.Platform
-  private readonly env: NodeJS.ProcessEnv
+  private readonly withGitHubCli: typeof withGitHubCli
   private readonly exists: (path: string) => boolean
   private readonly now: () => number
   private cached: { status: SourceControlProviderStatus; at: number } | null = null
@@ -111,7 +111,9 @@ export class GitHubAccount {
     this.run = dependencies.run ?? execRunner
     this.spawnLogin = dependencies.spawnLogin ?? spawnLogin
     this.platform = dependencies.platform ?? process.platform
-    this.env = dependencies.env ?? process.env
+    this.withGitHubCli = dependencies.run || dependencies.platform || dependencies.env
+      ? createGitHubCli(this.platform, dependencies.env)
+      : withGitHubCli
     this.exists = dependencies.exists ?? existsSync
     this.now = dependencies.now ?? Date.now
   }
@@ -182,13 +184,10 @@ export class GitHubAccount {
     if (current.state !== 'connected') return current
     const gh = await this.locate()
     if (!gh) return this.status(true)
-    const base = ['auth', 'logout', '--hostname', HOST]
     try {
-      await this.run(gh, current.account ? [...base, '--user', current.account] : base, { userRequested })
+      await this.run(gh, ['auth', 'logout', '--hostname', HOST, ...(current.account ? ['--user', current.account] : [])], { userRequested })
     } catch (error) {
-      // gh from before accounts (2.40) knows no --user, and with one account it needs none.
-      if (!current.account || !/unknown flag/i.test(processMessage(error))) throw new Error(`GitHub sign-out failed: ${processMessage(error)}`)
-      await this.run(gh, base, { userRequested })
+      throw new Error(`GitHub sign-out failed: ${processMessage(error)}`)
     }
     this.repositories = null
     return this.status(true)
@@ -253,21 +252,15 @@ export class GitHubAccount {
 
   /** gh by name, or where it usually is when the PATH Mousse started with does not have it. */
   private async locate(): Promise<string | null> {
-    const candidates = ['gh', ...ghFallbackPaths(this.platform, this.env).filter((path) => this.exists(path))]
-    let lastError: unknown
-    for (const candidate of candidates) {
-      try {
+    try {
+      return await this.withGitHubCli(async (candidate) => {
         await this.run(candidate, ['--version'])
         return candidate
-      } catch (error) {
-        if (!isMissingExecutable(error)) {
-          lastError = error
-          break
-        }
-      }
+      })
+    } catch (error) {
+      if (!isMissingExecutable(error)) throw error
+      return null
     }
-    if (lastError) throw lastError
-    return null
   }
 
   private async read(): Promise<SourceControlProviderStatus> {

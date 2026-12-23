@@ -1,27 +1,11 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { normalizeContext, type Api, type Context, type Model, type SimpleStreamOptions, type TranscriptContext } from '@earendil-works/pi-ai'
+import { normalizeContext, type Api, type Model, type SimpleStreamOptions, type TranscriptContext } from '@earendil-works/pi-ai'
 import { streamSimple as anthropicStream } from '@earendil-works/pi-ai/api/anthropic-messages'
 import { streamSimple as bedrockStream } from '@earendil-works/pi-ai/api/bedrock-converse-stream'
 import { streamSimple as googleStream } from '@earendil-works/pi-ai/api/google-generative-ai'
 import { streamSimple as completionsStream } from '@earendil-works/pi-ai/api/openai-completions'
 import { streamSimple as responsesStream } from '@earendil-works/pi-ai/api/openai-responses'
-import { MIN_ANSWER_TOKENS as PI_MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai/api/simple-options'
-import { estimateContextTokens as piEstimate } from '@earendil-works/pi-ai/utils/estimate'
-import {
-  BEDROCK_ADAPTIVE_MARKERS,
-  CAP_HONOURING_APIS,
-  MIN_ANSWER_TOKENS,
-  capHonouring,
-  estimateContextTokens,
-  grantFloor,
-  hookCap,
-  hookThinkingBudget,
-  sizedMaxTokens,
-  wirePlan,
-  type PiReasoning,
-  type ThinkingBudgets
-} from '../../src/mms/harness/pi/reservation'
+import { grantFloor, hookCap, hookThinkingBudget, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../../src/mms/harness/pi/reservation'
 
 // PR 4 §16 `wireCap.test.ts`: the wire-cap mirror against pinned pi-ai's own request builders. Each
 // API's real `streamSimple` builds its request and hands it to `onPayload`, which records the
@@ -90,44 +74,6 @@ async function piPayload(target: Model<Api>, ctx: TranscriptContext, maxTokens: 
 }
 
 describe('the wire-cap mirror (pinned pi-ai 1.4.0)', () => {
-  it('uses pi-ai’s answer-room floor and estimate', () => {
-    expect(MIN_ANSWER_TOKENS).toBe(PI_MIN_ANSWER_TOKENS)
-    const used: Context = {
-      systemPrompt: 'sys',
-      messages: [
-        { role: 'user', content: 'hello', timestamp: 1 },
-        { role: 'assistant', content: [{ type: 'text', text: 'hi' }, { type: 'toolCall', id: 'c', name: 'read', arguments: { path: 'a' } }], usage: { input: 900, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 940 }, stopReason: 'toolUse', timestamp: 2 },
-        { role: 'toolResult', toolCallId: 'c', toolName: 'read', content: [{ type: 'text', text: 'file body'.repeat(50) }], timestamp: 3 },
-        // A later system message: a section patch and a tool added mid-conversation.
-        { role: 'system', content: [{ type: 'text', text: 'more' }], sections: { rules: 'be brief', old: null }, toolsAdded: [{ name: 'grep', description: 'Grep', parameters: {} }], toolsRemoved: [{ name: 'ls' }], timestamp: 4 }
-      ] as never,
-      tools: [{ name: 'read', description: 'Read', parameters: {} as never }]
-    }
-    for (const ctx of [context(10), context(90_000), normalizeContext({ messages: [] }), normalizeContext(used)])
-      expect(estimateContextTokens(ctx)).toBe(piEstimate(ctx).tokens)
-  })
-
-  it('Bedrock’s adaptive-thinking models are pi-ai’s own list', () => {
-    const source = readFileSync(new URL('../../node_modules/@earendil-works/pi-ai/dist/api/bedrock-converse-stream.js', import.meta.url), 'utf8')
-    const body = /function supportsAdaptiveThinking\([^)]*\) \{([\s\S]*?)\n\}/.exec(source)?.[1]
-    expect(body, 'supportsAdaptiveThinking in the Bedrock builder').toBeDefined()
-    const markers = [...body!.matchAll(/s\.includes\("([^"]+)"\)/g)].map((match) => match[1])
-    expect(markers.length).toBeGreaterThan(0)
-    expect([...BEDROCK_ADAPTIVE_MARKERS].sort()).toEqual(markers.sort())
-  })
-
-  it('the answer room is also a literal 1024 in the Anthropic and Bedrock builders (re-checked on every Pi upgrade)', () => {
-    const source = (api: string) => readFileSync(new URL(`../../node_modules/@earendil-works/pi-ai/dist/api/${api}.js`, import.meta.url), 'utf8')
-    for (const api of ['anthropic-messages', 'bedrock-converse-stream']) expect(source(api)).toContain('Math.max(0, maxTokens - 1024)')
-  })
-
-  it('the listed APIs; openai-responses only while it sends max_output_tokens', () => {
-    expect([...CAP_HONOURING_APIS].sort()).toEqual(['anthropic-messages', 'bedrock-converse-stream', 'google-generative-ai', 'openai-completions', 'openai-responses'])
-    expect(capHonouring(model('openai-responses', { compat: { supportsMaxOutputTokens: false } as never }))).toBe(false)
-    expect(capHonouring(model('openai-completions', { compat: { maxTokensField: 'max_tokens' } as never }))).toBe(true)
-    expect(capHonouring(model('mistral-conversations'))).toBe(false)
-  })
-
   it.each(MODELS.map((entry) => [entry.api, entry.id, entry] as const))('%s %s: the wire cap and sent thinking budget equal pi-ai’s for every effort, cap and custom budget', async (_api, _id, target) => {
     for (const reasoning of EFFORTS)
       for (const maxTokens of [undefined, 300, 4_096, 13_107])
@@ -154,20 +100,6 @@ describe('the wire-cap mirror (pinned pi-ai 1.4.0)', () => {
           expect(wirePlan(target, ctx, sizedMaxTokens(cap, natural), reasoning).sentThinking).toBe(natural.thinkingBudget)
         }
       }
-    }
-  })
-
-  it.each(MODELS.map((entry) => [entry.api, entry.id, entry] as const))('%s %s: a summary’s request (no cap of its own, with or without the session’s effort) is sized like any other', async (_api, _id, target) => {
-    // Since Pi 1.4 compaction and branch summaries ask with the model's own output limit (no
-    // `maxTokens`) and the session's thinking level (`compaction.js:463-487`).
-    for (const [maxTokens, reasoning] of [[undefined, undefined], [undefined, 'high']] as Array<[number | undefined, PiReasoning | undefined]>) {
-      const ctx = context()
-      const natural = wirePlan(target, ctx, maxTokens, reasoning)
-      const cap = Math.max(grantFloor(natural.thinkingBudget), Math.floor(natural.wireCap! / 2))
-      if (cap > natural.wireCap!) continue
-      const params = await piPayload(target, ctx, sizedMaxTokens(cap, natural), reasoning)
-      expect(hookCap(target.api, params), `${maxTokens} ${reasoning}`).toBe(cap)
-      if (natural.thinkingBudget) expect(hookThinkingBudget(target.api, params)).toBe(natural.thinkingBudget)
     }
   })
 

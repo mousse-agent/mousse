@@ -17,6 +17,7 @@ export interface WorkWaitFacts {
   timerExists(row: BotActivationRow): boolean
   usageResumable(row: BotActivationRow): boolean
   questionExists(row: BotActivationRow): boolean
+  browserAskExists(row: BotActivationRow): boolean
   roomStranded(row: BotActivationRow): boolean
   usageStranded(row: BotActivationRow): boolean
 }
@@ -30,7 +31,7 @@ interface WaitRule {
   endReason: string
   endLine(title: string): string
   resume: 'continue' | 'usageReset'
-  continuation(row: BotActivationRow, facts: WorkWaitLookups): { questionAnswered?: boolean; moreRoom?: boolean; usageReset?: boolean }
+  continuation(row: BotActivationRow, facts: WorkWaitLookups): { questionAnswered?: boolean; moreRoom?: boolean; usageReset?: boolean; browserResumed?: boolean }
   continueRefusal(row: BotActivationRow): string
   waitsOnOwner(row: BotActivationRow, facts: WorkWaitLookups): boolean
   needsOwner(row: BotActivationRow, facts: WorkWaitLookups): boolean
@@ -132,6 +133,24 @@ export const WORK_WAIT_RULES = {
     needsOwner: (row, _facts) => row.endReason === 'sandbox',
     takesNotes: (_row) => true, noteRefusal: 'held',
     line: (row, _facts) => ({ status: row.endReason === 'sandbox_ready' ? 'queued' : 'paused' }),
+    clearLiveChip: true, republishQuestion: false
+  },
+  browser_human: {
+    rank: 0, reasons: ['browser_human', 'browser_resumed'], allows: parksRun,
+    ready: (row, _facts) => row.endReason === 'browser_resumed',
+    stranded: (row, facts) => !facts.browserAskExists(row),
+    endReason: 'browser_gone', endLine: (title) => `I stopped "${title}": the browser tab it was waiting on is no longer open.`,
+    resume: 'continue', checkBeforeResume: true,
+    continuation: (_row, _facts) => ({ browserResumed: true }),
+    continueRefusal: (row) => row.endReason === 'browser_resumed'
+      ? 'You resumed this tab; the work carries on by itself.'
+      : 'Open the browser tab, finish what it asked, then press Resume.',
+    waitsOnOwner: (row, _facts) => row.endReason === 'browser_human',
+    needsOwner: (row, _facts) => row.endReason === 'browser_human',
+    takesNotes: (_row) => true, noteRefusal: 'held',
+    line: (row, _facts) => row.endReason === 'browser_resumed'
+      ? { status: 'queued' }
+      : { status: 'paused', waitsFor: 'answer' as const, detail: 'Waiting in browser' },
     clearLiveChip: true, republishQuestion: false
   },
   usage_limit: {

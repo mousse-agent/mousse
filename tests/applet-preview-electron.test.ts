@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { inflateSync } from 'node:zlib'
@@ -85,13 +85,22 @@ it('names what overflows, what a script broke, what never runs and what is stret
   expect(report).toContain('onclick never runs')
 }, 60_000)
 
-it('reports a page that keeps growing its frame, and one that blocks, as the app would stop it', async () => {
-  const loop = await preview({ html: '<div id="box" style="height:100px"></div>', js: 'addEventListener("resize",()=>{document.getElementById("box").style.height=(innerHeight+40)+"px"})' }, ['chat'])
-  expect(codes(loop, 'chat')).toContain('resize-loop')
-  const blocked = await preview({ html: '<p>Busy</p>', js: 'setTimeout(()=>{for(;;){}},200)' }, ['chat'])
-  expect(blocked.frames[0].stopped).toMatch(/stopped responding/)
-  expect(codes(blocked, 'chat')[0]).toBe('stopped')
-}, 90_000)
+it('draws the pictures from the web it is handed, and names each one that could not be read once, with why', async () => {
+  // A real 1×1 PNG.
+  const path = join(directory, 'picture.png')
+  writeFileSync(path, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+  const shown = 'https://pictures.invalid/shown.png'
+  const gone = 'https://pictures.invalid/gone.png'
+  const outcome = await service.preview({
+    source: { html: `<h2>Trip</h2><img src="${shown}" width="40" height="40"><img src="${gone}" width="40" height="40"><img src="${gone}" width="60" height="60">`, css: '', js: '' },
+    frames: ['chat'],
+    pictures: [{ address: shown, path, mimeType: 'image/png' }]
+  })
+  if ('unavailable' in outcome) throw new Error(outcome.unavailable)
+  const report = formatAppletPreview(outcome.result, { theme: 'dark', missing: new Map([[gone, 'The site has no such picture.']]) })
+  expect(report).toContain('flags: 1')
+  expect(report).toContain(`The site has no such picture. ${gone}`)
+}, 60_000)
 
 it('returns a screenshot of one frame only when asked, and a panel frame keeps its stage height', async () => {
   const result = await preview({ html: '<div style="height:900px;padding:20px;box-sizing:content-box">Tall</div>' }, ['panel'], 'panel')

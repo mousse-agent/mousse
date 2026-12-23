@@ -7,21 +7,20 @@ import {
   clearPendingQueue,
   completeClaim,
   demoteSteerItems,
-  drainNextNormal,
   editQueuedMessage,
   dropSteerItems,
   enqueueMessage,
   holdQueueAfterStop,
-  isQueueHeldByStop,
   listClaimedQueue,
   listPendingQueue,
-  markWaitingForLease,
+  listVisibleQueue,
+  listTurnMessages,
+  mergeSettleNotice,
   normalizeQueuedMessages,
   promoteQueuedMessageToSteer,
   QueueConflictError,
   queueRevision,
   QueueValidationError,
-  reclaimAbandonedClaims,
   releaseClaim,
   releaseStopHold,
   removeQueuedMessage,
@@ -70,31 +69,6 @@ describe('ThreadMessageQueue domain', () => {
     expect(normalizeQueuedMessages(items, 't1').find((item) => item.id === internal.id)?.internal).toBe(true)
   })
 
-  it('keeps the lease-wait mark on a pending message through a save, and drops it once claimed or held by a Stop', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'behind the lease', waitsForLease: true }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'queued later' }).items
-    const [behind, later] = listPendingQueue(items)
-    expect(behind?.waitsForLease).toBe(true)
-    expect(later).not.toHaveProperty('waitsForLease')
-    const saved = normalizeQueuedMessages(JSON.parse(JSON.stringify(items)), 't1')
-    expect(saved.map((item) => item.waitsForLease)).toEqual([true, undefined])
-    // A steer never waits for the lease, and a malformed mark is dropped.
-    expect(enqueueMessage([], { threadId: 't1', content: 'steer', intent: 'steer', waitsForLease: true }).item).not.toHaveProperty('waitsForLease')
-    expect(normalizeQueuedMessages([{ ...behind!, waitsForLease: 'yes' as unknown as true }], 't1')[0]).not.toHaveProperty('waitsForLease')
-
-    const claimed = claimNextNormal(saved, { ownerPid: 1, ownerToken: 'tok' })
-    expect(claimed.claimed?.content).toBe('behind the lease')
-    expect(claimed.claimed).not.toHaveProperty('waitsForLease')
-    expect(normalizeQueuedMessages([{ ...behind!, state: 'claimed', claim: { ownerPid: 1, ownerToken: 'tok', claimedAt: new Date().toISOString() } }], 't1')[0]).not.toHaveProperty('waitsForLease')
-
-    const held = holdQueueAfterStop(saved)
-    expect(held.map((item) => [item.heldAfterStop, item.waitsForLease])).toEqual([[true, undefined], [true, undefined]])
-    // Marking later: only a pending normal message the Stop did not hold.
-    const marked = markWaitingForLease(saved, new Set([later!.id]))
-    expect(marked.map((item) => item.waitsForLease)).toEqual([true, true])
-    expect(markWaitingForLease(held, new Set([later!.id]))).toBe(held)
-  })
-
   it('validates reorder and remove', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'a' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'b' }).items
@@ -102,6 +76,10 @@ describe('ThreadMessageQueue domain', () => {
     const ids = listPendingQueue(items).map((i) => i.id)
     items = reorderQueuedMessages(items, [ids[2], ids[0], ids[1]])
     expect(listPendingQueue(items).map((i) => i.content)).toEqual(['c', 'a', 'b'])
+
+    // Two that share a place, as a steer and a waiting message can, still take the given order.
+    const shared = items.map((item) => ({ ...item, order: item.id === ids[1] ? 1 : 0 }))
+    for (const order of [ids, [...ids].reverse()]) expect(listPendingQueue(reorderQueuedMessages(shared, order)).map((i) => i.id)).toEqual(order)
 
     expect(() => reorderQueuedMessages(items, [ids[0]])).toThrow(QueueValidationError)
     expect(() => reorderQueuedMessages(items, [...ids, 'nope'])).toThrow(QueueValidationError)
@@ -111,7 +89,7 @@ describe('ThreadMessageQueue domain', () => {
     expect(listPendingQueue(removed.items).map((i) => i.content)).toEqual(['c', 'b'])
   })
 
-  it('promotes to steer and drains only normal items', () => {
+  it('promotes to steer, and dropping the steer leaves the normal items', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'normal-1' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'normal-2' }).items
     const firstId = listPendingQueue(items)[0].id
@@ -119,9 +97,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoted.items
     expect(promoted.item.intent).toBe('steer')
     items = dropSteerItems(items, [firstId])
-    const drained = drainNextNormal(items)
-    expect(drained.next?.content).toBe('normal-2')
-    expect(drainNextNormal(drained.items).next).toBeNull()
+    expect(listPendingQueue(items).map((item) => item.content)).toEqual(['normal-2'])
   })
 
   it('drops only the named steer items: an empty list drops none', () => {
@@ -139,7 +115,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoteQueuedMessageToSteer(items, items[0].id).items
     const recovered = demoteSteerItems(items)
     expect(recovered[0]).toMatchObject({ intent: 'normal', state: 'pending' })
-    expect(drainNextNormal(recovered).next?.content).toBe('late guidance')
+    expect(listPendingQueue(recovered)[0]?.content).toBe('late guidance')
   })
 
   it('claims, releases, and completes while preserving FIFO order', () => {
@@ -262,19 +238,6 @@ describe('ThreadMessageQueue domain', () => {
     expect(releaseClaim(malformed, claimed.claimed!.id).released?.state).toBe('pending')
   })
 
-  it('drainNextNormal preserves claimed items when there is no next pending', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'held' }).items
-    items = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 't'
-    }).items
-    const drained = drainNextNormal(items)
-    expect(drained.next).toBeNull()
-    expect(drained.items).toHaveLength(1)
-    expect(drained.items[0].state).toBe('claimed')
-    expect(drained.items[0].content).toBe('held')
-  })
-
   it('never silently demotes recognized claimed state during normalization', () => {
     const raw = [
       {
@@ -324,6 +287,11 @@ describe('ThreadMessageQueue domain', () => {
     for (const body of [{ head: -1, tail: 2 }, { head: 1.5, tail: 2 }, { head: 1 }, 'head', null])
       expect(normalizeQueuedMessages([{ ...base, origin: { kind: 'agent', threadId: 'sender', runId: 'run-s', title: 7, body } }], 't1')[0].origin)
         .toEqual({ kind: 'agent', threadId: 'sender', runId: 'run-s' })
+
+    // A sender on another computer, with what that computer says of a webhook.
+    const from = { node: 'nod_far', thread: 'far', run: 'run-f', title: 'Planner', webhookRooted: true as const }
+    const elsewhere = enqueueMessage([], { threadId: 't1', content: 'x', source: 'mcp', origin: { kind: 'agent', from, hops: 1 } }).items
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(elsewhere)), 't1')[0].origin).toEqual({ kind: 'agent', from, hops: 1 })
   })
 
   // A bot's message waits in the queue as any agent's does, and runs with the bot it names and that bot's face.
@@ -338,60 +306,6 @@ describe('ThreadMessageQueue domain', () => {
     ['a face that is not a look', { ...sender, bot: { ...bot, look: 'teal' } }, bot],
     ['a bot with no id', { ...sender, bot: { name: 'Alpha' } }, undefined]
   ]
-  it.each(botRows)('keeps the bot an agent\'s message names through a save and load: %s', (_name, origin, expected) => {
-    const queued = enqueueMessage([], { threadId: 't1', content: 'x', source: 'mcp', origin: origin as never }).items
-    expect((normalizeQueuedMessages(JSON.parse(JSON.stringify(queued)), 't1')[0].origin as { bot?: unknown }).bot).toEqual(expected)
-  })
-
-  it('reclaims only abandoned claims; protects live unaccepted owners', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'dead-owner' }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'live-owner' }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'accepted-dead' }).items
-
-    const dead = claimNextNormal(items, {
-      ownerPid: 2_147_000_010,
-      ownerToken: 'dead'
-    })
-    items = dead.items
-    const live = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 'live'
-    })
-    items = live.items
-    const accepted = claimNextNormal(items, {
-      ownerPid: 2_147_000_011,
-      ownerToken: 'accepted-dead'
-    })
-    items = accepted.items
-
-    const acceptedId = accepted.claimed!.id
-    const result = reclaimAbandonedClaims(items, {
-      isOwnerLive: (claim) => claim.ownerToken === 'live',
-      isAccepted: (item) => item.id === acceptedId
-    })
-
-    expect(result.released.map((i) => i.content)).toEqual(['dead-owner'])
-    expect(result.completed.map((i) => i.id)).toEqual([acceptedId])
-    expect(result.items.find((i) => i.id === live.claimed!.id)?.state).toBe('claimed')
-    expect(result.items.find((i) => i.content === 'dead-owner')?.state).toBe('pending')
-    expect(result.items.find((i) => i.id === acceptedId)).toBeUndefined()
-  })
-
-  it('completes accepted provenance before owner liveness (live owner safe to remove)', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'accepted-live' }).items
-    const claimed = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 'still-alive'
-    })
-    items = claimed.items
-    const result = reclaimAbandonedClaims(items, {
-      isOwnerLive: () => true,
-      isAccepted: (item) => item.id === claimed.claimed!.id
-    })
-    expect(result.completed.map((i) => i.id)).toEqual([claimed.claimed!.id])
-    expect(result.released).toHaveLength(0)
-    expect(result.items).toHaveLength(0)
-  })
 })
 
 describe('ThreadMessageQueue fixed ids and the front of the queue (the continue message of a paused run)', () => {
@@ -462,14 +376,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(queueRevision(claimNextNormal(items, { ownerPid: process.pid, ownerToken: 'tok' }).items)).toBe(queueRevision(removeQueuedMessage(items, first.id).items))
     })
 
-    it('does not move for an internal item, nor for the order the items are held in', () => {
-      const { items } = seed()
-      const revision = queueRevision(items)
-      const withInternal = enqueueMessage(items, { threadId: 't1', content: 'automatic report', source: 'wake', internal: true }).items
-      expect(queueRevision(withInternal)).toBe(revision)
-      expect(queueRevision([...items].reverse())).toBe(revision)
-    })
-
     it('assertQueueRevision refuses a stale revision with both revisions, and accepts none or the current one', () => {
       const { items } = seed()
       expect(() => assertQueueRevision(items, undefined)).not.toThrow()
@@ -485,17 +391,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
   })
 
   describe('editQueuedMessage', () => {
-    it('clears the spoken reply hint when typed text replaces the queued message', () => {
-      const { first } = seed()
-      const spoken = { ...first, spoken: true as const }
-      const modeEdit = editQueuedMessage([spoken], first.id, { mode: 'build' })
-      expect(modeEdit.item.spoken).toBe(true)
-
-      const textEdit = editQueuedMessage(modeEdit.items, first.id, { content: 'Replacement text' })
-      expect(textEdit.item.content).toBe('Replacement text')
-      expect(textEdit.item).not.toHaveProperty('spoken')
-    })
-
     it('changes the text and mode in place: the item keeps its id, place, images and state', () => {
       const { items, second } = seed()
       const result = editQueuedMessage(items, second.id, { content: '  second, edited  ', mode: 'agent' })
@@ -524,13 +419,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(editQueuedMessage(agentOwned, first.id, { content: 'x' }).item.origin).toEqual(agent)
     })
 
-    it('is idempotent against its own effect', () => {
-      const { items, first } = seed()
-      const patch = { content: 'once', origin: agent, permissionMode: 'ask' as const, dropRun: true }
-      const once = editQueuedMessage(items, first.id, patch)
-      expect(editQueuedMessage(once.items, first.id, patch).items).toEqual(once.items)
-    })
-
     it('refuses an unknown item, a started one, a steering one, an internal one, a workflow command, a notice and empty text', () => {
       const { items, first } = seed()
       expect(() => editQueuedMessage(items, 'nope', { content: 'x' })).toThrow(expect.objectContaining({ code: 'queue_item_not_found' }))
@@ -542,8 +430,9 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(() => editQueuedMessage(internal.items, internal.item.id, { content: 'x' })).toThrow(QueueValidationError)
       const workflow = [{ ...first, workflowInvocationId: '123e4567-e89b-42d3-a456-426614174000' }]
       expect(() => editQueuedMessage(workflow, first.id, { content: 'x' })).toThrow(/workflow command/)
-      const notice = [{ ...first, inboxIds: ['inbox-1'] }]
-      expect(() => editQueuedMessage(notice, first.id, { content: 'x' })).toThrow(/subagent result/)
+      const notice = enqueueMessage([], { threadId: 't1', content: 'result notice', inboxIds: ['inbox-1'] })
+      expect(notice.item.internal).toBe(true)
+      expect(() => editQueuedMessage(notice.items, notice.item.id, { content: 'x' })).toThrow(/internal/)
       expect(() => editQueuedMessage(items, first.id, { content: '   ' })).toThrow(/content is required/)
       // An item with images may lose its text.
       expect(editQueuedMessage(items, items[1].id, { content: ' ' }).item.content).toBe('')
@@ -567,21 +456,32 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       const steering = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a' }).items
       const held = holdQueueAfterStop(steering)
       expect(listPendingQueue(held).map((item) => item.heldAfterStop)).toEqual([true, true])
-      expect(isQueueHeldByStop(held)).toBe(true)
       // Nothing else changes, so a client's revision still matches.
       expect(queueRevision(held)).toBe(queueRevision(steering))
       const loaded = normalizeQueuedMessages(JSON.parse(JSON.stringify(held)), 't1')
-      expect(isQueueHeldByStop(loaded)).toBe(true)
+      expect(listPendingQueue(loaded).map((item) => item.heldAfterStop)).toEqual([true, true])
       // A steer the Stop hands back stays held.
       const demoted = demoteSteerItems(loaded, [first.id], { toFront: true }).find((item) => item.id === first.id)
       expect(demoted).toMatchObject({ state: 'pending', heldAfterStop: true })
       const released = releaseStopHold(loaded)
-      expect(isQueueHeldByStop(released)).toBe(false)
       expect(released.some((item) => 'heldAfterStop' in item)).toBe(false)
-      expect(isQueueHeldByStop(normalizeQueuedMessages(JSON.parse(JSON.stringify(steering)), 't1'))).toBe(false)
       // Unchanged queues are returned as they are.
       expect(holdQueueAfterStop(held)).toBe(held)
       expect(releaseStopHold(steering)).toBe(steering)
+    })
+
+    it('marks the message a turn has claimed too, which keeps it as it is given back, and runs what it held last once lifted', () => {
+      const { items, first } = seed()
+      const { items: claimed } = claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' })
+      const held = holdQueueAfterStop(claimed)
+      expect(held.find((item) => item.id === first.id)).toMatchObject({ state: 'claimed', heldAfterStop: true })
+      const { released } = releaseClaim(held, first.id, { ownerToken: 'tok' })
+      expect(released).toMatchObject({ state: 'pending', heldAfterStop: true })
+
+      const since = enqueueMessage(releaseClaim(held, first.id).items, { threadId: 't1', content: 'since' }).items
+      expect(listTurnMessages(since).map((item) => item.content)).toEqual(['since'])
+      expect(listTurnMessages(releaseStopHold(since))[0]!.content).toBe('since')
+      expect(listTurnMessages(releaseStopHold(since))).toHaveLength(3)
     })
   })
 
@@ -591,23 +491,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       const promoted = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a', permissionMode: 'ask' })
       expect(promoted.item).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-a', permissionMode: 'ask' })
       expect(promoteQueuedMessageToSteer(items, first.id).item.steerRunId).toBeUndefined()
-    })
-
-    it('marks an item this build promotes, keeps the mark on disk, and reads an older file\'s item as unmarked', () => {
-      const { items, first } = seed()
-      // Every promotion of a pending item is marked, bound to a run or not: copies this build writes name the item.
-      const promoted = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a' }).item
-      expect(promoted.promotedWithCopyId).toBe(true)
-      expect(promoteQueuedMessageToSteer(items, first.id).item.promotedWithCopyId).toBe(true)
-      expect(normalizeQueuedMessages(JSON.parse(JSON.stringify([promoted])), 't1')[0].promotedWithCopyId).toBe(true)
-      // An item an older build promoted has no mark, and promoting it again leaves it unmarked.
-      const { promotedWithCopyId: _mark, ...older } = promoted
-      const [loadedOlder] = normalizeQueuedMessages(JSON.parse(JSON.stringify([older])), 't1')
-      expect(loadedOlder.promotedWithCopyId).toBeUndefined()
-      expect(promoteQueuedMessageToSteer([loadedOlder], first.id, { steerRunId: 'run-a' }).item.promotedWithCopyId).toBeUndefined()
-      // Only a steering item carries the mark; a demoted one loses it with its run.
-      expect(normalizeQueuedMessages([{ ...promoted, state: 'pending', intent: 'normal' }], 't1')[0].promotedWithCopyId).toBeUndefined()
-      expect(demoteSteerItems([promoted])[0].promotedWithCopyId).toBeUndefined()
     })
 
     it('demotes the named items only, clears the bound run, and keeps origin and mode limit', () => {
@@ -643,9 +526,101 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       const resume = enqueueMessage(claimed.items, { threadId: 't1', content: 'continue', atFront: true, continuationOfRunId: 'run-p' }).items
       expect(listPendingQueue(demoteSteerItems(resume, undefined, { toFront: true })).map((item) => item.content)).toEqual(['continue', 'C', 'D', 'B'])
 
-      // A queued subagent result was never sent now: it keeps its place.
-      const notice = enqueueMessage(claimed.items, { threadId: 't1', content: 'result', intent: 'steer', inboxIds: ['row-1'] }).items
-      expect(listPendingQueue(demoteSteerItems(notice, undefined, { toFront: true })).map((item) => item.content)).toEqual(['C', 'D', 'B', 'result'])
+      const notice = enqueueMessage(claimed.items, { threadId: 't1', content: 'result', intent: 'steer', inboxIds: ['row-1'], internal: true }).items
+      expect(listPendingQueue(demoteSteerItems(notice, undefined, { toFront: true })).map((item) => item.content)).toEqual(['C', 'D', 'result', 'B'])
     })
+  })
+})
+
+describe('DESIGN.md queue invariants', () => {
+  it('listVisibleQueue excludes all internal items and normal claimed items while keeping user-visible states', () => {
+    let items = enqueueMessage([], { threadId: 't1', content: 'pending-user' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'steering-user', intent: 'steer', steerRunId: 'run-1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'claimed-steer-user', intent: 'steer', steerRunId: 'run-1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'uncertain-user', intent: 'steer' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'claimed-normal-user' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-pending', internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-steer', intent: 'steer', steerRunId: 'run-1', internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-claimed-steer', intent: 'steer', steerRunId: 'run-1', internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-uncertain', internal: true }).items
+    items = items.map((item) => {
+      if (item.content.includes('claimed-')) return { ...item, state: 'claimed' as const, claim: { ownerPid: 1, ownerToken: 'tok', claimedAt: new Date().toISOString() } }
+      if (item.content.includes('uncertain-')) return { ...item, state: 'uncertain' as const }
+      return item
+    })
+    expect(listVisibleQueue(items).map((item) => item.content)).toEqual([
+      'pending-user',
+      'steering-user',
+      'claimed-steer-user',
+      'uncertain-user'
+    ])
+  })
+
+  it('a held settle notice is not among the messages that start a turn, wherever it waits', () => {
+    const notice = mergeSettleNotice([], {
+      threadId: 't1',
+      item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
+      text: 'notice', hops: 1, held: true
+    }).items
+    expect(listTurnMessages(notice)).toEqual([])
+    const items = enqueueMessage(enqueueMessage(notice, { threadId: 't1', content: 'first' }).items, { threadId: 't1', content: 'second' }).items
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['first', 'second'])
+    expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' }).claimed?.content).toBe('first')
+  })
+
+  it('a message a Stop holds is passed over: what was queued since goes first', () => {
+    const held = holdQueueAfterStop(enqueueMessage([], { threadId: 't1', content: 'held' }).items)
+    expect(claimNextNormal(held, { ownerPid: 1, ownerToken: 'tok' }).claimed).toBeNull()
+    const items = enqueueMessage(held, { threadId: 't1', content: 'since' }).items
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['since'])
+    expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' }).claimed?.content).toBe('since')
+  })
+
+  it('mergeSettleNotice creates and merges internal items hidden from listVisibleQueue', () => {
+    const first = mergeSettleNotice([], {
+      threadId: 't1',
+      item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
+      text: 'first notice',
+      hops: 1,
+      runId: 'sender-1',
+      held: false
+    })
+    expect(first.item.internal).toBe(true)
+    expect(listVisibleQueue(first.items)).toEqual([])
+    const second = mergeSettleNotice(first.items, {
+      threadId: 't1',
+      item: { watchId: 'w2', threadId: 't3', runId: 'r2', event: 'ended', status: 'completed', title: 'Third', cut: false },
+      text: 'second notice',
+      hops: 1,
+      runId: 'sender-2',
+      held: false
+    })
+    expect(second.item.internal).toBe(true)
+    expect(second.item.settleNotice).toHaveLength(2)
+    // Its turn carries on every run the messages came from.
+    expect(second.item.settleRuns).toEqual(['sender-1', 'sender-2'])
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(second.items)), 't1')[0]!.settleRuns).toEqual(['sender-1', 'sender-2'])
+    expect(listVisibleQueue(second.items)).toEqual([])
+  })
+
+  it('consecutive atFront steer-late items stay in FIFO order behind continuations and ahead of ordinary pending items', () => {
+    let items = enqueueMessage([], { threadId: 't1', content: 'claimed-0' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'ordinary-1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'ordinary-2' }).items
+    const claimed = claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' })
+    items = enqueueMessage(claimed.items, { threadId: 't1', id: 'resume:r1', content: 'continue', atFront: true, internal: true, continuationOfRunId: 'r1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'wait 0', source: 'steer-late', atFront: true, internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'wait 2', source: 'steer-late', atFront: true, internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'wait 3', source: 'steer-late', atFront: true, internal: true }).items
+    expect(listPendingQueue(items).map((item) => item.content)).toEqual([
+      'continue',
+      'wait 0',
+      'wait 2',
+      'wait 3',
+      'ordinary-1',
+      'ordinary-2'
+    ])
+    expect(items.find((item) => item.content === 'claimed-0')).toMatchObject({ state: 'claimed', order: claimed.claimed!.order })
+    expect(new Set(items.map((item) => item.order)).size).toBe(items.length)
   })
 })

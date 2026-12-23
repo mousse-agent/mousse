@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
-import { createBotContextProvider, OWNER_NAME_INVITATION_LINE, OWNER_NAME_UNSET_LINE, type BotContextPackOptions } from '../../../src/mms/bots/memory/contextPack'
+import { createBotContextProvider, OWNER_NAME_UNSET_LINE, type BotContextPackOptions } from '../../../src/mms/bots/memory/contextPack'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
 import { disposeFixtures, memoryFixture, type MemoryFixture } from './memoryFixture'
 
@@ -16,24 +16,6 @@ function packs(fx: MemoryFixture, extra: Partial<BotContextPackOptions>) {
   const journal = createBotJournal({ store: fx.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
   return createBotContextProvider({ store: fx.store, journal, ...extra })
 }
-
-describe('the owner line', () => {
-  it.each([
-    ['a name', 'Sam', 'What to call the owner: "Sam".'],
-    ['no name', null, OWNER_NAME_UNSET_LINE],
-    ['a name with quotes in it, as data', 'Sam "the boss"', 'What to call the owner: "Sam \\"the boss\\"".']
-  ])('%s: in the chat pack and the run pack alike', async (_label, ownerName, line) => {
-    const fx = memoryFixture()
-    const provider = packs(fx, { situation: () => ({ ownerName, language: 'English' }) })
-    const chat = await provider.chatPreamble({ botId: 'ada', activationId: 'act-1' })
-    const run = await provider.runPreamble({ botId: 'ada', activationId: 'run-1', input: 'Check the feed.' })
-    for (const pack of [chat, run]) {
-      expect(pack).toContain(line)
-      expect(pack).toContain('The owner writes in English.')
-      expect(pack).not.toContain(OWNER_NAME_INVITATION_LINE)
-    }
-  })
-})
 
 describe('a pack frozen before the upgrade', () => {
   it('is built again, the chat turn of a running epoch\'s and a run\'s, and then stays frozen', async () => {
@@ -79,30 +61,5 @@ describe('a chat epoch\'s pack an older build froze and never sent', () => {
     const again = await turn('a2')
     expect(again).toMatchObject({ fresh: false })
     expect(again.text).toContain('the archive export has finished')
-  })
-
-  it('an epoch\'s start is built again as a start', async () => {
-    const fx = memoryFixture()
-    const provider = packs(fx, { situation: () => ({ ownerName: null }) })
-    const turn = (activationId: string) => provider.chatContext({ botId: 'ada', activationId, start: true, selection: SEL, keep: () => undefined })
-    expect(await turn('a1')).toMatchObject({ fresh: true })
-    asOlderBuildFroze(fx, 'a1')
-    expect(await turn('a1')).toMatchObject({ fresh: true })
-  })
-})
-
-describe('the ask', () => {
-  it('is in the pack of the turn that holds it, and no other', async () => {
-    const fx = memoryFixture()
-    const holder = new Set(['act-2', 'run-2'])
-    const provider = packs(fx, { situation: () => ({ ownerName: null }), ownerInvitation: (_botId, activationId) => holder.has(activationId) })
-    const held = await provider.chatPreamble({ botId: 'ada', activationId: 'act-2' })
-    expect(held).toContain(`${OWNER_NAME_UNSET_LINE}`)
-    expect(held).toContain(OWNER_NAME_INVITATION_LINE)
-    // It says the marker is taken out, so the bot doesn't ask a second time without it.
-    expect(held).toMatch(/Mousse removes the marker and shows that line as its own message, so don't ask it anywhere else\./)
-    expect(await provider.chatPreamble({ botId: 'ada', activationId: 'act-3' })).not.toContain(OWNER_NAME_INVITATION_LINE)
-    // Work never asks, even were it to hold the ask.
-    expect(await provider.runPreamble({ botId: 'ada', activationId: 'run-2', input: 'Find flights.' })).not.toContain(OWNER_NAME_INVITATION_LINE)
   })
 })

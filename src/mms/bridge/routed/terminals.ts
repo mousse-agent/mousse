@@ -1,4 +1,3 @@
-import { engineControl } from '../../netEngine/limits'
 import type { NodeId } from '../../../shared/net'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RoutedTerminalsPort } from '../../protocol/routedTerminalsPort'
@@ -24,8 +23,6 @@ export type TerminalEnd =
   | 'access_lost'
   /** Net or Bridge was turned off, or the profile closed. */
   | 'net_off'
-  /** The device had no connection to this computer for the grace period. */
-  | 'device_away'
   /** The shell started, but the call that started it failed afterwards. */
   | 'create_failed'
 
@@ -65,25 +62,13 @@ export const TERMINAL_INPUT_BURST_CALLS = 200
 export const TERMINAL_INPUT_WAIT_MS = 3000
 /** How long a call waits for the number before its own, when calls arrive out of order. */
 export const TERMINAL_GAP_WAIT_MS = 250
-/**
- * A device whose connection to this computer has been gone this long has its terminals ended. A short drop
- * (a laptop lid, a link that comes back) keeps them; a shell does not outlive its device for good, because on a
- * thread with a project it holds the thread's writer lease and the owner's turns for that thread wait for it.
- */
-export const TERMINAL_AWAY_GRACE_MS = 10 * 60 * 1000
-const AWAY_SWEEP_MS = 30 * 1000
 
 export interface RoutedTerminalsOptions {
   services: Pick<MmsProfileServices, 'ptyManager'>
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead'>
   clock?: Pick<Clock, 'now'>
-  /** Whether a session with `node` is open now. Without it a device is never "away". */
-  connected?: (node: NodeId) => boolean
   /** The name the owner knows a device by. */
   name?: (node: NodeId) => string
-  awayMs?: number
-  /** How often devices are checked for being away (default 30 s). */
-  sweepMs?: number
 }
 
 /** A slot for a terminal that is being started. */
@@ -116,19 +101,17 @@ const sleep = (ms: number): Promise<void> =>
  *   resend of one that was already applied (a reply that got lost) is answered without typing it again.
  *   Calls may be sent without waiting for each reply; they are put back in order here. Held to a steady rate.
  * - **Ending.** A block, the device's terminal switch going off, the owner's switch going off, the device
- *   losing "Works on threads", Net or Bridge being turned off, and the device being away for the grace
- *   period end every terminal it opened. Each end is audited with the bytes that went in and out.
+ *   losing "Works on threads" and Net or Bridge being turned off end every terminal it opened. A device that goes away
+ *   keeps them, and shows them again when it is back. Each end is audited with the bytes that went in and out.
  */
 export class RoutedTerminals implements RoutedTerminalsPort {
   private readonly entries = new Map<string, Entry>()
   private readonly inputs = new Map<string, InputLine>()
   private readonly claims = new Set<{ node: NodeId; ptyId?: string; cancelled?: TerminalEnd }>()
   private readonly buckets = new Map<NodeId, { bytes: number; calls: number; at: number }>()
-  private readonly away = new Map<NodeId, number>()
   private readonly clock: Pick<Clock, 'now'>
   private readonly onData: (payload: { ptyId: string; data: string }) => void
   private readonly onExit: (payload: { ptyId: string }) => void
-  private sweepTimer?: ReturnType<typeof setInterval>
 
   constructor(private readonly options: RoutedTerminalsOptions) {
     this.clock = options.clock ?? systemClock
@@ -142,10 +125,6 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     }
     options.services.ptyManager.on('data', this.onData)
     options.services.ptyManager.on('exit', this.onExit)
-    if (options.connected) {
-      this.sweepTimer = setInterval(() => this.sweep(), options.sweepMs ?? AWAY_SWEEP_MS)
-      this.sweepTimer.unref?.()
-    }
   }
 
   /**
@@ -154,8 +133,6 @@ export class RoutedTerminals implements RoutedTerminalsPort {
    * a count that starts again from zero is a true one.
    */
   async close(): Promise<void> {
-    if (this.sweepTimer) clearInterval(this.sweepTimer)
-    this.sweepTimer = undefined
     await this.endAndWait('net_off')
     // No device types into anything here any more.
     const lines = [...this.inputs.values()]
@@ -291,7 +268,7 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     const line = this.inputs.get(key) ?? { lastSeq: 0, waiting: new Map<number, () => void>(), line: Promise.resolve() }
     this.inputs.set(key, line)
     // The once-or-unknown check's control applies a repeated number again.
-    if (seq <= line.lastSeq && !engineControl('no-host-dedupe')) return { duplicate: true, lastSeq: line.lastSeq }
+    if (seq <= line.lastSeq) return { duplicate: true, lastSeq: line.lastSeq }
     if (seq > line.lastSeq + 1) {
       // Calls sent one after the other arrive in order, but nothing promises it: the one before this waits its turn.
       await new Promise<void>((resolve) => {
@@ -391,29 +368,6 @@ export class RoutedTerminals implements RoutedTerminalsPort {
         this.closed(entry.ptyId)
       })
     )
-  }
-
-  /** Ends the terminals of devices that have been away from this computer for the grace period. */
-  sweep(): number {
-    const { connected } = this.options
-    if (!connected) return 0
-    const now = this.clock.now()
-    const nodes = new Set([...this.entries.values()].map((entry) => entry.node))
-    let ended = 0
-    for (const node of [...this.away.keys()]) if (!nodes.has(node)) this.away.delete(node)
-    for (const node of nodes) {
-      if (connected(node)) {
-        this.away.delete(node)
-        continue
-      }
-      const since = this.away.get(node) ?? now
-      this.away.set(node, since)
-      if (now - since >= (this.options.awayMs ?? TERMINAL_AWAY_GRACE_MS)) {
-        ended += this.end('device_away', node)
-        this.away.delete(node)
-      }
-    }
-    return ended
   }
 
   private stop(reason: TerminalEnd, matches: (node: NodeId) => boolean): number {

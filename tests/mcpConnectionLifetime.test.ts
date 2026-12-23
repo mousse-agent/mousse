@@ -5,6 +5,7 @@
  * only one that no longer answers is restarted.
  */
 import { readFileSync, rmSync } from 'node:fs'
+import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -71,7 +72,7 @@ async function remoteServer() {
 describe('a connection opened by a call that then ends', () => {
   it('a remote server: later calls, with or without a signal, still reach it', async () => {
     const remote = await remoteServer()
-    const manager = new McpManager(registryOf(testServerConfig({ url: remote.url })), enabled(), async () => {})
+    const manager = new McpManager({ ...registryOf(testServerConfig({ url: remote.url })), context: testProfileContext() }, enabled(), async () => {})
     cleanups.push(() => manager.shutdown())
     const [echo] = await manager.listTools('inst-echo')
     // The connection drops (the server restarted, say); a bot's call opens it again, and its turn then ends.
@@ -87,7 +88,7 @@ describe('a connection opened by a call that then ends', () => {
 
   it('a stop while the connection opens ends only that caller\'s wait: another caller gets the connection', async () => {
     let opened = 0
-    const manager = new McpManager(registryOf(testServerConfig()), enabled(), async () => {}, {
+    const manager = new McpManager({ ...registryOf(testServerConfig()), context: testProfileContext() }, enabled(), async () => {}, {
       clientFactory: {
         async connect(_server, _key, signal) {
           await new Promise<void>((resolve, reject) => {
@@ -120,7 +121,7 @@ describe.runIf(supportsOwnedMcpTree())('a stdio server whose call timed out', ()
     cleanups.push(() => rm(root, { recursive: true, force: true }))
     cleanups.push(() => rmSync(logs, { recursive: true, force: true }))
     const server = testServerConfig({ transport: 'stdio', command: process.execPath, args: [fixture], url: undefined, env: { MCP_FIXTURE_START_LOG: starts, MCP_FIXTURE_WEDGE: '1' } })
-    const manager = new McpManager(registryOf(server), enabled(), async () => {}, { context, pingTimeoutMs: 500 })
+    const manager = new McpManager({ ...registryOf(server), context: context }, enabled(), async () => {}, { pingTimeoutMs: 500 })
     cleanups.push(() => manager.shutdown())
     const tools = await manager.listTools('inst-echo')
     const named = (name: string) => tools.find((tool) => tool.toolName === name)!.providerName

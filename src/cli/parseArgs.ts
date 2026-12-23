@@ -40,17 +40,11 @@ const GLOBAL_FLAGS: Record<string, { key: keyof CliGlobals | 'home' | 'json'; al
   help: { key: 'help', alias: 'h' }
 }
 
-/** A retired command, answered with an error and kept out of the help. */
-export const RETIRED_LOGOUT = 'logout'
-
-/** What `mousse-cli logout` answers. */
-export const LOGOUT_REMOVED = 'logout was removed. Sign out of Mousse ID in Settings → Devices.'
-
 const COMMANDS = new Set([
-  'automation', 'schedule', 'agents', 'config', 'service',
+  'automation', 'agents', 'config', 'service',
   'workspace', 'publish', 'undo', 'revert-code', 'redo', 'fork', 'operation',
-  'relay', 'net', 'net-engine', 'bridge', 'spaces', 'bots', 'login', 'control',
-  'connections', 'workflow', 'workflows', 'chat', 'browser', 'engine', 'approvals', 'storage',
+  'relay', 'net', 'net-engine', 'bridge',
+  'workflow', 'chat', 'engine', 'approvals',
   'diagnostics', 'update', 'threads'
 ])
 
@@ -158,11 +152,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let subcommand: string | null = null
   let rest = positional
 
-  // `logout` alone is the retired sign-out command, never a chat message; longer text that starts with it is chat.
-  if (positional.length === 1 && positional[0] === RETIRED_LOGOUT) {
-    command = RETIRED_LOGOUT
-    rest = []
-  } else if (positional.length > 0 && COMMANDS.has(positional[0])) {
+  if (positional.length > 0 && COMMANDS.has(positional[0])) {
     command = positional[0]
     subcommand = command === 'chat' ? null : positional[1] ?? null
     rest = positional.slice(subcommand ? 2 : 1)

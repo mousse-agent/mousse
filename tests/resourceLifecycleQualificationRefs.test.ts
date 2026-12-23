@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
-import { readDirectLifecycleRefAsync } from '../src/mms/lifecycle/WorktreeRetirementService'
+import { readDirectLifecycleRefAsync } from '../src/mms/lifecycle/lifecycleGit'
 import { gitFoundationFixture } from './fixtures/gitFoundation'
 
 it.each(['not an object identity\n', '', '0'.repeat(40) + '\n', 'f'.repeat(40) + '\n', '1234\n'])

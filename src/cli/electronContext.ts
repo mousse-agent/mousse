@@ -5,6 +5,16 @@ import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitc
 import { MAC_KEYCHAIN_NAME, markOwnMacKeychainItem, teamSignedMacApp } from '../mms/providers/secretCodec'
 import { usePasswordStore } from '../mms/providers/passwordStore'
 
+/**
+ * The folder the desktop keeps apps' data in, as Electron's `app.getPath('appData')` names it: for a process that is not
+ * Electron (a service started with Node) to find the app's own folder (`resolveElectronUserData`).
+ */
+export function desktopAppData(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  if (platform === 'win32') return env.APPDATA || join(home, 'AppData', 'Roaming')
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support')
+  return env.XDG_CONFIG_HOME || join(home, '.config')
+}
+
 /** Resolve before app.ready: safeStorage and Chromium share this vault context. */
 export function resolveElectronUserData(
   appData: string,
@@ -90,12 +100,53 @@ export function configureWindowlessElectron(app: {
   addToSwitchList(app.commandLine, 'enable-features', NETWORK_SERVICE_IN_PROCESS)
 }
 
-/** Graceful success flushes Local State; Electron quit otherwise discards exitCode. */
+function needsFlush(stream: NodeJS.WriteStream | undefined): boolean {
+  return Boolean(stream && !stream.destroyed && stream.writable && stream.writableLength > 0)
+}
+
+function flushStream(stream: NodeJS.WriteStream): Promise<boolean> {
+  if (!needsFlush(stream)) return Promise.resolve(true)
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const done = (flushed: boolean): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      stream.removeListener('close', onClose)
+      stream.removeListener('error', onError)
+      resolve(flushed)
+    }
+    const onClose = (): void => done(true)
+    const onError = (): void => done(!needsFlush(stream))
+    const timer = setTimeout(() => done(!needsFlush(stream)), 1000)
+    timer.unref?.()
+    stream.once('close', onClose)
+    stream.once('error', onError)
+    try {
+      stream.write('', () => done(true))
+    } catch {
+      done(!needsFlush(stream))
+    }
+  })
+}
+
+/**
+ * Exit immediately once buffered CLI output has flushed so lingering handles cannot keep Electron alive.
+ * If buffered output fails to flush within the safety timeout, exit nonzero instead of reporting success.
+ */
 export function finishElectronCli(
   app: { quit(): void; exit(code: number): void },
-  exitCode: string | number | null | undefined = process.exitCode
+  exitCode: string | number | null | undefined = process.exitCode,
+  streams: readonly NodeJS.WriteStream[] = [process.stdout, process.stderr]
 ): void {
   const code = Number(exitCode) || 0
-  if (code !== 0) app.exit(code)
-  else app.quit()
+  const pending = streams.filter(needsFlush)
+  if (!pending.length) {
+    app.exit(code)
+    return
+  }
+  void Promise.all(pending.map(flushStream)).then(
+    (results) => app.exit(results.every(Boolean) ? code : code || 1),
+    () => app.exit(code || 1)
+  )
 }

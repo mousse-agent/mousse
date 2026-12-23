@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { botSetupBlock, botWallTitle } from './botSetup'
 import { Eye, EyeOff, Image, Info, Lock, Monitor, MoreHorizontal, Pause, Pencil, Play, Search, Trash2 } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
 import { useBotsStore } from '../../stores/botsStore'
 import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSetting'
 
@@ -25,7 +26,7 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
   const store = useBotsStore.getState
   const allComputers = useBotsStore((s) => s.allComputers)
   const remoteComputers = useBotsStore((s) => s.remoteComputers)
-  const paused = bot.state === 'paused'
+  const paused = summaryPresence(bot).state === 'paused'
   const checklistHidden = useBotChecklistHidden(bot.id)
   const hasChecklist = Boolean(bot.tasks?.length)
   // Transfer is offered only when the user has multiple computers (hidden completely on a single-computer setup).

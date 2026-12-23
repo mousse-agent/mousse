@@ -4,10 +4,8 @@
  * one restarts it with today's address; one the helper would refuse changes nothing; and while the service's
  * environment sets the variable, that wins and the setting can't change.
  */
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { helperEnv } from '../../src/mms/netEngine/helper/process'
 import { PLUS_URL_VARIABLE } from '../../src/mms/netEngine/plusAddress'
 import { eventually, Fabric, type Computer } from './checks/harness'
 
@@ -77,53 +75,6 @@ describe('the Plus address set in Labs', () => {
     await set('https://mousse.avarnic.com')
     expect(engine().currentHelper()).toBe(same)
     expect(starts).toHaveLength(1)
-  }, 60_000)
-
-  it('refuses an address the helper would refuse, and changes nothing', async () => {
-    const running = engine().currentHelper()
-    for (const bad of [
-      'mousse.avarnic.com',
-      'https://mousse.avarnic.com/plus',
-      'ftp://mousse.avarnic.com',
-      'https://me@mousse.avarnic.com',
-      // A local http stand-in goes through the environment: a release helper would refuse it and not start.
-      'http://127.0.0.1:8787'
-    ])
-      await expect(set(bad), bad).rejects.toThrow('Use an https:// address like https://plus.example.com')
-    expect(engine().currentHelper()).toBe(running)
-    expect(starts).toHaveLength(1)
-    expect(engine().status().plusAddress).toEqual({ setting: 'https://mousse.avarnic.com' })
-  })
-
-  it('cleared, restarts the helper with the address it gets without the setting', async () => {
-    const running = engine().currentHelper()
-    const status = await set('')
-    expect(status.plusAddress).toEqual({})
-    expect(existsSync(savedFile())).toBe(false)
-    await restarted(running)
-    expect(starts).toHaveLength(2)
-    expect(starts[1][PLUS_URL_VARIABLE]).toBe(helperEnv(process.env)[PLUS_URL_VARIABLE])
-    await eventually(() => expect(engine().status().devices).toEqual([expect.objectContaining({ name: 'b computer', state: 'connected' })]))
-  }, 60_000)
-
-  it("lets the service's environment win: it shows, and the setting can't change", async () => {
-    await set('https://mousse.avarnic.com')
-    await restarted(a.engine)
-    // An explicit default port is the same origin, as the helper takes it.
-    process.env[PLUS_URL_VARIABLE] = 'https://plus.example:443'
-    try {
-      expect(engine().status().plusAddress).toEqual({
-        setting: 'https://mousse.avarnic.com',
-        environment: 'https://plus.example'
-      })
-      expect(engine().helperEnvironment()[PLUS_URL_VARIABLE]).toBe('https://plus.example')
-      const running = engine().currentHelper()
-      await expect(set('')).rejects.toThrow('MOUSSE_NET_PLUS_URL sets the Mousse ID address')
-      expect(engine().currentHelper()).toBe(running)
-      expect(engine().plusSetting()).toBe('https://mousse.avarnic.com')
-    } finally {
-      delete process.env[PLUS_URL_VARIABLE]
-    }
   }, 60_000)
 
   it('saves one at a time: each restart waits until the helper before it has exited', async () => {

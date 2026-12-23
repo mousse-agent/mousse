@@ -60,10 +60,11 @@ function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
 /**
  * Per-root cache of workspace path indexes.
  *
- * There is no file watcher. A lookup answers from the current snapshot at once
- * and starts one background rebuild when the snapshot is older than `staleMs`
- * or was marked dirty. A complete snapshot is never replaced by a rebuild's
- * partial result and survives a failed or aborted rebuild.
+ * A lookup answers from the current snapshot at once and starts one background
+ * rebuild when the snapshot was marked dirty (`FollowedFolders` does, for a folder
+ * on screen) or, for any other folder, is older than `staleMs`. `onReplaced` tells when
+ * the new snapshot is there to ask for. A complete snapshot is never replaced by a
+ * rebuild's partial result and survives a failed or aborted rebuild.
  */
 export class WorkspaceIndexRegistry {
   private readonly now: () => number
@@ -74,6 +75,7 @@ export class WorkspaceIndexRegistry {
   private readonly firstWaitMs: number
   private readonly build: typeof buildWorkspaceIndex
   private readonly entries = new Map<string, RootEntry>()
+  private readonly replacedListeners = new Set<(root: string) => void>()
   private sweeper: ReturnType<typeof setInterval> | null = null
 
   constructor(options: WorkspaceIndexRegistryOptions = {}) {
@@ -116,6 +118,12 @@ export class WorkspaceIndexRegistry {
     if (!entry.building) this.startBuild(entry)
     await settleWithin(entry.building as Promise<void>, options.deadline - this.now())
     return this.lookup(entry)
+  }
+
+  /** Calls `listener` with a root whose complete snapshot was just made or replaced. Returns the unsubscribe. */
+  onReplaced(listener: (root: string) => void): () => void {
+    this.replacedListeners.add(listener)
+    return () => { this.replacedListeners.delete(listener) }
   }
 
   /** Marks a root's snapshot as out of date. Never builds and never creates an entry. */
@@ -209,6 +217,8 @@ export class WorkspaceIndexRegistry {
         if (controller.signal.aborted) return
         entry.complete = snapshot
         entry.partial = null
+        // Told once this build is over, so a lookup made on it can start the next one.
+        queueMicrotask(() => { for (const listener of this.replacedListeners) listener(entry.root) })
       },
       (error: unknown) => {
         if (controller.signal.aborted) return
@@ -239,9 +249,4 @@ export function getWorkspaceIndexRegistry(): WorkspaceIndexRegistry {
     shared.startSweeper()
   }
   return shared
-}
-
-/** Lets a test install its own registry (and `null` to reset). The test disposes what it installs. */
-export function setWorkspaceIndexRegistryForTests(registry: WorkspaceIndexRegistry | null): void {
-  shared = registry
 }

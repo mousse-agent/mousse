@@ -36,7 +36,10 @@ export interface EnqueueMessageInput {
   source?: string
   /** The sender's id for the send that queued it (`QueuedMessage.clientRequestId`). */
   clientRequestId?: string
-  steerOnStart?: QueuedMessage['steerOnStart']
+  /** The run a steer is bound to (`QueuedMessage.steerRunId`): only that run's turn takes it. */
+  steerRunId?: string
+  /** With `inboxIds` on a steer: the effect that delivered its rows (`QueuedMessage.inboxEffectId`). */
+  inboxEffectId?: string
   internal?: boolean
   runId?: string
   inboxIds?: string[]
@@ -44,14 +47,13 @@ export interface EnqueueMessageInput {
   settleNotice?: SettleNoticeItem[]
   settleHops?: number
   settleChain?: string
+  settleRuns?: string[]
   heldNotice?: boolean
   stopGeneration?: number
   permissionMode?: PermissionMode
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
   localSender?: true
-  /** Queued because the thread's lease was held (`QueuedMessage.waitsForLease`). */
-  waitsForLease?: boolean
 }
 
 export interface ClaimOwnerInput {
@@ -83,7 +85,7 @@ export type QueueConflictCode =
   | 'run_not_ready'
   | 'item_started'
   | 'request_conflict'
-  | 'command_failed'
+  | 'item_not_uncertain'
 
 export class QueueConflictError extends Error {
   constructor(
@@ -160,10 +162,61 @@ function nextOrder(items: QueuedMessage[]): number {
   return Math.max(...items.map((item) => item.order)) + 1
 }
 
-/** One slot before every item, so a pending item written there is the next one claimed. */
-function frontOrder(items: QueuedMessage[]): number {
-  if (items.length === 0) return 0
-  return Math.min(...items.map((item) => item.order)) - 1
+/**
+ * Inserts an `atFront` item in FIFO priority order while keeping non-pending items (claimed, uncertain) at their
+ * original order values: continuations go behind existing continuations and ahead of everything else; other front
+ * items (such as `steer-late`) go behind continuations and existing `steer-late` front items, ahead of ordinary
+ * pending items.
+ */
+function insertAtFront(
+  items: QueuedMessage[],
+  saved: QueuedMessage
+): { items: QueuedMessage[]; item: QueuedMessage } {
+  if (items.length === 0) {
+    const placed = { ...saved, order: 0 }
+    return { items: [placed], item: placed }
+  }
+  const pending = listPendingQueue(items)
+  let insertIdx = 0
+  if (saved.continuationOfRunId) {
+    while (insertIdx < pending.length && pending[insertIdx]!.continuationOfRunId) insertIdx += 1
+  } else {
+    while (
+      insertIdx < pending.length &&
+      (pending[insertIdx]!.continuationOfRunId || pending[insertIdx]!.source === 'steer-late')
+    ) {
+      insertIdx += 1
+    }
+  }
+  if (insertIdx === 0) {
+    const placed = { ...saved, order: Math.min(...items.map((entry) => entry.order)) - 1 }
+    return { items: sortQueue([...items, placed]), item: placed }
+  }
+  const reserved = new Set(
+    items
+      .filter((entry) => entry.state !== 'pending' && entry.state !== 'steering')
+      .map((entry) => entry.order)
+  )
+  const tail = pending.slice(insertIdx)
+  let cursor = pending[insertIdx - 1]!.order
+  const nextSlot = (): number => {
+    cursor += 1
+    while (reserved.has(cursor)) cursor += 1
+    return cursor
+  }
+  const placed = { ...saved, order: nextSlot() }
+  const shiftedTail = new Map<string, QueuedMessage>()
+  for (const entry of tail) {
+    if (entry.order > cursor) {
+      cursor = entry.order
+      shiftedTail.set(entry.id, entry)
+    } else {
+      shiftedTail.set(entry.id, { ...entry, order: nextSlot() })
+    }
+  }
+  const next = items.map((entry) => shiftedTail.get(entry.id) ?? entry)
+  next.push(placed)
+  return { items: sortQueue(next), item: placed }
 }
 
 function normalizeClaim(raw: unknown): QueuedMessageClaim | undefined {
@@ -216,7 +269,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
-      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title }, ...hops, ...words, ...(bot ? { bot } : {}) }
+      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title, ...(typeof from.webhookRooted === 'boolean' ? { webhookRooted: from.webhookRooted } : {}) }, ...hops, ...words, ...(bot ? { bot } : {}) }
     }
     if (typeof agent.threadId !== 'string' || !agent.threadId || typeof agent.runId !== 'string' || !agent.runId) return undefined
     return {
@@ -265,6 +318,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       item.state === 'pending' ||
       item.state === 'steering' ||
       item.state === 'claimed' ||
+      item.state === 'uncertain' ||
       item.state === 'drained' ||
       item.state === 'removed'
         ? item.state
@@ -275,6 +329,10 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
     const state: QueuedMessageState = recognizedState ?? 'pending'
     const claim = state === 'claimed' ? normalizeClaim(item.claim) : undefined
     const origin = normalizeOrigin(item.origin)
+    const inboxIds = Array.isArray(item.inboxIds) && item.inboxIds.length && item.inboxIds.every((id) => typeof id === 'string') ? item.inboxIds : undefined
+    const subagentNotice = Array.isArray(item.subagentNotice) && item.subagentNotice.length ? item.subagentNotice : undefined
+    const settleNotice = readSettleNotice(item.settleNotice)
+    const internal = item.internal === true || Boolean(inboxIds || subagentNotice || settleNotice)
     out.push({
       id: item.id,
       threadId: item.threadId,
@@ -292,73 +350,29 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       claim,
       source: typeof item.source === 'string' ? item.source : undefined,
       ...(typeof item.clientRequestId === 'string' && item.clientRequestId ? { clientRequestId: item.clientRequestId } : {}),
-      internal: item.internal === true ? true : undefined,
+      internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
-      ...(Array.isArray(item.inboxIds) && item.inboxIds.length && item.inboxIds.every((id) => typeof id === 'string') ? { inboxIds: item.inboxIds } : {}),
-      ...(Array.isArray(item.subagentNotice) && item.subagentNotice.length ? { subagentNotice: item.subagentNotice } : {}),
-      ...(readSettleNotice(item.settleNotice) ? { settleNotice: readSettleNotice(item.settleNotice) } : {}),
+      ...(inboxIds ? { inboxIds } : {}),
+      ...(subagentNotice ? { subagentNotice } : {}),
+      ...(settleNotice ? { settleNotice } : {}),
       ...(typeof item.settleHops === 'number' && Number.isSafeInteger(item.settleHops) && item.settleHops >= 0 ? { settleHops: item.settleHops } : {}),
       ...(typeof item.settleChain === 'string' && item.settleChain ? { settleChain: item.settleChain } : {}),
+      ...(Array.isArray(item.settleRuns) && item.settleRuns.every((run) => typeof run === 'string') ? { settleRuns: item.settleRuns } : {}),
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
-      ...(item.waitsForLease === true && state === 'pending' && intent === 'normal' ? { waitsForLease: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
       ...(typeof item.sentFrom?.node === 'string' && item.sentFrom.node ? { sentFrom: { node: item.sentFrom.node } } : {}),
-      // Only a steering item is bound to a run.
-      ...(state === 'steering' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
-      // Absent (an older build's file) reads as promoted by an older build.
-      ...(state === 'steering' && item.promotedWithCopyId === true ? { promotedWithCopyId: true as const } : {}),
-      // Only a steering item can be sent now (Send now on its hold).
-      ...(state === 'steering' && isSteerNow(item.steerNow) ? { steerNow: { runId: item.steerNow.runId, holdGeneration: item.steerNow.holdGeneration, requestId: item.steerNow.requestId } } : {}),
-      // Keep the target until delivery is confirmed, including when a steer is returned to the queue unread.
-      ...(state !== 'claimed' && typeof item.steerOnStart?.runId === 'string' && item.steerOnStart.runId ? { steerOnStart: { runId: item.steerOnStart.runId } } : {}),
+      // Only a steer is bound to a run, whoever owns it now (waiting, handed to the provider, or uncertain).
+      ...(intent === 'steer' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
+      ...(intent === 'steer' && typeof item.inboxEffectId === 'string' && item.inboxEffectId ? { inboxEffectId: item.inboxEffectId } : {}),
       ...(origin ? { origin } : {})
     })
   }
   return sortQueue(out)
-}
-
-function isSteerNow(value: unknown): value is NonNullable<QueuedMessage['steerNow']> {
-  const field = value as Partial<NonNullable<QueuedMessage['steerNow']>> | null | undefined
-  return Boolean(field) && typeof field!.runId === 'string' && Boolean(field!.runId) &&
-    typeof field!.requestId === 'string' && Boolean(field!.requestId) &&
-    typeof field!.holdGeneration === 'number' && Number.isSafeInteger(field!.holdGeneration)
-}
-
-/** The item without its Send now request (`QueuedMessage.steerNow`). */
-export function withoutSteerNow(item: QueuedMessage): QueuedMessage {
-  if (!item.steerNow) return item
-  const { steerNow: _steerNow, ...rest } = item
-  return rest
-}
-
-/**
- * Send now on held steers (docs/design/steer-and-interruptions.md §2.9): sets `steerNow` on each named item that is
- * still `steering` and bound to `runId` (its `steerRunId`, or none while `runId` is the thread's active run).
- * Idempotent: an item that already carries this request is left alone. `applied`: the ids that carry it now.
- */
-export function markSteerNow(
-  items: QueuedMessage[],
-  request: { runId: string; holdGeneration: number; requestId: string; itemIds: readonly string[] },
-  activeRunId: string | null
-): { items: QueuedMessage[]; applied: string[] } {
-  const named = new Set(request.itemIds)
-  const applied: string[] = []
-  const next = items.map((item) => {
-    if (!named.has(item.id) || item.intent !== 'steer' || item.state !== 'steering') return item
-    const bound = item.steerRunId ? item.steerRunId === request.runId : activeRunId === request.runId
-    if (!bound) return item
-    applied.push(item.id)
-    // This request, or another click for the same hold: already asked for, nothing to change.
-    if (item.steerNow?.requestId === request.requestId) return item
-    if (item.steerNow?.runId === request.runId && item.steerNow.holdGeneration === request.holdGeneration) return item
-    return { ...item, steerNow: { runId: request.runId, holdGeneration: request.holdGeneration, requestId: request.requestId } }
-  })
-  return { items: applied.length ? next : items, applied }
 }
 
 export function sortQueue(items: QueuedMessage[]): QueuedMessage[] {
@@ -371,6 +385,23 @@ export function sortQueue(items: QueuedMessage[]): QueuedMessage[] {
 /** User-mutable pending work only — claimed items are excluded. */
 export function listPendingQueue(items: QueuedMessage[]): QueuedMessage[] {
   return sortQueue(items.filter((item) => item.state === 'pending' || item.state === 'steering'))
+}
+
+/**
+ * The single visible-queue projection shared by desktop and remote surfaces: non-internal messages that wait
+ * (pending, or a steer a live turn has not taken), steers the turn's provider has and has not read yet (`claimed`),
+ * and messages whose delivery is uncertain.
+ */
+export function listVisibleQueue(items: QueuedMessage[]): QueuedMessage[] {
+  return sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || (item.intent === 'steer' && item.state === 'claimed'))))
+}
+
+/**
+ * The waiting messages that start a turn, in the order they run: the next turn takes the first. A held settle notice
+ * starts none by itself (`QueuedMessage.heldNotice`), nor does a message a Stop holds (`heldAfterStop`): it is passed over.
+ */
+export function listTurnMessages(items: QueuedMessage[]): QueuedMessage[] {
+  return sortQueue(items.filter((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice && !item.heldAfterStop))
 }
 
 /** Claimed normal items still reserved by an owner. */
@@ -412,41 +443,36 @@ export function enqueueMessage(
     mode: input.mode !== undefined ? normalizeChatMode(input.mode) : undefined,
     images: input.images?.filter((img) => img.data && img.mimeType),
     enqueuedAt: new Date().toISOString(),
-    order: input.atFront ? frontOrder(items) : nextOrder(items),
+    order: input.atFront ? 0 : nextOrder(items),
     intent: input.intent ?? 'normal',
-    state: 'pending',
+    // A steer bound to a run waits for that run's turn to take it.
+    state: input.intent === 'steer' && input.steerRunId ? 'steering' : 'pending',
     source: input.source,
     ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
-    ...(input.steerOnStart ? { steerOnStart: input.steerOnStart } : {}),
-    internal: input.internal === true ? true : undefined,
+    ...(input.intent === 'steer' && input.steerRunId ? { steerRunId: input.steerRunId } : {}),
+    ...(input.intent === 'steer' && input.inboxEffectId ? { inboxEffectId: input.inboxEffectId } : {}),
+    internal: input.internal === true || Boolean(input.inboxIds?.length || input.subagentNotice?.length || input.settleNotice?.length) ? true : undefined,
     ...(input.runId ? { runId: input.runId } : {}),
     ...(input.continuationOfRunId ? { continuationOfRunId: input.continuationOfRunId } : {}),
     ...(input.inboxIds?.length ? { inboxIds: input.inboxIds } : {}),
     ...(input.subagentNotice?.length ? { subagentNotice: input.subagentNotice } : {}),
-    ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}) } : {}),
+    ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}), ...(input.settleRuns ? { settleRuns: input.settleRuns } : {}) } : {}),
     ...(input.settleNotice?.length && input.heldNotice ? { heldNotice: true as const } : {}),
     ...(input.stopGeneration !== undefined ? { stopGeneration: input.stopGeneration } : {}),
     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
     ...(input.localSender === true ? { localSender: true as const } : {}),
     ...(input.spoken === true ? { spoken: true as const } : {}),
-    ...(input.origin ? { origin: input.origin } : {}),
-    ...(input.waitsForLease && (input.intent ?? 'normal') === 'normal' ? { waitsForLease: true as const } : {})
+    ...(input.origin ? { origin: input.origin } : {})
   }
 
-  return insertQueuedMessage(items, item)
+  return input.atFront ? insertAtFront(items, item) : insertQueuedMessage(items, item)
 }
 
 /** Inserts a prepared item at the time it reaches the queue, preserving the order of messages sent to the same turn. */
 export function insertQueuedMessage(items: QueuedMessage[], saved: QueuedMessage): { items: QueuedMessage[]; item: QueuedMessage } {
-  const item = { ...saved, order: saved.steerOnStart ? nextOrder(items) : saved.order }
-  const next = sortQueue([...items, item])
-  if (!item.steerOnStart) return { items: next, item }
-  const pending = listPendingQueue(next).filter((entry) => !entry.internal)
-  const joining = pending.filter((entry) => entry.steerOnStart?.runId === item.steerOnStart?.runId)
-  const first = new Set(joining.map((entry) => entry.id))
-  const ordered = reorderQueuedMessages(next, [...first, ...pending.filter((entry) => !first.has(entry.id)).map((entry) => entry.id)])
-  return { items: ordered, item: ordered.find((entry) => entry.id === item.id)! }
+  const next = sortQueue([...items, saved])
+  return { items: next, item: saved }
 }
 
 export function removeQueuedMessage(
@@ -456,14 +482,21 @@ export function removeQueuedMessage(
   const index = items.findIndex((item) => item.id === id)
   if (index === -1) return { items, removed: null }
   const removed = items[index]
-  // Claimed and internal items are not user-mutable pending work.
-  if (removed.state === 'claimed' || removed.internal) {
+  // Claimed and internal items are not user-mutable pending work; an uncertain one is resolved only explicitly
+  // (`MessageQueue.resolveUncertain`).
+  if (removed.state === 'claimed' || removed.state === 'uncertain' || removed.internal) {
     return { items, removed: null }
   }
   return {
     items: items.filter((item) => item.id !== id),
     removed
   }
+}
+
+/** The order slots of `pending`, each its own: a steer offered to a turn can share one with a waiting message. */
+function slotsOf(pending: QueuedMessage[]): number[] {
+  let last = -Infinity
+  return pending.map((item) => (last = Math.max(item.order, last + 1)))
 }
 
 /**
@@ -490,14 +523,15 @@ export function reorderQueuedMessages(
     }
   }
 
-  // Preserve the multiset of pending order slots; only the id→slot assignment changes.
-  const orderSlots = pending.map((item) => item.order)
+  // Only the id→slot assignment changes.
+  const orderSlots = slotsOf(pending)
   const byId = new Map(pending.map((item) => [item.id, item]))
   const reordered = orderedIds.map((id, index) => ({
     ...byId.get(id)!,
     order: orderSlots[index]!
   }))
-  const preserved = items.filter((item) => item.state === 'claimed' || item.internal)
+  // Everything that is not reordered pending work keeps its slot: claimed, internal and uncertain items alike.
+  const preserved = items.filter((item) => !byId.has(item.id))
   return sortQueue([...preserved, ...reordered])
 }
 
@@ -528,7 +562,6 @@ export interface QueuedMessagePatch {
 export function editRefusal(item: QueuedMessage): string | undefined {
   if (item.internal) return `Queue item ${item.id} is internal.`
   if (item.workflowInvocationId) return 'A workflow command cannot be edited.'
-  if (item.inboxIds?.length) return 'A queued subagent result is rebuilt when it runs; it cannot be edited.'
   if (item.state === 'claimed') return `Queue item ${item.id} already started and can no longer be edited.`
   if (item.state !== 'pending' && item.state !== 'steering') return `Queue item ${item.id} is not pending.`
   return undefined
@@ -573,10 +606,8 @@ export function editQueuedMessage(
 }
 
 /**
- * Promote a pending normal queue item to steer intent for the active turn. `steerRunId` binds the promotion
- * to the run it was checked against; `permissionMode` is the (narrowed) mode the item keeps from here on.
- * A pending item promoted here is marked `promotedWithCopyId`, whether or not a copy is ever written for it; an
- * item that is already steering keeps what it had, so one an older build promoted stays unmarked.
+ * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
+ * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
@@ -595,54 +626,17 @@ export function promoteQueuedMessageToSteer(
   if (current.state !== 'pending' && current.state !== 'steering') {
     throw new QueueValidationError(`Queue item ${id} is not pending.`)
   }
-  const { steerOnStart, ...rest } = current
   const item: QueuedMessage = {
-    ...rest,
+    ...current,
     intent: 'steer',
     state: 'steering',
     claim: undefined,
-    ...(current.state === 'pending' ? { promotedWithCopyId: true as const } : {}),
     ...(bind?.steerRunId ? { steerRunId: bind.steerRunId } : {}),
-    ...(steerOnStart && steerOnStart.runId === bind?.steerRunId ? { steerOnStart } : {}),
     ...(bind?.permissionMode ? { permissionMode: bind.permissionMode } : {})
   }
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }
-}
-
-/**
- * Marks a pending item as steered into the run being set up (`QueuedMessage.steerOnStart`), or, without a run, clears the
- * mark. Other items are returned as they are.
- */
-export function markSteerOnStart(items: QueuedMessage[], id: string, runId: string | undefined): QueuedMessage[] {
-  return items.map((entry) => {
-    if (entry.id !== id) return entry
-    if (!runId) {
-      if (!entry.steerOnStart) return entry
-      const { steerOnStart: _steerOnStart, ...rest } = entry
-      return rest
-    }
-    return entry.state === 'pending' && entry.steerOnStart?.runId !== runId ? { ...entry, steerOnStart: { runId } } : entry
-  })
-}
-
-/** Convert a free-form steer text into a transient steer queue entry (not persisted after accept). */
-export function createSteerItem(threadId: string, content: string, source?: string): QueuedMessage {
-  const trimmed = content.trim()
-  if (!trimmed) {
-    throw new QueueValidationError('Steer content is required.')
-  }
-  return {
-    id: uuidv4(),
-    threadId,
-    content: trimmed,
-    enqueuedAt: new Date().toISOString(),
-    order: 0,
-    intent: 'steer',
-    state: 'steering',
-    source
-  }
 }
 
 /**
@@ -653,10 +647,7 @@ export function claimNextNormal(
   items: QueuedMessage[],
   owner: ClaimOwnerInput
 ): { items: QueuedMessage[]; claimed: QueuedMessage | null } {
-  const pending = listPendingQueue(items)
-  // A held settle notice never starts a turn by itself (`QueuedMessage.heldNotice`).
-  const next =
-    pending.find((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice) ?? null
+  const [next] = listTurnMessages(items)
   if (!next) return { items: sortQueue(items), claimed: null }
 
   const claim: QueuedMessageClaim = {
@@ -665,10 +656,8 @@ export function claimNextNormal(
     claimedAt: owner.claimedAt ?? new Date().toISOString(),
     source: owner.source
   }
-  // Claimed, it waits for the lease no longer.
-  const { waitsForLease: _waits, ...rest } = next
   const claimed: QueuedMessage = {
-    ...rest,
+    ...next,
     state: 'claimed',
     claim
   }
@@ -733,81 +722,13 @@ export function completeClaim(
 }
 
 /**
- * Reclaim claims that are safe to settle.
- * Accepted provenance (durable transcript) is checked before owner liveness so a
- * failed queue-file completion can be removed while the process is still alive.
- * Unaccepted claims are released only when ownership is demonstrably stale/dead.
- */
-export function reclaimAbandonedClaims(
-  items: QueuedMessage[],
-  options: {
-    isOwnerLive: (claim: QueuedMessageClaim) => boolean
-    isAccepted: (item: QueuedMessage) => boolean
-  }
-): {
-  items: QueuedMessage[]
-  released: QueuedMessage[]
-  completed: QueuedMessage[]
-} {
-  const released: QueuedMessage[] = []
-  const completed: QueuedMessage[] = []
-  const next: QueuedMessage[] = []
-
-  for (const item of items) {
-    if (item.state !== 'claimed') {
-      next.push(item)
-      continue
-    }
-
-    // Provenance first: accepted claims complete regardless of owner liveness.
-    if (options.isAccepted(item)) {
-      completed.push(item)
-      continue
-    }
-
-    const claim = item.claim
-    if (claim && options.isOwnerLive(claim)) {
-      next.push(item)
-      continue
-    }
-
-    const restored: QueuedMessage = {
-      ...item,
-      state: 'pending',
-      claim: undefined
-    }
-    released.push(restored)
-    next.push(restored)
-  }
-
-  return { items: sortQueue(next), released, completed }
-}
-
-/**
- * FIFO drain of the next normal pending item (removes it).
- * Prefer `claimNextNormal` for durable execution paths.
- * Always preserves claimed entries in the returned items list.
- */
-export function drainNextNormal(
-  items: QueuedMessage[]
-): { items: QueuedMessage[]; next: QueuedMessage | null } {
-  const pending = listPendingQueue(items)
-  const next = pending.find((item) => item.intent === 'normal' && item.state === 'pending') ?? null
-  if (!next) return { items: sortQueue(items), next: null }
-  return {
-    items: sortQueue(items.filter((item) => item.id !== next.id)),
-    next
-  }
-}
-
-/**
  * Drop the named steer items once the model has them (their text and ids are saved). Only the named ones go: an empty
  * list drops nothing, so a steer no turn has read yet is never dropped by a caller that had none to name.
  */
 export function dropSteerItems(items: QueuedMessage[], ids: readonly string[]): QueuedMessage[] {
   if (ids.length === 0) return items
   const drop = new Set(ids)
-  return items.filter((item) => !(item.intent === 'steer' && drop.has(item.id)))
+  return items.filter((item) => !(item.intent === 'steer' && item.state !== 'uncertain' && drop.has(item.id)))
 }
 
 /**
@@ -824,18 +745,17 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
   const demotedIds = new Set<string>()
   const demoted = sortQueue(
     items.map((item) => {
-      if (item.intent !== 'steer' || item.state === 'claimed' || (only && !only.has(item.id))) return item
-      // A Send now request belongs to the run the steer was held in: it never follows the item out of `steering`.
-      const { steerRunId: _steerRunId, promotedWithCopyId: _promotedWithCopyId, steerNow: _steerNow, ...rest } = item
+      // Only waiting steers: a claimed one is in flight, and an uncertain one waits for a person's resend or dismiss.
+      if (item.intent !== 'steer' || (item.state !== 'pending' && item.state !== 'steering') || (only && !only.has(item.id))) return item
+      const { steerRunId: _steerRunId, inboxEffectId: _inboxEffectId, ...rest } = item
       demotedIds.add(item.id)
       return { ...rest, intent: 'normal' as const, state: 'pending' as const, claim: undefined }
     })
   )
   if (!opts?.toFront || demotedIds.size === 0) return demoted
-  // The pending items take the same order slots in a new sequence; claimed items keep theirs. A queued subagent
-  // result was never sent now: it keeps its place.
+  // The pending items take the same order slots in a new sequence; claimed items keep theirs.
   const pending = listPendingQueue(demoted)
-  const front = pending.filter((item) => demotedIds.has(item.id) && !item.inboxIds?.length)
+  const front = pending.filter((item) => demotedIds.has(item.id))
   if (front.length === 0) return demoted
   const continuations = pending.filter((item) => item.continuationOfRunId && !front.includes(item))
   const sequence = [
@@ -843,39 +763,37 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
     ...front,
     ...pending.filter((item) => !front.includes(item) && !continuations.includes(item))
   ]
-  const slots = pending.map((item) => item.order)
+  const slots = slotsOf(pending)
   const placed = new Map(sequence.map((item, index) => [item.id, { ...item, order: slots[index]! }]))
   return sortQueue(demoted.map((item) => placed.get(item.id) ?? item))
 }
 
 /**
  * A Stop holds the queue: every item still waiting (pending, or steering into the stopped turn and about to be
- * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too.
+ * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too. So is the message the stopped
+ * turn has claimed and not read yet: given back, it waits with the rest. `only` limits it to the items it accepts.
  */
-export function holdQueueAfterStop(items: QueuedMessage[]): QueuedMessage[] {
-  if (!items.some((item) => (item.state === 'pending' || item.state === 'steering') && (!item.heldAfterStop || item.waitsForLease))) return items
-  return items.map((item) => {
-    if (item.state !== 'pending' && item.state !== 'steering') return item
-    if (item.heldAfterStop && !item.waitsForLease) return item
-    // Held, it waits for the person, not for the lease.
-    const { waitsForLease: _waits, ...rest } = item
-    return { ...rest, heldAfterStop: true as const }
-  })
+export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedMessage) => boolean): QueuedMessage[] {
+  const holds = (item: QueuedMessage): boolean => !item.heldAfterStop && (!only || only(item)) &&
+    (item.state === 'pending' || item.state === 'steering' || (item.state === 'claimed' && item.intent === 'normal'))
+  return items.some(holds) ? items.map((item) => (holds(item) ? { ...item, heldAfterStop: true as const } : item)) : items
 }
 
-/** Marks the pending items `ids` as queued behind the thread's lease (`QueuedMessage.waitsForLease`). */
-export function markWaitingForLease(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
-  if (!items.some((item) => ids.has(item.id) && item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop && !item.waitsForLease)) return items
-  return items.map((item) =>
-    ids.has(item.id) && item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop && !item.waitsForLease ? { ...item, waitsForLease: true as const } : item
-  )
+/** What a Stop holds goes behind what it does not, each in its own order. */
+export function orderAfterStop(items: QueuedMessage[]): QueuedMessage[] {
+  const pending = listPendingQueue(items).filter((item) => !item.internal)
+  return reorderQueuedMessages(items, [...pending.filter((item) => !item.heldAfterStop), ...pending.filter((item) => item.heldAfterStop)].map((item) => item.id))
 }
 
-/** The queue goes on (a turn of the thread starts): no item is held by a Stop any more. */
+/** The queue goes on (a turn of the thread starts): no item is held by a Stop any more, and what was held runs last. */
 export function releaseStopHold(items: QueuedMessage[]): QueuedMessage[] {
-  if (!items.some((item) => item.heldAfterStop)) return items
+  return items.some((item) => item.heldAfterStop) ? liftStopHold(orderAfterStop(items), new Set(items.map((item) => item.id))) : items
+}
+
+/** A Stop holds the items `ids` no longer; the rest it still does. */
+export function liftStopHold(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
   return items.map((item) => {
-    if (!item.heldAfterStop) return item
+    if (!item.heldAfterStop || !ids.has(item.id)) return item
     const { heldAfterStop: _held, ...rest } = item
     return rest
   })
@@ -891,6 +809,8 @@ export interface SettleNoticeInput {
   hops: number
   /** The chain of the message sent with notify. */
   chain?: string
+  /** The run that sent it. */
+  runId?: string
   mode?: ChatMode
   /** It must not start a turn by itself (`QueuedMessage.heldNotice`). */
   held: boolean
@@ -924,9 +844,11 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
       content: input.text,
       mode: input.mode,
       source: SETTLE_NOTICE_SOURCE,
+      internal: true,
       settleNotice: [input.item],
       settleHops: input.hops,
       ...(input.chain ? { settleChain: input.chain } : {}),
+      ...(input.runId ? { settleRuns: [input.runId] } : {}),
       heldNotice: input.held
     })
     return { ...made, changed: true }
@@ -935,10 +857,12 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
   const joined: QueuedMessage = {
     ...rest,
     content: `${waiting.content}\n\n${input.text}`,
+    internal: true,
     settleNotice: [...(waiting.settleNotice ?? []), input.item],
     settleHops: Math.max(waiting.settleHops ?? 0, input.hops),
-    // Notices that meet run as one turn, in the chain of the first.
+    // Notices that meet run as one turn, in the chain of the first, which carries on every run they come from.
     ...(waiting.settleChain ?? input.chain ? { settleChain: waiting.settleChain ?? input.chain } : {}),
+    ...(input.runId ? { settleRuns: [...new Set([...(waiting.settleRuns ?? []), input.runId])] } : {}),
     ...(waiting.heldNotice && input.held ? { heldNotice: true as const } : {})
   }
   return { items: items.map((entry) => (entry.id === waiting.id ? joined : entry)), item: joined, changed: true }
@@ -964,15 +888,11 @@ export function takeHeldNotices(items: QueuedMessage[]): { items: QueuedMessage[
   return { items: items.filter((item) => !taken.includes(item)), taken }
 }
 
-/** Whether a Stop holds the queue: some waiting item is still marked `heldAfterStop`. */
-export function isQueueHeldByStop(items: QueuedMessage[]): boolean {
-  return listPendingQueue(items).some((item) => item.heldAfterStop === true)
-}
-
 /**
  * Clear user-mutable pending work only.
- * Claimed entries are always retained so in-flight ownership is not clobbered.
+ * Claimed entries are always retained so in-flight ownership is not clobbered, and uncertain ones wait for a person's
+ * explicit resend or dismiss.
  */
 export function clearPendingQueue(items: QueuedMessage[]): QueuedMessage[] {
-  return sortQueue(items.filter((item) => item.state === 'claimed' || item.internal))
+  return sortQueue(items.filter((item) => item.state === 'claimed' || item.state === 'uncertain' || item.internal))
 }

@@ -4,7 +4,7 @@
  * owner's switch are checked where they live, over a real session (`terminalsBridge.test.ts`).
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,12 +14,10 @@ import {
   TERMINAL_INPUT_BURST_BYTES,
   TERMINAL_INPUT_BURST_CALLS
 } from '../../../../src/mms/bridge/routed/terminals'
-import type { RoutedStreamOpened } from '../../../../src/shared/bridge/routed'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
-import { newId } from '../../../../src/shared/net'
 import { cleanup, resources } from '../hub/fixture'
-import { burst, fakeShells, terminalTurnsRecorded, type Spawned } from './terminalFixture'
-import { readStream, repo, routedOwner, testClock } from './routedFixture'
+import { fakeShells } from './terminalFixture'
+import { repo, routedOwner } from './routedFixture'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -56,14 +54,6 @@ async function opened(o: Owner) {
   return { spawned, t, path, ptyId: (reply.result as { ptyId: string }).ptyId }
 }
 
-/** Another terminal of the device, in a thread of its own. */
-async function another(o: Owner) {
-  const { t, path } = folderThread(o)
-  const reply = await create(o, t.id)
-  if (!reply.ok) throw new Error(`pty.create refused: ${reply.error.code}`)
-  return { t, path, ptyId: (reply.result as { ptyId: string }).ptyId }
-}
-
 /** Closes a terminal, and waits for it to give its thread's lease back. */
 const close = (o: Owner, threadId: string, ptyId: string) => o.call('pty.kill', { threadId, ptyId })
 
@@ -72,42 +62,6 @@ const type = (o: Owner, threadId: string, ptyId: string, seq: number, data: stri
   o.call('pty.write', { threadId, ptyId, seq, data })
 
 describe('where a routed terminal starts', () => {
-  it('starts in the thread’s own folder, in the owner’s shell and environment', async () => {
-    const o = await routedOwner()
-    const { spawned, t, path } = await opened(o)
-    expect(spawned).toHaveLength(1)
-    const [shell] = spawned
-    expect(resolve(shell.options.cwd)).toBe(resolve(threadFolder(o, t.id, path)))
-    // The owner's own default shell, and its own environment: nothing the caller sent is in it.
-    expect(shell.shell).toBe(
-      process.platform === 'win32' ? 'powershell.exe' : process.env.SHELL || 'bash'
-    )
-    expect(Object.keys(shell.options.env).every((key) => key in process.env)).toBe(true)
-    expect(Object.keys(process.env).every((key) => key in shell.options.env)).toBe(true)
-    expect(shell.args.some((arg) => arg.includes('&&'))).toBe(false)
-  }, 180_000)
-
-  it('takes a command, shell arguments and variables from a device whose terminal switch is on, and never a project path or a source', async () => {
-    const o = await routedOwner()
-    const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    const { t } = folderThread(o)
-    for (const extra of [{ projectPath: '/' }, { source: 'bot' }])
-      await expect(create(o, t.id, extra), JSON.stringify(Object.keys(extra))).rejects.toMatchObject({ code: 'bad_request' })
-    // A project shell only, like the ones the panel opens.
-    await expect(o.call('pty.create', { threadId: t.id, agentId: 'agent-7' })).rejects.toMatchObject({
-      code: 'bad_request'
-    })
-    expect(spawned).toHaveLength(0)
-    const reply = await create(o, t.id, { command: 'npm test', env: { MOUSSE_TEST_FLAG: 'on' } })
-    expect(reply.ok).toBe(true)
-    expect(spawned[0].options.env.MOUSSE_TEST_FLAG).toBe('on')
-    expect(spawned[0].args.join(' ')).toContain('npm test')
-    await close(o, t.id, (reply.result as { ptyId: string }).ptyId)
-    expect((await create(o, t.id, { shellArgs: ['-NoLogo'] })).ok).toBe(true)
-    expect(spawned[1].args).toEqual(['-NoLogo'])
-  }, 180_000)
-
   it('takes a folder inside the thread’s own, and never starts in one outside it', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
@@ -138,23 +92,22 @@ describe('where a routed terminal starts', () => {
     expect(await create(o, t.id, { cwd: join(home, 'gone') })).toMatchObject({ ok: false, error: { code: 'folder_missing' } })
     expect(spawned).toHaveLength(count)
   }, 180_000)
+})
 
-  it('starts a thread with no folder in its own terminal workspace, and takes no folder of the caller for it', async () => {
+describe('a terminal another device follows', () => {
+  it('may still be opened once it ended while its output is kept, and only through its own thread', async () => {
     const o = await routedOwner()
-    const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    const t = o.thread('No folder')
-    const reply = await create(o, t.id)
-    expect(reply.ok).toBe(true)
-    const dir = o.f.mms.threads.getThreadDir(t.id)
-    expect(realpathSync(spawned[0].options.cwd)).toBe(realpathSync(join(dir, 'terminal-workspace')))
-    // And a thread that is not here never starts a shell.
-    expect(await create(o, 'no-such-thread')).toMatchObject({
-      ok: false,
-      error: { code: 'thread_not_found' }
-    })
-    expect(spawned).toHaveLength(1)
-  }, 180_000)
+    const { spawned, t, ptyId } = await opened(o)
+    const other = o.thread('Another thread')
+    const may = (threadId: string, id = ptyId) =>
+      o.routes.admitTerminalView(o.f.callerNode, { kind: 'terminal', threadId, ptyId: id })
+    await may(t.id)
+    spawned[0]!.pty.say('bye')
+    spawned[0]!.pty.exit(0)
+    await may(t.id)
+    await expect(may(other.id)).rejects.toMatchObject({ code: 'stream_unknown' })
+    await expect(may(t.id, 'pty-never')).rejects.toMatchObject({ code: 'stream_unknown' })
+  })
 })
 
 describe('input and resizes', () => {
@@ -190,12 +143,10 @@ describe('input and resizes', () => {
     for (const [method, params] of [
       ['pty.isAlive', {}],
       ['pty.lookup', {}],
-      ['pty.scrollback', {}],
       ['pty.outputSince', { afterSequence: 0 }]
     ] as const)
       expect(await o.call(method, { threadId: second.t.id, ptyId: ownId, ...params }), method).toMatchObject({ ok: true })
     expect((await o.ok('pty.list', { threadId: second.t.id })).ptys.map((entry: { ptyId: string }) => entry.ptyId)).toEqual([ownId])
-    expect(Object.keys((await o.ok('pty.scrollback', { threadId: second.t.id })).scrollbacks)).toEqual([ownId])
     // The device numbers its own input into it, from 1.
     expect(await type(o, second.t.id, ownId, 1, 'pwd\r')).toMatchObject({ ok: true })
     expect(spawned.at(-1)!.pty.written).toEqual(['pwd\r'])
@@ -228,392 +179,4 @@ describe('input and resizes', () => {
     await o.call('pty.resize', { threadId: t.id, ptyId, seq: 13, cols: 90, rows: 30 })
     expect(spawned[0].pty.resizes).toEqual([[90, 30]])
   }, 180_000)
-
-  it('keeps no ledger: a numbered call is not a request on disk, and a malformed one is refused', async () => {
-    const o = await routedOwner()
-    const { t, ptyId } = await opened(o)
-    const requests = () =>
-      Number(o.f.targetDb.database.prepare('SELECT count(*) AS n FROM net_executions').get()!.n)
-    const before = requests()
-    for (let seq = 1; seq <= 50; seq += 1) await type(o, t.id, ptyId, seq, 'x')
-    expect(requests()).toBe(before)
-    // No number, a number that is not a whole one, text that is too long, and a size outside the bounds.
-    for (const params of [
-      { threadId: t.id, ptyId, data: 'x' },
-      { threadId: t.id, ptyId, seq: 0, data: 'x' },
-      { threadId: t.id, ptyId, seq: 1.5, data: 'x' },
-      { threadId: t.id, ptyId, seq: 99, data: 'x'.repeat(16 * 1024 + 1) },
-      { threadId: t.id, ptyId, seq: 99, data: 5 }
-    ])
-      await expect(o.call('pty.write', params as never)).rejects.toMatchObject({
-        code: 'bad_request'
-      })
-    for (const size of [
-      { cols: 0, rows: 24 },
-      { cols: 80, rows: 257 },
-      { cols: 513, rows: 24 },
-      { cols: 80 }
-    ])
-      await expect(
-        o.call('pty.resize', { threadId: t.id, ptyId, seq: 99, ...size })
-      ).rejects.toMatchObject({ code: 'bad_request' })
-    // A call may not carry an idempotency key to a class that keeps none.
-    await expect(
-      o.f
-        .caller()
-        .rpc(
-          'routed.pty.write',
-          { threadId: t.id, ptyId, seq: 777, data: 'x' },
-          { id: newId('rpc'), idem: 'k', deadlineMs: 10_000 }
-        )
-    ).rejects.toMatchObject({ code: 'bad_request' })
-  }, 180_000)
-
-  it('holds a device to a steady rate by making input wait, so a paste stays whole and in order', async () => {
-    const clock = testClock()
-    const o = await routedOwner({ clock })
-    const { spawned, t, ptyId } = await opened(o)
-    const terminals = o.routes.terminals as unknown as {
-      buckets: Map<string, { bytes: number; calls: number; at: number }>
-    }
-    // The burst is spent and 100 KiB more is owed: this call waits for it, then goes through.
-    terminals.buckets.set(o.f.callerNode, { bytes: -100 * 1024, calls: 100, at: clock.now() })
-    const chunk = 'x'.repeat(16 * 1024)
-    const started = Date.now()
-    expect(await type(o, t.id, ptyId, 1, chunk)).toMatchObject({ ok: true })
-    expect(Date.now() - started).toBeGreaterThanOrEqual(300)
-    expect(spawned[0].pty.written).toEqual([chunk])
-    // A device that owes far more than any wait is refused, plainly, and nothing of that call is typed.
-    terminals.buckets.set(o.f.callerNode, { bytes: -4 * 1024 * 1024, calls: 100, at: clock.now() })
-    expect(await type(o, t.id, ptyId, 2, chunk)).toMatchObject({
-      ok: false,
-      error: { code: 'rate_limited' }
-    })
-    expect(spawned[0].pty.written).toEqual([chunk])
-    // The number after it is the next one: the refused call was not typed and is not waited for.
-    terminals.buckets.set(o.f.callerNode, { bytes: 500 * 1024, calls: 100, at: clock.now() })
-    expect(await type(o, t.id, ptyId, 3, 'after')).toMatchObject({ ok: true })
-    expect(spawned[0].pty.written).toEqual([chunk, 'after'])
-  }, 180_000)
-
-  it('puts calls sent together back in order, and waits a moment for the number before a late one', async () => {
-    const o = await routedOwner()
-    const { spawned, t, ptyId } = await opened(o)
-    // Sent at once and in the wrong order: the owner types them in number order.
-    const calls = [4, 2, 3, 1].map((seq) => type(o, t.id, ptyId, seq, String(seq) + ";"))
-    await Promise.all(calls)
-    expect(spawned[0].pty.written).toEqual(['1;', '2;', '3;', '4;'])
-    // A number that never comes is waited for only a moment; the call after it is not held for good.
-    const started = Date.now()
-    expect(await type(o, t.id, ptyId, 9, 'late')).toMatchObject({ ok: true })
-    expect(Date.now() - started).toBeLessThan(5000)
-    expect(spawned[0].pty.written.at(-1)).toBe('late')
-    // And the numbers in between are resends now.
-    expect(await type(o, t.id, ptyId, 7, 'lost')).toMatchObject({ result: { duplicate: true, lastSeq: 9 } })
-  }, 180_000)
-
-  it('says plainly when the shell cannot take the input, and does not record it as unknown', async () => {
-    const o = await routedOwner()
-    const { spawned, t, ptyId } = await opened(o)
-    spawned[0].pty.write = () => {
-      throw new Error('EPIPE')
-    }
-    const reply = await type(o, t.id, ptyId, 1, 'x')
-    expect(reply).toMatchObject({ ok: false, error: { code: 'pty_unavailable' } })
-    // Fixed words: what the shell said (a path, a system error) stays in the owner's log.
-    expect(JSON.stringify(reply)).not.toContain('EPIPE')
-  }, 180_000)
-})
-
-describe('how many terminals a device may have', () => {
-  it('has no fixed number: a device opens as many as it works in', async () => {
-    const o = await routedOwner()
-    const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    for (let n = 0; n < 6; n += 1) await another(o)
-    expect(spawned).toHaveLength(6)
-    expect(o.routes.terminals.count(o.f.callerNode)).toBe(6)
-  }, 240_000)
-})
-
-describe('what ends a device’s terminals', () => {
-  const alive = (spawned: Spawned[]) => spawned.filter((s) => !s.pty.killed).length
-
-  it('ends them all when the device’s terminal switch goes off', async () => {
-    const o = await routedOwner({ streams: true })
-    const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    const { t } = folderThread(o)
-    const first = (await create(o, t.id)) as { result: { ptyId: string } }
-    await another(o)
-    const stream = (await o.ok('stream.open', {
-      kind: 'terminal',
-      threadId: t.id,
-      ptyId: first.result.ptyId
-    })) as RoutedStreamOpened
-    expect(o.adapter!.privateAccess((stream.descriptor as { id: never }).id)).toMatchObject({
-      open: true
-    })
-    expect(alive(spawned)).toBe(2)
-
-    o.policy.set(o.f.callerNode, { terminal: false })
-    expect(alive(spawned)).toBe(0)
-    const closes = o.audit.recent(20, o.f.callerNode).filter((row) => row.method === 'pty.close')
-    expect(closes).toHaveLength(2)
-    expect(closes.every((row) => row.outcome.startsWith('terminal_off'))).toBe(true)
-  }, 240_000)
-
-  it('ends them when the device is blocked, and unblocking gives nothing back', async () => {
-    const o = await routedOwner()
-    const { spawned } = await opened(o)
-    await another(o)
-    expect(alive(spawned)).toBe(2)
-    o.policy.set(o.f.callerNode, { blocked: true })
-    expect(alive(spawned)).toBe(0)
-    expect(o.audit.recent(20, o.f.callerNode).filter((row) => row.method === 'pty.close')).toEqual([
-      expect.objectContaining({ outcome: expect.stringMatching(/^blocked;/) }),
-      expect.objectContaining({ outcome: expect.stringMatching(/^blocked;/) })
-    ])
-    o.policy.set(o.f.callerNode, { blocked: false })
-    expect(alive(spawned)).toBe(0)
-  }, 240_000)
-
-  it('ends them when the owner’s switch goes off and when the device loses Works on threads', async () => {
-    const o = await routedOwner()
-    const { spawned } = await opened(o)
-    await another(o)
-    // A computer that still holds the grant keeps its terminals.
-    o.routes.terminals.endExcept('access_lost', () => true)
-    expect(alive(spawned)).toBe(2)
-    o.routes.terminals.endExcept('access_lost', (node) => node !== o.f.callerNode)
-    expect(alive(spawned)).toBe(0)
-    await another(o)
-    o.routes.terminals.end('setting_off')
-    expect(alive(spawned)).toBe(0)
-    const reasons = o.audit
-      .recent(20, o.f.callerNode)
-      .filter((row) => row.method === 'pty.close')
-      .map((row) => row.outcome.split(';')[0])
-      .sort()
-    expect(reasons).toEqual(['access_lost', 'access_lost', 'setting_off'])
-  }, 240_000)
-})
-
-describe('a window of this computer', () => {
-  it('can still type into, resize and stop a terminal of a thread that is being trashed, naming the thread as it does for another computer', async () => {
-    const o = await routedOwner()
-    const mms = o.f.mms
-    const lifecycle = mms.threads.lifecycleStore!
-    vi.spyOn(lifecycle, 'get').mockReturnValue({} as never)
-    vi.spyOn(mms.threads, 'assertThreadAdmission').mockImplementation(() => {
-      throw new Error('This thread is being deleted.')
-    })
-    const window = (method: string, params: Record<string, unknown>) =>
-      dispatchMethod(
-        {
-          mms,
-          globalSequence: () => 0,
-          connection: {
-            id: 'window-1',
-            clientType: 'gui',
-            capabilities: new Set(),
-            binding: { profileId: mms.getProfileId(), epoch: 1 },
-            lifetime: new AbortController().signal
-          }
-        },
-        method,
-        params
-      )
-    await expect(window('pty.write', { ptyId: 'p', data: 'x', threadId: 't' })).resolves.toEqual({ ok: true })
-    await expect(window('pty.resize', { ptyId: 'p', cols: 80, rows: 24, threadId: 't' })).resolves.toEqual({
-      ok: true
-    })
-    // Opening a new one on that thread is still refused.
-    await expect(window('pty.create', { threadId: 't', agentId })).rejects.toThrow('being deleted')
-  }, 120_000)
-})
-
-describe('what is audited', () => {
-  it('records the first terminal of a device once, each open and kill, and the close with its bytes, but not every key press', async () => {
-    const o = await routedOwner()
-    const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    const { t } = folderThread(o)
-    const first = (await create(o, t.id)) as { result: { ptyId: string } }
-    const ptyId = first.result.ptyId
-    await another(o)
-    for (let seq = 1; seq <= 30; seq += 1) await type(o, t.id, ptyId, seq, 'k')
-    spawned[0].pty.say('hello from the shell')
-    await o.call('pty.kill', { threadId: t.id, ptyId })
-    spawned[1].pty.exit(0)
-
-    const rows = o.audit.recent(50, o.f.callerNode).reverse()
-    expect(rows.map((row) => row.method)).toEqual([
-      'pty.create',
-      'pty.first_open',
-      'pty.create',
-      'pty.close',
-      'pty.kill',
-      'pty.close'
-    ])
-    expect(rows.find((row) => row.method === 'pty.first_open')).toMatchObject({
-      outcome: 'first_terminal',
-      kind: 'change',
-      thread: t.id
-    })
-    const closes = rows.filter((row) => row.method === 'pty.close')
-    // Closed by the device, with what went in and what came out; the other ended by itself.
-    expect(closes[0].outcome).toBe(
-      `killed; in 30 B; out ${Buffer.byteLength('hello from the shell')} B`
-    )
-    expect(closes[1].outcome).toBe('exited; in 0 B; out 0 B')
-    // What came out is read volume.
-    expect(
-      o.audit.reads(o.f.callerNode).reduce((sum, hour) => sum + hour.bytes, 0)
-    ).toBeGreaterThanOrEqual(Buffer.byteLength('hello from the shell'))
-  }, 240_000)
-
-  it('tells the owner of a device’s first terminal once, not for the next ones', async () => {
-    const o = await routedOwner()
-    fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    expect(o.audit.has(o.f.callerNode, 'pty.first_open')).toBe(false)
-    await another(o)
-    await another(o)
-    expect(
-      o.audit.recent(20, o.f.callerNode).filter((row) => row.method === 'pty.first_open')
-    ).toHaveLength(1)
-  }, 240_000)
-})
-
-describe('a terminal’s output on its own stream', () => {
-  it('carries 1 MiB complete and in order, one record per chunk, never merged', async () => {
-    const o = await routedOwner({ streams: true })
-    const { spawned, t, ptyId } = await opened(o)
-    const stream = (await o.ok('stream.open', {
-      kind: 'terminal',
-      threadId: t.id,
-      ptyId
-    })) as RoutedStreamOpened
-    const chunks = burst(1024 * 1024)
-    expect(chunks.length).toBeGreaterThan(20)
-    for (const chunk of chunks) spawned[0].pty.say(chunk)
-    // The stream stores a burst a few milliseconds after it arrived (and at once when it ends).
-    await new Promise((resolve) => setTimeout(resolve, 150))
-
-    const { snapshot, events } = readStream(
-      o.f,
-      (stream.descriptor as { id: never }).id,
-      stream.subject
-    )
-    expect(snapshot).toMatchObject({ kind: 'mousse.terminal', ptyId, alive: true })
-    const data = events.filter((event) => event.type === 'pty.data')
-    // The terminal's own numbers, one chunk after another; a chunk larger than a record is in pieces that share its number.
-    const bySequence = new Map<number, string[]>()
-    for (const event of data) {
-      const list = bySequence.get(event.data.sequence) ?? []
-      list.push(event.data.data)
-      bySequence.set(event.data.sequence, list)
-    }
-    expect([...bySequence.keys()]).toEqual(chunks.map((_, index) => index + 1))
-    chunks.forEach((chunk, index) => expect(bySequence.get(index + 1)!.join('')).toBe(chunk))
-    expect(data.map((event) => event.data.data).join('')).toBe(chunks.join(''))
-    // Never merged: a chunk of 16 KiB or less is exactly one record.
-    for (const [sequence, pieces] of bySequence)
-      if (chunks[sequence - 1].length <= 16 * 1024) expect(pieces).toHaveLength(1)
-    spawned[0].pty.exit(0)
-  }, 240_000)
-
-  it('signs and stores a burst in a few transactions, each chunk still its own record in order', async () => {
-    const o = await routedOwner({ streams: true })
-    const { spawned, t, ptyId } = await opened(o)
-    const stream = (await o.ok('stream.open', {
-      kind: 'terminal',
-      threadId: t.id,
-      ptyId
-    })) as RoutedStreamOpened
-    const commits = vi.spyOn(o.f.targetDb.database, 'exec')
-    const chunks = Array.from({ length: 300 }, (_, index) => `line ${index}
-`)
-    for (const chunk of chunks) spawned[0].pty.say(chunk)
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    const committed = commits.mock.calls.filter(([sql]) => sql === 'COMMIT').length
-    commits.mockRestore()
-    // One transaction a record would be 300; a batch holds up to 32.
-    expect(committed).toBeGreaterThan(0)
-    expect(committed).toBeLessThan(60)
-    const { events } = readStream(o.f, (stream.descriptor as { id: never }).id, stream.subject)
-    const data = events.filter((event) => event.type === 'pty.data')
-    expect(data.map((event) => event.data.sequence)).toEqual(chunks.map((_, index) => index + 1))
-    expect(data.map((event) => event.data.data)).toEqual(chunks)
-    // Anything that is not output keeps its place behind the output before it.
-    spawned[0].pty.say('last')
-    spawned[0].pty.exit(0)
-    const after = readStream(o.f, (stream.descriptor as { id: never }).id, stream.subject).events
-    expect(after.slice(-2).map((event) => event.type)).toEqual(['pty.data', 'pty.exit'])
-    expect(after.at(-2)!.data).toMatchObject({ sequence: 301, data: 'last' })
-  }, 240_000)
-
-  it('carries what a real pseudo-terminal printed, 1 MiB of it, exactly as the owner’s own windows heard it', async () => {
-    const nodePty = await import('node-pty')
-    const o = await routedOwner({ streams: true })
-    o.policy.set(o.f.callerNode, { terminal: true })
-    // A real process on a real pseudo-terminal: it waits to be typed to, prints 1 MiB in large writes and a marker, and ends.
-    const script =
-      'process.stdin.once("data", () => { const chunk = "y".repeat(65536); for (let i = 0; i < 16; i++) process.stdout.write(chunk); process.stdout.write("\\nEND\\n", () => process.exit(0)) })'
-    ;(o.f.mms.ptyManager as unknown as { spawnPty: unknown }).spawnPty = (
-      _shell: string,
-      _args: string[],
-      options: Record<string, unknown>
-    ) => nodePty.spawn(process.execPath, ['-e', script], options as never)
-    const heard: Array<{ sequence: number; data: string }> = []
-    o.f.mms.ptyManager.on('data', (payload: { sequence: number; data: string }) =>
-      heard.push({ sequence: payload.sequence, data: payload.data })
-    )
-    const exited = new Promise<void>((resolve) => o.f.mms.ptyManager.once('exit', () => resolve()))
-    const { t } = folderThread(o)
-    const created = await create(o, t.id)
-    // The process ends itself; its turn is recorded in the thread's folder before the folder is removed.
-    resources.push(() => terminalTurnsRecorded(o.f.mms.ptyManager))
-    expect(created.ok).toBe(true)
-    const ptyId = (created as { result: { ptyId: string } }).result.ptyId
-    // The stream is attached before the process is told to print.
-    const stream = (await o.ok('stream.open', { kind: 'terminal', threadId: t.id, ptyId })) as RoutedStreamOpened
-    expect(await type(o, t.id, ptyId, 1, 'go\r')).toMatchObject({ ok: true })
-    await exited
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    const all = heard.map((chunk) => chunk.data).join('')
-    expect(all.length).toBeGreaterThanOrEqual(1024 * 1024)
-    expect(all).toContain('END')
-
-    const { snapshot, events } = readStream(o.f, (stream.descriptor as { id: never }).id, stream.subject)
-    const data = events.filter((event) => event.type === 'pty.data')
-    // What the shell printed before the stream was attached is the snapshot's scrollback; the rest is records, each chunk
-    // once and in order, and together they are everything the owner's own windows heard.
-    expect(snapshot.scrollback + data.map((event) => event.data.data as string).join('')).toBe(all)
-    // A chunk larger than a record is in pieces that share its number, side by side, so the numbers climb without a step back.
-    const numbers = data.map((event) => event.data.sequence as number)
-    expect(numbers).toEqual([...numbers].sort((a, b) => a - b))
-    expect([...new Set(numbers)]).toEqual(
-      heard.filter((chunk) => chunk.sequence > snapshot.sequence).map((chunk) => chunk.sequence)
-    )
-    expect(numbers.length).toBeGreaterThan(0)
-    expect(events.at(-1)).toMatchObject({ type: 'pty.exit' })
-  }, 240_000)
-
-  it('can be caught up from a sequence number with pty.outputSince', async () => {
-    const o = await routedOwner()
-    const { spawned, t, ptyId } = await opened(o)
-    const chunks = burst(200 * 1024)
-    for (const chunk of chunks) spawned[0].pty.say(chunk)
-    const since = await o.ok('pty.outputSince', { threadId: t.id, ptyId, afterSequence: 3 })
-    expect(since.gap).toBe(false)
-    expect(since.sequence).toBe(chunks.length)
-    expect(since.chunks.map((chunk: { sequence: number }) => chunk.sequence)).toEqual(
-      chunks.map((_, index) => index + 1).slice(3)
-    )
-    expect(since.chunks.map((chunk: { data: string }) => chunk.data).join('')).toBe(
-      chunks.slice(3).join('')
-    )
-  }, 240_000)
 })

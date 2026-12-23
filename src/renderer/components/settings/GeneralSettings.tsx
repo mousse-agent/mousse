@@ -127,17 +127,16 @@ function ErrorReportsGroup({ settings, onUpdate }: GeneralSettingsProps) {
       <SettingsRow
         title="Report button"
         anchor="general-report-button"
-        description={<span title="Errors show Report, which drafts a public GitHub issue you see first. It is filed from your GitHub account. Agents may ask to file bugs the same way.">Errors offer a public GitHub issue you see first.</span>}
+        description={<span title="Errors show Report, which drafts a public GitHub issue you see first. Mousse files it without your name. Agents may ask to file bugs the same way.">Errors offer a report you see first. Sent anonymously through Mousse.</span>}
         control={<Switch checked={reports.enabled} label="Report button" onChange={(enabled) => void onUpdate({ errorReports: { ...reports, enabled } })} />}
       />
-      {/* The stored `anonymous` flag picks a Mousse relay account that is not running yet; until it does, on means the
-          report opens on GitHub, so the switch shows its opposite: filing straight away with gh. */}
+      {/* The stored flag is `anonymous`; the switch shows its opposite. */}
       <SettingsRow
         indent
         disabled={!reports.enabled}
         title="File with gh"
         anchor="general-report-with-gh"
-        description={<span title="Off: the report opens on GitHub and you submit it there. On: Mousse files it with your gh sign-in. Either way it is a public issue under your GitHub account.">{reports.anonymous ? 'Opens GitHub. Filed from your account (public).' : 'Filed from your GitHub account (public).'}</span>}
+        description={<span title="On: Mousse files reports with your gh sign-in, as public issues under your GitHub name. Off: Mousse files them anonymously.">Files from your own GitHub account instead (public).</span>}
         control={<Switch checked={!reports.anonymous} disabled={!reports.enabled} label="File with gh" onChange={(withGh) => void onUpdate({ errorReports: { ...reports, anonymous: !withGh } })} />}
       />
       <SettingsRow

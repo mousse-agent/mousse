@@ -1,15 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal } from '../../lib/icons'
+import { FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal } from '../../lib/icons'
 import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from './BotTerminal'
 import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
-import { browserTabLabel } from '../../lib/surfaces'
-import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../shared/bots/personal/chat'
-import type { BotBrowserView } from '../../../shared/bots/personal/browser'
-import type { ThreadBrowserView } from '../../../shared/browser/threadView'
-import { useBotBrowserStore } from '../../stores/botBrowserStore'
-import { useThreadBrowser, useThreadBrowserStore } from '../../stores/threadBrowserStore'
+import type { BotChatMessage, BotSummary } from '../../../shared/bots/personal/chat'
+import { registerBrowserChat } from '../../services/browserChat'
 import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { useOpenBotSideThread, useSideThreadStore } from '../../stores/sideThreadStore'
@@ -20,21 +16,19 @@ import { FileTree } from '../FileTree'
 import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
 import { PanelTabStrip, type PanelStripTab } from '../PanelTabStrip'
 import { BotAboutPanel } from './BotAboutPanel'
-import { BotBrowserPane } from './BotBrowser'
-import { botSetupBlock } from './botSetup'
-import { botBrowserTabs, botHasNativeBrowser, botLastTabClosed, botTabHolderLabel } from '../../lib/botNativeBrowser'
-import './botTabHandover.css'
-import { BrowserDockSlot } from '../BrowserDock'
-import { closeSharedBrowserPage, closeThreadBrowser, showSharedBrowserPage, threadBrowserClosable, ThreadBrowserPane, useStartedBrowserPages } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import { BotRemoteFiles } from './BotRemoteFiles'
-import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
+import { BotRemoteBrowser } from './BotRemoteBrowser'
 import { panelOwnerKey, useExtensionsStore } from '../../stores/extensionsStore'
 import { ExtensionPanelView } from '../extensions/ExtensionPanelView'
 import { Puzzle } from '../extensions/extensionIcons'
 import { botPanelChoices, followPanelCommandOwners, openExtensionPanel, ownerPanelTabs, panelInputText, useProfilePanelOwners } from '../extensions/panelHosts'
 import type { ExtensionPanelTab } from '../../lib/surfaces'
 import '../extensions/extensionPanels.css'
+import { NativeBrowserPanel } from '../NativeBrowserPanel'
+import { closeNativeTab, openNativeTab, registerBotBrowserOpener, selectNativeTab, useNativeBrowserStore, useNativeBrowserTabs } from '../../stores/nativeBrowserStore'
+import { nativeTabLabel, nativeTabName } from '../../../shared/nativeBrowser'
+import { showToast } from '../ui/Toast'
 import '../filesPanel.css'
 import './botSidePanel.css'
 
@@ -42,16 +36,18 @@ const SideThreadColumn = lazy(() => import('../sideChats/SideThreadColumn').then
 
 /**
  * A bot's tabs in the app panel (`MainViewPanel`), which serves the bot while its chat shows. It opens
- * on the app panel's empty picker (`PanelPicker`): the bot's Browser, its Files folder and Agent settings (the About
- * content). Each picked opens as a tab in the app panel's tab strip (`PanelTabStrip`), whose + menu offers the same
- * choices. As in a thread's panel, each page of the bot's browser is a tab of its own in that strip, named by its
- * page, and Browser in the + menu opens another (the owner's own); a thread the bot started whose agent has a browser
- * has a tab there too. The browser can go full screen: the panel then takes the chat pane's place, the browser alone, until it leaves.
+ * on the app panel's empty picker (`PanelPicker`): Browser (a bot of this computer), Terminal, its Files folder and
+ * Agent settings (the About content). Each picked opens as a tab in the app panel's tab strip (`PanelTabStrip`), whose + menu offers the same
+ * choices.
  */
 
 export type BotSideView = 'browser' | 'terminal' | 'files' | 'settings' | 'thread' | 'extensionPanel'
 
-const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Globe }> = [
+/**
+ * The picker's views. Browser: the native tabs of the bot's home thread, in the bot's own session (main lists them; the
+ * panel keeps one Browser place in its tabs and shows each of them there).
+ */
+const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Terminal }> = [
   { view: 'browser', label: 'Browser', icon: Globe },
   { view: 'terminal', label: 'Terminal', icon: Terminal },
   { view: 'files', label: 'Files', icon: FolderOpen },
@@ -59,7 +55,7 @@ const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Glob
 ]
 
 /**
- * A bot of another computer: its browser, watched from here, a terminal in its files folder there (that computer's
+ * A bot of another computer: a terminal in its files folder there (that computer's
  * terminal switch for this one decides, and the tab says so when it refuses), its Files, read from its files folder
  * there (that computer answers only as far as it lets this one reach the bot), and Agent settings: to change with Full
  * bot access there, else to read (what it does, and why it can't be changed from here). Extensions connected to it run
@@ -74,19 +70,16 @@ export const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'terminal',
 export interface BotSideTab { id: number; view: BotSideView | null; terminal?: string; /** An extension panel's session. */ session?: string }
 
 /**
- * One tab of the strip (`PanelTabStrip`, the app panel's own): a panel tab, or one browser the Browser tab shows (a page
- * of the bot's, a started thread's). Choosing and closing are the bot's own (its routes and permissions).
+ * One tab of the strip (`PanelTabStrip`, the app panel's own). Choosing and closing are the bot's own (its routes and permissions).
  */
 interface StripItem extends Omit<PanelStripTab, 'closable'> {
-  browser?: boolean
   select(): void
-  /** None: nothing here closes it (a started thread's browser that is no longer open). */
   close?(): void
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Which tabs show: Agent settings follows the store's `aboutOpen` (the menu, the face and Pick a model open it), the
-// Browser the browser store's split view (a preview's Expand opens it); Files is the panel's own.
+// Which tabs show: Agent settings follows the store's `aboutOpen` (the menu, the face and Pick a model open it);
+// Files is the panel's own.
 
 export interface BotSidePanelState {
   open: boolean
@@ -94,8 +87,6 @@ export interface BotSidePanelState {
   active: number
   /** The view of the tab in front; null while it is the picker. */
   view: BotSideView | null
-  /** Counts each time the bot's own browser was asked for from elsewhere (the chat preview's Expand). */
-  ownBrowserAsked?: number
   /** Brings `view` to the front: its tab, else the picker in front becomes it, else a new tab. Opens the panel. */
   show(view: BotSideView): void
   /** `view` chosen in the empty panel's picker or the strip's + menu: as `show`, a Terminal each time a new one. */
@@ -106,6 +97,8 @@ export interface BotSidePanelState {
   openTerminal(node: string | null): void
   close(): void
   toggle(): void
+  /** Keeps one tab of `view` while `present` (added behind the tab in front), and none otherwise. */
+  keep(view: BotSideView, present: boolean): void
 }
 
 interface SideState { open: boolean; tabs: BotSideTab[]; active: number }
@@ -114,29 +107,25 @@ const pickerOnly = (id: number): SideState => ({ open: false, tabs: [{ id, view:
 /** The bot's terminals still open, each a tab again (another bot's chat, or this chat opened anew, closed the tabs). */
 const terminalTabs = (botId: string, nextId: { current: number }): BotSideTab[] =>
   botTerminalsOf(botId).map((terminal) => ({ id: nextId.current++, view: 'terminal', terminal: terminal.id }))
-/**
- * Each profile's panel state per bot, in memory only (never saved): a chat shown again opens its panel as it was left,
- * open or closed, on the tab chosen. Only what still exists comes back: terminals still running, the side thread still
- * open; extension panels are reconciled with the open sessions afterwards.
- */
-const savedSides = new Map<string, SideState>()
 const sideKey = (profileId: string, botId: string) => `${profileId}\n${botId}`
-/** Forgets every bot's panel state (tests start fresh). */
-export function forgetBotSides(): void { savedSides.clear() }
-/** A chat opens its panel as it was left in this profile, else closed, on its terminals when it has any, else empty. */
-const opening = (profileId: string, botId: string, nextId: { current: number }): SideState => {
-  const saved = savedSides.get(sideKey(profileId, botId))
-  if (saved) {
+/** Forgets every bot's saved panel state (tests start fresh). */
+export function forgetBotSides(): void { useAppStore.setState({ botPanelById: {} }) }
+/** A chat opens its panel from the profile workspace (`appStore.botPanelById`), reconciling live terminals and side threads. */
+const opening = (botId: string, nextId: { current: number }): SideState => {
+  const saved = useAppStore.getState().botPanelById[botId]
+  if (saved?.tabs?.length) {
     const terminals = new Set(botTerminalsOf(botId).map((terminal) => terminal.id))
     const sideThread = Boolean(useSideThreadStore.getState().botThreadByBot[botId])
     const tabs = saved.tabs.filter((tab) => (tab.view !== 'terminal' || terminals.has(tab.terminal!)) && (tab.view !== 'thread' || sideThread))
     const kept = new Set(tabs.flatMap((tab) => (tab.terminal ? [tab.terminal] : [])))
     nextId.current = Math.max(nextId.current, ...saved.tabs.map((tab) => tab.id + 1))
     const all = [...tabs, ...terminalTabs(botId, nextId).filter((tab) => !kept.has(tab.terminal!))]
-    if (all.length) return { open: saved.open, tabs: all, active: all.some((tab) => tab.id === saved.active) ? saved.active : all[0]!.id }
+    if (all.length) return { open: saved.open, tabs: all, active: all.some((tab) => tab.id === saved.active) ? saved.active! : all[0]!.id }
   }
   const tabs = terminalTabs(botId, nextId)
-  return tabs.length ? { open: false, tabs, active: tabs[0]!.id } : pickerOnly(nextId.current++)
+  if (tabs.length) return { open: Boolean(saved?.open), tabs, active: tabs[0]!.id }
+  const empty = pickerOnly(nextId.current++)
+  return saved?.open ? { ...empty, open: true } : empty
 }
 const activeView = (state: SideState) => state.tabs.find((tab) => tab.id === state.active)?.view ?? null
 
@@ -171,40 +160,26 @@ function reconcilePanelTabs(state: SideState, sessions: readonly string[], nextI
   return { ...state, tabs, active }
 }
 
-/**
- * `browserInUse`: the bot's browser is open (a run of it opened a page, or left one open). Its strip then lists the
- * browser, so the owner sees it and can switch to it whatever they opened the panel on. `browserPages`: the ids of the
- * browser's pages (its in-app tabs, or the pages of a browser watched as pictures): a new one lists it again.
- */
-export function useBotSidePanel(botId: string, browserInUse = false, browserPages: readonly string[] = []): BotSidePanelState {
+export function useBotSidePanel(botId: string): BotSidePanelState {
   const profileId = useAppStore((s) => s.profileId)
   const aboutOpen = useBotsStore((s) => s.aboutOpen)
-  const paneOpen = useBotBrowserStore((s) => s.pane === botId)
   const nextId = useRef(1)
-  const wasPane = useRef(paneOpen)
-  // How many times the bot's browser was asked for from elsewhere (the chat preview's Expand): it shows the bot's own.
-  const [ownBrowserAsked, setOwnBrowserAsked] = useState(0)
   const [side, setSide] = useState<SideState>(() => {
-    const view: BotSideView | null = aboutOpen ? 'settings' : paneOpen ? 'browser' : null
-    if (view === null) return opening(profileId, botId, nextId)
+    const view: BotSideView | null = aboutOpen ? 'settings' : null
+    if (view === null) return opening(botId, nextId)
     return { open: true, tabs: [...terminalTabs(botId, nextId), { id: 0, view }], active: 0 }
   })
   const current = useRef(side)
   current.current = side
 
-  // The stores follow the tab in front of an open panel: Agent settings is `aboutOpen`, the Browser the split view.
+  // Persist full ordered live tabs, selection, and open state in `appStore.botPanelById`; serialization strips transient sessions.
   const apply = useCallback((next: SideState) => {
     current.current = next
     setSide(next)
-    savedSides.set(sideKey(profileId, botId), next)
+    useAppStore.getState().setBotPanel(botId, { open: next.open, tabs: next.tabs, active: next.active })
     const view = next.open ? activeView(next) : null
     if (useBotsStore.getState().aboutOpen !== (view === 'settings')) useBotsStore.setState({ aboutOpen: view === 'settings' })
-    const browser = useBotBrowserStore.getState()
-    if (view === 'browser' && browser.pane !== botId) browser.openPane(botId)
-    if (view !== 'browser' && browser.pane === botId) browser.closePane()
-    // The panel's own change: the effect below follows only changes made elsewhere.
-    wasPane.current = view === 'browser'
-  }, [botId, profileId])
+  }, [botId])
 
   const show = useCallback((view: BotSideView) => {
     const state = current.current
@@ -279,16 +254,29 @@ export function useBotSidePanel(botId: string, browserInUse = false, browserPage
 
   const toggle = useCallback(() => apply({ ...current.current, open: !current.current.open }), [apply])
 
-  // Another bot's chat, or another profile's, opens its panel as that one was left (`savedSides`).
-  const shownBot = useRef(sideKey(profileId, botId))
-  useEffect(() => {
-    const key = sideKey(profileId, botId)
-    if (shownBot.current === key) return
+  const keep = useCallback((view: BotSideView, present: boolean) => {
+    const state = current.current
+    const found = state.tabs.find((tab) => tab.view === view)
+    if (!present) {
+      if (found) closeTab(found.id)
+      return
+    }
+    if (found) return
+    const id = nextId.current++
+    // A closed panel on its picker alone opens on this view next time; anything else keeps its tab in front.
+    if (!state.open && state.tabs.length === 1 && activeView(state) === null) return apply({ ...state, tabs: [{ id, view }], active: id })
+    apply({ ...state, tabs: [...state.tabs, { id, view }] })
+  }, [apply, closeTab])
+
+  const key = sideKey(profileId, botId)
+  const shownBot = useRef(key)
+  let renderedSide = side
+  if (shownBot.current !== key) {
     shownBot.current = key
-    const reset = opening(profileId, botId, nextId)
-    current.current = reset
-    setSide(reset)
-  }, [botId, profileId])
+    renderedSide = opening(botId, nextId)
+    current.current = renderedSide
+    setSide(renderedSide)
+  }
 
   // Extension panels: each open session of the bot is a tab, those an agent summoned while another chat showed too. One
   // brought to the front (picked here, or summoned with focus) opens the panel on it; the picker in front becomes it.
@@ -339,35 +327,8 @@ export function useBotSidePanel(botId: string, browserInUse = false, browserPage
     if (aboutOpen && !was) show('settings')
     else if (!aboutOpen && was && state.open && activeView(state) === 'settings') closeTab(state.active)
   }, [aboutOpen, show, closeTab])
-  useEffect(() => {
-    const was = wasPane.current
-    wasPane.current = paneOpen
-    const state = current.current
-    if (paneOpen && !was) {
-      setOwnBrowserAsked((count) => count + 1)
-      show('browser')
-    }
-    else if (!paneOpen && was && state.open && activeView(state) === 'browser') closeTab(state.active)
-  }, [paneOpen, show, closeTab])
 
-  // The bot's browser comes into use (or is in use when its chat opens), or opens a page it did not have: the strip gets
-  // a Browser tab. An empty panel opens on the browser; a panel with other tabs keeps the one in front. A Browser tab the owner closes stays closed until the browser is used again.
-  const browserSeen = useRef<{ botId: string; inUse: boolean; pages: ReadonlySet<string> }>({ botId, inUse: false, pages: new Set() })
-  const pagesKey = browserPages.join('\n')
-  useEffect(() => {
-    const pages = pagesKey ? pagesKey.split('\n') : []
-    const seen = browserSeen.current.botId === botId ? browserSeen.current : { inUse: false, pages: new Set<string>() }
-    const fresh = pages.some((page) => !seen.pages.has(page))
-    browserSeen.current = { botId, inUse: browserInUse, pages: new Set(pages) }
-    if (!browserInUse || (seen.inUse && !fresh)) return
-    const state = current.current
-    if (state.tabs.some((tab) => tab.view === 'browser')) return
-    if (state.tabs.length === 1 && activeView(state) === null)
-      return apply({ ...state, tabs: [{ ...state.tabs[0]!, view: 'browser' }] })
-    apply({ ...state, tabs: [...state.tabs, { id: nextId.current++, view: 'browser' }] })
-  }, [botId, browserInUse, pagesKey, apply])
-
-  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), ownBrowserAsked, show, pick, select, closeTab, openTerminal, close, toggle }
+  return { open: renderedSide.open, tabs: renderedSide.tabs, active: renderedSide.active, view: activeView(renderedSide), show, pick, select, closeTab, openTerminal, close, toggle, keep }
 }
 
 /** Text an extension panel offered, added to the bot's composer as an applet's is. */
@@ -421,102 +382,13 @@ function FilesView({ bot, folder, file, opened, onFile }: { bot: BotSummary; fol
 }
 
 /**
- * The threads the bot started whose agent has a browser open (or one that stopped by itself), in the order its header
- * lists them: each is a tab of the panel's strip after the bot's own pages. Their state is the threads' own
- * (`browser.view.*`), read only while the Browser view is in front.
- */
-export function botBrowserThreadTabs(threads: readonly BotLaunchedThread[] | undefined, views: Readonly<Record<string, ThreadBrowserView | undefined>>): BotLaunchedThread[] {
-  return (threads ?? []).filter((thread) => {
-    const view = views[thread.threadId]
-    return Boolean(view && (view.open || view.stopped))
-  })
-}
-
-/** What the owner chose in the strip: the bot's own browser (`OWN_BROWSER`), a started thread's id, or nothing yet (null). */
-export const OWN_BROWSER = ''
-
-/**
- * The browser the Browser view shows: the bot's own when chosen, the thread tab chosen while it is there, else the bot's
- * own when it has used it, else the first thread's. Null is the bot's own.
- */
-export function shownBrowserTab(chosen: string | null, tabs: readonly Pick<BotLaunchedThread, 'threadId'>[], own: boolean): string | null {
-  if (chosen === OWN_BROWSER) return null
-  if (chosen !== null && tabs.some((tab) => tab.threadId === chosen)) return chosen
-  if (own || tabs.length === 0) return null
-  return tabs[0]!.threadId
-}
-
-/** Keeps one started thread's browser state read while the Browser view is in front; draws nothing. */
-function ThreadBrowserProbe({ threadId }: { threadId: string }) {
-  useThreadBrowser(threadId)
-  return null
-}
-
-/**
- * The pages of the bot's own browser the strip shows as tabs: each open tab, while the browser is open and this window
- * may use it (a bot of another computer at Use, or out of reach, shows one Browser tab instead).
- */
-export function botBrowserPages(view: BotBrowserView | undefined, blocked: string | undefined): NonNullable<BotBrowserView['tabs']> {
-  if (!view?.open || blocked) return []
-  return view.tabs ?? []
-}
-
-function BrowserView({ bot, view, native, fullScreen, tabs, shown, threadView }: {
-  bot: BotSummary
-  view: BotBrowserView | undefined
-  /** A bot of this computer: its own browser is its in-app tabs (`botHasNativeBrowser`), unless it browses in the background. */
-  native: boolean
-  fullScreen: WatchedBrowserFullScreen
-  tabs: readonly BotLaunchedThread[]
-  shown: string | null
-  threadView: ThreadBrowserView | undefined
-}) {
-  const busy = useBotBrowserStore((state) => state.busy)
-  // A bot of another computer opens its browser from here only with Full bot access there, while it is reached.
-  const blocked = botSetupBlock(bot)
-  const thread = shown === null ? undefined : tabs.find((tab) => tab.threadId === shown)
-  let pane: ReactNode
-  if (native && !thread) pane = <BotNativeBrowserSlot bot={bot} homeThreadId={bot.homeThreadId!} fullScreen={fullScreen} />
-  else if (thread && threadView) pane = <ThreadBrowserPane threadId={thread.threadId} view={threadView} label={`${thread.title}: the agent's browser`} fullScreen={fullScreen} />
-  else if (view) pane = <BotBrowserPane bot={bot} view={view} fullScreen={fullScreen} />
-  else pane = <div className="bot-side-empty">
-    <Globe size={20} strokeWidth={1.6} aria-hidden />
-    <p>{bot.name} hasn’t used its browser yet.</p>
-    <button type="button" className="settings-btn" disabled={busy || Boolean(blocked)} title={blocked} onClick={() => void useBotBrowserStore.getState().open(bot.id, undefined)}>Open it</button>
-  </div>
-  return <>
-    {/* The browsers of the threads it started are this computer's alone to show. */}
-    {!bot.lives && (bot.threads ?? []).map((item) => <ThreadBrowserProbe key={item.threadId} threadId={item.threadId} />)}
-    {pane}
-  </>
-}
-
-/** Bots' home threads whose last in-app tab the owner closed: showing Browser again opens none until they open one. */
-const lastTabClosed = botLastTabClosed
-
-/**
- * A bot of this computer browses in in-app tabs: the one Browser panel is laid over this view with that bot's tabs
- * (`BrowserDockSlot`), the pages themselves (typing, menus, file pickers, passkeys). Shown with no tab yet, it opens one
- * in the bot's partition, ready to sign in to a site; the owner closing the last tab leaves it closed.
- */
-function BotNativeBrowserSlot({ bot, homeThreadId, fullScreen }: { bot: BotSummary; homeThreadId: string; fullScreen: WatchedBrowserFullScreen }) {
-  useEffect(() => {
-    const store = useAppStore.getState()
-    if (lastTabClosed.has(homeThreadId) || botBrowserTabs(store.browserTabs, homeThreadId).length > 0) return
-    store.addBrowserTab(homeThreadId, { bot: true })
-  }, [homeThreadId])
-  return <BrowserDockSlot className="bot-native-browser-slot" botBrowser={{ botId: bot.id, homeThreadId }} fullScreen={fullScreen} />
-}
-
-/**
  * The bot's tabs in the one app panel: the tab strip and the view (each switch fades and slides in from the side of its
  * tab), drawn into the panel area's slot while this bot is the panel's target. The panel area itself (its width, the
  * divider that drags it, opening and closing) is the app's, as for a thread.
  */
-export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, onFile, views }: {
+export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, views }: {
   bot: BotSummary
   state: BotSidePanelState
-  browser: BotBrowserView | undefined
   folder: string | null
   file: string | null
   /** How many times the chat opened a file: each open reads `file` again, a copy replaced at the same place included. */
@@ -531,38 +403,6 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const { open, view } = state
   const profileId = useAppStore((s) => s.profileId)
   const slot = usePanelTargetStore((s) => s.slot)
-  // The browsers the Browser tab shows: the bot's own (each of its pages a tab of the strip), and one per thread it
-  // started whose agent has a browser. The threads' state is read only while the view is in front.
-  const browserFront = open && view === 'browser'
-  const [chosen, setChosen] = useState<string | null>(null)
-  useEffect(() => { setChosen(null) }, [bot.id])
-  useEffect(() => { if (state.ownBrowserAsked) setChosen(OWN_BROWSER) }, [state.ownBrowserAsked])
-  const tabIds = useThreadBrowserStore((s) => botBrowserThreadTabs(bot.threads, s.views).map((thread) => thread.threadId).join('\n'))
-  // The started threads whose browser the owner can close from here (it is open, on this computer).
-  const closableIds = useThreadBrowserStore((s) => (bot.threads ?? []).filter((thread) => threadBrowserClosable(thread.threadId, s.views[thread.threadId])).map((thread) => thread.threadId).join('\n'))
-  const tabs = useMemo(() => {
-    const ids = new Set(tabIds ? tabIds.split('\n') : [])
-    return (bot.threads ?? []).filter((thread) => ids.has(thread.threadId))
-  }, [tabIds, bot.threads])
-  const shownThread = shownBrowserTab(chosen, tabs, Boolean(browser))
-  const blocked = botSetupBlock(bot)
-  // A bot of this computer browses in in-app tabs of its home thread, each a tab of this strip, the same list its chat's
-  // preview reads; only a bot working in its browser without a window (`background`) is still watched as pictures. Its
-  // open tabs show at once; with none, the panel waits for its browser's state, so a bot working in the background
-  // never gets a tab opened for nothing.
-  const allBrowserTabs = useAppStore((s) => s.browserTabs)
-  const homeTabs = bot.homeThreadId ? botBrowserTabs(allBrowserTabs, bot.homeThreadId) : []
-  const native = (browser !== undefined || homeTabs.length > 0) && botHasNativeBrowser(bot, browser, profileId)
-  const nativeActiveId = useAppStore((s) => (bot.homeThreadId ? s.browserActiveTabByThread[bot.homeThreadId] : undefined))
-  const nativeTabs = native ? homeTabs : []
-  const activeNativeTab = nativeTabs.find((tab) => tab.id === nativeActiveId) ?? nativeTabs[0]
-  const pages = native ? [] : botBrowserPages(browser, blocked)
-  const shownPage = pages.find((page) => page.id === browser?.tabId)?.id ?? pages[0]?.id
-  const threadView = useThreadBrowserStore((s) => (shownThread ? s.views[shownThread] : undefined))
-  // The pages of the started threads' browsers whose host lists them (`sharedBrowserPages`, the mapping the thread's
-  // own panel uses): each a tab of this strip. Read as their list changes, never at the pictures' pace.
-  const startedIds = useMemo(() => tabs.map((thread) => thread.threadId), [tabs])
-  const startedPages = useStartedBrowserPages(startedIds)
 
   // A Terminal tab is named by the computer its terminal runs on.
   const terminals = useBotTerminals((s) => s.terminals)
@@ -571,12 +411,6 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     const node = terminal ? terminals[terminal]?.node : null
     return node ? terminalComputers.find((entry) => entry.node === node)?.name ?? UNKNOWN_COMPUTER_NAME : null
   }
-
-  // Full screen holds while a browser is the view in front of an open panel; anything else leaves it.
-  const [full, setFull] = useState(false)
-  // The bot's in-app browser with no tab left (its last closed elsewhere) has no toolbar to leave full screen from.
-  const fullScreen = full && browserFront && (shownThread ? Boolean(threadView) : native ? nativeTabs.length > 0 : Boolean(browser))
-  useEffect(() => { if (full && !fullScreen) setFull(false) }, [full, fullScreen])
 
   // The way a switch moves: from the side of the tab picked.
   const order = state.tabs.findIndex((tab) => tab.id === state.active)
@@ -587,6 +421,21 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     previous.current = order
   }
 
+  // A bot of this computer browses in its own session, as its home thread (main asks the service whose thread it is).
+  const home = !bot.lives && bot.homeThreadId ? bot.homeThreadId : null
+  const [openedFromPip, setOpenedFromPip] = useState<{ home: string; thread: string }>()
+  const browserThread = home && openedFromPip?.home === home ? openedFromPip.thread : home
+  const browser = useNativeBrowserTabs(browserThread)
+  const panelShowing = useNativeBrowserStore((s) => s.panelShowing)
+  const browserTabs = browser?.tabs
+  const keep = state.keep
+  // The Browser place follows main's tabs: there while the thread has any, gone with the last.
+  const hasBrowserTabs = browserTabs === undefined ? undefined : browserTabs.length > 0
+  useEffect(() => {
+    if (hasBrowserTabs === false && browserThread !== home) setOpenedFromPip(undefined)
+    else if (hasBrowserTabs !== undefined) keep('browser', hasBrowserTabs)
+  }, [hasBrowserTabs, browserThread, home, keep])
+
   const extensionTabs = useBotPanelTabs(bot.id)
   const installedExtensions = useExtensionsStore((s) => s.installed)
   // Extensions connected to this bot offer their panels in the picker; a bot of another computer has none here.
@@ -596,39 +445,67 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     ?? bot.threads?.find((thread) => thread.threadId === sideThreadId)?.title
     ?? 'Thread'
 
-  // The one app panel serves this bot while its chat shows: it opens and closes with this panel's state, and its
-  // browser's full screen takes the chat's place there.
-  const binding = { profileId, botId: bot.id, homeThreadId: bot.homeThreadId ?? null, remote: Boolean(bot.lives), open, fullScreen }
+  // The one app panel serves this bot while its chat shows: it opens and closes with this panel's state.
+  const binding = { profileId, botId: bot.id, homeThreadId: bot.homeThreadId ?? null, remote: Boolean(bot.lives), open, fullScreen: false }
   const bind = usePanelTargetStore((s) => s.bind)
   useLayoutEffect(() => { bind(binding) })
   const boundBot = useRef(bot.id)
   boundBot.current = bot.id
+  const showSideView = state.show
+  useEffect(() => registerBotBrowserOpener(profileId, bot.id, (thread, tabId) => {
+    if (home) setOpenedFromPip({ home, thread })
+    if (tabId) void selectNativeTab(thread, tabId).catch(() => {})
+    showSideView('browser')
+  }), [profileId, bot.id, home, showSideView])
+  // What the person picks on this browser's page goes to the bot's chat.
+  useEffect(() => (browserThread ? registerBrowserChat(browserThread, ({ text, file }) => {
+    addToBotDraft(bot.id, text)
+    const store = useBotsStore.getState()
+    if (file) store.setAttachments(bot.id, [...(store.attachments[bot.id] ?? []), file])
+  }) : undefined), [browserThread, bot.id])
   useLayoutEffect(() => () => usePanelTargetStore.getState().unbind(boundBot.current), [])
 
-  const browsers = useBotBrowserStore.getState
-  // The panel's target now (profile and bot); a mounted chat shows one at a time. Late answers check it first.
+  // The panel's target now (profile and bot); a mounted chat shows one at a time.
   const liveTarget = useRef('')
   liveTarget.current = `${profileId}\n${bot.id}`
-  // Browser in the picker, as a thread panel's: shows the browser the first time; once the Browser tab is there, it opens
-  // another page of the owner's own (the browser opens for them on it when it is closed).
   const pickView = (entry: BotSideView) => {
-    const hadBrowser = entry === 'browser' && state.tabs.some((tab) => tab.view === 'browser')
-    state.pick(entry)
-    // Picking Browser asks for the bot's own browser: it opens a tab again, though the owner closed the last one.
-    if (entry === 'browser' && native) {
-      lastTabClosed.delete(bot.homeThreadId!)
-      setChosen(OWN_BROWSER)
-    }
-    if (!hadBrowser || blocked) return
-    setChosen(OWN_BROWSER)
-    // Shown the first time, the bot's own browser opens a tab when it has none (`BotNativeBrowserSlot`).
-    if (native) useAppStore.getState().addBrowserTab(bot.homeThreadId!, { bot: true })
-    else if (pages.length) void browsers().tab(bot.id, { op: 'new' })
-    else void browsers().open(bot.id, undefined)
+    if (entry !== 'browser' || bot.lives) return state.pick(entry)
+    if (!home) return
+    // Each Browser picked is a new tab, opened in main; the panel shows it once main has it. Main's push of the new tab
+    // can arrive first and add the Browser place behind the picker, so the picker picked from gives way to it (`pick`).
+    const target = liveTarget.current
+    void openNativeTab(home).then((opened) => {
+      if (opened && liveTarget.current === target) {
+        setOpenedFromPip(undefined)
+        state.pick('browser')
+      }
+    }, (error: unknown) => {
+      const message = (error as { message?: unknown } | null)?.message
+      showToast({ key: 'browser-open-failed', tone: 'error', message: typeof message === 'string' && message ? message : 'The browser could not open' })
+    })
   }
-  /** The strip's tabs: each panel tab, the Browser one as each page of the bot's browser and each started thread's browser. */
+  /** The strip's tabs: each panel tab. */
   const stripItems = (panelTabs: readonly BotSideTab[]): StripItem[] => panelTabs.flatMap((tab): StripItem[] => {
     const front = tab.id === state.active
+    // The Browser place: one strip tab per native tab for local bots, or one remote view tab for remote bots.
+    if (tab.view === 'browser') return bot.lives
+      ? [{ key: `panel:${tab.id}`, label: 'Browser', icon: Globe, selected: front, select: () => state.select(tab.id), close: () => state.closeTab(tab.id) }]
+      : browserThread ? (browserTabs ?? []).map((page) => {
+      const holder = browser?.controls?.[page.id]?.holder
+      const activity = holder === 'asked' ? 'asked' : holder === 'agent' ? 'working' : undefined
+      const baseTitle = page.url ? `${nativeTabLabel(page)} · ${page.url}` : nativeTabLabel(page)
+      const title = activity === 'asked'
+        ? `${baseTitle} · Waiting for you`
+        : activity === 'working' ? `${baseTitle} · ${bot.name} is using this tab` : baseTitle
+      return {
+        key: `browser:${page.id}`, label: nativeTabName(page), title, icon: Globe, className: 'is-browser',
+        ...(page.icon ? { image: page.icon } : {}),
+        ...(activity ? { activity } : {}),
+        selected: front && page.id === browser?.selectedId,
+        select: () => { state.select(tab.id); void selectNativeTab(browserThread, page.id).catch(() => {}) },
+        close: () => { void closeNativeTab(browserThread, page.id).catch(() => {}) }
+      }
+    }) : []
     if (tab.view === 'thread') return [{
       key: `panel:${tab.id}`, label: threadTitle, icon: MessageSquare, selected: front,
       select: () => state.select(tab.id), close: () => state.closeTab(tab.id)
@@ -641,88 +518,9 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
         select: () => state.select(tab.id), close: () => state.closeTab(tab.id)
       }]
     }
-    if (tab.view !== 'browser') {
-      const entry = VIEWS.find((item) => item.view === tab.view)
-      const label = tab.view === 'terminal' ? botTerminalTabLabel(computerName(tab.terminal)) : entry?.label ?? 'New tab'
-      return [{ key: `panel:${tab.id}`, label, icon: entry?.icon ?? Plus, selected: front, select: () => state.select(tab.id), close: () => state.closeTab(tab.id) }]
-    }
-    const own: StripItem[] = nativeTabs.length
-      ? nativeTabs.map((page, index) => {
-        const label = browserTabLabel(page, index, nativeTabs.length)
-        const owner = botTabHolderLabel(page, bot.name)
-        return {
-          key: `tab:${page.id}`, label, owner, title: `${page.url && page.url !== 'about:blank' ? `${label}\n${page.url}` : label}\n${owner === 'You' ? 'You have this tab' : `${owner} has this tab`}`, icon: Globe, browser: true,
-          selected: front && shownThread === null && page.id === activeNativeTab?.id,
-          select: () => {
-            state.select(tab.id)
-            setChosen(OWN_BROWSER)
-            useAppStore.getState().setActiveBrowserTab(bot.homeThreadId!, page.id)
-          },
-          close: () => {
-            const store = useAppStore.getState()
-            store.closeBrowserTab(page.id)
-            if (botBrowserTabs(useAppStore.getState().browserTabs, bot.homeThreadId!).length > 0) return
-            lastTabClosed.add(bot.homeThreadId!)
-            // The last page closed: with no thread's browser beside it, the Browser tab goes too.
-            // A started thread's browser still being looked up may yet need the tab.
-            const views = useThreadBrowserStore.getState().views
-            const pending = !bot.lives && (bot.threads ?? []).some((thread) => views[thread.threadId] === undefined)
-            if (tabs.length === 0 && !pending) state.closeTab(tab.id)
-          }
-        }
-      })
-      : pages.length
-      ? pages.map((page, index) => {
-        const label = browserTabLabel(page, index, pages.length)
-        return {
-          key: `page:${page.id}`, label, title: page.url && page.url !== 'about:blank' ? `${label}\n${page.url}` : label, icon: Globe, browser: true,
-          selected: front && shownThread === null && page.id === shownPage,
-          select: () => {
-            state.select(tab.id)
-            setChosen(OWN_BROWSER)
-            if (page.id !== browser?.tabId) void browsers().tab(bot.id, { op: 'show', tabId: page.id })
-          },
-          close: () => {
-            const last = pages.length === 1
-            // The page goes only once its browser confirms it is gone: one that asked to stay (a draft kept) keeps its tab.
-            const target = liveTarget.current
-            void browsers().tab(bot.id, { op: 'close', tabId: page.id }).then(() => {
-              // Answered after the panel moved to another bot, profile or chat: nothing here is that close's any more.
-              if (liveTarget.current !== target) return
-              // A close that did not go through keeps its tab, and its reason stays on the bot's browser line (where
-              // the browser shows it), without taking the panel from the tab the owner is on now.
-              if (browsers().error) return
-              const after = browsers().views[bot.id]
-              if (after?.open && (after.tabs ?? []).some((entry) => entry.id === page.id)) return
-              // The browser's last page closed the browser: with no thread's browser beside it, its tab goes too.
-              if (last && tabs.length === 0 && !(after?.open && after.tabs?.length)) state.closeTab(tab.id)
-            }, () => {})
-          }
-        }
-      })
-      : [{ key: `panel:${tab.id}`, label: 'Browser', icon: Globe, browser: true, selected: front && shownThread === null,
-        select: () => { state.select(tab.id); setChosen(OWN_BROWSER) }, close: () => state.closeTab(tab.id) }]
-    const threads = tabs.flatMap((thread, index): StripItem[] => {
-      const pages = startedPages[index] ?? []
-      // A host that lists its pages: one tab per page, as in the thread's own panel, named by page and by thread.
-      if (pages.length) return pages.map((page) => ({
-        key: `thread:${thread.threadId}:${page.tabId}`, label: page.label, title: `${page.title}\n${thread.title}: the agent's browser`, icon: Bot, browser: true,
-        detail: thread.title,
-        selected: front && shownThread === thread.threadId && page.current,
-        select: () => { state.select(tab.id); setChosen(thread.threadId); showSharedBrowserPage(thread.threadId, page.tabId, false) },
-        ...(page.closable ? { close: () => closeSharedBrowserPage(thread.threadId, page.tabId) } : {})
-      }))
-      return [{
-        key: `thread:${thread.threadId}`, label: thread.title, title: `${thread.title}: the agent's browser`, icon: Bot, browser: true,
-        selected: front && shownThread === thread.threadId,
-        select: () => { state.select(tab.id); setChosen(thread.threadId) },
-        // The owner closes the browser a thread the bot started left open, whichever of its turns opened it.
-        ...(closableIds.split('\n').includes(thread.threadId)
-          ? { close: () => void closeThreadBrowser(thread.threadId) }
-          : {})
-      }]
-    })
-    return [...own, ...threads]
+    const entry = VIEWS.find((item) => item.view === tab.view)
+    const label = tab.view === 'terminal' ? botTerminalTabLabel(computerName(tab.terminal)) : entry?.label ?? 'New tab'
+    return [{ key: `panel:${tab.id}`, label, icon: entry?.icon ?? Plus, selected: front, select: () => state.select(tab.id), close: () => state.closeTab(tab.id) }]
   })
 
   let body: ReactNode
@@ -741,9 +539,9 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   else if (view === 'files' && file && views && !views.includes('files')) body = <BotFilePane key={`${opened}:${file}`} botId={bot.id} path={file} onClose={() => { onFile(null); state.closeTab(state.active) }} />
   else if (view !== null && views && !views.includes(view)) body = null
   else if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
-  // The browser is watched only while the panel is open: sliding out, it asks for no more pictures.
-  else if (view === 'browser') body = open ? <BrowserView bot={bot} view={browser} native={native} fullScreen={{ on: fullScreen, toggle: () => setFull(!fullScreen) }}
-    tabs={tabs} shown={shownThread} threadView={threadView} /> : null
+  else if (view === 'browser') body = bot.lives
+    ? <BotRemoteBrowser bot={bot} visible={open && panelShowing} />
+    : browserThread ? <NativeBrowserPanel threadId={browserThread} showing={open && panelShowing} /> : null
   else if (view === 'terminal') {
     const terminal = state.tabs.find((tab) => tab.id === state.active)?.terminal
     body = terminal ? <BotTerminalView terminalId={terminal} onOpenElsewhere={state.openTerminal} /> : null
@@ -753,7 +551,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     ? <BotRemoteFiles bot={bot} file={file} opened={opened} onFile={onFile} />
     : <FilesView bot={bot} folder={folder} file={file} opened={opened} onFile={onFile} />
   else body = <PanelPicker>
-    {VIEWS.filter((entry) => !views || views.includes(entry.view)).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => pickView(entry)} /></li>)}
+    {VIEWS.filter((entry) => (!views || views.includes(entry.view)) && (entry.view !== 'browser' || browserThread || Boolean(bot.lives))).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => pickView(entry)} /></li>)}
     {panelChoices.length > 0 && <li role="presentation" className="surface-menu-heading">Extensions</li>}
     {panelChoices.map((choice) => <li key={`${choice.extensionId}:${choice.panel.id}`}>
       <PanelPickerRow icon={Puzzle} label={choice.panel.title}
@@ -762,20 +560,30 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   </PanelPicker>
   // The picker alone has no tab: as the app panel's, it shows by itself.
   const strip = stripItems(state.tabs.length === 1 && view === null ? [] : state.tabs)
-    .map((item) => ({ ...item, closable: Boolean(item.close), ...(item.browser ? { className: 'is-browser' } : {}) }))
+    .map((item) => ({ ...item, closable: Boolean(item.close) }))
+  const closeAll = async () => {
+    const target = liveTarget.current
+    if (browserThread && !bot.lives) {
+      for (const page of browserTabs ?? []) {
+        if (target !== liveTarget.current) return
+        await closeNativeTab(browserThread, page.id)
+      }
+    }
+    if (target === liveTarget.current) state.tabs.forEach((tab) => state.closeTab(tab.id))
+  }
 
   // Drawn into the app panel's slot (a portal keeps the chat's file and gallery contexts); kept there while closed, so
-  // settings and files come back as they were, while the browser and a thread are watched only while open.
+  // settings and files come back as they were, while a thread is watched only while open.
   if (!slot) return null
-  const choices = VIEWS.filter((entry) => !views || views.includes(entry.view))
-  return createPortal(<aside className={`bot-side${fullScreen ? ' is-fullscreen' : ''}`} aria-label={`${bot.name}'s side panel`} data-view={view ?? 'picker'} inert={!open || undefined}>
+  const choices = VIEWS.filter((entry) => (!views || views.includes(entry.view)) && (entry.view !== 'browser' || browserThread || Boolean(bot.lives)))
+  return createPortal(<aside className="bot-side" aria-label={`${bot.name}'s side panel`} data-view={view ?? 'picker'} inert={!open || undefined}>
       <PanelTabStrip key={liveTarget.current} active={open} className="bot-side-tabs" label={`${bot.name}'s side panel view`} tabs={strip}
-        onSelect={(item) => item.select()} onClose={(item) => item.close?.()}
+        onSelect={(item) => item.select()} onClose={(item) => item.close?.()} onCloseAll={() => { void closeAll().catch(() => {}) }}
         menu={(closeMenu) => <>
           <ul className="surface-menu-list" role="none">
             {choices.map(({ view: entry, label, icon: Icon }) => <li key={entry} role="none">
               <button type="button" role="menuitem" className="surface-menu-row" onClick={() => { closeMenu(); pickView(entry) }}>
-                <span className="surface-menu-row-label"><Icon size={16} strokeWidth={1.8} />{label}</span>
+                <span className="surface-menu-row-label"><Icon size={16} strokeWidth={1.8} />{entry === 'browser' && !bot.lives ? 'New browser tab' : label}</span>
               </button>
             </li>)}
           </ul>

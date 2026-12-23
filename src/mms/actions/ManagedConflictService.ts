@@ -16,7 +16,7 @@ export class ManagedConflictService {
    * its ref as `preservedRef` and the repository's top folder its paths are relative to (`top`).
    */
   async abort(workspacePath: string, operationId: string): Promise<{ preservedRef: string; top: string; kind: 'merge' | 'revert'; kept: KeptCopy }> {
-    return withGitMutationLocks(this.threadDirectory, workspacePath, 'operation-abort', async () => {
+    return withGitMutationLocks(this.threadDirectory, workspacePath, { change: 'operation-abort' }, async () => {
       const journal = new ThreadJournal(this.threadDirectory)
       const record = journal.latestByOperation().get(operationId)
       // A merge an older version left in progress stays abortable after its record was cancelled on upgrade.

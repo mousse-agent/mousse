@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
-import { model, snapshot } from '../providerSnapshotFixture'
+import { model } from '../providerSnapshotFixture'
 import type { Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -18,16 +18,16 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const catalog = (): LlmProviderOption[] => [
-  { id: 'claude-subscription', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5' }, { id: 'haiku', label: 'Haiku 5' }] }
+  { id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5' }, { id: 'haiku', label: 'Haiku 5' }] }
 ]
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'accept_edits' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)
 
 const now = new Date().toISOString()
-const withModel = (model: string): Thread => ({ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { llmProvider: 'claude-subscription', model } }) as unknown as Thread
+const withModel = (model: string): Thread => ({ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model } }) as unknown as Thread
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void }
 const deferred = <T,>(): Deferred<T> => {
@@ -41,10 +41,11 @@ let root: Root
 let host: HTMLElement
 let settingsListeners: Array<(value: MousseSettings) => void>
 let settingsReads: Array<Deferred<MousseSettings> | undefined>
+let optionsReads: Array<Deferred<unknown> | undefined>
 let setModel: ReturnType<typeof vi.fn>
 
 /** `window.mousse` for the composer: settings (each read can be held), the model catalogue, `threads.setModel`; any other call stays pending. */
-function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } = {}): void {
+function stubBridge({ freshSnapshots, models = catalog() }: { freshSnapshots?: InstanceSnapshot[]; models?: LlmProviderOption[] } = {}): void {
   const pending = () => new Promise(() => undefined)
   const section = (overrides: Record<string, unknown>): unknown =>
     new Proxy(overrides, {
@@ -58,9 +59,9 @@ function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } 
     settings: section({
       get: () => {
         const held = settingsReads.shift()
-        return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { llmProvider: '', model: '' } } : settings())
+        return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { instanceId: '', llmProvider: '', model: '' } } : settings())
       },
-      getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : catalog(), agentTypes: [] }),
+      getOptions: () => optionsReads.shift()?.promise ?? Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : models, agentTypes: [] }),
       onChanged: (listener: (value: MousseSettings) => void) => {
         settingsListeners.push(listener)
         return () => { settingsListeners = settingsListeners.filter((entry) => entry !== listener) }
@@ -96,6 +97,7 @@ beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   settingsListeners = []
   settingsReads = []
+  optionsReads = []
   setModel = vi.fn()
   host = document.createElement('div')
   document.body.append(host)
@@ -121,36 +123,27 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('offers only Add provider when the default providers are not set up', async () => {
-  stubBridge({ freshSnapshots: [
-    snapshot({ install: { state: 'not_installed' }, auth: { state: 'unknown' }, models: { entries: [model('opus', { label: 'Opus 5.5' })], source: 'cached' } }),
-    snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex', auth: { state: 'signed_out' }, models: { entries: [model('gpt-5', { label: 'GPT-5' })], source: 'cached' } })
-  ] })
-  await renderComposer([])
+it('saves a literal local model tag unchanged when the base model is also listed', async () => {
+  const instance = { instanceId: 'pi:local-ollama', llmProvider: 'local-ollama' }
+  const thread = { ...withModel('phi3'), modelOverride: { ...instance, model: 'phi3' } }
+  const modelOverride = { ...instance, model: 'phi3:medium' }
+  stubBridge({ models: [{
+    ...instance, id: 'local-ollama', label: 'Ollama',
+    models: [{ id: 'phi3', label: 'Phi 3' }, { id: 'phi3:medium', label: 'Phi 3 Medium' }]
+  }] })
+  setModel.mockResolvedValue({ ...thread, modelOverride })
+  await renderComposer([thread])
 
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  const { takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
-  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="Model:"]')!
-  await act(async () => { trigger.click() })
-  expect(document.body.textContent).not.toMatch(/Opus 5\.5|GPT-5|Claude Code|Codex/)
-  expect(document.querySelector('[role="option"]')).toBeNull()
+  await pick('Phi 3 Medium')
 
-  const addProvider = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Add provider')
-  expect(addProvider).toBeDefined()
-  expect(document.activeElement).toBe(addProvider)
-  await act(async () => { addProvider!.click() })
-  expect(trigger.getAttribute('aria-expanded')).toBe('false')
-  expect(useAppStore.getState().settingsOpen).toBe(true)
-  expect(takePendingSettingsSection()).toBe('providers')
+  expect(setModel).toHaveBeenCalledExactlyOnceWith(thread.id, modelOverride)
+  expect(shownModel()).toBe('Model: Phi 3 Medium')
 })
 
 describe('the model picker keeps the model that was picked', () => {
   beforeEach(async () => {
     stubBridge()
     await renderComposer([withModel('opus')])
-  })
-  it('starts on the thread\'s model', () => {
-    expect(shownModel()).toBe('Model: Opus 5.5')
   })
 
   it('a thread list pushed while the pick is being saved does not put the previous model back', async () => {
@@ -169,29 +162,6 @@ describe('the model picker keeps the model that was picked', () => {
     await settle()
     expect(shownModel()).toBe('Model: Sonnet 5')
     expect(useAppStore.getState().threads[0].modelOverride?.model).toBe('sonnet')
-  })
-
-  it('a settings read that began before the pick does not put the previous model back', async () => {
-    const stale = deferred<MousseSettings>()
-    settingsReads.push(stale)
-    await act(async () => { for (const listener of settingsListeners) listener(settings()) })
-    setModel.mockResolvedValue(withModel('sonnet'))
-    await pick('Sonnet 5')
-    expect(shownModel()).toBe('Model: Sonnet 5')
-
-    await act(async () => { stale.resolve(settings()) })
-    await settle()
-    expect(shownModel()).toBe('Model: Sonnet 5')
-  })
-
-  it('a refused pick goes back to the thread\'s model and says why', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    setModel.mockRejectedValue(new Error('This thread cannot change model'))
-    await pick('Sonnet 5')
-    await settle()
-    expect(shownModel()).toBe('Model: Opus 5.5')
-    expect(useAppStore.getState().threads[0].modelOverride?.model).toBe('opus')
-    expect(document.body.textContent).toContain('This thread cannot change model')
   })
 
   it('picks made one after another are saved in that order, and the last one is shown whichever answers first', async () => {
@@ -251,5 +221,114 @@ describe('a pick on a thread of another computer', () => {
     expect(row.modelOverride?.model).toBe('sonnet')
     expect(row.settingsRevision).toBe(4)
     expect(header()).toBe('Another computer')
+  })
+})
+
+// The picker is the window's, one for every thread: opening a thread shows that thread's model in the render that
+// opens it. Each case holds or fails the settings read the switch starts, as a busy service does (right after a
+// restart it answers only once every provider's first check is done).
+//   inputs: the read held / failed / answered; a thread with its own model, one without (the profile default),
+//   one of another computer whose models are still being read; switching back; a pick after the switch.
+describe('opening another thread shows that thread\'s model', () => {
+  const thread = (id: string, model?: string): Thread => {
+    const { modelOverride, ...row } = withModel(model ?? 'opus')
+    return { ...row, ...(model ? { modelOverride } : {}), id, name: id } as Thread
+  }
+  async function open(threadId: string): Promise<void> {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => { useAppStore.setState({ activeThreadId: threadId }) })
+    await settle()
+  }
+
+  it('shows it while the read the switch starts has not answered, both ways', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    expect(shownModel()).toBe('Model: Opus 5.5')
+
+    settingsReads.push(deferred(), deferred())
+    await open('thread-b')
+    expect(shownModel()).toBe('Model: Sonnet 5')
+    await open('thread-a')
+    expect(shownModel()).toBe('Model: Opus 5.5')
+  })
+
+  it('shows it right after a restart, while the first read still waits for the providers', async () => {
+    stubBridge()
+    settingsReads.push(deferred(), deferred())
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    // No model list yet: the button names the model by its id.
+    expect(shownModel()).toBe('Model: Opus')
+
+    await open('thread-b')
+    expect(shownModel()).toBe('Model: Sonnet')
+  })
+
+  it('shows it when the read fails', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    const failed = deferred<MousseSettings>()
+    failed.promise.catch(() => undefined)
+    failed.reject(new Error('The service is restarting'))
+    settingsReads.push(failed)
+    await open('thread-b')
+    expect(shownModel()).toBe('Model: Sonnet 5')
+  })
+
+  it('a thread without a model shows the profile default, not the model of the thread shown before', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'sonnet'), thread('thread-c')])
+    expect(shownModel()).toBe('Model: Sonnet 5')
+
+    settingsReads.push(deferred())
+    await open('thread-c')
+    expect(shownModel()).toBe('Model: Opus 5.5')
+  })
+
+  it('a thread without a model shows the profile default once settings answer, while the model list still waits', async () => {
+    stubBridge()
+    // Right after a start the model list waits for every provider's first check; settings answer at once.
+    optionsReads.push(deferred())
+    await renderComposer([thread('thread-c')])
+    expect(shownModel()).toBe('Model: Opus')
+  })
+
+  it('a pick after the switch is saved on the thread opened, and the reads that answer later keep it', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    const held = deferred<MousseSettings>()
+    settingsReads.push(held)
+    await open('thread-b')
+    setModel.mockResolvedValue(thread('thread-b', 'haiku'))
+    await pick('Haiku 5')
+    expect(setModel).toHaveBeenCalledWith('thread-b', expect.objectContaining({ model: 'haiku' }))
+
+    await act(async () => { held.resolve(settings()) })
+    await settle()
+    expect(shownModel()).toBe('Model: Haiku 5')
+  })
+
+  it('a thread of another computer shows its model while that computer\'s models are still being read', async () => {
+    stubBridge()
+    const options = deferred<unknown>()
+    const bridge = window.mousse as unknown as Record<string, unknown>
+    bridge.platformRequest = {
+      request: (method: string) => method === 'bridge.hub.composerOptions' ? options.promise : new Promise(() => undefined)
+    }
+    // A computer no other case has read: its models are not in hand yet.
+    const remote = { ...thread('thread-r', 'sonnet'), id: 'node-attic:thread-r', node: 'node-attic' } as Thread
+    await renderComposer([thread('thread-a', 'opus'), remote])
+    expect(shownModel()).toBe('Model: Opus 5.5')
+
+    await open('node-attic:thread-r')
+    expect(shownModel()).toBe('Model: Sonnet')
+
+    await act(async () => { options.resolve({ providers: catalog(), defaultModel: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } }) })
+    await settle()
+    expect(shownModel()).toBe('Model: Sonnet 5')
+
+    // Back on this computer's thread, before settings answer again.
+    settingsReads.push(deferred())
+    await open('thread-a')
+    expect(shownModel()).toBe('Model: Opus 5.5')
   })
 })

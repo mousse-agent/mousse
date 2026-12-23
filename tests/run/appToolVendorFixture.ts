@@ -62,6 +62,7 @@ export interface VendorTurn {
   input: TurnInput
   host: AdapterHost
   bridge: TurnBridge
+  sink: TurnSink
   /** The bridge's server with the turn token; null when the bridge attached none. */
   mcp: Mcp | null
 }
@@ -87,9 +88,9 @@ export class VendorAdapter implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, model: input.model }
     sink.providerRef(providerRef)
     const mcp = bridge.mcp ? { ...bridge.mcp, turnToken: bridge.turnToken } : null
-    const text = await this.script({ input, host, bridge, mcp })
+    const text = await this.script({ input, host, bridge, sink, mcp })
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return {
       text, aborted: false, modelName: 'vendor', totalResponseTimeMs: 1,
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'vendor', nativeMessages: [], providerRef
@@ -116,7 +117,7 @@ export async function vendorDaemon(adapters: ProviderAdapter[]) {
   await server.start()
   orch.setMcpAttachment(server)
   const thread = store.createThread('App tools')
-  orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+  orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
   let sends = 0
   const send = (content: string, mode: ChatMode = 'agent', threadId = thread.id) =>
     orch.send({ content, mode }, false, { threadId, clientRequestId: `send-${++sends}` })

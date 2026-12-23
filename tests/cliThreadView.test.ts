@@ -9,7 +9,7 @@
  * in updates, what the thread held when shown.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { ReplyPrinter, threadSwitcher } from '../src/cli/interactive/threadView'
+import { threadSwitcher } from '../src/cli/interactive/threadView'
 
 const A = 'nod_0y6zn1atms1ah34pk7zyazghm8:aaaaaaaa-1111-2222-3333-444444444444'
 const B = 'nod_0y6zn1atms1ah34pk7zyazghm8:bbbbbbbb-1111-2222-3333-444444444444'
@@ -72,50 +72,5 @@ describe('threadSwitcher', () => {
     // The next switch still runs.
     await view.show(B.replace('bbbbbbbb', 'dddddddd'), () => committed.push('D'))
     expect(committed).toEqual([A, 'D'])
-  })
-
-  it('hands what the thread held to the printer, so it is not printed again', async () => {
-    const shown = vi.fn()
-    await threadSwitcher(fakeDaemon(), shown).show(A, () => undefined)
-    expect(shown).toHaveBeenCalledWith([{ id: `old-${A}` }])
-  })
-})
-
-describe('ReplyPrinter', () => {
-  const printer = () => {
-    const lines: string[] = []
-    return { lines, printer: new ReplyPrinter((line) => lines.push(line)) }
-  }
-
-  it('prints a whole message once, a user\'s as "you>"', () => {
-    const { lines, printer: p } = printer()
-    p.event('thread.message', { message: { id: 'u1', role: 'user', content: 'Hi' } })
-    p.event('thread.message', { message: { id: 'a1', role: 'assistant', content: 'Hello.' } })
-    p.event('thread.message', { message: { id: 'a1', role: 'assistant', content: 'Hello.' } })
-    expect(lines).toEqual(['you> Hi', 'Hello.'])
-  })
-
-  it('prints a reply that arrives as updates once, with its last text, when its turn ends', () => {
-    const { lines, printer: p } = printer()
-    p.event('thread.message-updated', { message: { id: 'a1', role: 'assistant', content: 'Work' } })
-    p.event('thread.message-updated', { message: { id: 'a1', role: 'assistant', content: 'Working on it.' } })
-    expect(lines).toEqual([])
-    p.event('turn.completed', {})
-    p.event('thread.message-updated', { message: { id: 'a1', role: 'assistant', content: 'Working on it.' } })
-    p.event('turn.completed', {})
-    expect(lines).toEqual(['Working on it.'])
-  })
-
-  it('prints a message marked as the turn\'s end at once, and never a user message from updates', () => {
-    const { lines, printer: p } = printer()
-    p.event('thread.messages', { messages: [{ id: 'u1', role: 'user', content: 'Go' }, { id: 'a1', role: 'assistant', content: 'Done.', turnEnd: {} }] })
-    expect(lines).toEqual(['Done.'])
-  })
-
-  it('does not print again what the thread held when shown, when the whole transcript comes again', () => {
-    const { lines, printer: p } = printer()
-    p.seen([{ id: 'a0', role: 'assistant', content: 'Earlier.' }])
-    p.event('thread.messages', { messages: [{ id: 'a0', role: 'assistant', content: 'Earlier.', turnEnd: {} }, { id: 'a1', role: 'assistant', content: 'New.', turnEnd: {} }] })
-    expect(lines).toEqual(['New.'])
   })
 })

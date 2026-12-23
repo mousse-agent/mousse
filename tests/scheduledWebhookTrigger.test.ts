@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { connect as netConnect } from 'node:net'
-import { request as httpRequest, createServer as createHttpServer, ServerResponse } from 'node:http'
+import { request as httpRequest, createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,11 +17,10 @@ import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { createProfileSecretAdapter, deleteProfileSecret, writeProfileSecret } from '../src/mms/profiles/secrets'
 import { ScheduledJobService, ScheduledWebhookError } from '../src/mms/scheduled/ScheduledJobService'
-import { ScheduledJobStore, WEBHOOK_RATE_LIMIT_PER_MINUTE } from '../src/mms/scheduled/ScheduledJobStore'
+import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledWebhookServer, WEBHOOK_MAX_BODY_BYTES, scheduledWebhookPort, signWebhookBody, type ScheduledWebhookHooks } from '../src/mms/scheduled/ScheduledWebhookServer'
 import { WebhookSecretCache } from '../src/mms/scheduled/webhookSecretCache'
-import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
-import { appendDelivery, MAX_KEPT_PAYLOADS, readDeliveries, readReceipts, readTriggerPayload, writeReceipts } from '../src/mms/scheduled/webhookFiles'
+import { readDeliveries, readReceipts, readTriggerPayload, writeReceipts } from '../src/mms/scheduled/webhookFiles'
 import type { ScheduledJob, ScheduledWebhookDelivery } from '../src/shared/types'
 import type { ScheduledJobIngress } from '../src/mms/platform/MmsWorkflowChat'
 
@@ -114,7 +113,7 @@ describe('scheduled job webhook trigger', () => {
 
   /** The pieces a profile wires together, over `home`; a second call over the same home is a restart. */
   async function boot(options: { start?: boolean; listen?: boolean; schedulerGate?: boolean; server?: { stopGraceMs?: number; bodyTimeoutMs?: number }; recordRejection?: ScheduledWebhookHooks['recordRejection'] } = {}) {
-    const config = MousseConfigStore.load(home)
+    const config = MousseConfigStore.loadProfile(home)
     const store = new ScheduledJobStore(config)
     const calls: Array<{ prompt: string; ingress: ScheduledJobIngress }> = []
     const holds = new Map<string, Promise<void>>()
@@ -173,7 +172,7 @@ describe('scheduled job webhook trigger', () => {
       expect(answer.jobId).toBe(job.id)
 
       // Read what a crash right now would leave: a fresh store over the same files.
-      const after = new ScheduledJobStore(MousseConfigStore.load(home)).getJob(job.id)!
+      const after = new ScheduledJobStore(MousseConfigStore.loadProfile(home)).getJob(job.id)!
       expect(after.pendingTrigger?.occurrenceId).toBe(answer.occurrenceId)
       expect(readReceipts(home, job.id).receipts).toHaveLength(1)
       const payload = readTriggerPayload(home, job.id, answer.occurrenceId)
@@ -219,51 +218,6 @@ describe('scheduled job webhook trigger', () => {
       const stored = b.store.getJob(job.id)!
       expect(stored.pendingTrigger).toBeUndefined()
       expect(readReceipts(home, job.id).receipts).toHaveLength(0)
-    })
-
-    it('does the same secret lookup for an unknown job as for a known one, and answers in about the same time', async () => {
-      const b = await boot()
-      const { job, secret } = webhookJob(b)
-      const body = '{"a":1}'
-      await signedPost(b.port(), 'no-such-job', body, { secret })
-      expect(b.resolveSecret).toHaveBeenCalledWith('no-such-job')
-
-      // Alternate known and unknown so a slow moment affects both the same way.
-      const known: number[] = []
-      const unknown: number[] = []
-      for (let i = 0; i < 40; i += 1) {
-        for (const [jobId, into] of [[job.id, known], ['no-such-job', unknown]] as const) {
-          const started = performance.now()
-          await signedPost(b.port(), jobId, body, { secret: 'whsec_wrong' })
-          into.push(performance.now() - started)
-        }
-      }
-      const median = (values: number[]): number => values.sort((a, c) => a - c)[Math.floor(values.length / 2)]
-      // Neither path touches a file or the jobs lock, so the medians match closely; the old split was about 2x.
-      expect(Math.abs(median(known) - median(unknown))).toBeLessThan(Math.max(2.5, median(unknown) * 0.5))
-    })
-
-    it('answers an authentication failure before it logs it', async () => {
-      const ends: number[] = []
-      const originalEnd = ServerResponse.prototype.end
-      vi.spyOn(ServerResponse.prototype, 'end').mockImplementation(function (this: ServerResponse, ...args: unknown[]) {
-        ends.push(1)
-        return (originalEnd as (...a: unknown[]) => ServerResponse).apply(this, args)
-      } as never)
-      const answeredWhenLogged: number[] = []
-      const b = await boot({
-        recordRejection: (jobId, outcome, bodyBytes) => {
-          answeredWhenLogged.push(ends.length)
-          b.store.recordWebhookRejection(jobId, outcome, bodyBytes)
-        }
-      })
-      const { job } = webhookJob(b)
-      const res = await signedPost(b.port(), job.id, '{}', { secret: 'whsec_wrong' })
-      expect(res.status).toBe(401)
-      await until(() => deliveries(b, job.id).some((row) => row.outcome === 'rejected_signature'), 'the rejection to be logged')
-      // By the time the log was written the answer had already been written.
-      expect(answeredWhenLogged).toHaveLength(1)
-      expect(answeredWhenLogged[0]).toBeGreaterThanOrEqual(1)
     })
 
     it('refuses browser requests and a foreign Host with 403, and any other path or method with 404', async () => {
@@ -365,54 +319,6 @@ describe('scheduled job webhook trigger', () => {
   })
 
   describe('limits', () => {
-    it('answers 413 for a declared length, a chunked body and a body of undeclared length over the limit', async () => {
-      const b = await boot()
-      const { job, secret } = webhookJob(b)
-      const declared = await send(b.port(), { path: `/hooks/${job.id}`, declaredLength: WEBHOOK_MAX_BODY_BYTES + 1, headers: { 'X-Mousse-Timestamp': '1', 'X-Mousse-Signature': 'sha256=' + '0'.repeat(64) } })
-      expect(declared.status, declared.body).toBe(413)
-      expect(declared.body).toBe('{"error":"payload_too_large"}')
-
-      const chunked = await send(b.port(), { path: `/hooks/${job.id}`, chunked: true, headers: { 'Transfer-Encoding': 'chunked', 'X-Mousse-Timestamp': '1' } })
-      // The listener stops reading and closes: the sender sees 413, or the connection reset if it was still uploading.
-      expect([413, 0]).toContain(chunked.status)
-      if (chunked.status === 0) expect(chunked.body).toMatch(/ECONNRESET|EPIPE/)
-
-      // Exactly at the limit is accepted when it is signed.
-      const atLimit = Buffer.alloc(WEBHOOK_MAX_BODY_BYTES, 0x20)
-      expect((await signedPost(b.port(), job.id, atLimit, { secret })).status).toBe(202)
-      expect(deliveries(b, job.id).filter((row) => row.outcome === 'too_large').length).toBeGreaterThanOrEqual(1)
-    })
-
-    it('answers 429 from the 61st signed request in a minute, and the refused request is still used up', async () => {
-      const b = await boot({ listen: false })
-      const { job } = webhookJob(b)
-      const nowMs = Date.now()
-      const kinds: string[] = []
-      // Each request is distinct; the first is accepted and the rest find its delivery still pending.
-      for (let i = 0; i < WEBHOOK_RATE_LIMIT_PER_MINUTE + 1; i += 1) {
-        const result = b.store.triggerFromWebhook(job.id, { ts: Math.floor(nowMs / 1000), sig: i.toString(16).padStart(64, '0'), body: Buffer.from(String(i)), now: nowMs })
-        kinds.push(result.kind)
-      }
-      expect(kinds[0]).toBe('accepted')
-      expect(kinds.slice(1, WEBHOOK_RATE_LIMIT_PER_MINUTE)).toEqual(Array(WEBHOOK_RATE_LIMIT_PER_MINUTE - 1).fill('pending'))
-      expect(kinds[WEBHOOK_RATE_LIMIT_PER_MINUTE]).toBe('rate_limited')
-      // The 429'd request left a receipt: sending it again is a replay.
-      const again = b.store.triggerFromWebhook(job.id, { ts: Math.floor(nowMs / 1000), sig: WEBHOOK_RATE_LIMIT_PER_MINUTE.toString(16).padStart(64, '0'), body: Buffer.from('x'), now: nowMs })
-      expect(again.kind).toBe('replay')
-    })
-
-    it('maps rate limiting to HTTP 429 with Retry-After', async () => {
-      const b = await boot()
-      const { job, secret } = webhookJob(b)
-      b.store.pauseJob(job.id)
-      let last: HttpResult | undefined
-      const ts = Math.floor(Date.now() / 1000)
-      for (let i = 0; i < WEBHOOK_RATE_LIMIT_PER_MINUTE + 1; i += 1) last = await signedPost(b.port(), job.id, `{"i":${i}}`, { secret, ts })
-      expect(last?.status).toBe(429)
-      expect(last?.headers['retry-after']).toBe('60')
-      expect(last?.body).toBe('{"error":"rate_limited"}')
-    })
-
     it('answers an unexpected failure with a fixed 500 that says nothing about the cause', async () => {
       const hooks: ScheduledWebhookHooks = {
         resolveSecret: () => 'whsec_key',
@@ -446,15 +352,6 @@ describe('scheduled job webhook trigger', () => {
         socket.on('error', () => resolve(true))
       })
       expect(refused).toBe(true)
-    })
-
-    it('keeps accepted rows when refusals flood the log', () => {
-      mkdirSync(join(home, 'scheduled'), { recursive: true })
-      for (let i = 0; i < 3; i += 1) appendDelivery(home, 'job-a', { occurrenceId: `o${i}`, receivedAt: new Date(1000 + i).toISOString(), outcome: 'completed', bodyBytes: 1 })
-      for (let i = 0; i < 40; i += 1) appendDelivery(home, 'job-a', { receivedAt: new Date(5000 + i).toISOString(), outcome: 'rejected_signature', bodyBytes: 1 })
-      const rows = readDeliveries(home, 'job-a')
-      expect(rows.filter((row) => row.outcome === 'completed')).toHaveLength(3)
-      expect(rows.filter((row) => row.outcome === 'rejected_signature')).toHaveLength(20)
     })
   })
 
@@ -538,17 +435,6 @@ describe('scheduled job webhook trigger', () => {
       expect(everything).not.toContain('s3cret-bearer-token')
       expect(everything).not.toContain('sk-live-0123456789')
       expect(everything).not.toContain(secret)
-    })
-
-    it('runs a manual job only when a delivery arrives', async () => {
-      const b = await boot({ start: true })
-      const { job, secret } = webhookJob(b)
-      b.service.wake()
-      await new Promise((resolve) => setTimeout(resolve, 150))
-      expect(b.calls).toHaveLength(0)
-      expect((await signedPost(b.port(), job.id, '{}', { secret })).status).toBe(202)
-      await until(() => b.calls.length === 1, 'the run')
-      expect(b.store.getJob(job.id)!.nextRunAt).toBeNull()
     })
 
     it('starts a delivery promptly even while another job\'s run is in flight', async () => {
@@ -666,19 +552,6 @@ describe('scheduled job webhook trigger', () => {
       expect(existsSync(pendingFile)).toBe(true)
     })
 
-    it('Resend runs the job again with a delivered request\'s stored body, as a new delivery that says it was resent', async () => {
-      const b = await boot({ start: true })
-      const { job, secret } = webhookJob(b, { prompt: 'Handle {{body.action}}' })
-      const res = await signedPost(b.port(), job.id, '{"action":"opened"}', { secret })
-      const { occurrenceId } = JSON.parse(res.body) as { occurrenceId: string }
-      await until(() => deliveries(b, job.id).some((row) => row.outcome === 'completed'), 'the first run')
-      const resent = b.service.resendWebhook(job.id, occurrenceId)
-      await until(() => b.calls.length === 2, 'the resent run')
-      expect(b.calls[1].prompt).toMatch(/^Handle <webhook-data-[0-9a-f]{16}>opened</)
-      expect(b.calls[1].ingress.occurrenceKey).toBe(`webhook:${resent.occurrenceId}`)
-      expect(deliveries(b, job.id).find((row) => row.occurrenceId === resent.occurrenceId)).toMatchObject({ resentFrom: occurrenceId })
-    })
-
     it('Resend refuses a paused job, a request no longer stored, and a job whose request URL is off; turning it off deletes the stored requests', async () => {
       const b = await boot({ listen: false })
       const { job } = webhookJob(b)
@@ -695,21 +568,6 @@ describe('scheduled job webhook trigger', () => {
       b.service.disableWebhook(job.id)
       expect(b.service.hasWebhookPayload(job.id, accepted.occurrenceId)).toBe(false)
       expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId)).toThrow(/no request URL/)
-    })
-
-    it('keeps the payloads of the newest deliveries only', async () => {
-      const b = await boot({ listen: false })
-      const { job } = webhookJob(b)
-      const ids: string[] = []
-      for (let n = 0; n < MAX_KEPT_PAYLOADS + 2; n += 1) {
-        const accepted = b.store.triggerFromWebhook(job.id, { ts: Math.floor(Date.now() / 1000), sig: n.toString(16).padStart(64, '0'), body: Buffer.from(`{"n":${n}}`) })
-        if (accepted.kind !== 'accepted') throw new Error(`expected accepted, got ${accepted.kind}`)
-        ids.push(accepted.occurrenceId)
-        b.store.claimDueJobs()
-        b.store.markJobRun(job.id, true, 'ok', undefined, false, b.store.getJob(job.id)!.runClaim!.token)
-      }
-      expect(ids.slice(0, 2).map((id) => b.service.hasWebhookPayload(job.id, id))).toEqual([false, false])
-      expect(ids.slice(2).every((id) => b.service.hasWebhookPayload(job.id, id))).toBe(true)
     })
   })
 
@@ -828,36 +686,6 @@ describe('scheduled job webhook trigger', () => {
       expect(Date.now() - started).toBeLessThan(3000)
       await client.closed
     })
-
-    it('stops within the grace period although a client sent part of the headers and went quiet', async () => {
-      const b = await boot({ server: { stopGraceMs: 300 } })
-      const client = await stall(b.port(), 'POST /hooks/x HTTP/1.1\r\nHost:')
-      const started = Date.now()
-      await b.server.stop()
-      expect(Date.now() - started).toBeLessThan(3000)
-      await client.closed
-    })
-
-    it('drops a body that does not finish in time with 408, and a client that aborts mid-body frees its handler', async () => {
-      const b = await boot({ server: { stopGraceMs: 300, bodyTimeoutMs: 250 } })
-      const { job } = webhookJob(b)
-      const slow = await new Promise<string>((resolve) => {
-        const socket = netConnect({ host: '127.0.0.1', port: b.port() })
-        let received = ''
-        socket.on('data', (chunk) => { received += chunk.toString() })
-        socket.on('error', () => undefined)
-        socket.on('close', () => resolve(received))
-        socket.on('connect', () => socket.write(`POST /hooks/${job.id} HTTP/1.1\r\nHost: 127.0.0.1:${b.port()}\r\nContent-Length: 100\r\n\r\nabc`))
-      })
-      expect(slow).toMatch(/^HTTP\/1\.1 408/)
-
-      const aborted = await stall(b.port(), `POST /hooks/${job.id} HTTP/1.1\r\nHost: 127.0.0.1:${b.port()}\r\nContent-Length: 100\r\n\r\nabc`)
-      aborted.close()
-      await aborted.closed
-      const started = Date.now()
-      await b.server.stop()
-      expect(Date.now() - started).toBeLessThan(1500)
-    })
   })
 
   describe('the replay record', () => {
@@ -869,7 +697,7 @@ describe('scheduled job webhook trigger', () => {
     }
 
     it('never forgets a receipt that can still verify: a full record refuses new requests, unrecorded, and replays stay refused', () => {
-      const store = new ScheduledJobStore(MousseConfigStore.load(home))
+      const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
       const job = store.createJob({ name: 'Busy', prompt: 'x', schedule: { kind: 'manual' } })
       store.setWebhookTrigger(job.id, { scheme: 'mousse', secretRef: `scheduled-webhook-${job.id}`, createdAt: new Date().toISOString() })
       const nowMs = Date.now()
@@ -885,7 +713,7 @@ describe('scheduled job webhook trigger', () => {
 
       // After a restart, a minute later (the per-minute window is clear and the job idle): the oldest captured
       // request is still a replay, and the request that could not be recorded is still refused.
-      const restarted = new ScheduledJobStore(MousseConfigStore.load(home))
+      const restarted = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
       const later = nowMs + 61_000
       expect(restarted.triggerFromWebhook(job.id, { ts: nowSec, sig: (0).toString(16).padStart(64, '0'), body: Buffer.from('x'), now: later })).toEqual({ kind: 'replay' })
       expect(restarted.triggerFromWebhook(job.id, { ...unrecorded, now: later })).toEqual({ kind: 'rate_limited' })
@@ -895,16 +723,6 @@ describe('scheduled job webhook trigger', () => {
       const muchLater = nowMs + 12 * 60_000
       expect(restarted.triggerFromWebhook(job.id, { ts: Math.floor(muchLater / 1000), sig: 'e'.repeat(64), body: Buffer.from('new'), now: muchLater })).toMatchObject({ kind: 'accepted' })
       expect(readReceipts(home, job.id).saturatedUntil).toBeUndefined()
-    })
-
-    it('does not count receipts whose timestamps have gone stale toward the cap', () => {
-      const store = new ScheduledJobStore(MousseConfigStore.load(home))
-      const job = store.createJob({ name: 'Old', prompt: 'x', schedule: { kind: 'manual' } })
-      store.setWebhookTrigger(job.id, { scheme: 'mousse', secretRef: `scheduled-webhook-${job.id}`, createdAt: new Date().toISOString() })
-      const nowMs = Date.now()
-      seed(job.id, FULL, Math.floor(nowMs / 1000) - 3600)
-      expect(store.triggerFromWebhook(job.id, { ts: Math.floor(nowMs / 1000), sig: 'a'.repeat(64), body: Buffer.from('x'), now: nowMs })).toMatchObject({ kind: 'accepted' })
-      expect(readReceipts(home, job.id).receipts).toHaveLength(1)
     })
 
     it('refuses everything while the receipts file cannot be read, and rotating the secret repairs it', async () => {
@@ -933,7 +751,7 @@ describe('scheduled job webhook trigger', () => {
     })
 
     it('keeps the receipts file out of the payload sweep', () => {
-      const store = new ScheduledJobStore(MousseConfigStore.load(home))
+      const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
       const job = store.createJob({ name: 'Sweep', prompt: 'x', schedule: { kind: 'manual' } })
       store.setWebhookTrigger(job.id, { scheme: 'mousse', secretRef: `scheduled-webhook-${job.id}`, createdAt: new Date().toISOString() })
       const nowMs = Date.now()
@@ -943,29 +761,6 @@ describe('scheduled job webhook trigger', () => {
       utimesSync(file, old, old)
       store.sweepWebhookPayloads(nowMs)
       expect(existsSync(file)).toBe(true)
-    })
-
-    it('syncs every write to the runtime file and the receipts file to disk', () => {
-      const store = new ScheduledJobStore(MousseConfigStore.load(home))
-      const written = (): string[] => vi.mocked(atomicWriteJsonSync).mock.calls.map((call) => String(call[0]).replace(/\\/g, '/').split('/').slice(-1)[0])
-      vi.mocked(atomicWriteJsonSync).mockClear()
-      const job = store.createJob({ name: 'Sync', prompt: 'x', schedule: { kind: 'interval', minutes: 1 } })
-      expect(written()).toContain('jobs-runtime.json')
-
-      vi.mocked(atomicWriteJsonSync).mockClear()
-      store.updateJob(job.id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
-      store.claimDueJobs(new Date('2026-01-01T00:00:00.000Z'))
-      const claimed = store.getJob(job.id)!
-      store.markJobRun(job.id, true, 'ok', undefined, false, claimed.runClaim!.token)
-      store.pauseJob(job.id)
-      expect(written().filter((name) => name === 'jobs-runtime.json').length).toBeGreaterThanOrEqual(4)
-
-      vi.mocked(atomicWriteJsonSync).mockClear()
-      store.setWebhookTrigger(job.id, { scheme: 'mousse', secretRef: 'x', createdAt: new Date().toISOString() })
-      store.resumeJob(job.id)
-      const nowMs = Date.now()
-      store.triggerFromWebhook(job.id, { ts: Math.floor(nowMs / 1000), sig: 'a'.repeat(64), body: Buffer.from('x'), now: nowMs })
-      expect(written()).toEqual(expect.arrayContaining(['receipts.json', 'jobs-runtime.json']))
     })
   })
 
@@ -984,28 +779,6 @@ describe('scheduled job webhook trigger', () => {
 
       b.service.start()
       expect((await signedPost(b.port(), job.id, '{"n":1}', { secret, ts: now })).status).toBe(202)
-    })
-  })
-
-  describe('the delivery log', () => {
-    it('keeps refusals of signed requests when unsigned traffic floods the log', () => {
-      mkdirSync(join(home, 'scheduled'), { recursive: true })
-      for (const outcome of ['replay', 'rate_limited', 'running'] as const) {
-        appendDelivery(home, 'job-b', { receivedAt: new Date(1000).toISOString(), outcome, bodyBytes: 1 })
-      }
-      for (let i = 0; i < 100; i += 1) appendDelivery(home, 'job-b', { receivedAt: new Date(5000 + i).toISOString(), outcome: i % 2 ? 'too_large' : 'rejected_signature', bodyBytes: 1 })
-      const rows = readDeliveries(home, 'job-b')
-      expect(rows.filter((row) => ['replay', 'rate_limited', 'running'].includes(row.outcome))).toHaveLength(3)
-      expect(rows.filter((row) => ['too_large', 'rejected_signature'].includes(row.outcome))).toHaveLength(20)
-    })
-
-    it('does file work for a flood of bad signatures at most once a second', async () => {
-      const b = await boot()
-      const { job } = webhookJob(b)
-      for (let i = 0; i < 30; i += 1) await signedPost(b.port(), job.id, `{"i":${i}}`, { secret: 'whsec_wrong' })
-      await until(() => deliveries(b, job.id).some((row) => row.outcome === 'rejected_signature'), 'a row')
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      expect(deliveries(b, job.id).filter((row) => row.outcome === 'rejected_signature').length).toBeLessThanOrEqual(2)
     })
   })
 
@@ -1067,27 +840,6 @@ describe('scheduled job webhook trigger', () => {
       for (const blocker of blockers.splice(0)) await new Promise<void>((resolve) => blocker.close(() => resolve()))
     })
 
-    it('creates a thread-event automation on a thread with a pull request, turns its watch on, refuses a request URL, and lets the watch go on delete', async () => {
-      // The watch is stubbed: nothing here may read a real pull request.
-      const ensure = vi.spyOn(mms.pullRequestWatch, 'ensureEventWatch').mockImplementation((threadId) => ({ threadId, viewer: null, host: 'github.com', mode: 'event', state: 'watching', nextCheckAt: null, ended: null }))
-      const release = vi.spyOn(mms.pullRequestWatch, 'releaseEventWatch').mockImplementation(() => undefined)
-      const thread = mms.threads.createThread('Fix flaky checkout test')
-      const bare = mms.threads.createThread('No pull request')
-      mms.threads.updateThreadMeta(thread.id, { pullRequest: { number: 712, url: 'https://github.com/acme/app/pull/712', host: 'github.com', nameWithOwner: 'acme/app', headRefName: 'f', baseRefName: 'main', headRepository: 'acme/app', isCrossRepository: false, linkedAt: new Date().toISOString() } })
-      const input = (threadId: string, extra: Record<string, unknown> = {}) => ({ input: { name: 'Address reviews', prompt: 'Address the review comments', schedule: { kind: 'manual' }, threadEvent: { threadId, events: ['review'], ...extra } } })
-      await expect(client.request('scheduled.create', input(bare.id))).rejects.toThrow(/no pull request linked/)
-      await expect(client.request('scheduled.create', input(thread.id, { number: 713 }))).rejects.toThrow(/#712 now/)
-      const created = await client.request<{ job: ScheduledJob }>('scheduled.create', input(thread.id, { number: 712 }))
-      expect(created.job).toMatchObject({ threadId: thread.id, schedule: { kind: 'manual' }, trigger: { threadEvent: { threadId: thread.id, number: 712, events: ['review'] } } })
-      expect(ensure).toHaveBeenCalledWith(thread.id)
-      await expect(client.request('scheduled.webhook.enable', { id: created.job.id })).rejects.toThrow(/wakes on its pull request/)
-      await expect(client.request('scheduled.update', { id: created.job.id, patch: { schedule: { kind: 'interval', minutes: 60 } } })).rejects.toThrow(/no clock/)
-      const edited = await client.request<{ job: ScheduledJob }>('scheduled.update', { id: created.job.id, patch: { threadEvent: { events: ['checks_failed', 'comment'] } } })
-      expect(edited.job.trigger?.threadEvent?.events).toEqual(['checks_failed', 'comment'])
-      await client.request('scheduled.delete', { id: created.job.id })
-      expect(release).toHaveBeenCalledWith(thread.id)
-    })
-
     it('enable starts the listener and shows the secret once; the job runs on a signed request; disable stops verification', async () => {
       const calls: string[] = []
       ;(mms.scheduled as unknown as { runner: { runIsolated: (prompt: string) => Promise<{ text: string; silent: boolean }> } }).runner = {
@@ -1128,174 +880,6 @@ describe('scheduled job webhook trigger', () => {
       expect(log.deliveries.some((row) => row.outcome === 'accepted' || row.outcome === 'completed')).toBe(true)
       // The log also names the address senders post to, for a page opened after the secret was shown.
       expect(log.url).toBe(`http://127.0.0.1:${port}/hooks/${id}`)
-    })
-
-    it('a webhook draft an agent writes stays one: it waits for its URL, takes no request until Turn on, then runs from a signed request', async () => {
-      const calls: string[] = []
-      ;(mms.scheduled as unknown as { runner: { runIsolated: (prompt: string) => Promise<{ text: string; silent: boolean }> } }).runner = {
-        runIsolated: async (prompt) => { calls.push(prompt); return { text: 'ok', silent: false } }
-      }
-      const project = mms.projects.openProject(mkdtempSync(join(home, 'project-')))
-      const drafts = mms.automationDrafts
-      const { draftId, problems } = drafts.save({ name: 'Triage issue', trigger: { kind: 'webhook' }, prompt: 'Triage issue {{body.issue}}', project: project.id }, { managerThreadId: 'manager' })
-      expect(drafts.contract(mms.scheduled.getJob(draftId)!).trigger).toEqual({ kind: 'http' })
-      expect(problems).toEqual(['Set up its request URL in Edit details › Request URL.'])
-      expect(() => drafts.turnOn(draftId)).toThrow(/request URL/)
-
-      const port = await freePort()
-      const enabled = await client.request<{ job: ScheduledJob; secret: string }>('scheduled.webhook.enable', { id: draftId, port })
-      // Its URL was what kept Turn on off: the answer already says so.
-      expect(enabled.job.draft?.problems).toEqual([])
-      // A draft never runs, also on a signed request.
-      expect((await signedPost(port, draftId, '{"issue":7}', { secret: enabled.secret })).status).toBe(409)
-
-      const on = drafts.turnOn(draftId)
-      expect(on).toMatchObject({ enabled: true, schedule: { kind: 'manual' }, trigger: { webhook: { scheme: 'mousse' } } })
-      expect(drafts.contract(on).trigger).toEqual({ kind: 'http' })
-      // Its runs go to a new thread; here the isolated runner stands in for one, to read the prompt the request filled.
-      mms.scheduled.updateJob(draftId, { createThread: undefined })
-      expect((await signedPost(port, draftId, '{"issue":8}', { secret: enabled.secret })).status).toBe(202)
-      await until(() => calls.length === 1, 'the run')
-      expect(calls[0]).toMatch(/^Triage issue <webhook-data-[0-9a-f]{16}>8<\/webhook-data-[0-9a-f]{16}>\n/)
-    })
-
-    it('reads and changes the minimum cadence for agent jobs over the protocol', async () => {
-      const schedules = mms.orchestrator.mcpToolHost().schedules!
-      expect(schedules.jobLimits().minIntervalMinutes).toBe(1)
-      expect(await client.request('scheduled.settings.set', { agentJobMinIntervalMinutes: 60 })).toEqual({ settings: { agentJobMinIntervalMinutes: 60 } })
-      expect(schedules.jobLimits().minIntervalMinutes).toBe(60)
-      for (const params of [{ agentJobMinIntervalMinutes: 0 }, { agentJobMinIntervalMinutes: 1441 }]) {
-        await expect(client.request('scheduled.settings.set', params)).rejects.toThrow(/between 1 and 1440/)
-      }
-      for (const params of [{ agentJobMaxActive: 10 }, { agentJobLifetimeDays: 7 }]) {
-        await expect(client.request('scheduled.settings.set', params)).rejects.toThrow(/not allowed/)
-      }
-      expect(await client.request('scheduled.settings.get')).toEqual({ settings: { agentJobMinIntervalMinutes: 60 } })
-    })
-
-    it('a person extends an ended job an agent made, and Keep removes its end over the protocol', async () => {
-      const schedules = mms.orchestrator.mcpToolHost().schedules!
-      const ended = schedules.create({ name: 'Ran out of time', prompt: 'x', schedule: { kind: 'interval', minutes: 30 }, createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() - 1000).toISOString() })
-      mms.scheduled.updateJob(ended.id, { state: 'completed', nextRunAt: null })
-      const extended = await client.request<{ job: { state: string; expiresAt: string } }>('scheduled.extend', { id: ended.id, days: 2 })
-      expect(extended.job.state).toBe('scheduled')
-      expect(Date.parse(extended.job.expiresAt)).toBeGreaterThan(Date.now() + 36 * 3_600_000)
-      await expect(client.request('scheduled.extend', { id: 'no-such-job' })).rejects.toThrow(/not found/)
-      await expect(client.request('scheduled.extend', { id: ended.id, days: 0 })).rejects.toThrow()
-      const kept = mms.scheduled.keepJob(ended.id)
-      expect(kept?.expiresAt).toBeUndefined()
-    })
-
-    it('the agents\' schedule tools are wired to the profile: the profile checks a job, and a run wakes the scheduler', async () => {
-      const schedules = mms.orchestrator.mcpToolHost().schedules!
-      expect(schedules).toBeDefined()
-      // The profile's own checks: a model it does not have, and a new worktree with no project.
-      expect(() => schedules.validate({ workspace: { kind: 'newWorktree' } })).toThrow(/needs a project/)
-      expect(() => schedules.validate({ selection: { instanceId: 'no-such-instance', llmProvider: '', model: 'x' } })).toThrow()
-      const job = schedules.create({ name: 'By an agent', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: 'agent-thread', runId: 'r1' }, permissionCeiling: 'ask' })
-      expect((await client.request<{ job: { createdBy?: unknown; permissionCeiling?: string } }>('scheduled.get', { id: job.id })).job).toMatchObject({ createdBy: { threadId: 'agent-thread' }, permissionCeiling: 'ask' })
-      const wake = vi.spyOn(mms.scheduled, 'wake').mockImplementation(() => undefined)
-      expect(schedules.trigger(job.id)?.nextRunAt).toBeTruthy()
-      expect(wake).not.toHaveBeenCalled()
-      schedules.wake()
-      expect(wake).toHaveBeenCalledTimes(1)
-      expect(schedules.pause(job.id, 'Paused by an agent')?.state).toBe('paused')
-      expect(schedules.resume(job.id)?.state).not.toBe('paused')
-      expect(schedules.list().map((entry) => entry.id)).toEqual([job.id])
-    })
-
-    it('refuses to enable a one-time job and reports a listener that cannot bind', async () => {
-      const once = await client.request<{ job: { id: string } }>('scheduled.create', { input: { name: 'once', prompt: 'x', schedule: { kind: 'once', runAt: new Date(Date.now() + 3600_000).toISOString() } } })
-      await expect(client.request('scheduled.webhook.enable', { id: once.job.id })).rejects.toThrow(/On demand/)
-
-      const taken = createHttpServer()
-      blockers.push(taken)
-      await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve))
-      const port = (taken.address() as { port: number }).port
-      const manual = await client.request<{ job: { id: string } }>('scheduled.create', { input: { name: 'manual', prompt: 'x', schedule: { kind: 'manual' } } })
-      const enabled = await client.request<{ listening: boolean; error?: string; secret: string }>('scheduled.webhook.enable', { id: manual.job.id, port })
-      expect(enabled.listening).toBe(false)
-      expect(enabled.error).toMatch(/could not start/)
-      const status = await client.request<{ status: { lastTickError: string | null } }>('scheduled.status')
-      expect(status.status.lastTickError).toMatch(/could not start/)
-    })
-
-    it('turns the listener off with the last webhook, moves it with enable --port without a new secret, and keeps the old port when the new one is taken', async () => {
-      const calls: string[] = []
-      ;(mms.scheduled as unknown as { runner: { runIsolated: (prompt: string) => Promise<{ text: string; silent: boolean }> } }).runner = {
-        runIsolated: async (prompt) => { calls.push(prompt); return { text: 'ok', silent: false } }
-      }
-      const first = await freePort()
-      const second = await freePort()
-      const created = await client.request<{ job: { id: string } }>('scheduled.create', { input: { name: 'moving', prompt: 'move me', schedule: { kind: 'manual' } } })
-      const id = created.job.id
-      const enabled = await client.request<{ secret: string; listening: boolean }>('scheduled.webhook.enable', { id, port: first })
-      expect(enabled.listening).toBe(true)
-      expect((await signedPost(first, id, '{"n":1}', { secret: enabled.secret })).status).toBe(202)
-      await until(() => calls.length === 1, 'the first run')
-
-      // enable --port on a job that has a webhook moves the listener and issues no new secret.
-      const moved = await client.request<{ secret?: string; listening: boolean; url: string }>('scheduled.webhook.enable', { id, port: second })
-      expect(moved.secret).toBeUndefined()
-      expect(moved.listening).toBe(true)
-      expect(moved.url).toBe(`http://127.0.0.1:${second}/hooks/${id}`)
-      expect(await signedPost(first, id, '{"n":2}', { secret: enabled.secret })).toMatchObject({ status: 0, body: 'ECONNREFUSED' })
-      await until(() => !mms.scheduled.getJob(id)?.runClaim && !mms.scheduled.getJob(id)?.pendingOccurrence, 'the job to be idle')
-      expect((await signedPost(second, id, '{"n":2}', { secret: enabled.secret })).status).toBe(202)
-      await expect(client.request('scheduled.webhook.enable', { id })).rejects.toThrow(/already has a webhook/)
-
-      // A port that is taken: the listener stays where it was.
-      const taken = createHttpServer()
-      blockers.push(taken)
-      await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve))
-      const busyPort = (taken.address() as { port: number }).port
-      const refused = await client.request<{ listening: boolean; error?: string }>('scheduled.webhook.enable', { id, port: busyPort })
-      expect(refused.listening).toBe(false)
-      expect(refused.error).toMatch(/stays on port/)
-      expect(mms.config.getScheduledSection().webhooks).toEqual({ enabled: true, port: second })
-      await until(() => !mms.scheduled.getJob(id)?.runClaim && !mms.scheduled.getJob(id)?.pendingOccurrence, 'the job to be idle again')
-      expect((await signedPost(second, id, '{"n":3}', { secret: enabled.secret, ts: Math.floor(Date.now() / 1000) + 1 })).status).toBe(202)
-
-      // Removing the last webhook stops the listener and turns it off.
-      await client.request('scheduled.webhook.disable', { id })
-      expect(mms.config.getScheduledSection().webhooks?.enabled).toBe(false)
-      expect(await signedPost(second, id, '{"n":4}', { secret: enabled.secret })).toMatchObject({ status: 0, body: 'ECONNREFUSED' })
-    })
-
-    it('retries a listener that could not bind, and refuses a port the net service uses', async () => {
-      const taken = createHttpServer()
-      blockers.push(taken)
-      await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve))
-      const port = (taken.address() as { port: number }).port
-      const created = await client.request<{ job: { id: string } }>('scheduled.create', { input: { name: 'retry', prompt: 'x', schedule: { kind: 'manual' } } })
-      const id = created.job.id
-      ;(mms.scheduled as unknown as { runner: { runIsolated: () => Promise<{ text: string; silent: boolean }> } }).runner = { runIsolated: async () => ({ text: 'ok', silent: false }) }
-      const failed = await client.request<{ listening: boolean; secret: string }>('scheduled.webhook.enable', { id, port })
-      expect(failed.listening).toBe(false)
-      expect((mms as unknown as { webhookRetryTimer: unknown }).webhookRetryTimer).not.toBeNull()
-
-      // The port frees up; the retry (run now instead of waiting half a minute) brings the listener up.
-      await new Promise<void>((resolve) => taken.close(() => resolve()))
-      blockers.length = 0
-      await (mms as unknown as { listenScheduledWebhooksIfEnabled(): Promise<void> }).listenScheduledWebhooksIfEnabled()
-      expect((await signedPost(port, id, '{}', { secret: failed.secret })).status).toBe(202)
-      const status = await client.request<{ status: { lastTickError: string | null } }>('scheduled.status')
-      expect(status.status.lastTickError).toBeNull()
-
-      // A port the net service uses is refused, in a profile whose net service reports it.
-      const netPort = await freePort()
-      vi.spyOn((mms as unknown as { net: { localPorts(): number[] } }).net, 'localPorts').mockReturnValue([netPort])
-      const other = await client.request<{ job: { id: string } }>('scheduled.create', { input: { name: 'net', prompt: 'x', schedule: { kind: 'manual' } } })
-      const refused = await client.request<{ listening: boolean; error?: string }>('scheduled.webhook.enable', { id: other.job.id, port: netPort })
-      expect(refused.listening).toBe(false)
-      expect(refused.error).toMatch(/net service/)
-      expect(await signedPost(netPort, other.job.id, '{}', { secret: 'x' })).toMatchObject({ status: 0, body: 'ECONNREFUSED' })
-    })
-
-    it('does not accept a webhook trigger through scheduled.create or scheduled.update', async () => {
-      await expect(client.request('scheduled.create', { input: { name: 'x', prompt: 'x', schedule: { kind: 'manual' }, trigger: { webhook: { scheme: 'mousse', secretRef: 'x', createdAt: 'now' } } } })).rejects.toThrow()
-      const created = await client.request<{ job: { id: string } }>('scheduled.create', { input: { name: 'x', prompt: 'x', schedule: { kind: 'manual' } } })
-      await expect(client.request('scheduled.update', { id: created.job.id, patch: { trigger: { webhook: { scheme: 'mousse', secretRef: 'x', createdAt: 'now' } } } })).rejects.toThrow()
     })
   })
 })

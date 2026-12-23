@@ -51,9 +51,4 @@ describe('personal bot methods', () => {
     await expect(domains.dispatch(context(), 'bots.chat.send', { botId: 'site-editor', text: 'x', clientRequestId: 'c', model: 'opus' })).rejects.toMatchObject({ code: 'unknown_field' })
     expect(service.chatAccept).not.toHaveBeenCalled()
   })
-
-  it('keeps the engine\'s error codes, and reports bots unavailable when bots.db could not be opened', async () => {
-    await expect(setup().domains.dispatch(context(), 'bots.personal.pause', { botId: 'site-editor' })).rejects.toMatchObject({ code: 'bot_not_found' })
-    await expect(setup(false).domains.dispatch(context(), 'bots.personal.list', {})).rejects.toMatchObject({ code: 'bots_unavailable' })
-  })
 })

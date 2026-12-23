@@ -96,22 +96,6 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/providers/piCatalogOverlay.ts']
   },
   {
-    label: 'Agent browser (Chrome for Testing)',
-    kind: 'contacted',
-    hosts: ['googlechromelabs.github.io', 'storage.googleapis.com'],
-    when: 'When you install the browser agents use.',
-    sends: 'a request for the version list and the download.',
-    sources: ['src/mms/browser/install/platform.ts', 'src/browser-worker/binary/platform.ts']
-  },
-  {
-    label: 'Antigravity download (Google)',
-    kind: 'contacted',
-    hosts: ['dl.google.com'],
-    when: 'When you install Antigravity.',
-    sends: 'a download request for its agent server.',
-    sources: ['src/mms/harness/acp/presets/antigravity/installation.ts']
-  },
-  {
     label: 'Antigravity CLI download and update feed (Google)',
     kind: 'contacted',
     hosts: ['antigravity-cli-auto-updater-974169037036.us-central1.run.app', 'storage.googleapis.com'],
@@ -136,6 +120,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/orchestrator/WebTools.ts']
   },
   {
+    label: 'Search for selected text (Google)',
+    kind: 'contacted',
+    hosts: ['www.google.com'],
+    when: 'When you right-click selected text on a page in Mousse\'s browser and choose Search Google: the results open in a new tab there.',
+    sends: 'the first 1,000 characters of the selected text, as a search in that tab.',
+    sources: ['src/main/browser/pageMenu.ts']
+  },
+  {
     label: 'Interface font (Google Fonts)',
     kind: 'contacted',
     hosts: ['fonts.googleapis.com', 'fonts.gstatic.com'],
@@ -152,33 +144,26 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
   },
   {
-    label: 'Searches from the browser panel (Google)',
-    kind: 'contacted',
-    hosts: ['www.google.com'],
-    when: 'When you type words that are not an address into the browser panel.',
-    sends: 'your search words.',
-    sources: ['src/main/browser/BrowserViewManager.ts', 'src/renderer/components/BrowserPanel.tsx']
-  },
-  {
     label: 'Providers you set up',
     kind: 'contacted',
-    hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'api.x.ai', 'ai-gateway.vercel.sh'],
-    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway. Also when one of them writes thread titles or a suggested commit message.',
+    hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'api.x.ai', 'ai-gateway.vercel.sh', 'openrouter.ai'],
+    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway, OpenRouter. Also when one of them writes thread titles or a suggested commit message.',
     sends: 'your chats, the provider sign-in (its key or token), and requests for its models and usage. A thread title sends an excerpt of the chat; a suggested commit message sends the changes in your repository.',
     sources: [
       'src/mms/harness/claude/apiKey.ts',
       'src/mms/harness/chatgpt/discovery.ts',
       'src/mms/providers/ProviderAuthService.ts',
+      'src/mms/providers/openRouterCredits.ts',
       'src/mms/providers/vercelGatewayCredits.ts',
       'src/mms/providers/xaiBilling.ts'
     ]
   },
   {
-    label: 'Bug reports (GitHub)',
+    label: 'Bug reports (Mousse and GitHub)',
     kind: 'contacted',
-    hosts: ['api.github.com'],
-    when: 'When you file a bug report from an error\'s Report button or approve an agent\'s draft, when Settings checks or withdraws a report you filed, and when an update says which of your reports it fixes.',
-    sends: 'the report exactly as you saw it in the draft, and your GitHub sign-in when you file with your own account.',
+    hosts: ['api.mousse.work', 'api.github.com'],
+    when: 'When you file a bug report from an error\'s Report button or approve an agent\'s draft, when Settings checks or withdraws a report you filed, and when an update says which of your reports it fixes. Anonymous reports (the default) go to Mousse, which files them on GitHub; with File with gh they go to GitHub with your sign-in.',
+    sends: 'the report exactly as you saw it in the draft. To Mousse, also the app version, the system (Linux, macOS or Windows) and, to revoke one, the key Mousse gave for it; to GitHub, your GitHub sign-in when you file with your own account.',
     sources: ['src/mms/bugReports/BugReportService.ts']
   },
   {
@@ -193,8 +178,8 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'Computer use driver (Cua)',
     kind: 'contacted',
     hosts: ['cua.ai'],
-    when: 'When you install the computer use driver from Mousse.',
-    sends: 'a download request for the driver\'s official installer, which then downloads the driver.',
+    when: 'When you install the computer use driver from Mousse, and when Mousse updates the driver it found to the version this Mousse uses.',
+    sends: 'a download request for the driver\'s official installer, which then downloads that version of the driver.',
     sources: ['src/shared/computerUse.ts', 'src/mms/computerUse/ComputerUseDriver.ts']
   },
   {

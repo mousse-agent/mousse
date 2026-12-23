@@ -5,7 +5,7 @@ import { ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
 import { recordSnapshotSha } from '../workspace/SnapshotWorkspace'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { coverageNotice } from './snapshots'
-import { gitAsync } from './git'
+import { changedPathsAsync, gitAsync, tryGitAsync } from './git'
 import type { Snapshot } from './snapshots'
 import { UndoRetentionService } from './UndoRetentionService'
 import { settlesItself } from '../../shared/resourceLifecycle'
@@ -21,8 +21,18 @@ function canonical(value: unknown): string {
   return JSON.stringify(normalize(value))
 }
 
-/** One immutable receipt authority for chat, agents and workflows: the task journal. */
-const isPublish = (type: string): boolean => type === 'publish' || type === 'change-publish'
+const RECEIPT_OPERATION_TYPE: Record<ChangeReceipt['kind'], string> = {
+  checkpoint: 'action-checkpoint',
+  integration: 'child-integration',
+  undo: 'undo',
+  redo: 'redo',
+  revert: 'code-revert',
+  publish: 'publish'
+}
+
+/** The journal's records of files changed outside Mousse between two actions (`adoptSnapshot`). */
+const OUTSIDE_EDITS = 'outside-edits'
+interface OutsideEdits { conversationBranchId: string; paths: string[] }
 
 export class ChangeReceiptService {
   private readonly journal: ThreadJournal
@@ -67,7 +77,7 @@ export class ChangeReceiptService {
       createdAt: new Date().toISOString()
     }
     // Persist receipt before updating the cached workspace head. Recovery can rebuild the cache.
-    this.journal.append({ operationId: input.operationId, operationType: `change-${input.kind}`, state: 'git_applied', details: { receipt } })
+    this.journal.append({ operationId: input.operationId, operationType: RECEIPT_OPERATION_TYPE[input.kind], state: 'git_applied', details: { receipt } })
     await this.refreshWorkspace(workspacePath, receipt, pin)
     return receipt
   }
@@ -93,17 +103,29 @@ export class ChangeReceiptService {
   }
 
   /**
-   * Makes `snapshot` the latest one without a receipt, for a start that found nothing outside Mousse's records
-   * changed: `retainedRef` keeps pointing at the newest snapshot, so the next turn compares against it.
+   * Makes `snapshot`, the files an action starts from, the latest one: `retainedRef` keeps pointing at the newest
+   * snapshot, so the next start compares against it. What differs from the one before was changed outside Mousse, on the
+   * conversation branch now active; the journal names those files, so leaving the branch can say which were the person's.
    */
   async adoptSnapshot(workspacePath: string, snapshot: Snapshot): Promise<void> {
     const manager = new ThreadWorkspaceManager(this.threadDirectory)
     const workspace = await manager.loadOrSnapshotAsync()
     if (!workspace || await topOf(workspace.worktreePath) !== await topOf(workspacePath)) return
     if (workspace.snapshotSha === snapshot.sha) return
+    // Before the first snapshot, the commit the thread began on: the edits a project folder already had are the person's.
+    const before = workspace.snapshotSha ?? workspace.headSha
+    if (!workspace.snapshotOnly && before && (await tryGitAsync(workspacePath, ['cat-file', '-e', `${before}^{commit}`])).ok) {
+      const paths = (await changedPathsAsync(workspacePath, before, snapshot.sha)).map((change) => change.path)
+      if (paths.length) this.journal.append({ operationId: randomUUID(), operationType: OUTSIDE_EDITS, state: 'completed', details: { conversationBranchId: workspace.conversationBranchId ?? 'main', paths } satisfies OutsideEdits })
+    }
     await gitAsync(workspacePath, ['update-ref', '--no-deref', workspace.retainedRef, snapshot.sha])
     if (workspace.snapshotOnly) return recordSnapshotSha(this.threadDirectory, snapshot.sha)
     atomicWriteJsonSync(manager.workspacePath, { ...workspace, snapshotSha: snapshot.sha, headSha: snapshot.head ?? workspace.headSha })
+  }
+
+  /** The files changed outside Mousse while `conversationBranchId` was the active branch. */
+  outsideEdits(conversationBranchId: string): Set<string> {
+    return new Set(this.journal.ofTypes(OUTSIDE_EDITS).map((entry) => entry.details as OutsideEdits).filter((edits) => edits.conversationBranchId === conversationBranchId).flatMap((edits) => edits.paths))
   }
 
   isPublished(receipt: ChangeReceipt): boolean {
@@ -113,7 +135,7 @@ export class ChangeReceiptService {
   assertNoPendingOperation(): void {
     // A publish waiting to be settled concerns the primary checkout only; it never holds up the thread's own work.
     const pending = this.journal.unsettled().find((entry) =>
-      ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && !isPublish(entry.operationType) && !settlesItself(entry.operationType))
+      ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && entry.operationType !== 'publish' && !settlesItself(entry.operationType))
     if (pending) throw new Error(`Workspace recovery required for operation ${pending.operationId} (${pending.operationType}).`)
   }
 }

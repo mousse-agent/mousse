@@ -1,22 +1,27 @@
 import { NetError } from '../../shared/net'
-import type {
-  NetEngineAccount,
-  NetEnginePlus,
-  NetEngineRelayClass,
-  NetEngineRemoval,
-  NetEngineRemovalAsk,
-  NetEngineRemovalHost
+import {
+  plusLinked,
+  type NetEngineAccount,
+  type NetEnginePlus,
+  type NetEnginePlusPicture,
+  type NetEnginePlusProfile,
+  type NetEngineRelayClass,
+  type NetEngineRemoval,
+  type NetEngineRemovalAsk,
+  type NetEngineRemovalHost,
+  type PlusState
 } from '../../shared/netEngine/local'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { EngineAccount } from './account'
 import { engineLimits } from './limits'
-import { DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
+import { DEFAULT_PLUS_URL, DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
 import { PLUS_CODE_REJECTED } from '../../shared/netEngine/plusLink'
+import { PICTURE_NOT_OFFERED } from '../../shared/netEngine/local'
 
 type Json = Record<string, unknown>
 
-export { PLUS_CODE_REJECTED }
+export { PICTURE_NOT_OFFERED, PLUS_CODE_REJECTED }
 
 /** What the helper's Plus failures read as (design A.2). A code with none here reads as `PLUS_FAILED`. */
 const PLUS_TEXT: Record<string, string> = {
@@ -24,11 +29,28 @@ const PLUS_TEXT: Record<string, string> = {
   not_linked: 'Sign in to Mousse ID first.',
   unreachable: "Mousse ID can't be reached. Try again later.",
   not_plus: 'No active Plus plan.',
+  unauthorized: 'Mousse ID could not verify this computer. Try signing in again.',
+  unlinked: 'Mousse ID removed this computer. Sign in to link it again.',
   rate_limited: 'Too many tries. Wait a moment.',
   // `plus.link.code` (sign-in through the browser, design A.3 "Return links").
   bad_code: "That isn't a sign-in code. Copy it from the Mousse ID page and try again.",
   no_link: 'No sign-in is waiting for a code. Sign in again.',
   code_rejected: PLUS_CODE_REJECTED
+}
+
+/** What the picker reads as when Plus offers no picture this computer may load. */
+export const NO_PICTURES = "Mousse ID didn't offer any pictures. Try again later."
+
+/**
+ * What a refused picture change (`plus.profile.set`) reads as, beside `PLUS_TEXT`: Plus's own refusals of a default
+ * picture (docs in mousse-plus `profile-api.md`). The helper does not pass Plus's wait on, so a busy Plus reads as
+ * a few seconds.
+ */
+const PICTURE_TEXT: Record<string, string> = {
+  ...PLUS_TEXT,
+  unavailable: 'Mousse ID is busy. Try again in a few seconds.',
+  forbidden: "This Mousse ID is closing, so its picture can't change.",
+  invalid: PICTURE_NOT_OFFERED
 }
 
 /** What a helper failure on this computer (`error: "local"`) reads as, by its `local` reason code. */
@@ -46,7 +68,8 @@ export const PLUS_WRONG_PAGE = "Mousse ID named a sign-in page that isn't on its
 /**
  * The setting naming the Plus website's origins when they differ from the Plus address: `https://host[:port]`
  * entries separated by commas. Unset (the default) means the Plus address and the default Plus website
- * (`https://dash.mousse.work`); an entry that is not a bare `https` origin is ignored.
+ * (`https://dash.mousse.work`); an entry that is not a bare `https` origin is ignored. The dashboard links open the
+ * first entry (`plusDashboardOrigin`).
  */
 export const PLUS_WEB_ORIGINS_VARIABLE = 'MOUSSE_NET_ENGINE_PLUS_WEB_ORIGINS'
 
@@ -79,6 +102,14 @@ export function plusWebOrigins(env: NodeJS.ProcessEnv = process.env): Set<string
   return origins
 }
 
+/**
+ * The Plus website the dashboard links open: the first listed Plus website (`PLUS_WEB_ORIGINS_VARIABLE`), the same
+ * list sign-in takes its page from; the default Plus website when none is listed.
+ */
+export function plusDashboardOrigin(env: NodeJS.ProcessEnv = process.env): string {
+  return plusWebOrigins(env).values().next().value ?? DEFAULT_PLUS_WEB_ORIGIN
+}
+
 /** The origin of an `http(s)` URL with no user name or password in it, or undefined. */
 function originOf(url: string | undefined): string | undefined {
   if (!url) return undefined
@@ -94,6 +125,54 @@ function originOf(url: string | undefined): string | undefined {
 const num = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+
+/**
+ * The picture's address when it is a well-formed `https:` one, or `http:` on loopback (a local Plus stand-in, as for
+ * `openPlusPage`), on one of `origins`, the Plus this computer is signed in to (`EnginePlus.pictureOrigins`); anything
+ * else is not shown. So a loopback picture passes only when the Plus address itself is loopback.
+ */
+export function safeAvatarUrl(value: unknown, origins: ReadonlySet<string>): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined
+  try {
+    const url = new URL(value)
+    const loopback = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    const shape = (url.protocol === 'https:' || loopback) && !url.username && !url.password
+    return shape && origins.has(url.origin) ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** A default picture's id as Plus names them (`lilac`, `sorbet`, ...): what the window may send back. */
+export function isPlusPictureId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(value)
+}
+
+/**
+ * The default pictures from `plus.profile.defaults` `defaults`, in Plus's order: each with an id the window may send
+ * back and an address it may load (`safeAvatarUrl`); anything else, and a repeated id, is left out.
+ */
+export function picturesOf(value: unknown, origins: ReadonlySet<string>): NetEnginePlusPicture[] {
+  const pictures: NetEnginePlusPicture[] = []
+  for (const entry of Array.isArray(value) ? value.slice(0, 64) : []) {
+    const raw = entry && typeof entry === 'object' ? (entry as Json) : {}
+    const url = safeAvatarUrl(raw.url, origins)
+    if (isPlusPictureId(raw.id) && url && !pictures.some((p) => p.id === raw.id)) pictures.push({ id: raw.id, url })
+  }
+  return pictures
+}
+
+/** `{username, avatarUrl, revision}` from `plus.status` `profile` or a `plus.profile` event; undefined when unusable. */
+export function profileOf(value: unknown, origins: ReadonlySet<string>): NetEnginePlusProfile | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Json
+  const username = str(raw.username)?.trim()
+  const avatarUrl = safeAvatarUrl(raw.avatarUrl, origins)
+  const revision = typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : 0
+  if (!username && !avatarUrl) return undefined
+  return { ...(username ? { username: username.slice(0, 64) } : {}), ...(avatarUrl ? { avatarUrl } : {}), revision }
+}
+
 const obj = (value: unknown): Json | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : undefined
 
@@ -108,15 +187,34 @@ function pool(value: unknown): NetEnginePlus['bulk'] {
   }
 }
 
+/**
+ * Plus's state from `plus.status` or a `plus.state` event (§7). A word it does not know reads as `unlinked`, never as
+ * connected; `offline` with no time reads as offline from now.
+ */
+export function readPlusState(value: Json): PlusState {
+  switch (value.state) {
+    case 'linking':
+    case 'connected':
+    case 'degraded':
+      return { state: value.state }
+    case 'offline':
+      return { state: 'offline', since: num(value.since) ?? Math.floor(Date.now() / 1000) }
+    default:
+      return { state: 'unlinked' }
+  }
+}
+
 function relayClass(value: unknown): NetEngineRelayClass | undefined {
   const c = obj(value)
   const state = str(c?.state)
   if (!c || (state !== 'funded' && state !== 'paused' && state !== 'unfunded')) return undefined
+  const error = str(c.refill_error)
+  const refillError = error === 'unauthorized' ? 'policy_denied' : error === 'unlinked' ? 'revoked' : error
   return {
     state,
     bytesLeft: num(c.bytes_left) ?? 0,
     ...(num(c.lasts_secs) !== undefined ? { lastsSecs: num(c.lasts_secs) } : {}),
-    ...(str(c.refill_error) ? { refillError: str(c.refill_error) } : {})
+    ...(refillError ? { refillError } : {})
   }
 }
 
@@ -155,12 +253,12 @@ function localCode(error: unknown): string | undefined {
  * A helper failure as the window shows it; its code stays in `details.reason`, and a failure on this computer
  * keeps what failed in `details.local`.
  */
-function plusError(error: unknown): NetError {
+function plusError(error: unknown, texts: Record<string, string> = PLUS_TEXT): NetError {
   const code = helperCode(error)
   if (!code) return error instanceof NetError ? error : new NetError('internal', PLUS_FAILED)
   const local = localCode(error)
-  const text = (local && PLUS_LOCAL_TEXT[local]) || PLUS_TEXT[code]
-  const kind = code === 'unreachable' ? 'route_unreachable' : text && !local ? 'forbidden' : 'internal'
+  const text = (local && PLUS_LOCAL_TEXT[local]) || texts[code]
+  const kind = code === 'unreachable' ? 'route_unreachable' : code === 'unlinked' ? 'revoked' : text && !local ? 'forbidden' : 'internal'
   return new NetError(kind, text ?? PLUS_FAILED, { details: { reason: code, ...(local ? { local } : {}) } })
 }
 
@@ -171,12 +269,21 @@ function plusError(error: unknown): NetError {
  */
 export class EnginePlus {
   private plus?: NetEnginePlus
+  /** Plus had removed this computer when it last signed out (`plus.link` `already_unlinked`): said until a sign-in. */
+  private revoked = false
+  private statusRevision = 0
+  private linkGeneration = 0
+  private linkIdentity?: string
+  private readonly linkListeners = new Set<(gen: number, linked: boolean, account?: string) => void>()
+  private signingOut = false
   /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
   /** The Plus address the helper uses (`plus.status`'s `url`): a sign-in page must be on it. */
   private origin?: string
   /** Plus refused the last code handed back for the sign-in under way; cleared by a new start or code. */
   private codeRejected = false
+  /** The default pictures' ids the last `pictures()` read offered: the only ones `setPicture` sends. */
+  private offered = new Set<string>()
   private removals = new Map<string, NetEngineRemoval>()
   private asks: NetEngineRemovalAsk[] = []
   private helper?: EngineHelper
@@ -188,19 +295,57 @@ export class EnginePlus {
     this.account = new EngineAccount(changed)
   }
 
+  /** Whether this computer is signed in to Mousse ID, as the helper last said. */
+  linked(): boolean {
+    return plusLinked(this.plus)
+  }
+
+  /** Monotonic counter bumped whenever the helper restarts, unlinks, or changes linked account. */
+  generation(): number {
+    return this.linkGeneration
+  }
+
+  /** Subscribes to link generation changes (attach, unlink, link/account change). */
+  onLinkChange(listener: (gen: number, linked: boolean, account?: string) => void): () => void {
+    this.linkListeners.add(listener)
+    return () => {
+      this.linkListeners.delete(listener)
+    }
+  }
+
+  private bumpLink(linked: boolean, account?: string): void {
+    this.linkGeneration++
+    this.linkIdentity = linked ? (account ?? 'linked') : 'unlinked'
+    for (const listener of [...this.linkListeners]) {
+      try {
+        listener(this.linkGeneration, linked, account)
+      } catch {
+        // One listener cannot block other link observers.
+      }
+    }
+  }
+
   /** A helper said hello: nothing the last one said stands; read its state, and follow its events. */
   attach(helper: EngineHelper): void {
     this.off?.()
     this.helper = helper
     this.plus = undefined
+    this.revoked = false
+    this.statusRevision++
+    this.linkGeneration++
+    this.linkIdentity = undefined
     this.relay = undefined
     this.origin = undefined
     this.codeRejected = false
+    this.offered = new Set()
     this.removals = new Map()
     this.asks = []
     this.account.attach(helper)
     this.off = helper.onEvent((event) => this.event(event))
-    if (enginePlusOn()) void this.read(helper, 'plus.status', (reply) => this.status(reply))
+    const revision = this.statusRevision
+    if (enginePlusOn()) void this.read(helper, 'plus.status', (reply) => {
+      if (this.statusRevision === revision) this.status(reply)
+    })
     void this.read(helper, 'removal.list', (reply) => this.list(reply))
   }
 
@@ -223,8 +368,11 @@ export class EnginePlus {
     }
   }
 
-  /** What `netEngine.status` carries; `nameOf` names a host this computer is paired with. */
-  view(nameOf: (identity: string) => string | undefined = () => undefined): {
+  /**
+   * What `netEngine.status` carries; `nameOf` names a host this computer is paired with, and `relayInUse` says a
+   * connection runs through a Mousse relay now.
+   */
+  view(nameOf: (identity: string) => string | undefined = () => undefined, relayInUse = false): {
     plus?: NetEnginePlus
     removals?: NetEngineRemoval[]
     removalAsks?: NetEngineRemovalAsk[]
@@ -235,7 +383,9 @@ export class EnginePlus {
       return hostName ? { ...item, hostName } : item
     }
     return {
-      ...(this.plus && enginePlusOn() ? { plus: this.plus } : {}),
+      ...(this.plus && enginePlusOn()
+        ? { plus: { ...this.plus, dashboard: plusDashboardOrigin(), ...(relayInUse ? { relayInUse: true } : {}) } }
+        : {}),
       ...(this.removals.size ? { removals: [...this.removals.values()].map(named) } : {}),
       ...(this.asks.length ? { removalAsks: this.asks.map(named) } : {}),
       ...this.account.view()
@@ -243,19 +393,32 @@ export class EnginePlus {
   }
 
   private status(reply: Json): void {
-    const account = obj(reply.account)
-    const usage = obj(reply.usage)
+    ++this.statusRevision
     const link = obj(reply.link)
+    const state = readPlusState(reply)
+    if (state.state !== 'unlinked') this.revoked = false
+    const linked = plusLinked(state)
+    const account = linked ? obj(reply.account) : undefined
+    const usage = linked ? obj(reply.usage) : undefined
     const relay = this.relay
-    const wasLinked = this.plus?.linked
+    const wasLinked = this.plus && plusLinked(this.plus)
     this.origin = originOf(str(reply.url)) ?? this.origin
+    const linkResult = this.revoked ? 'revoked' : str(reply.link_result)
+    const linkedAccount = linked ? str(reply.linked_account) : undefined
+    // A Plus or helper without profiles sends none: the window shows the default picture. A status read before a newer
+    // profile arrived (a picture just chosen, a `plus.profile` event) does not take it back while the account is the
+    // same one.
+    const read = linked ? profileOf(reply.profile, this.pictureOrigins()) : undefined
+    const held = linked && this.plus && plusLinked(this.plus) && this.plus.linkedAccount === linkedAccount ? this.plus.profile : undefined
+    const profile = held && (!read || read.revision < held.revision) ? held : read
     this.plus = {
+      ...state,
       configured: reply.configured !== false,
-      linked: reply.linked === true,
       // A sign-in page off the Plus address is not shown.
-      ...(link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
-      ...(str(reply.link_result) ? { linkResult: str(reply.link_result) } : {}),
-      ...(str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
+      ...(state.state === 'linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
+      ...(linkResult ? { linkResult } : {}),
+      ...(linkedAccount ? { linkedAccount } : {}),
+      ...(profile ? { profile } : {}),
       ...(this.codeRejected && link ? { codeRejected: true } : {}),
       ...(str(account?.plan) ? { plan: str(account?.plan) } : {}),
       ...(str(account?.plan_id) ? { planId: str(account?.plan_id) } : {}),
@@ -263,10 +426,29 @@ export class EnginePlus {
       ...(pool(usage?.bulk) ? { bulk: pool(usage?.bulk) } : {}),
       ...(pool(usage?.interactive) ? { interactive: pool(usage?.interactive) } : {}),
       ...(num(usage?.period_ends_at) ? { usageResetsAt: num(usage?.period_ends_at) } : {}),
-      ...(num(reply.unreachable_since) ? { unreachableSince: num(reply.unreachable_since) } : {}),
-      ...(relay ? { relay } : {})
+      ...(linked && relay ? { relay } : {})
     }
-    if (wasLinked !== undefined && wasLinked !== this.plus.linked) this.account.plusLinkChanged()
+    if (wasLinked !== undefined && wasLinked !== linked) this.account.plusLinkChanged()
+    const nextIdentity = linked ? (linkedAccount ?? 'linked') : 'unlinked'
+    if (this.linkIdentity !== nextIdentity) this.bumpLink(linked, linkedAccount)
+    this.changed()
+  }
+
+  /**
+   * Where a Mousse ID picture may come from: the Plus address the helper uses, and the default Plus address, which
+   * Plus builds every picture address from (a helper pointed at another address of the same Plus still gets those).
+   */
+  private pictureOrigins(): Set<string> {
+    const origins = new Set([originOf(DEFAULT_PLUS_URL)!])
+    if (this.origin) origins.add(this.origin)
+    return origins
+  }
+
+  /** A new revision of the Mousse ID profile shows; an older one, or one while signed out, is dropped. */
+  private showProfile(value: unknown): void {
+    const profile = profileOf(value, this.pictureOrigins())
+    if (!this.plus || !plusLinked(this.plus) || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
+    this.plus = { ...this.plus, profile }
     this.changed()
   }
 
@@ -283,9 +465,17 @@ export class EnginePlus {
   private event(event: Json): void {
     if (typeof event.ev === 'string' && event.ev.startsWith('plus.') && !enginePlusOn()) return
     switch (event.ev) {
+      // `plus.state` carries the whole status, on every change of the state (§7).
       case 'plus.status':
+      case 'plus.state':
         return this.status(event)
       case 'plus.link':
+        this.statusRevision++
+        if (event.state === 'unlinked') {
+          this.revoked = !this.signingOut && event.already_unlinked === true
+          this.linkIdentity = undefined
+          this.status({ configured: this.plus?.configured, state: 'unlinked' })
+        }
         // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer
         // signed out. Either way, read the whole state again.
         this.codeRejected = event.state === 'code_rejected'
@@ -294,14 +484,8 @@ export class EnginePlus {
         // is signed out, with nothing to show as an error.
         void this.refreshStatus()
         return
-      case 'plus.reach': {
-        if (!this.plus) return
-        const since = num(event.since)
-        this.plus = { ...this.plus }
-        if (event.reachable === false && since) this.plus.unreachableSince = since
-        else delete this.plus.unreachableSince
-        return this.changed()
-      }
+      case 'plus.profile':
+        return this.showProfile(event)
       case 'plus.relay': {
         const interactive = relayClass(event.interactive)
         const bulk = relayClass(event.bulk)
@@ -346,7 +530,7 @@ export class EnginePlus {
   /** The Plus relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
   private setRelay(relay: NonNullable<NetEnginePlus['relay']>): void {
     this.relay = relay
-    if (this.plus) this.plus = { ...this.plus, relay }
+    if (plusLinked(this.plus)) this.plus = { ...this.plus!, relay }
     this.changed()
   }
 
@@ -383,18 +567,21 @@ export class EnginePlus {
   private async refreshStatus(): Promise<void> {
     if (!enginePlusOn()) return
     try {
-      this.status(await this.require().request('plus.status'))
+      const helper = this.require()
+      const revision = this.statusRevision
+      const status = await helper.request('plus.status')
+      if (this.helper === helper && this.statusRevision === revision) this.status(status)
     } catch {
       // Read again on the next event.
     }
   }
 
-  private async call(op: string, fields: Json = {}): Promise<Json> {
+  private async call(op: string, fields: Json = {}, texts?: Record<string, string>): Promise<Json> {
     if (op.startsWith('plus.') && !enginePlusOn()) throw new NetError('forbidden', PLUS_TEXT.plus_off!)
     try {
       return await this.require().request(op, fields)
     } catch (error) {
-      throw plusError(error)
+      throw plusError(error, texts)
     }
   }
 
@@ -437,12 +624,49 @@ export class EnginePlus {
   }
 
   async refresh(): Promise<void> {
-    this.status(await this.call('plus.refresh'))
+    const revision = this.statusRevision
+    const reply = await this.call('plus.refresh')
+    if (this.statusRevision === revision) this.status(reply)
+  }
+
+  /**
+   * The default pictures Plus offers, for the picker: only those this computer may load, which `setPicture` then
+   * takes. None to offer is an error, and so is a list that came from a helper that restarted meanwhile.
+   */
+  async pictures(): Promise<NetEnginePlusPicture[]> {
+    const helper = this.helper
+    const pictures = picturesOf((await this.call('plus.profile.defaults')).defaults, this.pictureOrigins())
+    // A list read from a helper that has since restarted is not kept, so it is not answered either.
+    if (this.helper !== helper) throw new NetError('internal', PLUS_FAILED)
+    this.offered = new Set(pictures.map((picture) => picture.id))
+    // None at all (Plus sent none, or none it sent may be loaded) reads as one plain line, not an empty grid.
+    if (!pictures.length) throw new NetError('internal', NO_PICTURES)
+    return pictures
+  }
+
+  /**
+   * Choose default picture `id`, one the last `pictures()` offered (anything else is refused before Plus is asked).
+   * Plus answers the profile as it is now, which shows at once under the same revision rule as the `plus.profile`
+   * event the helper also sends, unless this computer signed out or into another account meanwhile.
+   */
+  async setPicture(id: string): Promise<void> {
+    if (!this.offered.has(id)) throw new NetError('bad_request', PICTURE_NOT_OFFERED)
+    const helper = this.helper
+    const account = this.plus?.linkedAccount
+    const reply = await this.call('plus.profile.set', { avatar: id }, PICTURE_TEXT)
+    if (this.helper !== helper || !plusLinked(this.plus) || this.plus?.linkedAccount !== account) return
+    this.showProfile(reply.profile)
   }
 
   async signOut(): Promise<void> {
-    await this.call('plus.unlink')
-    await this.refreshStatus()
+    this.signingOut = true
+    try {
+      await this.call('plus.unlink')
+      this.revoked = false
+    } finally {
+      this.signingOut = false
+      await this.refreshStatus()
+    }
   }
 
   /** For each host where this computer is an owner: the grant its last list named for `identity`. */

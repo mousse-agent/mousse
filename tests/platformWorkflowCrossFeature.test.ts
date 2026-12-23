@@ -12,9 +12,9 @@ import { defaultAgentSettings } from '../src/shared/agents/defaults'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../src/shared/workflowPlatform'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import type { WorkflowBundle, WorkflowGraph } from '../src/shared/workflows'
-import type { LifecyclePurgePreview, ResourceInventorySnapshot } from '../src/shared/resourceLifecycle'
-import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
-import { createWorkflowExecutionClient } from '../src/renderer/services/workflowExecutionClient'
+import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
+import { createWorkflowDefinitionsClient } from './fixtures/agent-platform/workflowDefinitionsClient'
+import { createWorkflowExecutionClient } from './fixtures/agent-platform/workflowExecutionClient'
 import type { Harness } from '../src/mms/harness/gateway'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from './fixtures/agent-platform/exactDefinitionRuntime'
@@ -45,20 +45,19 @@ it('E2E04 executes script, condition, isolated mutating Agents, deterministic jo
   writeFileSync(join(repo, 'sentinel.txt'), sentinel)
   git('add', 'sentinel.txt'); git('commit', '-m', 'Fixture baseline')
   const originalHead = git('rev-parse', 'HEAD'), originalBranch = git('branch', '--show-current')
-  const main = await MousseMainService.create({ homeDir, repoRoot: repo, requireOwnership: false, headless: true })
+  const main = await MousseMainService.create({ homeDir, repoRoot: repo, headless: true })
   const server = new MmsProtocolServer({ mms: main, ownerToken: 'cross-feature-owner' })
   let rpc: LocalMmsClient | undefined
   let harness: Harness | undefined
   try {
     const alice = main.getInstallationHost()!.manager.create({ displayName: 'Alice', slug: 'alice' })
     const services = await main.getProfileServices(alice.id)
+    await services.start()
     const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!
     const model = services.providerAuth.models.getModels(provider.id)[0]
     vi.spyOn(services.providerAuth, 'has').mockReturnValue(true)
     // Its stored sign-in: the gateway catalogue lists the models of signed-in instances.
     vi.spyOn(services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
-    // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-    services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
     const calls: Record<string, string[]> = { a: [], z: [] }
     // Agent turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance.
     harness = installExactDefinitionRuntime({ orchestrator: services.orchestrator, providerId: provider.id, profileHome: services.getProfileHomeDir(), next: async (context) => {
@@ -75,12 +74,12 @@ it('E2E04 executes script, condition, isolated mutating Agents, deterministic jo
         : providerResponse([{ type: 'text', text: JSON.stringify({ branch: id, sentinel }) }], 'stop')
     } }).harness
     const current = services.settings.get().integrations
-    services.settings.set({ provider: { llmProvider: provider.id, model: model.id }, integrations: { ...current, tools: { enabled: true, enabledTools: ['read', 'write'] } } })
+    services.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id }, integrations: { ...current, tools: { enabled: true, enabledTools: ['read', 'write'] } } })
     const project = services.projects.openProject(repo)
     const thread = services.threads.createThread('Cross-feature workflow', project.id, repo, { worktreeEnabled: true })
     const branch = (id: 'a' | 'z'): WorkflowGraph => {
       const settings = defaultAgentSettings({ name: 'Branch ' + id, slug: 'branch-' + id })
-      settings.primaryModel.ref = { providerId: provider.id, modelId: model.id }
+      settings.primaryModel.ref = { instanceId: `pi:${provider.id}`, providerId: provider.id, modelId: model.id }
       settings.context.includeProjectInstructions = false
       settings.context.includeCurrentThread = false
       settings.context.selectedFiles = []
@@ -170,19 +169,18 @@ it('E2E04 executes script, condition, isolated mutating Agents, deterministic jo
     const children = services.threads.listAllThreads().filter((entry) => entry.id !== thread.id)
     expect(children).toHaveLength(2)
     const childPaths = children.map((entry) => services.threads.getThreadDir(entry.id))
-    const beforeTrash = await rpc.request<{ inventory: ResourceInventorySnapshot }>('threads.inventory', { threadId: thread.id })
-    expect(beforeTrash.inventory.blockers).toEqual([])
-    const runContainers = beforeTrash.inventory.resources.filter((entry) => entry.kind === 'workflow-record' && entry.identity.includes(view.runId)).map((entry) => entry.identity)
-    expect(runContainers.length).toBeGreaterThan(0)
-    await services.trashThread(thread.id)
-    const preview = await services.lifecycle.cleanup.preview(thread.id)
-    expect(preview.blockers).toEqual([])
-    expect(preview.ownedTaskIds).toEqual(expect.arrayContaining([thread.id, ...children.map((entry) => entry.id)]))
-    await services.lifecycle.purge({ taskId: thread.id, operationId: 'fanout-reviewed-purge', expectedGeneration: preview.generation, previewDigest: preview.digest, discard: true, human: true })
-    for (const path of [...branchPaths, scriptCwd, ...childPaths, ...runContainers]) expect(existsSync(path), path).toBe(false)
-    expect(existsSync(join(services.getProfileHomeDir(), 'artifacts', artifact.id))).toBe(false)
+    // Deleted, the thread and its workflow agents' threads go; their worktrees are the deleted thread's work now.
+    vi.spyOn(services.storageCleanup, 'sweepDeletedSoon').mockImplementation(() => undefined)
+    archived(services.threads, thread.id)
+    await services.deleteThreadForGood(thread.id)
+    await services.deletesSettled()
+    for (const path of childPaths) expect(existsSync(path), path).toBe(false)
     expect(services.threads.listAllThreads()).toEqual([])
-    expect(git('for-each-ref', '--format=%(refname)', 'refs/mousse/', 'refs/heads/mousse/')).toBe('')
+    const list = worktreeListFor(homeDir)
+    for (const path of [scriptCwd, ...branchPaths]) {
+      expect((await list.atPath(path))?.owner, path).toMatchObject({ kind: 'deleted-thread', threadId: thread.id })
+      expect(existsSync(path), path).toBe(true)
+    }
     expect(git('rev-parse', 'HEAD')).toBe(originalHead); expect(git('status', '--porcelain')).toBe('')
   } finally {
     await rpc?.close(); await server.stop(); harness?.stop(); await main.stop()

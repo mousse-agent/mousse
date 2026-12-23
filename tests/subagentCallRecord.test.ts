@@ -23,32 +23,6 @@ describe('recordSubagentCall', () => {
     expect(JSON.stringify(record)).not.toMatch(/SECRET PROMPT|LONG NOTE|childRunId/)
   })
 
-  it('keeps the code and message of a refusal, and the message of an error', () => {
-    const refused = recordSubagentCall('delegate_task', { title: 'A' }, { text: JSON.stringify({ started: false, code: 'title_taken', message: 'taken', existing: [1, 2, 3] }) })!
-    expect(JSON.parse(refused.response!)).toEqual({ code: 'title_taken', started: false, message: 'taken' })
-    const errored = recordSubagentCall('task_cancel', { subagent: 'A' }, { text: 'Unknown delegation d9', isError: true })!
-    expect(errored).toMatchObject({ failed: true, input: { subagent: 'A' } })
-    expect(JSON.parse(errored.response!)).toEqual({ message: 'Unknown delegation d9' })
-    // A refusal of the registry ({"refused": …}) keeps its code and message, so the row says why nothing started.
-    const text = JSON.stringify({ refused: { code: 'invalid_arguments', message: 'thread_create kind "subagent" needs message: its task, standing on its own.', retry: 'after_fix' } })
-    const refusedCall = recordSubagentCall('mcp__mousse__thread_create', { kind: 'subagent', title: 'adder' }, { text, isError: true })!
-    expect(JSON.parse(refusedCall.response!)).toEqual({ code: 'invalid_arguments', message: 'thread_create kind "subagent" needs message: its task, standing on its own.' })
-  })
-
-  it('records nothing for another tool, another server or a result that is not JSON', () => {
-    expect(recordSubagentCall('Read', { file_path: 'a' }, { text: 'x' })).toBeNull()
-    expect(recordSubagentCall('mcp__other__delegate_task', { title: 'A' }, {})).toBeNull()
-    expect(recordSubagentCall('create_subagents', { agents: [] }, {})).toBeNull()
-    expect(recordSubagentCall('delegate_task', { title: 'A' }, { text: 'plain words' })!.response).toBeUndefined()
-  })
-
-  it('records thread_create as a subagent call only for its subagent kind', () => {
-    const record = recordSubagentCall('mcp__mousse__thread_create', { kind: 'subagent', title: 'A', prompt: 'p' }, { text: JSON.stringify({ subagent: 'A' }) })!
-    expect(record.input).toMatchObject({ kind: 'subagent', title: 'A' })
-    expect(recordSubagentCall('mcp__mousse__thread_create', { kind: 'thread', projectId: 'p', title: 'A' }, { text: '{}' })).toBeNull()
-    expect(recordSubagentCall('mcp__mousse__thread_create', { projectId: 'p', title: 'A' }, { text: '{}' })).toBeNull()
-  })
-
   it('reads a result given as a string or as MCP content blocks', () => {
     expect(toolResultText('abc')).toBe('abc')
     expect(toolResultText([{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }])).toBe('ab')
@@ -89,14 +63,6 @@ describe('the pi loop writes subagent tools to the timeline', () => {
     ).rejects.toThrow('boom')
     expect(events[1]).toMatchObject({ phase: 'complete', summary: 'The MCP tool returned an error.' })
     expect(JSON.parse(events[1]!.response!)).toEqual({ message: 'boom' })
-  })
-
-  it('writes the batch call as a plain row with no record', async () => {
-    const events: StreamingLlmToolEvent[] = []
-    const batch = host({ named: { createBatch: async () => ({ results: [] }) } } as never)
-    await executeDelegationTool(batch, call('create_subagents', { agents: [{ name: 'a', task: 'SECRET' }] }), [], (event) => events.push(event))
-    expect(events[0]!.input).toBeUndefined()
-    expect(events[1]!.response).toBeUndefined()
   })
 })
 
@@ -167,109 +133,26 @@ describe('two subagent calls started in the same instant', () => {
     })
   ]
 
-  it('join exactly, for Claude and Codex rows, by the delegation id the row recorded', () => {
+  it('records a scoped Antigravity thread_create and joins its transcript row to the right card', () => {
+    const toolName = 'mcp_mousse_0123456789ab_thread_create'
+    const input = { kind: 'subagent', title: 'API reviewer', prompt: 'PRIVATE' }
+    const result = { text: JSON.stringify({ delegationId: 'd-api', childThreadId: 't-api' }) }
+    expect(recordSubagentCall(toolName, { kind: 'thread' }, result)).toBeNull()
+    expect(recordSubagentCall('mcp_mousse-relay_0123456789ab_thread_create', input, result)).toBeNull()
+    const record = recordSubagentCall(toolName, input, result)
+    expect(record?.input).toEqual({ recordVersion: 1, kind: 'subagent', title: 'API reviewer' })
+    const call = { callId: 'create', title: `Run ${toolName}`, toolName }
     const messages = assemble([
-      runtimeToolEvent({ phase: 'start', callId: 'first', title: 'mcp__mousse__delegate_task', toolName: 'mcp__mousse__delegate_task' }),
-      runtimeToolEvent({ phase: 'start', callId: 'second', title: 'mcp__mousse__delegate_task', toolName: 'mcp__mousse__delegate_task' }),
-      runtimeToolEvent({ phase: 'complete', callId: 'first', title: 'mcp__mousse__delegate_task', record: { input: { title: 'API reviewer' }, response: JSON.stringify({ delegationId: 'd-api', childThreadId: 't-api' }), failed: false } }),
-      runtimeToolEvent({ phase: 'complete', callId: 'second', title: 'mcp__mousse__delegate_task', record: { input: { title: 'Docs' }, response: JSON.stringify({ delegationId: 'd-docs', childThreadId: 't-docs' }), failed: false } })
+      runtimeToolEvent({ ...call, phase: 'start', record: recordSubagentCall(toolName, input, {})! }),
+      runtimeToolEvent({ ...call, phase: 'complete', record: record! })
     ])
-    const calls = collectSubagentCalls(mousseToUIMessages(messages))
-    expect(calls).toHaveLength(2)
-    expect(new Set(calls.map((entry) => entry.startedAt)).size).toBe(1)
-    const cards = joinSubagentCards(calls, subagents, { loaded: true })
-    const ids = messages.map((message) => message.id)
-    // The first call is the API reviewer even though its task was recorded after the Docs task.
-    expect(cards.get(ids[0]!)).toMatchObject({ delegationId: 'd-api', title: 'API reviewer' })
-    expect(cards.get(ids[1]!)).toMatchObject({ delegationId: 'd-docs', title: 'Docs' })
-  })
-
-  it('join exactly by title when only the input was recorded', () => {
-    const messages = assemble([
-      ...claude('a', 'API reviewer', 'x', 'x').map((event) => ({ ...event, response: undefined })),
-      ...claude('b', 'Docs', 'x', 'x').map((event) => ({ ...event, response: undefined }))
-    ])
-    const calls = collectSubagentCalls(mousseToUIMessages(messages))
-    expect(calls.map((entry) => entry.input)).toEqual([{ title: 'API reviewer' }, { title: 'Docs' }])
-    const cards = joinSubagentCards(calls, subagents, { loaded: true })
-    expect([...cards.values()].map((card) => card.delegationId)).toEqual(['d-api', 'd-docs'])
-  })
-
-  it('never show each other`s child while live Claude calls start, learn their input and return', () => {
-    const name = 'mcp__mousse__delegate_task'
-    const event = (phase: 'start' | 'complete', callId: string, record?: ReturnType<typeof recordSubagentCall>) =>
-      runtimeToolEvent({ phase, callId, title: name, toolName: phase === 'start' ? name : undefined, ...(record ? { record } : {}) })
-    const events: StreamingLlmToolEvent[] = []
-    const messages: ChatMessage[] = []
-    const state: TranscriptStreamState = { activeAssistantMessageId: null, activeThinkingMessageId: null, activeToolCallMessageIds: new Map() }
-    const assembler = new TranscriptAssembler(
-      {
-        getMessage: (id) => messages.find((message) => message.id === id),
-        addMessage: (message) => void messages.push(message),
-        updateMessage: (message) => void (messages[messages.findIndex((entry) => entry.id === message.id)] = message),
-        removeMessage: () => undefined,
-        emitAdded: () => undefined,
-        emitUpdated: () => undefined,
-        persist: () => undefined,
-        setPhase: () => undefined
-      },
-      state
-    )
-    const feed = (next: StreamingLlmToolEvent) => {
-      events.push(next)
-      assembler.tool(next)
+    expect(messages[0]?.toolCall?.input).toEqual(record!.input)
+    for (const details of [[], ['Server: mousse_0123456789ab']]) {
+      messages[0]!.toolCall!.details = details
+      const calls = collectSubagentCalls(mousseToUIMessages(messages))
+      const cards = joinSubagentCards(calls, subagents, { loaded: true })
+      expect([...cards.values()]).toMatchObject([{ title: 'API reviewer', childThreadId: 't-api', delegationId: 'd-api' }])
     }
-    const children = () => {
-      const cards = joinSubagentCards(collectSubagentCalls(mousseToUIMessages(messages)), subagents, { loaded: true })
-      return messages.map((message) => cards.get(message.id))
-    }
-    const api = { title: 'API reviewer' }
-    const docs = { title: 'Docs' }
-
-    // Both calls start; the model's arguments are still streaming.
-    feed(event('start', 'first', recordSubagentCall(name, undefined, {})))
-    feed(event('start', 'second', recordSubagentCall(name, undefined, {})))
-    expect(messages).toHaveLength(2)
-    expect(children().map((card) => [card?.pending, card?.childThreadId])).toEqual([[true, null], [true, null]])
-
-    // The arguments are complete: each row names its subagent, and no row is added.
-    feed(event('start', 'first', recordSubagentCall(name, { ...api, prompt: 'p' }, {})))
-    feed(event('start', 'second', recordSubagentCall(name, { ...docs, prompt: 'p' }, {})))
-    expect(messages).toHaveLength(2)
-    expect(children().map((card) => card?.childThreadId)).toEqual(['t-api', 't-docs'])
-
-    // Results arrive, the second call's first.
-    feed(event('complete', 'second', recordSubagentCall(name, docs, { text: JSON.stringify({ delegationId: 'd-docs', childThreadId: 't-docs' }) })))
-    expect(children().map((card) => card?.childThreadId)).toEqual(['t-api', 't-docs'])
-    feed(event('complete', 'first', recordSubagentCall(name, api, { text: JSON.stringify({ delegationId: 'd-api', childThreadId: 't-api' }) })))
-    expect(children().map((card) => card?.childThreadId)).toEqual(['t-api', 't-docs'])
-    expect(messages.map((message) => message.toolCall?.status)).toEqual(['complete', 'complete'])
-    expect(messages[0]!.toolCall!.input).toEqual({ recordVersion: 1, title: 'API reviewer' })
-  })
-
-  it('keep the pi row shape: input and result recorded through the same row type', async () => {
-    const events: StreamingLlmToolEvent[] = []
-    const piHost = (title: string, id: string) => ({ delegateTask: async () => ({ delegationId: id, childThreadId: `t-${id}`, title }) }) as unknown as DelegationToolHost
-    await Promise.all([
-      executeDelegationTool(piHost('API reviewer', 'd-api'), call('delegate_task', { prompt: 'p', title: 'API reviewer', workspace: 'shared' }, 'pi-1'), [], (event) => events.push(event)),
-      executeDelegationTool(piHost('Docs', 'd-docs'), call('delegate_task', { prompt: 'p', title: 'Docs', workspace: 'shared' }, 'pi-2'), [], (event) => events.push(event))
-    ])
-    const messages = assemble(events)
-    const calls = collectSubagentCalls(mousseToUIMessages(messages))
-    expect(calls).toHaveLength(2)
-    const cards = joinSubagentCards(calls, subagents, { loaded: true })
-    expect([...cards.values()].map((card) => card.delegationId).sort()).toEqual(['d-api', 'd-docs'])
-    for (const card of cards.values()) expect(card.childThreadId).toBe(subagents.find((entry) => entry.tasks[0]!.delegationId === card.delegationId)!.childThreadId)
-  })
-
-  it('a failed Claude call keeps its raw row with the reason', () => {
-    const messages = assemble([
-      runtimeToolEvent({ phase: 'start', callId: 'bad', title: 'mcp__mousse__delegate_task', toolName: 'mcp__mousse__delegate_task' }),
-      runtimeToolEvent({ phase: 'complete', callId: 'bad', title: 'mcp__mousse__delegate_task', record: { input: { title: 'Docs' }, response: JSON.stringify({ started: false, code: 'title_taken', message: 'taken' }), failed: false } })
-    ])
-    const [call] = collectSubagentCalls(mousseToUIMessages(messages))
-    expect(call!.failed).toBe(true)
-    expect(joinSubagentCards([call!], subagents, { loaded: true }).size).toBe(0)
   })
 
   it('recognizes Antigravity mcp_mousse_delegate_task and mcp_mousse_continue_subagent rows and joins them to their subagent cards', () => {

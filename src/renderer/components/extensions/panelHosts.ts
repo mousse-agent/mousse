@@ -2,13 +2,14 @@ import { create } from 'zustand'
 import type {
   ExtensionConnectionsView,
   ExtensionPanelCommand,
+  ExtensionPanelOpenRequest,
   ExtensionPanelOwnerKind,
   ExtensionPanelSessionSnapshot,
   ExtensionSidePanelContribution,
   ExtensionSummary
 } from '../../../shared/extensions/types'
 import type { ExtensionPanelTab } from '../../lib/surfaces'
-import { panelOwnerKey, useExtensionsStore, type ExtensionPanelOpenRequest } from '../../stores/extensionsStore'
+import { panelOwnerKey, useExtensionsStore } from '../../stores/extensionsStore'
 
 /**
  * What the two panel hosts (a thread's panel, a bot's side panel) share: which open sessions are theirs, which panels

@@ -112,11 +112,10 @@ describe('a conversion turned off after a snapshot', () => {
 })
 
 describe('the start a turn begins from', () => {
-  const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' } })
   const turn = (repo: string, turnId: string) => ({
     threadId: 'thread', turnId, conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, presentationMessageEnd: 1,
-    nativeContextStartBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' },
-    nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
+    conversationStartBoundary: { headEntryId: null },
+    conversationBoundary: { headEntryId: null }
   })
 
   it.each([
@@ -127,11 +126,10 @@ describe('the start a turn begins from', () => {
     const thread = join(base, 'thread'); mkdirSync(thread)
     const actions = new ThreadActionService(thread)
     change(repo)
-    const recorded = await actions.recordOutsideChanges(outside(repo))
-    expect(recorded.startCheck).toEqual({ workspacePath: repo, startSha: recorded.startSha })
-    expect(recorded.startCheck).toEqual(await actions.checkTurnStart(repo, recorded.startSha))
-    expect(git(repo, 'cat-file', '-t', recorded.startSha)).toBe('commit')
-    const begun = actions.beginTurn(turn(repo, 'turn'), recorded.startSha, recorded.startCheck)
-    expect(begun.startSha).toBe(recorded.startSha)
+    const start = await actions.snapshotStart({ threadId: 'thread', workspacePath: repo })
+    expect(start).toEqual(await actions.checkTurnStart(repo, start.startSha))
+    expect(git(repo, 'cat-file', '-t', start.startSha)).toBe('commit')
+    const begun = actions.beginTurn(turn(repo, 'turn'), start.startSha, start)
+    expect(begun.startSha).toBe(start.startSha)
   })
 })

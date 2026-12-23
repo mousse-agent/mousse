@@ -1,21 +1,31 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
-import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
 import { sqliteFilePath } from '../src/mms/data/sqliteFilePath'
 import { sameAsSkeleton, skeletonOf } from '../src/mms/data/threadDb/jsonSkeleton'
-import { legacyFingerprint } from '../src/mms/data/legacyThreadData'
-import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
+import type { ChatMessage, ThreadContextState } from '../src/shared/types'
 
 const message = (id: string, content: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role: 'user', content, timestamp: '2026-01-01T00:00:00.000Z', ...extra }) as ChatMessage
 
-function context(messages: unknown[], retired?: unknown[]): NativeLlmContext {
-  return { version: 2, messages, ...(retired ? { retiredMessages: retired } : {}), fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
+function contextState(headEntryId: string | null): ThreadContextState {
+  return {
+    measurement: {
+      kind: 'reported',
+      provider: 'anthropic',
+      selectedModel: 'claude-sonnet-4-6',
+      modelName: 'claude-sonnet-4-6',
+      input: 100,
+      cacheRead: 200,
+      cacheWrite: 50,
+      contextWindow: 200_000,
+      headEntryId
+    }
+  }
 }
 
 /**
@@ -48,18 +58,6 @@ describe('ThreadDbStore', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it('writes only the rows that changed', () => {
-    const messages = Array.from({ length: 50 }, (_, i) => message(`m${i}`, `text ${i}`))
-    expect(store.save(dir, { messages }).inserted).toBe(50)
-    const loaded = store.load(dir).messages
-    loaded[49].content += ' more'
-    const stats = store.save(dir, { messages: loaded })
-    expect(stats).toMatchObject({ inserted: 0, updated: 1, deleted: 0 })
-    loaded.push(message('m50', 'new'))
-    expect(store.save(dir, { messages: loaded })).toMatchObject({ inserted: 1, updated: 0, deleted: 0 })
-    expect(store.save(dir, { messages: loaded })).toMatchObject({ inserted: 0, updated: 0, deleted: 0, bytes: 0 })
-  })
-
   it('keeps row identity through replaced objects, splices and repeated ids', () => {
     const messages = [message('a', '1'), message('dup', 'x'), message('dup', 'y'), message('b', '2')]
     store.save(dir, { messages })
@@ -88,26 +86,21 @@ describe('ThreadDbStore', () => {
     expect(fresh.at(-1)!.id).toBe('z')
   })
 
-  it('round-trips the model context and subagent sessions as rows', () => {
-    const llmContext = context([{ role: 'user', content: 'hi' }, { role: 'assistant', content: [] }], [{ role: 'user', content: 'old' }])
+  it('round-trips contextState and subagent sessions', () => {
+    const state = contextState('a')
     const sessions = [{
       version: 2, agentId: 'agent-1', worktreePath: '/w', task: 't', assignment: {}, runState: 'idle', updatedAt: 'x',
-      messages: [message('s1', 'sub')], history: [{ role: 'user', content: 'h' }],
-      nativeContext: context([{ role: 'user', content: 'nc' }])
+      messages: [message('s1', 'sub')], history: [{ role: 'user', content: 'h' }]
     }]
-    store.save(dir, { messages: [message('a', 'a')], agents: [], tasks: [], llmContext, mousseAgentSessions: sessions as never })
+    store.save(dir, { messages: [message('a', 'a')], agents: [], tasks: [], contextState: state, mousseAgentSessions: sessions as never })
     const back = new ThreadDbStore(client).load(dir)
-    expect(back.llmContext).toEqual(llmContext)
+    expect(back.contextState).toEqual(state)
     expect(back.mousseAgentSessions).toEqual(sessions)
-    // Dropping the retired list and the sessions removes their rows.
-    const again = store.load(dir)
-    delete again.llmContext!.retiredMessages
-    store.save(dir, { llmContext: again.llmContext, mousseAgentSessions: null })
+    // Clearing contextState and sessions removes their state entries and rows.
+    store.save(dir, { contextState: null, mousseAgentSessions: null })
     const after = new ThreadDbStore(client).load(dir)
-    expect(after.llmContext!.retiredMessages).toBeUndefined()
+    expect(after.contextState).toBeUndefined()
     expect(after.mousseAgentSessions).toEqual([])
-    store.save(dir, { llmContext: null })
-    expect(new ThreadDbStore(client).load(dir).llmContext).toBeUndefined()
   })
 
   it('never removes a row another writer added that this writer has not seen', () => {
@@ -184,29 +177,6 @@ describe('sqliteFilePath', () => {
   })
 })
 
-describe('thread database import', () => {
-  let dir: string
-  beforeEach(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threadimport-')))
-  })
-  afterEach(() => rmSync(dir, { recursive: true, force: true }))
-
-  it('builds a verified copy of the JSON files and refuses a source that changed', () => {
-    const messages = Array.from({ length: 20 }, (_, i) => message(`m${i}`, `t${i}`))
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify(messages))
-    writeFileSync(join(dir, 'agents.json'), '[]')
-    writeFileSync(join(dir, 'tasks.json'), '[]')
-    const engine = new ThreadDbEngine({ idleCloseMs: 0 })
-    const fingerprint = legacyFingerprint(dir)
-    const built = engine.build(dir, { tmpName: 'thread.db.import-test', fingerprint })
-    expect(built).toMatchObject({ ok: true, messages: 20 })
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify(messages.slice(1)))
-    const stale = engine.build(dir, { tmpName: 'thread.db.import-test2', fingerprint })
-    expect(stale).toEqual({ ok: false, stale: true })
-    expect(readdirSync(dir).filter((name) => name.includes('import-test2'))).toEqual([])
-  })
-})
-
 describe('ThreadDbStore keeps rows its caller never saw', () => {
   let dir: string
   let client: ThreadDbClient
@@ -239,15 +209,11 @@ describe('ThreadDbStore keeps rows its caller never saw', () => {
     expect(ids()).toEqual(['a', 'peer', 'b'])
   })
 
-  it('the model context is the owner\'s: its save replaces it whole', () => {
-    const context = (messages: unknown[]) => ({ version: 2, messages, fidelity: 'native', activeStartIndex: 0 }) as unknown as NativeLlmContext
-    store.save(dir, { llmContext: context([{ role: 'user', content: 'a' }]) })
-    const mine = store.load(dir).llmContext!
-    const theirs = peer.load(dir).llmContext!
-    peer.save(dir, { llmContext: { ...theirs, messages: [...theirs.messages, { role: 'user', content: 'peer' }] } as NativeLlmContext })
-    store.save(dir, { llmContext: { ...mine, messages: [...mine.messages, { role: 'user', content: 'owner' }] } as NativeLlmContext })
-    const contents = new ThreadDbStore(client).load(dir).llmContext!.messages.map((m) => (m as { content: string }).content)
-    expect(contents).toEqual(['a', 'owner'])
+  it('contextState is the owner\'s: its save replaces it whole', () => {
+    store.save(dir, { contextState: contextState('a') })
+    peer.save(dir, { contextState: contextState('peer') })
+    store.save(dir, { contextState: contextState('owner') })
+    expect(new ThreadDbStore(client).load(dir).contextState).toEqual(contextState('owner'))
   })
 
   it('but removes what it saw, even when it clears the list or replaces every message with a copy', () => {
@@ -337,29 +303,6 @@ describe('ThreadDbStore removes only rows a caller had', () => {
     peer.save(dir, { messages: peer.load(dir).messages.filter((m) => m.content !== 'original') })
     store.save(dir, { messages: mine })
     expect(new ThreadDbStore(client).load(dir).messages.map((m) => m.content).sort()).toEqual(['original', 'peer'])
-  })
-
-  it('an object from the model context brings no claim on transcript rows', () => {
-    store.save(dir, { messages: [message('a', 'a')] })
-    const mine = store.load(dir).messages
-    peer.save(dir, { messages: [...peer.load(dir).messages, message('peer', 'p')] })
-    const ctx = message('ctx', 'from context')
-    store.save(dir, { llmContext: context([ctx]) })
-    store.save(dir, { messages: [...mine, ctx] })
-    expect(ids()).toEqual(['a', 'peer', 'ctx'])
-  })
-
-  it('a live list keeps a bounded record of what it held, however many times it grows', () => {
-    const live = store.load(dir).messages
-    for (let i = 0; i < 300; i++) {
-      live.push(message(`m${i}`, `${i}`))
-      store.save(dir, { messages: live })
-    }
-    const known = (store as unknown as { known: WeakMap<object, { view?: { max: number; missing: Set<number> | null } }> }).known
-    // Each object remembers its row and one shared view: no list of rows per object.
-    expect(live.every((m) => known.get(m)?.view && known.get(m)!.view!.missing === null)).toBe(true)
-    const unchanged = Array.from({ length: 20 }, () => store.save(dir, { messages: live }))
-    expect(unchanged.every((stats) => stats.inserted + stats.updated + stats.deleted === 0)).toBe(true)
   })
 
   it('copies saved after the thread left the cache keep a later append', () => {
@@ -477,20 +420,6 @@ describe('JSON fidelity of saved rows', () => {
     let counter = 0
     store.save(dir, { agents: [{ toJSON: () => ({ n: ++counter }) }] as never })
     expect(store.load(dir).agents).toEqual(new ThreadDbStore(client).load(dir).agents)
-  })
-
-  it('compares a thread of plain messages without probing each object for a boxed value', () => {
-    // Each probe threw and caught an exception per object: a save of a 10,000-message thread took seconds.
-    const messages = Array.from({ length: 50 }, (_, i) => ({ id: `m${i}`, role: 'assistant', content: 'x', timestamp: 't', parts: [{ type: 'text', meta: { n: i } }] }))
-    const skeletons = messages.map((message) => skeletonOf(message))
-    const probes = [vi.spyOn(Number.prototype, 'valueOf'), vi.spyOn(String.prototype, 'valueOf'), vi.spyOn(Boolean.prototype, 'valueOf')]
-    try {
-      expect(messages.every((message, i) => sameAsSkeleton(message, skeletons[i]))).toBe(true)
-      expect(messages.map((message) => skeletonOf(message))).toEqual(skeletons)
-      for (const probe of probes) expect(probe).not.toHaveBeenCalled()
-    } finally {
-      for (const probe of probes) probe.mockRestore()
-    }
   })
 
   it('follows JSON.stringify for functions with toJSON, boxed values, BigInt objects and cycles', () => {

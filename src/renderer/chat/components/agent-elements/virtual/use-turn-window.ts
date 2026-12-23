@@ -28,6 +28,8 @@ export type TurnWindowOptions = {
   /** A fresh array each render; the layout is rebuilt only when it differs element-wise. */
   keys: readonly string[];
   estimate: (key: string, index: number) => number;
+  /** Whether the row sits tight against the next one (`JOINED_ROW_GAP`). */
+  joined?: (index: number) => boolean;
   enabled: boolean;
   modeRef: { readonly current: FollowMode };
   /** Called before every programmatic `scrollTop` write. */
@@ -37,6 +39,11 @@ export type TurnWindowOptions = {
    * the end is written at once.
    */
   followEnd?: () => void;
+  /**
+   * A reading position to open at (a thread reopened where it was left): the window opens around that turn, with
+   * its top `offset` px below the top of the view. While the turn is not among `keys` yet, it opens at the end.
+   */
+  openAt?: { key: string; offset: number } | null;
 };
 
 /** One in-flight landing. Beginning another one, or cancelling, invalidates it. */
@@ -138,12 +145,15 @@ function initialWindow(options: TurnWindowOptions): WindowState {
     return { start: Math.min(1, n), end: Math.max(Math.min(1, n), n - 1), n };
   }
   // Before any measurement: the last rows mount first when the thread opens at
-  // the bottom.
-  const layout = buildLayout(options.keys, new Map(), options.estimate);
+  // the bottom, the rows around a reading position when it opens there.
+  const layout = buildLayout(options.keys, new Map(), options.estimate, ROW_GAP, options.joined);
+  const at = options.openAt ? options.keys.indexOf(options.openAt.key) : -1;
   const top =
-    options.modeRef.current === "following-end"
-      ? Math.max(0, layout.total - DEFAULT_VIEWPORT)
-      : 0;
+    at >= 0
+      ? Math.max(0, layout.offsets[at]! - options.openAt!.offset)
+      : options.modeRef.current === "following-end" || options.openAt
+        ? Math.max(0, layout.total - DEFAULT_VIEWPORT)
+        : 0;
   const { start, end } = computeWindow(layout, top, DEFAULT_VIEWPORT);
   return { start, end, n };
 }
@@ -217,7 +227,7 @@ function createEngine(
   };
 
   const rebuildLayout = () => {
-    layout = buildLayout(getOptions().keys, measured, estimateFor, rowGap());
+    layout = buildLayout(getOptions().keys, measured, estimateFor, rowGap(), getOptions().joined);
     keyIndex = new Map(layout.keys.map((key, index) => [key, index]));
   };
 
@@ -465,6 +475,14 @@ function createEngine(
     if (openAtEnd && container && options.modeRef.current === "following-end") {
       options.onProgrammaticScroll();
       container.scrollTop = container.scrollHeight - container.clientHeight;
+    } else if (openAtEnd && container && options.openAt) {
+      // Reopened where it was read: the window opened around that turn, and the view goes to it before the window
+      // is synced to the view and the reading point is picked.
+      const top = keyTargetScrollTop(layout, computeOrigin(), options.openAt.key, "start", container.clientHeight, options.openAt.offset);
+      if (top !== null) {
+        options.onProgrammaticScroll();
+        container.scrollTop = top;
+      }
     }
     captureAnchor(prevLayout);
     syncWindow();

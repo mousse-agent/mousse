@@ -27,6 +27,17 @@ export interface TurnUsageRecord {
   cacheWrite: number
 }
 
+export interface UsageDailyRollup {
+  day: string
+  provider: string
+  model: string
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  tokens: number
+}
+
 export interface UsageStatsSnapshot {
   turns: TurnUsageRecord[]
   providers: string[]
@@ -40,6 +51,57 @@ export interface UsageStatsSnapshot {
     cacheRatio: number
   }
   days: Record<string, { input: number; output: number; cached: number; tokens: number }>
+  /** Permanent per-day/provider/model rollups so Activity stays intact after raw turn retention. */
+  rollups?: UsageDailyRollup[]
+}
+
+export function filterUsageStatsSnapshot(
+  usage: UsageStatsSnapshot | null | undefined,
+  provider: string,
+  model: string
+): UsageStatsSnapshot {
+  if (!usage) return buildUsageStatsSnapshot([])
+  if (usage.rollups) {
+    const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0, cacheRatio: 0 }
+    const days: UsageStatsSnapshot['days'] = {}
+    const providers = new Set<string>()
+    const models = new Set<string>()
+    const matchingRollups: UsageDailyRollup[] = []
+    for (const row of usage.rollups) {
+      providers.add(row.provider)
+      models.add(row.model)
+      if ((provider !== 'all' && row.provider !== provider) || (model !== 'all' && row.model !== model)) continue
+      matchingRollups.push(row)
+      totals.input += row.input
+      totals.output += row.output
+      totals.cacheRead += row.cacheRead
+      totals.cacheWrite += row.cacheWrite
+      totals.tokens += row.tokens
+      const current = days[row.day] ?? { input: 0, output: 0, cached: 0, tokens: 0 }
+      current.input += row.input
+      current.output += row.output
+      current.cached += row.cacheRead + row.cacheWrite
+      current.tokens += row.tokens
+      days[row.day] = current
+    }
+    const cacheEligible = totals.input + totals.cacheRead
+    totals.cacheRatio = cacheEligible > 0 ? totals.cacheRead / cacheEligible : 0
+    const turns = usage.turns.filter((turn) =>
+      (provider === 'all' || turn.provider === provider) && (model === 'all' || turn.model === model)
+    )
+    return {
+      turns,
+      providers: [...providers].sort(),
+      models: [...models].sort(),
+      totals,
+      days,
+      rollups: matchingRollups
+    }
+  }
+  if (provider === 'all' && model === 'all') return usage
+  return buildUsageStatsSnapshot(usage.turns.filter((turn) =>
+    (provider === 'all' || turn.provider === provider) && (model === 'all' || turn.model === model)
+  ))
 }
 
 export function buildUsageStatsSnapshot(turns: TurnUsageRecord[]): UsageStatsSnapshot {
@@ -103,10 +165,6 @@ export function getCountForDay(record: LineEditDayRecord | undefined, filter: Li
   if (filter === 'tab') return record.orchestrator
   if (filter === 'agent') return record.manual
   return record.orchestrator + record.manual
-}
-
-function emptyDayRecord(): LineEditDayRecord {
-  return { orchestrator: 0, manual: 0 }
 }
 
 function formatDayLabel(dateKey: string): string {
@@ -282,21 +340,4 @@ export function buildHeatmapGrid(
   }
 
   return { weeks, maxCount }
-}
-
-export function mergeDayRecord(
-  days: Record<string, LineEditDayRecord>,
-  dateKey: string,
-  source: LineEditSource,
-  lines: number
-): Record<string, LineEditDayRecord> {
-  if (lines <= 0) return days
-  const existing = days[dateKey] ?? emptyDayRecord()
-  return {
-    ...days,
-    [dateKey]: {
-      ...existing,
-      [source === 'orchestrator' ? 'orchestrator' : 'manual']: existing[source] + lines
-    }
-  }
 }

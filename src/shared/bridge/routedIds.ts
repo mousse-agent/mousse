@@ -13,7 +13,6 @@
  */
 import { ensureQualified, parseQualifiedId, qualifyId } from '../threadRef'
 import { BOT_TAG } from '../botLink'
-import { withArchivedAt } from '../archivedAt'
 import { ROUTED_METHODS } from './routed'
 import {
   ROUTED_EVENT_REFS,
@@ -21,7 +20,6 @@ import {
   ROUTED_OTHER_RESULT_REFS,
   type EventRefs,
   type MethodRefs,
-  type RefPath,
   type RefPaths,
   type QualifiedEventType
 } from './refDeclarations'
@@ -31,9 +29,6 @@ export const ROUTED_THREAD_ID_KEYS: readonly string[] = ROUTED_KEY_RULE.threads
 
 /** Fields that hold a project id, wherever they are in a result or an event (`ROUTED_KEY_RULE`). */
 export const ROUTED_PROJECT_ID_KEYS: readonly string[] = ROUTED_KEY_RULE.projects
-
-/** A place in a value (`RefPath`). */
-export type IdPath = RefPath
 
 /** Params of a call that name a thread or project, which the router rewrites to the owner's own ids. */
 export const ROUTED_PARAM_THREAD_KEYS: readonly string[] = ROUTED_KEY_RULE.params.threads
@@ -55,6 +50,11 @@ export interface QualifyContext {
   node: string
   /** This computer, whose own project ids stay as they are. */
   self?: string
+  /**
+   * What this computer calls the computer with a public id (`cmp_…`): `here` for itself, its own pairing for one it is
+   * paired with, null for one it is not; undefined when it can't tell.
+   */
+  placeOf?(computer: string): string | null | undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -162,13 +162,40 @@ export function outgoingMessageText(content: string, context: QualifyContext): s
   return mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => linkId(id, context.self))
 }
 
+/**
+ * A further computer the owner names (`RefPaths.computers`), as this computer names it. The owner's `node` and `ref` hold
+ * its private pairing id for that computer, which means nothing here; `computer`, the public id, says which one it is.
+ * `local`: it is this computer, and `ref` a thread's own id here. `unpaired`: this computer has no way to it, so no `ref`.
+ */
+function computerHere(value: unknown, context: QualifyContext): unknown {
+  if (!isRecord(value) || typeof value.node !== 'string') return value
+  const { ref, ...rest } = value
+  const thread = typeof ref === 'string' ? parseQualifiedId(ref) : undefined
+  const place = typeof value.computer === 'string' ? context.placeOf?.(value.computer) : undefined
+  // Without a public id (older networking) every computer names this one by the same node.
+  if (place === 'here' || (context.self && (value.node === context.self || thread?.node === context.self)))
+    return { ...value, ...(thread ? { ref: thread.id } : {}), local: true }
+  if (place === undefined) return value
+  if (place === null) return { ...rest, unpaired: true }
+  return { ...value, node: place, ...(thread ? { ref: qualifyId(place, thread.id) } : {}) }
+}
+
 /** The value at `path`, rewritten in place of a copy; every other part is shared with `value`. */
 function rewriteAt(
   value: unknown,
   path: readonly string[],
   rewrite: (id: string) => string
 ): unknown {
-  if (!path.length) return typeof value === 'string' ? rewrite(value) : value
+  return replaceAt(value, path, (found) => (typeof found === 'string' ? rewrite(found) : found), rewrite)
+}
+
+function replaceAt(
+  value: unknown,
+  path: readonly string[],
+  replace: (found: unknown) => unknown,
+  rewrite: (id: string) => string = (id) => id
+): unknown {
+  if (!path.length) return replace(value)
   const [head, ...rest] = path
   // `name{}`: the keys of the map at `name` are the ids.
   if (head.endsWith('{}') && !rest.length) {
@@ -184,9 +211,9 @@ function rewriteAt(
   const inner = value[key]
   if (each) {
     if (!Array.isArray(inner)) return value
-    return { ...value, [key]: inner.map((item) => rewriteAt(item, rest, rewrite)) }
+    return { ...value, [key]: inner.map((item) => replaceAt(item, rest, replace, rewrite)) }
   }
-  const next = rewriteAt(inner, rest, rewrite)
+  const next = replaceAt(inner, rest, replace, rewrite)
   return next === inner ? value : { ...value, [key]: next }
 }
 
@@ -258,10 +285,9 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
     }
     // An object under `thread`, `threads`, `project` or `projects` is a thread or a project: its `id` is the id.
     if (ID_OBJECT_KEYS[key] && (isRecord(inner) || Array.isArray(inner))) {
-      // A thread from a computer that runs an older Mousse carries its archive time as `settledAt`.
       const named = (item: unknown): unknown =>
         isRecord(item) && typeof item.id === 'string'
-          ? { ...(ID_OBJECT_KEYS[key] === 'thread' ? withArchivedAt(item) : item), id: ensureQualified(context.node, item.id) }
+          ? { ...item, id: ensureQualified(context.node, item.id) }
           : item
       const next = walk(Array.isArray(inner) ? inner.map(named) : named(inner), context, depth + 1, transcript)
       if (next !== inner) set(key, next)
@@ -286,6 +312,7 @@ function rewritePaths(value: unknown, paths: RefPaths | undefined, context: Qual
     out = rewriteAt(out, path.split('.'), (id) => ensureQualified(context.node, id))
   for (const path of paths?.projects ?? [])
     out = rewriteAt(out, path.split('.'), (id) => ensureQualified(context.node, id))
+  for (const path of paths?.computers ?? []) out = replaceAt(out, path.split('.'), (found) => computerHere(found, context))
   return out
 }
 

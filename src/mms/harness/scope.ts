@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { InstanceEnabled } from '../../shared/harness/status'
 import type { HarnessScopesFile, ProjectProviderOverrides, ProviderSelection } from '../../shared/harness/types'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { upgradeSelection, type ModelPick } from '../../shared/modelSelection'
+import type { ModelPick } from '../../shared/modelSelection'
 
 /**
  * Project defaults of the profile's provider instances, in `<profileHome>/harness/scopes.json`.
@@ -107,12 +107,11 @@ export function decodeScopes(raw: unknown): HarnessScopesFile {
         if (instanceId !== '__proto__' && isRecord(entry) && typeof entry.enabled === 'boolean') project.instances[instanceId] = { enabled: entry.enabled }
     const selection = value.defaultSelection
     if (isRecord(selection) && typeof selection.instanceId === 'string' && typeof selection.model === 'string')
-      // A level packed into the model (written before #490) moves into its own field.
-      project.defaultSelection = upgradeSelection({
+      project.defaultSelection = {
         instanceId: selection.instanceId,
         model: selection.model,
         ...(typeof selection.effort === 'string' ? { effort: selection.effort } : {})
-      })
+      }
     file.projects[projectId] = project
   }
   return file

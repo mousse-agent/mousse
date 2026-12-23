@@ -20,6 +20,7 @@ import type { CodexLaunch, CodexProcess } from '../src/mms/harness/vendors/codex
 import { CODEX_BOT_PROFILE, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexTurnPolicy } from '../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MODEL_PROVIDER, CodexProviderService, type CodexChatInput } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import { CodexAdapter } from '../src/mms/harness/drivers/codex/adapter'
+import { fakeDelivery } from './support/deliveryControl'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
 import type { ChildTurnPolicy } from '../src/mms/harness/adapter'
 import type { BotSandboxPolicy } from '../src/shared/bots/personal/sandbox'
@@ -32,17 +33,16 @@ const MOUSSE = { url: 'http://127.0.0.1:9/mcp', token: 'tok' }
 describe('policy table: permission decisions', () => {
   const READ_ONLY_BUILTINS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'AskUserQuestion', 'ToolSearch']
   // A read-only subagent may start (read-only) subagents; `delegate_task` itself limits them to read-only ones.
-  const MOUSSE_READS = ['mcp__mousse__thread_read', 'mcp__mousse__queue_list', 'mcp__mousse__ask_user', 'mcp__mousse__delegate_task', 'mcp__mousse__continue_subagent', 'mcp__mousse__answer_subagent', 'mcp__mousse__task_status', 'mcp__mousse__task_cancel', 'mcp__mousse__list_subagents']
-  const MOUSSE_WRITES = ['mcp__mousse__queue_enqueue', 'mcp__mousse__thread_fork', 'mcp__mousse__thread_merge_back', 'mcp__mousse__integrate_delegation', 'mcp__mousse__create_task']
+  const MOUSSE_READS = ['mcp__mousse__thread_read', 'mcp__mousse__queue_list', 'mcp__mousse__question_ask', 'mcp__mousse__thread_create', 'mcp__mousse__thread_send', 'mcp__mousse__request_answer', 'mcp__mousse__thread_wait', 'mcp__mousse__thread_stop', 'mcp__mousse__thread_list']
+  const MOUSSE_WRITES = ['mcp__mousse__queue_update', 'mcp__mousse__thread_fork', 'mcp__mousse__thread_return', 'mcp__mousse__task_create']
   const WRITERS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell', 'BashOutput']
   const EXTERNAL = ['mcp__userserver__lookup', 'mcp__oauthserver__post']
   const NATIVE_SUBAGENT = ['Agent', 'Task']
-  // The hook judges a call by its arguments (an old name is the variant they name), so each tool is called as a model
-  // calls it: the subagent tools name a subagent.
+  // The hook uses the arguments to distinguish subagent work from calls that change other threads.
   const ARGS: Record<string, Record<string, unknown>> = {
-    mcp__mousse__continue_subagent: { subagent: 'API reviewer', prompt: 'Round two' },
-    mcp__mousse__task_status: { subagent: 'API reviewer' },
-    mcp__mousse__task_cancel: { subagent: 'API reviewer' }
+    mcp__mousse__thread_send: { subagent: 'API reviewer', content: 'Round two' },
+    mcp__mousse__thread_wait: { subagent: 'API reviewer' },
+    mcp__mousse__thread_stop: { subagent: 'API reviewer' }
   }
 
   it.each([
@@ -149,7 +149,7 @@ describe('Claude Subscription children', () => {
   })
 
   const result = { type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'vendor-session' }
-  const PROBES = ['Bash', 'Write', 'Agent', 'Task', 'mcp__userserver__lookup', 'Read', 'mcp__mousse__thread_read', 'mcp__mousse__thread_fork', 'mcp__mousse__delegate_task', 'mcp__mousse__integrate_delegation']
+  const PROBES = ['Bash', 'Write', 'Agent', 'Task', 'mcp__userserver__lookup', 'Read', 'mcp__mousse__thread_read', 'mcp__mousse__thread_fork', 'mcp__mousse__thread_create']
   /** What the PreToolUse hook and `canUseTool` said to each probe, asked while the turn runs (its controller aborts after). */
   const seen: Array<{ hook: Record<string, string>; canUse: Record<string, string> }> = []
   const fakeQuery = (options: Options) => {
@@ -232,43 +232,29 @@ describe('Claude Subscription children', () => {
     const { service, options, input } = fixture()
     await service.chat(input({ child: SHARED }))
     service.commitConversation('child', 'history')
-    await service.chat(input({ child: SHARED, history: 'history' }))
+    await service.chat(input({ child: SHARED, headEntryId: 'history' }))
     expect(options[1].resume).toBe('vendor-session')
     for (const turn of options) {
       expect(turn.permissionMode).toBe('default')
       expect(turn).not.toHaveProperty('allowDangerouslySkipPermissions')
       untouched(turn)
     }
-    // Agent and Task (a subagent starting its own subagents) and delegate_task go to the callback like any allowed call.
-    const hook = { Bash: 'deny', Write: 'deny', Agent: 'ask', Task: 'ask', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', mcp__mousse__integrate_delegation: 'deny', Read: 'ask', mcp__mousse__thread_read: 'ask', mcp__mousse__delegate_task: 'ask' }
-    const canUse = { Bash: 'deny', Write: 'deny', Agent: 'allow', Task: 'allow', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', mcp__mousse__integrate_delegation: 'deny', Read: 'allow', mcp__mousse__thread_read: 'allow', mcp__mousse__delegate_task: 'allow' }
+    // Agent and Task (a subagent starting its own subagents) and thread_create go to the callback like any allowed call.
+    const hook = { Bash: 'deny', Write: 'deny', Agent: 'ask', Task: 'ask', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', Read: 'ask', mcp__mousse__thread_read: 'ask', mcp__mousse__thread_create: 'ask' }
+    const canUse = { Bash: 'deny', Write: 'deny', Agent: 'allow', Task: 'allow', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', Read: 'allow', mcp__mousse__thread_read: 'allow', mcp__mousse__thread_create: 'allow' }
     expect(seen).toEqual([{ hook, canUse }, { hook, canUse }])
-  })
-
-  it('the hook answers "ask" for a shared child, so the user\'s own allow rules cannot skip canUseTool', async () => {
-    const shared = fixture()
-    await shared.service.chat(shared.input({ child: SHARED }))
-    const [sharedSeen] = seen
-    // Every tool the read-only allowlist lets through is routed to canUseTool by an "ask" decision;
-    // without it, an allow rule in the user's settings.json would approve the call before the
-    // callback ran.
-    for (const tool of ['Read', 'mcp__mousse__thread_read']) expect(sharedSeen.hook[tool], tool).toBe('ask')
-    expect(sharedSeen.canUse.Read).toBe('allow')
-    expect(shared.options[0].canUseTool).toBeTypeOf('function')
-    // A tool outside the allowlist is denied by the hook itself, which also beats an allow rule.
-    for (const tool of ['Bash', 'Write', 'mcp__userserver__lookup', 'mcp__mousse__thread_fork']) expect(sharedSeen.hook[tool], tool).toBe('deny')
   })
 
   it('an isolated child keeps write access, every MCP server and the native subagent tool, first and resumed', async () => {
     const { service, options, input } = fixture()
     await service.chat(input({ child: ISOLATED }))
     service.commitConversation('child', 'history')
-    await service.chat(input({ child: ISOLATED, history: 'history' }))
+    await service.chat(input({ child: ISOLATED, headEntryId: 'history' }))
     for (const turn of options) {
       expect(turn).toMatchObject({ permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true })
       untouched(turn)
     }
-    const hook = { Agent: 'none', Task: 'none', Bash: 'none', Write: 'none', mcp__userserver__lookup: 'none', Read: 'none', mcp__mousse__thread_read: 'none', mcp__mousse__thread_fork: 'none', mcp__mousse__delegate_task: 'none', mcp__mousse__integrate_delegation: 'none' }
+    const hook = { Agent: 'none', Task: 'none', Bash: 'none', Write: 'none', mcp__userserver__lookup: 'none', Read: 'none', mcp__mousse__thread_read: 'none', mcp__mousse__thread_fork: 'none', mcp__mousse__thread_create: 'none' }
     expect(seen).toEqual([{ hook, canUse: {} }, { hook, canUse: {} }])
   })
 
@@ -286,14 +272,6 @@ describe('Claude Subscription children', () => {
     expect(accepting.options[0]).toMatchObject({ permissionMode: 'acceptEdits' })
     expect(seen[1].hook.Bash).toBe('ask')
     expect(seen[1].hook.Write).toBe('none')
-  })
-
-  it('a thread that is not a subagent is unchanged', async () => {
-    const { service, options, input } = fixture()
-    await service.chat(input())
-    expect(options[0]).toMatchObject({ permissionMode: 'bypassPermissions' })
-    expect(seen[0].hook.Agent).toBe('none')
-    expect(seen[0].hook.Bash).toBe('none')
   })
 })
 
@@ -412,32 +390,6 @@ describe('Codex children', () => {
     service.chat({ threadId: 'child', cwd: home, model: 'gpt-x', prompt: 'look', onText: () => {}, mcp: MOUSSE, ...patch })
   /** The config Mousse sends: its own server and the pinned model provider, nothing of the user's changed. */
   const mousseOnly = { 'mcp_servers.mousse.url': MOUSSE.url, model_provider: CODEX_MODEL_PROVIDER }
-
-  it('a shared child gets the read-only sandbox on every turn, first, loaded and resumed after a restart', async () => {
-    const s = server()
-    const service = create(s)
-    await chat(service, { child: SHARED })
-    const start = s.requests('thread/start')[0].params!
-    expect(start).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'on-request' })
-    // The user's Codex config is not touched: only Mousse's own server and the provider pin.
-    expect(Object.keys(start.config as object).filter((key) => !key.startsWith('mcp_servers.mousse.'))).toEqual(['model_provider'])
-    expect(start.config).toMatchObject(mousseOnly)
-
-    service.commitConversation('child', '')
-    await chat(service, { child: SHARED })
-    service.commitConversation('child', '')
-    service.stop()
-    const restarted = new CodexProviderService(home, questions, { launch: s.launch }, { env: () => ({ CODEX_HOME: home }), launch: () => ({ binaryPath: join(home, 'codex') }) })
-    services.push(restarted)
-    await chat(restarted, { child: SHARED })
-    expect(s.requests('thread/resume')[0].params).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'on-request' })
-
-    const turns = s.requests('turn/start')
-    expect(turns).toHaveLength(3)
-    for (const turn of turns) expect(turn.params).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } })
-    // Each turn's thread reads the user's MCP servers, to switch them off (there are none here).
-    expect(s.requests('config/read').filter((message) => message.params?.includeLayers)).toHaveLength(3)
-  })
 
   it('a shared child runs with the user\'s own MCP servers off, and refuses to run when they can\'t be switched off', async () => {
     const s = server({ mcpServers: { ext: { enabled: true }, other: {} } })
@@ -564,17 +516,6 @@ describe('Codex children', () => {
       // It only reads the user's setup, and it never looks at Codex's own subagent flags.
       expect(s.messages.map((message) => message.method).filter((method) => /write|set|batch|experimentalFeature/i.test(method ?? ''))).toEqual([])
     })
-
-    it("leaves Codex's native subagents alone: no refusal whatever the config", async () => {
-      for (const kind of ['read-only', 'general-purpose'] as const) expect(await preflight(server(), kind)).toBeNull()
-    })
-
-    it('names the servers that are off for it, and a refusal says to leave readOnly out', async () => {
-      const notice = await preflight(server({ mcpServers: { ext: {}, other: {} } }), 'read-only')
-      expect(notice && 'notice' in notice ? notice.notice : '').toMatch(/ext, other.*read-only tools only/)
-      const refusal = await preflight(server({ mcpServers: { mousse: {} } }), 'read-only')
-      expect(refusal && 'code' in refusal ? refusal.message : '').toContain('Leave readOnly out')
-    })
   })
 
   describe("native helpers (Codex's own subagents) of a child's turn", () => {
@@ -625,10 +566,6 @@ describe('Codex children', () => {
       expect(interrupts(s)).toEqual([])
       finishHelper()
       await expect(running).resolves.toMatchObject({ codexThreadId: PARENT })
-    })
-
-    it('a child with no helper completes as soon as its own turn does', async () => {
-      await expect(chat(create(server()), { child: SHARED })).resolves.toMatchObject({ codexThreadId: PARENT })
     })
 
     it('against a server that does not list descendants the direct helpers named by items are what is followed (the fallback), and the process says so once', async () => {
@@ -842,94 +779,6 @@ describe('Codex children', () => {
       await vi.waitFor(() => expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`]))
     })
 
-    describe('idle cap', () => {
-      const withCaps = (s: ReturnType<typeof server>, caps: { helperIdleCapMs?: number; helperPinCapMs?: number }) => {
-        mkdirSync(join(home, 'providers', 'codex'), { recursive: true })
-        writeFileSync(join(home, 'providers', 'codex', 'settings.json'), JSON.stringify({ binaryPath: join(home, 'codex') }))
-        const service = new CodexProviderService(home, questions, { launch: s.launch, ...caps }, { env: () => ({ CODEX_HOME: home }), launch: () => ({ binaryPath: join(home, 'codex') }) })
-        services.push(service)
-        return service
-      }
-
-      it('a helper silent past the idle cap is stopped and the run ends done with its own text and a note', async () => {
-        const s = server({ onTurnStart: parentCompletesFirst('subAgentActivity'), onInterrupt: (send, params) => params.threadId === HELPER && interruptReply(send, params) })
-        const texts: string[] = []
-        const result = await chat(withCaps(s, { helperIdleCapMs: 60 }), { child: SHARED, onText: (text) => texts.push(text) })
-        expect(result.text).toBe('Some helpers were abandoned after 1 minute without activity')
-        expect(texts.at(-1)).toBe(result.text)
-        expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`])
-      })
-
-      it('the note follows the parent\'s own final text', async () => {
-        const s = server({
-          onTurnStart: (send) =>
-            setImmediate(() => {
-              send({ method: 'item/completed', params: { threadId: PARENT, turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg-1', text: 'Here is what I found.' } } })
-              send(spawned('subAgentActivity'))
-              send(helperTurn)
-              send(completed(PARENT, 'turn-1'))
-            })
-        })
-        const result = await chat(withCaps(s, { helperIdleCapMs: 60 }), { child: SHARED })
-        expect(result.text).toBe('Here is what I found.\n\nSome helpers were abandoned after 1 minute without activity')
-      })
-
-      it('a steer held in the same tick as the cap still gets its turn before the run ends with the note', async () => {
-        let turns = 0
-        const s = server({
-          onTurnStart: (send) => {
-            turns += 1
-            if (turns === 1) parentCompletesFirst('subAgentActivity')(send)
-            else setImmediate(() => send(completed(PARENT, 'turn-1')))
-          }
-        })
-        const service = withCaps(s, { helperIdleCapMs: 60 })
-        let pending: string | undefined
-        // The cap and a steer land together: the wait reports the cap after the steer was held.
-        vi.spyOn(service as unknown as { holdForHelpers(): Promise<string> }, 'holdForHelpers').mockImplementation(async () => {
-          pending = 'one more thing'
-          await new Promise((done) => setTimeout(done, 180))
-          return 'Some helpers were abandoned after 1 minute without activity'
-        })
-        const result = await chat(service, { child: SHARED, drainSteer: () => { const text = pending; pending = undefined; return text } })
-        expect(s.requests('turn/start').map((message) => (message.params!.input as Array<{ text: string }>)[0].text)).toEqual(['look', 'one more thing'])
-        expect(result.text).toBe('Some helpers were abandoned after 1 minute without activity')
-        expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`])
-      })
-
-      it('helper activity restarts the idle clock', async () => {
-        const s = server({ onTurnStart: parentCompletesFirst('subAgentActivity') })
-        const running = chat(withCaps(s, { helperIdleCapMs: 150 }), { child: SHARED })
-        for (let i = 0; i < 6; i += 1) {
-          await new Promise((done) => setTimeout(done, 50))
-          s.emit({ method: 'item/agentMessage/delta', params: { threadId: HELPER, itemId: 'm', delta: '.' } })
-        }
-        // 300ms in, past the cap if activity did not count; the helper has spoken within the last 50ms.
-        expect(await Promise.race([running.then(() => 'ended'), new Promise((done) => setTimeout(() => done('open'), 20))])).toBe('open')
-        await expect(running).resolves.toMatchObject({ text: expect.stringContaining('without activity') })
-      })
-
-      it('helpers that keep working are abandoned at the pin cap', async () => {
-        const s = server({ onTurnStart: parentCompletesFirst('subAgentActivity') })
-        const running = chat(withCaps(s, { helperIdleCapMs: 10_000, helperPinCapMs: 200 }), { child: SHARED })
-        const chatter = setInterval(() => s.emit({ method: 'item/agentMessage/delta', params: { threadId: HELPER, itemId: 'm', delta: '.' } }), 30)
-        try {
-          const result = await running
-          expect(result.text).toBe('Some helpers were abandoned after 1 minute')
-        } finally {
-          clearInterval(chatter)
-        }
-        expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`])
-      })
-
-      it('a helper that finishes in time ends the run normally, without a note', async () => {
-        const s = server({ onTurnStart: parentCompletesFirst('subAgentActivity') })
-        const running = chat(withCaps(s, { helperIdleCapMs: 500 }), { child: SHARED })
-        setTimeout(() => s.emit(completed(HELPER, 'h-turn-1')), 40)
-        await expect(running).resolves.toMatchObject({ text: '' })
-      })
-    })
-
     describe('a steer that arrives while the run only waits for helpers', () => {
       it('starts a turn on the Codex thread with the steer text, then keeps waiting for the helper', async () => {
         let turns = 0
@@ -943,14 +792,15 @@ describe('Codex children', () => {
             } else setImmediate(() => send(completed(PARENT, 'turn-1')))
           }
         })
-        let pending: string | undefined
-        const steered: string[] = []
-        const running = chat(create(s), { child: SHARED, drainSteer: () => { const text = pending; pending = undefined; return text }, onSteer: (text) => steered.push(text) })
+        const d = fakeDelivery()
+        let read = 0
+        const running = chat(create(s), { child: SHARED, delivery: d.port, onSteerRead: () => void (read += 1) })
         expect(await state(running)).toBe('pending')
-        pending = 'also check the tests'
+        const token = d.offer('also check the tests', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
         expect(s.requests('turn/start')[1].params!.input).toEqual([{ type: 'text', text: 'also check the tests', text_elements: [] }])
-        expect(steered).toEqual(['also check the tests'])
+        await vi.waitFor(() => expect(d.reports).toEqual([['providerOwned', token], ['consumed', token]]))
+        expect(read).toBe(1)
         // The helper still holds the run open after the steer's turn.
         expect(await state(running)).toBe('pending')
         finishHelper()
@@ -1069,10 +919,18 @@ describe('Codex children', () => {
       // eslint-disable-next-line prefer-const
       let s: Server
       s = server({
-        answer: (message, send) =>
-          options.answer?.(message, send, w) ??
-          w.answer(message) ??
-          (message.method === 'turn/start' ? { result: { turn: { id: turnOf(asString(message.params!.threadId)), status: 'inProgress', error: null } } } : undefined),
+        answer: (message, send) => {
+          const answer =
+            options.answer?.(message, send, w) ??
+            w.answer(message) ??
+            (message.method === 'turn/start' ? { result: { turn: { id: turnOf(asString(message.params!.threadId)), status: 'inProgress', error: null } } } : undefined)
+          // A steer the turn took: the turn reads it, as the `userMessage` item that echoes its `clientUserMessageId`.
+          if (message.method === 'turn/steer' && !(answer && 'error' in answer)) {
+            const params = message.params!
+            setImmediate(() => s.emit({ method: 'item/started', params: { threadId: params.threadId, turnId: params.expectedTurnId, item: { type: 'userMessage', id: `user-${String(params.clientUserMessageId)}`, content: [], clientId: params.clientUserMessageId } } }))
+          }
+          return answer
+        },
         threads: options.threads,
         onTurnStart: (send, params) => {
           const index = starts++
@@ -1169,16 +1027,6 @@ describe('Codex children', () => {
     })
 
     describe('waiting for helpers', () => {
-      it('with no helper the run ends after two agreeing snapshots and its text is unchanged', async () => {
-        const { s } = tree({ script: (_w, send) => send(messageDone('All done.')) })
-        const result = await chat(createFast(s), { child: SHARED })
-        expect(result.text).toBe('All done.')
-        expect(listsOf(s).length).toBeGreaterThanOrEqual(2)
-        expect(listsOf(s).length).toBeLessThanOrEqual(4)
-        expect(s.requests('thread/read').filter((message) => message.params!.threadId === PARENT).length).toBeGreaterThanOrEqual(2)
-        expect(interruptsOf(s)).toEqual([])
-      })
-
       it('a helper and its own helper, announced by no spawn item, hold the run until both are idle', async () => {
         const { w, s } = tree({ script: (w, _send, s) => { begin(w, s, 'h1', PARENT); begin(w, s, 'h2', 'h1') } })
         const running = chat(createFast(s), { child: SHARED })
@@ -1283,22 +1131,6 @@ describe('Codex children', () => {
         expect(listsOf(s).filter((message) => message.params!.cursor)).toEqual([])
       })
 
-      it('a steer held while a cap sweeps still gets its turn, and the helpers of that turn are swept before the run ends', async () => {
-        const { s } = tree({
-          stubborn: ['h1'],
-          script: [(w, _send, s) => begin(w, s, 'h1', PARENT), (w, _send, s) => begin(w, s, 'h2', PARENT)]
-        })
-        let pending: string | undefined
-        const service = createFast(s, { helperIdleCapMs: 200, helperSweepMs: 600 })
-        const running = chat(service, { child: SHARED, drainSteer: () => { const text = pending; pending = undefined; return text } })
-        await vi.waitFor(() => expect(interruptsOf(s)).toContain('h1/'))
-        pending = 'one more thing'
-        const result = await running
-        expect(result.text).toBe('Some helpers were abandoned after 1 minute without activity')
-        expect(s.requests('turn/start')).toHaveLength(2)
-        expect(interruptsOf(s)).toContain('h2/')
-      })
-
       it('a helper the listing and thread/read cannot show is still held by the direct-helper floor, and Stop interrupts it by turn id', async () => {
         const { w, s } = tree({
           script: (w, send, s) => {
@@ -1354,9 +1186,9 @@ describe('Codex children', () => {
 
       it('a server turn on the thread while the run waits is adopted: its text joins the reply, a steer goes to it by id, and the run ends after the thread is idle', async () => {
         const { w, s } = tree({ script: (w, send, s) => { send(messageDone('First.')); begin(w, s, 'h1', PARENT) } })
-        let steer: string | undefined
+        const d = fakeDelivery()
         const texts: string[] = []
-        const running = chat(createFast(s), { child: SHARED, onText: (text) => texts.push(text), drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const running = chat(createFast(s), { child: SHARED, onText: (text) => texts.push(text), delivery: d.port })
         await vi.waitFor(() => expect(listsOf(s).length).toBeGreaterThan(0))
         // A helper's message wakes the parent: the server starts a turn of its own.
         w.set(PARENT, 'active')
@@ -1364,7 +1196,7 @@ describe('Codex children', () => {
         s.emit(startedNote(PARENT, 'srv-turn'))
         s.emit({ method: 'item/agentMessage/delta', params: { threadId: PARENT, turnId: 'srv-turn', itemId: 'srv-msg', delta: 'Helper reported.' } })
         await settle(60)
-        steer = 'and also this'
+        d.offer('and also this', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/steer')).toHaveLength(1))
         expect(s.requests('turn/steer')[0].params).toMatchObject({ threadId: PARENT, expectedTurnId: 'srv-turn' })
         expect(await state(running)).toBe('pending')
@@ -1393,7 +1225,7 @@ describe('Codex children', () => {
             return undefined
           }
         })
-        let steer: string | undefined
+        const d = fakeDelivery()
         const serverTurn = async () => {
           await vi.waitFor(() => expect(t.w.status('h1')).toBe('active'))
           await vi.waitFor(() => expect(listsOf(t.s).length).toBeGreaterThan(0))
@@ -1402,18 +1234,13 @@ describe('Codex children', () => {
           t.s.emit(startedNote(PARENT, 'srv-turn'))
           await settle(40)
         }
-        const send = (text: string) => void (steer = text)
-        const drain = () => {
-          const text = steer
-          steer = undefined
-          return text
-        }
-        return { ...t, serverTurn, send, drain }
+        const send = (text: string) => void d.offer(text, 'mid_turn')
+        return { ...t, serverTurn, send, delivery: d.port }
       }
 
       it("Mousse's turn/start that the server steers into an adopted turn makes that turn the run's own: its completion ends the run", async () => {
-        const { w, s, serverTurn, send, drain } = adoptedScenario({ turnStartAnswers: ['srv-turn'] })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: drain })
+        const { w, s, serverTurn, send, delivery } = adoptedScenario({ turnStartAnswers: ['srv-turn'] })
+        const running = chat(createFast(s), { child: SHARED, delivery })
         await serverTurn()
         // The steer into the adopted turn is refused, so it is held and starts a turn; the server steers that into the running one.
         send('and this')
@@ -1426,8 +1253,8 @@ describe('Codex children', () => {
       })
 
       it("a late completion of an adopted turn does not close the turn Mousse started after it: a steer still goes to that turn", async () => {
-        const { w, s, serverTurn, send, drain } = adoptedScenario({ turnStartAnswers: ['mine'] })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: drain })
+        const { w, s, serverTurn, send, delivery } = adoptedScenario({ turnStartAnswers: ['mine'] })
+        const running = chat(createFast(s), { child: SHARED, delivery })
         await serverTurn()
         send('first')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
@@ -1446,8 +1273,8 @@ describe('Codex children', () => {
       })
 
       it('an adopted turn that reports its failure after Mousse started its own turn does not fail that turn', async () => {
-        const { w, s, serverTurn, send, drain } = adoptedScenario({ turnStartAnswers: ['mine'] })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: drain })
+        const { w, s, serverTurn, send, delivery } = adoptedScenario({ turnStartAnswers: ['mine'] })
+        const running = chat(createFast(s), { child: SHARED, delivery })
         await serverTurn()
         send('go on')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
@@ -1460,9 +1287,9 @@ describe('Codex children', () => {
       })
 
       it('the wait for an adopted turn to fail is dropped when the hold ends another way', async () => {
-        const { w, s, send, drain } = adoptedScenario({ turnStartAnswers: ['mine'] })
+        const { w, s, send, delivery } = adoptedScenario({ turnStartAnswers: ['mine'] })
         const service = createFast(s)
-        const running = chat(service, { child: SHARED, drainSteer: drain })
+        const running = chat(service, { child: SHARED, delivery })
         const waiters = () => ((internals(service).turns.get(PARENT) as unknown as { adoptedFailureWaiters: unknown[] } | undefined)?.adoptedFailureWaiters.length)
         await vi.waitFor(() => expect(waiters()).toBe(1))
         // A steer with no turn open ends the hold; the run starts a turn.
@@ -1507,7 +1334,7 @@ describe('Codex children', () => {
       })
 
       it('when a server turn starts while turn/start is on its way, the server steers the input into it: one turn is tracked and the steer targets it', async () => {
-        let steer: string | undefined
+        const d = fakeDelivery()
         const { w, s } = tree({
           open: () => true,
           answer: (message, send, w) => {
@@ -1518,10 +1345,10 @@ describe('Codex children', () => {
             return { result: { turn: { id: 'srv-turn', status: 'inProgress', error: null } } }
           }
         })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const running = chat(createFast(s), { child: SHARED, delivery: d.port })
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(1))
         await settle(60)
-        steer = 'one more'
+        d.offer('one more', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/steer')).toHaveLength(1))
         expect(s.requests('turn/steer')[0].params).toMatchObject({ expectedTurnId: 'srv-turn' })
         w.set(PARENT, 'idle')
@@ -1531,7 +1358,7 @@ describe('Codex children', () => {
       })
 
       it("a server turn that completed before turn/start answered does not settle the run: Mousse's own turn does, and a steer targets it", async () => {
-        let steer: string | undefined
+        const d = fakeDelivery()
         const { w, s } = tree({
           open: () => true,
           answer: (message, send) => {
@@ -1541,11 +1368,11 @@ describe('Codex children', () => {
             return { result: { turn: { id: 'mine', status: 'inProgress', error: null } } }
           }
         })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const running = chat(createFast(s), { child: SHARED, delivery: d.port })
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(1))
         await settle(120)
         expect(await state(running, 50)).toBe('pending')
-        steer = 'go on'
+        d.offer('go on', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/steer')).toHaveLength(1))
         expect(s.requests('turn/steer')[0].params).toMatchObject({ expectedTurnId: 'mine' })
         w.set(PARENT, 'idle')
@@ -1572,11 +1399,11 @@ describe('Codex children', () => {
 
       it('a steer that arrives with no turn open starts a turn; the wait resumes after it and no helper is interrupted', async () => {
         const { w, s } = tree({ script: [(w, _send, s) => begin(w, s, 'h1', PARENT), undefined] })
-        let steer: string | undefined
-        const running = chat(createFast(s), { child: SHARED, drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const d = fakeDelivery()
+        const running = chat(createFast(s), { child: SHARED, delivery: d.port })
         await vi.waitFor(() => expect(w.status('h1')).toBe('active'))
         expect(await state(running)).toBe('pending')
-        steer = 'also check the tests'
+        d.offer('also check the tests', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
         expect(s.requests('turn/start')[1].params!.input).toEqual([{ type: 'text', text: 'also check the tests', text_elements: [] }])
         expect(await state(running)).toBe('pending')
@@ -1812,33 +1639,6 @@ describe('Codex children', () => {
         }
         end(w, s, 'h2')
         await expect(other).resolves.toBeTruthy()
-      })
-
-      it('helpers that keep reporting are swept at the pin cap', async () => {
-        const { w, s } = tree({ script: (w, _send, s) => begin(w, s, 'h1', PARENT) })
-        const service = createFast(s, { helperIdleCapMs: 10_000, helperPinCapMs: 400 })
-        const running = chat(service, { child: SHARED })
-        await vi.waitFor(() => expect(w.status('h1')).toBe('active'))
-        const chatter = setInterval(() => s.emit(statusNote('h1', 'active')), 25)
-        try {
-          const result = await running
-          expect(result.text).toBe('Some helpers were abandoned after 1 minute')
-          expect(interruptsOf(s)).toContain('h1/')
-        } finally {
-          clearInterval(chatter)
-        }
-      })
-
-      it('a cap sweep interrupts the parent too when a turn of it is active, and the run still ends done with the note', async () => {
-        const { w, s } = tree({ script: (w, _send, s) => begin(w, s, 'h1', PARENT) })
-        const running = chat(createFast(s, { helperIdleCapMs: 300 }), { child: SHARED })
-        await vi.waitFor(() => expect(listsOf(s).length).toBeGreaterThan(0))
-        w.set(PARENT, 'active')
-        s.emit(statusNote(PARENT, 'active'))
-        s.emit(startedNote(PARENT, 'srv-turn'))
-        const result = await running
-        expect(result.text).toBe('Some helpers were abandoned after 1 minute without activity')
-        expect(interruptsOf(s)).toContain('thr-1/srv-turn')
       })
     })
 

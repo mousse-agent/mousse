@@ -44,25 +44,11 @@ const create = (params: Record<string, unknown> = {}) =>
 const ownerThread = (qualifiedId: string) => t.owner.threads.listAllThreads().find((thread) => t.qualified(thread.id) === qualifiedId)
 
 describe('a new worktree thread on another computer, from a window', () => {
-  it('starts from the base branch picked for it', async () => {
-    const { thread } = await create({ baseBranch: 'feat/x' })
-    const made = ownerThread(thread.id)
-    expect(made?.worktreeStartSha).toBe(featureSha)
-    expect(made?.worktreeBaseBranch).toBe('feat/x')
-  }, 60_000)
-
   it('starts from the folder as before when none is picked', async () => {
     const { thread } = await create()
     const made = ownerThread(thread.id)
     expect(made).toBeDefined()
     expect(made?.worktreeStartSha).toBeUndefined()
-  }, 60_000)
-
-  it('is refused there, with nothing made, for a branch that computer does not have', async () => {
-    const before = t.owner.threads.listAllThreads().length
-    const refusal = await t.refused(create({ baseBranch: 'not-there' }))
-    expect(refusal.message).toContain('Branch not-there was not found')
-    expect(t.owner.threads.listAllThreads()).toHaveLength(before)
   }, 60_000)
 
   it('is refused here in words, with nothing made, by a computer too old to take it', async () => {

@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { definitionToolGranted, recordAuthorizedCall, withoutTransportFields, type DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
-import { ClaudeLockedGate } from '../../src/mms/harness/claude/locked'
+import { ClaudeBotGate } from '../../src/mms/harness/claude/botTurn'
 import { CLAUDE_MOUSSE_TOOL_PREFIX } from '../../src/mms/run/mcp/attachment'
 import { BOT_RELAY_OWNER_ONLY_TEXT } from '../../src/mms/bots/activation/turnKinds'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
@@ -90,7 +90,7 @@ describe('request_answer', () => {
 
   it('a call under answer_subagent answers no other thread\'s approval', async () => {
     const { call, host } = await world()
-    expect(await call('answer_subagent', { subagent: 'other', requestId: 'req-other', answers: ALLOW })).toEqual(refused('not_granted',
+    expect(await call('request_answer', { kind: 'subagent', subagent: 'other', requestId: 'req-other', answers: ALLOW })).toEqual(refused('not_granted',
       "That request is another thread's question or approval; answer_subagent answers only a question or approval of the caller's own subagent.", { variant: 'approval' }))
     expect(host.answerApproval).not.toHaveBeenCalled()
   })
@@ -134,8 +134,8 @@ describe('request_answer', () => {
 
   it('a caller\'s kind picks no branch for an id found nowhere, outside a bot\'s relay', async () => {
     const { call, host, delegation } = await world()
-    expect(await call('question_answer', { questionId: 'q-2', answer: 'Flat B' })).toEqual(noSuchRequest('q-2'))
-    expect(await call('answer_subagent', { requestId: 'q-2', answers: ALLOW })).toEqual(noSuchRequest('q-2'))
+    expect(await call('request_answer', { kind: 'relay', requestId: 'q-2', answer: 'Flat B' })).toEqual(noSuchRequest('q-2'))
+    expect(await call('request_answer', { kind: 'subagent', requestId: 'q-2', answers: ALLOW })).toEqual(noSuchRequest('q-2'))
     expect(await call('request_answer', { requestId: 'q-2', answers: ALLOW })).toEqual(noSuchRequest('q-2'))
     expect(delegation.answerSubagent).not.toHaveBeenCalled()
     expect(host.answerApproval).not.toHaveBeenCalled()
@@ -158,7 +158,7 @@ describe('request_answer', () => {
   it('a Claude bot holding approval_respond calls request_answer for an approval, and a relay grant answers none', async () => {
     const { resolve } = await world()
     const gate = (appTools: string[], resolveAppCall?: typeof resolve) =>
-      new ClaudeLockedGate({ authority: botAuthority(appTools), ...(resolveAppCall ? { resolveAppCall } : {}), cwd: process.cwd(), commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, true)
+      new ClaudeBotGate({ authority: botAuthority(appTools), ...(resolveAppCall ? { resolveAppCall } : {}), cwd: process.cwd(), commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, true)
     const answer = { requestId: 'req-other', answers: ALLOW }
     expect(gate(['approval_respond'], resolve).preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}request_answer`, answer)).toEqual({ ok: true })
     expect(gate(['question_answer'], resolve).preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}request_answer`, answer)).toMatchObject({ ok: false })

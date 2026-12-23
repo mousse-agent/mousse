@@ -1,5 +1,5 @@
 import type { AgentTypeId } from '../settings'
-import type { McpServerConfig, McpToolDescriptor, SkillDescriptor } from '../integrations'
+import type { McpToolDescriptor } from '../integrations'
 
 export type IntegrationActorKind = 'main' | 'agent' | 'workflow'
 
@@ -55,22 +55,6 @@ export function matchesIntegrationIdentity(
     if (identity && enabled.has(identity)) return true
   }
   return false
-}
-
-export function uniqueNameIdentity(
-  name: string,
-  items: Array<{ name: string; id: string }>
-): string | undefined {
-  const matches = items.filter((item) => item.name === name)
-  return matches.length === 1 ? matches[0].id : undefined
-}
-
-export function skillIdentities(skill: SkillDescriptor): string[] {
-  return [skill.installationId, skill.id, skill.name].filter((value): value is string => Boolean(value))
-}
-
-export function serverIdentities(server: McpServerConfig): string[] {
-  return [server.installationId, server.id, server.name].filter((value): value is string => Boolean(value))
 }
 
 export function toolIdentities(tool: McpToolDescriptor): string[] {

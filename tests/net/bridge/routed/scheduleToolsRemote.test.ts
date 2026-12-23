@@ -79,7 +79,7 @@ async function caller(options: { localOnly?: boolean } = {}) {
 const ownerTool = (name: string, args: Record<string, unknown>) =>
   t.owner.orchestrator.scheduleForRemoteAgent(name, args, {
     node: t.callerNode,
-    mark: { thread: 'caller-thread', run: 'caller-run', title: 'Caller', hops: 1, mode: 'auto' },
+    mark: { thread: 'caller-thread', run: 'caller-run', title: 'Caller', hops: 1, mode: 'auto', webhookRooted: false },
     mode: 'auto',
     actor: { kind: 'agent', threadId: 'caller-thread', runId: 'caller-run' } as never,
     checkThread: () => undefined,
@@ -88,34 +88,6 @@ const ownerTool = (name: string, args: Record<string, unknown>) =>
   }) as Promise<Loose>
 
 describe('the schedule tools on the jobs of another computer (#2202)', () => {
-  it('make a job there as this agent\'s, held to that computer\'s limit, and list, change, pause and remove it there', async () => {
-    policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
-    const { thread: me, tool } = await caller()
-    const ownJobs = t.caller.scheduled.listJobs().length
-
-    const made = await tool('schedule_create', { ...manual('Nightly check'), computer: nameOf(), projectId: t.qualified(projectThere), clientRequestId: 'make-1' })
-    expect(made.isError, made.text).toBeUndefined()
-    expect(made.body).toMatchObject({ computer: nameOf(), job: { name: 'Nightly check', createdByYou: true, createdByAgent: true, projectId: t.qualified(projectThere) } })
-    const id = made.body.job.id as string
-    expect(parseQualifiedId(id)?.node).toBe(t.node)
-    // Kept and run there only, recorded as made by this computer's agent, and no wider than that computer's limit.
-    expect(jobThere(id)).toMatchObject({ createdBy: { threadId: `${t.callerNode}:${me.id}`, node: t.callerNode }, permissionCeiling: 'accept_edits' })
-    expect(t.caller.scheduled.listJobs()).toHaveLength(ownJobs)
-    // A retry with the same clientRequestId answers the same job.
-    expect((await tool('schedule_create', { ...manual('Nightly check'), computer: nameOf(), projectId: t.qualified(projectThere), clientRequestId: 'make-1' })).body.job.id).toBe(id)
-
-    const listed = await tool('schedule_list', { computer: nameOf() })
-    expect(listed.isError, listed.text).toBeUndefined()
-    expect(listed.body.jobs).toEqual(expect.arrayContaining([expect.objectContaining({ id, createdByYou: true })]))
-
-    expect((await tool('schedule_update', { jobId: id, name: 'Nightly check, renamed' })).body.job).toMatchObject({ id, name: 'Nightly check, renamed' })
-    expect(jobThere(id)?.name).toBe('Nightly check, renamed')
-    await tool('schedule_pause', { jobId: id, reason: 'Holiday' })
-    expect(jobThere(id)?.state).toBe('paused')
-    expect((await tool('schedule_delete', { jobId: id, clientRequestId: 'remove-1' })).body).toMatchObject({ removed: true })
-    expect(jobThere(id)).toBeFalsy()
-  }, 120_000)
-
   it('change a person\'s job there, as an agent there may', async () => {
     const { tool } = await caller()
     const person = t.owner.scheduled.createJob({ ...manual('Person\'s report'), projectId: projectThere } as never)
@@ -140,20 +112,6 @@ describe('the schedule tools on the jobs of another computer (#2202)', () => {
     const made = await tool('schedule_create', bound)
     expect(made.isError, made.text).toBeUndefined()
     expect(jobThere(made.body.job.id)?.threadId).toBe(personThread.id)
-  }, 120_000)
-
-  it('keep a person\'s paused job bound to a person\'s thread paused and unchanged outside that computer\'s thread reach', async () => {
-    const { tool } = await caller()
-    const personThread = t.owner.threads.createThread(`Person ${++seq}`, projectThere, undefined, { started: true } as never)
-    const job = t.owner.scheduled.createJob({ ...manual('Person\'s nightly'), threadId: personThread.id } as never)
-    t.owner.scheduled.pauseJob(job.id)
-    const id = t.qualified(job.id)
-    // Its thread is kept, not named in the call: resuming it, or changing what it sends there, still needs reach to it.
-    expect((await tool('schedule_update', { jobId: id, enabled: true })).body).toMatchObject({ code: 'outside_agent_reach' })
-    expect((await tool('schedule_update', { jobId: id, prompt: 'Something else' })).body).toMatchObject({ code: 'outside_agent_reach' })
-    expect(t.owner.scheduled.getJob(job.id)).toMatchObject({ state: 'paused', prompt: 'Do Person\'s nightly' })
-    // Renaming sends nothing new there.
-    expect((await tool('schedule_update', { jobId: id, name: 'Person\'s nightly, renamed' })).isError).toBeUndefined()
   }, 120_000)
 
   it('start a job there only when it runs within that computer\'s limit for this device, and leave a refused one paused', async () => {
@@ -188,23 +146,6 @@ describe('the schedule tools on the jobs of another computer (#2202)', () => {
     expect(t.owner.scheduled.getJob(job.id)?.state).toBe('paused')
   }, 120_000)
 
-  it('list and change only the jobs that computer shares with this one: no draft, none waking on a private thread\'s pull request', async () => {
-    const { tool } = await caller()
-    const draft = t.owner.scheduled.createJob({ ...manual('Unfinished draft'), projectId: projectThere, draft: { draft: true, draftId: 'draft-1' } } as never)
-    const secret = t.owner.threads.createThread(`Private ${++seq}`, projectThere, undefined, { localOnly: true } as never)
-    const watcher = t.owner.scheduled.createJob({ ...manual('Private PR watch'), projectId: projectThere } as never)
-    t.owner.scheduled.updateJob(watcher.id, { trigger: { threadEvent: { threadId: secret.id, number: 7, events: ['review'] } } })
-    const open = t.owner.scheduled.createJob({ ...manual('Shared report'), projectId: projectThere } as never)
-    const listed = await tool('schedule_list', { computer: nameOf() })
-    const ids = (listed.body.jobs as Array<{ id: string }>).map((job) => job.id)
-    expect(ids).toContain(t.qualified(open.id))
-    expect(ids).not.toContain(t.qualified(draft.id))
-    expect(ids).not.toContain(t.qualified(watcher.id))
-    expect(listed.text).not.toMatch(/Unfinished draft|Private PR watch/)
-    expect((await tool('schedule_update', { jobId: t.qualified(watcher.id), name: 'Renamed' })).isError).toBe(true)
-    expect(t.owner.scheduled.getJob(watcher.id)?.name).toBe('Private PR watch')
-  }, 120_000)
-
   it('make a job here from a thread or project id qualified with this computer', async () => {
     const { thread: me, tool } = await caller()
     const bound = await tool('schedule_create', { ...manual('Here, from a link'), threadId: `${t.callerNode}:${me.id}` })
@@ -229,41 +170,5 @@ describe('the schedule tools on the jobs of another computer (#2202)', () => {
   it('refuse a job made from another computer without a clientRequestId, so two creates never read as one', async () => {
     await expect(ownerTool('schedule_create', { ...manual('No key'), projectId: projectThere })).rejects.toThrow(/clientRequestId is required/)
     expect(t.owner.scheduled.listJobs().some((job) => job.name === 'No key')).toBe(false)
-  }, 120_000)
-
-  it('keep to what that computer allows: nothing is made where agents may not work, and an agent\'s rules hold there', async () => {
-    const { tool } = await caller()
-    policy.set(t.callerNode, { agentReach: 'none' })
-    const before = t.owner.scheduled.listJobs().length
-    expect((await tool('schedule_create', { ...manual('Not here'), computer: nameOf(), projectId: projectThere })).body).toMatchObject({ code: 'outside_agent_reach' })
-    // Reading is not working there: the list still answers.
-    expect((await tool('schedule_list', { computer: nameOf() })).isError).toBeUndefined()
-    policy.set(t.callerNode, { agentReach: 'launched' })
-    const badCron = await tool('schedule_create', { name: 'Every second', prompt: 'Ping', schedule: { kind: 'cron', expr: '* * * * * *' }, computer: nameOf(), projectId: projectThere })
-    expect(badCron.isError).toBe(true)
-    expect(badCron.text).toMatch(/exactly five fields/)
-    expect(t.owner.scheduled.listJobs()).toHaveLength(before)
-  }, 120_000)
-
-  it('a private caller is refused, and a computer from before the marked calls is asked to update, with nothing made', async () => {
-    const calls = vi.spyOn(portOf(), 'call')
-    const secret = await caller({ localOnly: true })
-    expect((await secret.tool('schedule_list', { computer: nameOf() })).isError).toBe(true)
-    expect(calls).not.toHaveBeenCalled()
-    calls.mockRestore()
-
-    const { tool } = await caller()
-    const client = t.client()
-    const real = client.versions.bind(client)
-    vi.spyOn(client, 'versions').mockImplementation(async (...args: Parameters<typeof real>) => {
-      const { 'scheduled.list': _list, ...older } = (await real(...args)) ?? {}
-      return { ...older, 'scheduled.create': 1, 'scheduled.update': 1, 'scheduled.run': 1, 'scheduled.pause': 1, 'scheduled.delete': 1 }
-    })
-    const before = t.owner.scheduled.listJobs().length
-    const out = await tool('schedule_create', { ...manual('Old there'), computer: nameOf(), projectId: projectThere })
-    expect(out).toMatchObject({ isError: true, body: { code: 'computer_outdated', computer: nameOf() } })
-    expect(out.text).toMatch(/^Update Mousse on /)
-    expect((await tool('schedule_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_outdated' })
-    expect(t.owner.scheduled.listJobs()).toHaveLength(before)
   }, 120_000)
 })

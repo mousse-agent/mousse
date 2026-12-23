@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
-import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
-import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { turnBoundaryMark } from '../../../diagnostics/turnBoundary'
+import { recordSessionReplaced } from '../../sessionTelemetry'
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { EffortLevel, ModelInfo, Options, PermissionMode, Query, SDKMessage, SDKResultMessage, SDKUserMessage, SettingSource, Settings as SdkSettings } from '@anthropic-ai/claude-agent-sdk'
@@ -32,6 +32,7 @@ import { AppError } from '../../../../shared/errors'
 import { PROVIDER_TURN_CAP, harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
 import type { ProviderBackgroundTask } from '../../../../shared/backgroundWork'
+import type { ProviderCheckpoint } from '../../../run/types'
 import { CLAUDE_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { catalogModelsOnRoute, MODEL_CATALOG_FORMAT, type ModelCatalog, type ModelCatalogEntry, type ModelCatalogRoute } from '../../../../shared/modelCatalog'
 import { bundledModelCatalog, catalogForThisMousse } from '../../../models/modelCatalog'
@@ -43,9 +44,8 @@ import { CLAUDE_MOUSSE_TOOL_PREFIX, claudeMcpServers, isMousseServerTool, MOUSSE
 import type { McpAttachment, McpRelayAttachment } from '../../../run/mcp/MousseMcpServer'
 import { TURN_TOKEN_KEY } from '../../../run/mcp/appTools/registry'
 import type { LoginSession } from '../../../providers/LoginSession'
-import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import { lockedEnv, withEnforced } from '../../env'
-import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
+import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_BOT_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeBotGate, claudeBotOptions, claudeBotSettingsFile, claudeOwnStorage, type ClaudeBotTurn } from '../../claude/botTurn'
 import {
   claudeExtraArgs,
   cliFingerprint,
@@ -60,7 +60,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAskSources, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveEnvironment, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable, type ClaudeSettingsOptions } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -78,6 +78,7 @@ import {
   type ClaudeMcpLeftOut, type ClaudeMcpServers, type ClaudeStartupChannel
 } from './mcpRegistration'
 import { claudeActionOf, claudeChildToolDenial, claudePermissionKey } from './childPolicy'
+import { claudeReportedMode, describeFullAccessAsker, FULL_ACCESS_REFUSED, fullAccessAsker, type ClaudeAskFacts } from './fullAccessAsk'
 import { CancelInProgress, claudeQueryProcess, DEFAULT_LIVE_TIMINGS, lifecycleOf, LiveSession, mainTurnModelOutput, noteClaudeQuerySpawn, type ClaudeProcess, type LiveRun, type LiveTimings } from './liveSession'
 import { spawnProviderProcess, windowsProviderTree, type WindowsProviderTree } from '../../windowsProviderProcess'
 import { reapProcessTree, type SpawnedRoot } from '../../stopProcesses'
@@ -86,13 +87,15 @@ import { OneShotTurnOutput } from './oneShotTurn'
 import { providerApiError, providerReportedError, providerStatusError, readUsageLimit } from '../../../orchestrator/providerErrors'
 import type { ProviderRetries } from '../../../../shared/providerRetry'
 import { USAGE_LIMIT_HOLD_MS, usageLimitFromResult, usageLimitFromWindows, type RejectedWindows } from './usageLimit'
-import type { ChildTurnPolicy } from '../../adapter'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, TurnDeliveryPort } from '../../adapter'
 import type { ContinuationInfo, OneShotSpec, ProviderTaskEnd } from '../../driver'
 import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type SessionTurn } from './sessionCuts'
 import { claudeMaskedToolOutput } from './secretOutput'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
+import { SavedSessions } from './savedSessions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { CLAUDE_SESSION_MARKERS } from '../../../terminals/programEnvironment'
 
 /**
  * How long a Claude Code process closed by Stop may take to exit by itself before its tree is killed. Claude Code ends
@@ -121,14 +124,15 @@ export const CLAUDE_SUBSCRIPTION_PROVIDER_ID = 'claude-subscription'
  * Code reconnects a server whose header changed and adds the tools it gains, but keeps offering the model the ones it
  * lost.
  * A bot's chat turn adds what its process was started with (`claudeBotLaunchKey`): a change of any of it, the model
- * and effort included, needs a new process. So does another account: a process holds the sign-in it started with.
+ * included, needs a new process; its effort switches in place, as a thread's does (a spoken turn runs lower). So does
+ * another account: a process holds the sign-in it started with.
  */
 const HARD_PARTS = ['instance', 'folder', 'instructions', 'Mousse server or its tools', 'read-only policy', 'bot launch', 'account', 'turn credentials']
 /** Where the account is in the key (`HARD_PARTS`). */
 const ACCOUNT_PART = HARD_PARTS.indexOf('account')
 const TURN_CREDENTIALS_PART = HARD_PARTS.indexOf('turn credentials')
 
-/** Removes the folder of a bot process's settings file (`claudeLockedSettingsFile`) once nothing reads it. Never throws. */
+/** Removes the folder of a bot process's settings file (`claudeBotSettingsFile`) once nothing reads it. Never throws. */
 function removeSettingsFolder(folder: string): void {
   try {
     rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -143,12 +147,15 @@ export const BOT_LIVE_IDLE_CLOSE_MS = 5 * 60_000
 /**
  * What a bot's warm chat process is started with, as one digest (`HARD_PARTS`' `bot launch`): the bot's own key (lane,
  * turn kind, compiled grant: `BotAuthority.warm`), the locked launch options (folder, environment, tools, the settings
- * file's content, its system text) and the model and effort. A turn reuses the process only while all of it is equal.
- * Functions (the grant gate, the spawn) are not part of it: they are read from the current turn on every call.
+ * file's content, its system text) and the model. A turn reuses the process only while all of it is equal. The effort
+ * is not part of it: the process switches it in place (`switchLiveFlags`), so a spoken turn's lower level and the
+ * typed turn after it keep the warm process. Functions (the grant gate, the spawn) are not part of it: they are read
+ * from the current turn on every call.
  */
 export function claudeBotLaunchKey(warm: string, launch: Partial<Options>, flags: LiveFlags): string {
   const plain = Object.fromEntries(Object.entries(launch).filter(([, value]) => typeof value !== 'function' && !(value instanceof AbortController)))
-  return createHash('sha256').update(JSON.stringify([warm, plain, flags])).digest('hex')
+  const { effort: _effort, ...started } = flags
+  return createHash('sha256').update(JSON.stringify([warm, plain, started])).digest('hex')
 }
 
 /** The MCP servers registered on a live process (`LiveSession.meta.mcp`), and the Mousse attachment among them. */
@@ -196,7 +203,7 @@ type SavedSession = {
   sessionId: string
   cwd: string
   model?: string
-  historyKey?: string
+  headEntryId?: string | null
   usageBaseline?: ClaudeUsageBaseline
   /** Provider instance that owns the session; absent on sessions saved before instances existed. */
   instanceId?: string
@@ -215,6 +222,20 @@ type SavedSession = {
   /** The client name (`CLAUDE_CODE_ENTRYPOINT`) the session last ran under; absent for the Agent SDK default. A compaction resumes with it, so a warm cache still matches. */
   entrypoint?: string
 }
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+/** Whether a session read from its file has the shape a turn relies on, whatever else the file holds. */
+function isSavedSession(value: object): value is SavedSession {
+  const saved = value as Record<keyof SavedSession, unknown>
+  const text = (field: unknown): boolean => field === undefined || typeof field === 'string'
+  const textOrNull = (field: unknown): boolean => field === null || text(field)
+  const { turns, fork, usageBaseline: usage } = saved
+  return typeof saved.sessionId === 'string' && typeof saved.cwd === 'string' &&
+    text(saved.model) && text(saved.instanceId) && text(saved.entrypoint) && textOrNull(saved.headEntryId) && textOrNull(saved.credentialIdentity) &&
+    (turns === undefined || (Array.isArray(turns) && turns.every((turn) => isRecord(turn) && text(turn.prompt) && textOrNull(turn.headEntryId)))) &&
+    (fork === undefined || (isRecord(fork) && typeof fork.from === 'string' && typeof fork.at === 'string')) &&
+    (usage === undefined || (isRecord(usage) && typeof usage.sessionId === 'string' && isRecord(usage.modelUsage) && Object.values(usage.modelUsage).every(isRecord) &&
+      (usage.precounted === undefined || isRecord(usage.precounted))))
+}
 type Settings = {
   /**
    * Always `cli` once loaded: Claude Code uses the sign-in from your terminal. Older versions
@@ -223,14 +244,6 @@ type Settings = {
   loginPolicy?: 'cli' | 'isolated'
   /** Older versions: a profile-private sign-in completed. Dropped by the migration. */
   signedIn?: boolean
-  /**
-   * The launch settings and the sign-out flag as an older Mousse reads them: a mirror of the
-   * instance config, written only through `vendorMirror()` and never read for a launch.
-   */
-  cliDisconnected?: boolean
-  binaryPath?: string
-  args?: string[]
-  env?: Record<string, string>
   models?: LlmModelOption[]
   /** The model each listed alias resolved to, without a `[…]` suffix (`opus` → `claude-opus-5-5`), by `models` id. */
   modelRoutes?: Record<string, string>
@@ -238,7 +251,6 @@ type Settings = {
   modelsRefreshedAt?: string
   /** What the older-model check found (`claudeOlderModelCheck`), for the key it ran under. */
   olderModels?: OlderModelsState
-  sessions?: Record<string, SavedSession>
 }
 /**
  * The older-model check's results, by `claude` route id. `key` hashes the Claude Code program file,
@@ -263,9 +275,22 @@ export type ClaudeSubscriptionChatInput = {
   cwd: string
   model: string
   prompt: string
+  /** A bot's turn Claude Code saves no session of, and none is resumed for (`TurnInput.unwritten`). */
+  unwritten?: true
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
+  /** Immutable head entry ID before this turn (`latestModelHeadEntryId`), or `null`. */
+  headEntryId?: string | null
+  /** Bounded prior turns; injected as a preamble only when starting a fresh session. */
   history?: string
+  /** Latest durable attempt checkpoint for `(threadId, instanceId)` from `RunEngine.latestCheckpoint`. */
+  priorCheckpoint?: {
+    sessionId?: string
+    headEntryId?: string
+    runtimeKey?: string
+    nativeCutId?: string
+    runStatus: 'completed' | 'interrupted' | 'uncertain'
+  }
   /** The prompt carries history handed over from elsewhere (`TurnInput.historyHandedOver`): a fork's branch is not resumed beside it. */
   historyHandedOver?: boolean
   /** Planning this turn's handoffs failed (`TurnInput.handoffUnplanned`): a fork's branch is not trusted. */
@@ -292,8 +317,6 @@ export type ClaudeSubscriptionChatInput = {
   mcpTurnToken?: string
   /** Mousse's own instructions, appended to Claude Code's system prompt. */
   systemPromptAppend?: string
-  /** Claude Code compacts its session just below this many tokens (`claudeAutoCompactEnv`); absent keeps its default. */
-  autoCompactTokens?: number
   /** The user's choice to keep the prompt cache for an hour on this entry (`promptCacheHourOn`); absent: the automatic default. */
   promptCacheHour?: boolean
   /**
@@ -304,14 +327,12 @@ export type ClaudeSubscriptionChatInput = {
   /** The MCP servers and skills the user enabled in Mousse; absent attaches none. */
   integrations?: ClaudeTurnIntegrations
   /**
-   * A bot's turn (PR 6 §3): it runs under the locked profile's options (`claudeLockedOptions`:
-   * Claude Code's asking mode, no settings files, plugins or user MCP servers) with Mousse's grant
-   * gate on every call. On a locked instance it also runs in the locked environment, as one query; on the owner's own
-   * entry (`ownerEntry`) in that entry's environment, with their sign-in, where a chat turn without Bash runs on the
-   * chat's warm process (`botKeepsWarm`) and every other turn is one query. Integrations and the thread's permission
-   * mode do not apply.
+   * A bot's turn: it runs under `claudeBotOptions` (Claude Code's asking mode, no settings files,
+   * plugins or user MCP servers) with Mousse's grant gate on every call, in the owner entry's
+   * environment with their sign-in. A chat turn runs on the chat's warm process (`botKeepsWarm`)
+   * and every other turn is one query. Integrations and the thread's permission mode do not apply.
    */
-  locked?: ClaudeLockedTurn
+  locked?: ClaudeBotTurn
   /**
    * The turn is one Claude started itself, because a background task finished: it joins that turn on
    * the thread's live query and pushes no prompt.
@@ -333,31 +354,24 @@ export type ClaudeSubscriptionChatInput = {
   onCompaction?: (phase: 'start' | 'complete') => void
   onMetrics?: (report: ClaudeSubscriptionMetrics) => void
   onLineEdits?: (lines: number) => void
-  drainSteer?: () => string | undefined
-  /** Claude Code read a drained steer: it is accepted. `token` names its drain (`drainSteerEntry`), when it had one. */
-  onSteer?: (text: string, token?: string) => void
-  /** A drained steer could not be pushed because the turn's result had already arrived: it is the next turn. */
-  returnSteer?: (text: string, token?: string) => void
-  /** The turn ended at the aborted result of Send now's interrupt (`LiveRun.sendNowAbort`): what it wrote is all it says. */
-  onSendNowCut?: () => void
+  /**
+   * The turn's queued messages (`TurnControl.delivery`). A live turn takes a batch as a pushed user message (`now` while
+   * the model writes, `next` while a tool runs); a one-shot turn is interrupted and restarted with it. A batch is read
+   * (`consumed`) once the model answers it.
+   */
+  delivery?: TurnDeliveryPort
+  /** A batch is read: the reply's rows split there. */
+  onSteerRead?: () => void
+  /**
+   * The turn has no reply of the model's to show when it wrote none (`TurnResult.noReply`): it ended at the aborted
+   * result of a Send now's interrupt (`LiveRun.sendNowAbort`), or it was opened for a finished background task and
+   * Claude never ran a turn for it.
+   */
+  onNoReply?: () => void
   /** A one-shot turn restarted with a steer ended with no words of the model's after it (`TurnResult.steerUnanswered`). */
   onSteerUnanswered?: () => void
-  /** A drained steer was pushed to Claude: its token is spent. */
-  steerTaken?: (token?: string) => void
-  /**
-   * `drainSteer` with a token that `returnSteer` gets back, so several steers in flight are returned each with its own
-   * rows. With `expect`, it takes only when the orchestrator's decision is that one (`TurnControl.drainSteerEntry`);
-   * `forced`: Send now asked for it, so the running tool is stopped.
-   */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: 'cut' }) => { text: string; token: string; cut?: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-  /** The note a cut of drain `token` carries, from the calls open now (`TurnControl.steerNote`). */
-  steerNote?: (token: string) => string | undefined
-  /** What a drain now would do, without taking anything (`TurnControl.peekSteer`): only `cut` is drained here. */
-  peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
-  /** The check right before the cut is sent (`TurnControl.mayCut`): false hands the drain back, and the hold resumes. */
-  mayCut?: (token: string) => boolean
   /** A person is asked about the call `callId` (an approval or a question) and it waits for them, or no longer does. */
   onToolAwaiting?: (callId: string, waiting: boolean) => void
   onTool?: (event: ProviderToolEvent) => void
@@ -391,8 +405,8 @@ type TurnContext = {
   restricted: boolean
   /** The thread's permission mode this turn runs in (already lowered when Claude Code refuses to bypass). */
   permissionMode: ThreadPermissionMode
-  /** A locked turn's grant gate: it decides every call, and nobody is asked. */
-  locked?: ClaudeLockedGate
+  /** A bot turn's grant gate: it decides every call, and nobody is asked. */
+  locked?: ClaudeBotGate
 }
 type Dependencies = {
   /** The entry this service runs (default the built-in `claude`): a single request's place is recorded under it. */
@@ -496,12 +510,6 @@ type Dependencies = {
    * there. A refused turn starts no Claude Code.
    */
   turnSettings?: (cwd: string) => Promise<{ settings?: SdkSettings; refuse?: string }>
-  /**
-   * A locked instance's environment for a turn in `scratch` (`lockedEnv`, PR 6 §2): built from
-   * nothing, with the instance's home; `finalEnv` still applies its key after. Absent: the instance
-   * is not locked, and a locked turn is refused.
-   */
-  lockedEnv?: (scratch: string) => NodeJS.ProcessEnv
   /** The channel the user's MCP servers reach Claude Code through at its start (default: the platform's; tests). */
   startupChannel?: ClaudeStartupChannel
   /** Whether this computer's Claude Code policy forbids added MCP servers (default `claudeMcpPolicyForbidsAdded`; tests). */
@@ -894,22 +902,6 @@ function withResolvedId(model: LlmModelOption, routes: Readonly<Record<string, s
   return resolvedId && resolvedId !== model.id ? { ...model, resolvedId } : model
 }
 
-/** Variables a running Claude Code session sets for the commands it starts. */
-const CLAUDE_SESSION_MARKERS = [
-  'CLAUDECODE',
-  'CLAUDE_CODE_ENTRYPOINT',
-  'CLAUDE_CODE_SESSION_ID',
-  'CLAUDE_CODE_CHILD_SESSION',
-  'CLAUDE_CODE_SESSION_ATTENDED',
-  'CLAUDE_CODE_MESSAGING_SOCKET',
-  'CLAUDE_CODE_MESSAGING_TOKEN',
-  'CLAUDE_CODE_EXECPATH',
-  'CLAUDE_CODE_INVOKED_SKILLS',
-  'CLAUDE_PID',
-  'CLAUDE_EFFORT',
-  'CLAUDE_AGENT_SDK_VERSION'
-]
-
 /**
  * The environment Claude Code starts with: the one Mousse inherited from the user, as a terminal
  * would pass it. The user's own configuration (API keys, tokens, proxies, cloud routing,
@@ -955,19 +947,52 @@ function isAnthropicApi(baseUrl: string): boolean {
   }
 }
 
-/** Claude Code accepts an auto-compact window from 100K to 1M tokens. */
-const CLAUDE_AUTO_COMPACT_MIN = 100_000
-const CLAUDE_AUTO_COMPACT_MAX = 1_000_000
-
-/**
- * The user's compaction threshold, as the window Claude Code's own auto-compact measures against
- * (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Claude Code compacts a little below it to leave room for the
- * reply, and never above the model's own window.
- */
-export function claudeAutoCompactEnv(tokens: number | undefined): Record<string, string> {
-  if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return {}
-  const window = Math.min(CLAUDE_AUTO_COMPACT_MAX, Math.max(CLAUDE_AUTO_COMPACT_MIN, Math.round(tokens)))
-  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) }
+/** Claude Code mixes built-in aliases into gateway discovery. Compare the two lists
+ * only when discovery is enabled. Never read a saved login. */
+async function gatewayModelIds(options: Options, cwd: string, signal: AbortSignal): Promise<Set<string> | undefined> {
+  if (options.settingSources || options.settings || 'settings' in (options.extraArgs ?? {}) || 'setting-sources' in (options.extraArgs ?? {})) return
+  const env = claudeEffectiveEnvironment(options.env ?? {})
+  const base = env.ANTHROPIC_BASE_URL?.trim()
+  const enabled = (name: string) => /^(1|true|yes|on)$/i.test(env[name]?.trim() ?? '')
+  if (!base || isAnthropicApi(base) || !enabled('CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY') || CLAUDE_CLOUD_ROUTES.some(enabled)) return
+  // Never use project settings to choose where to send a credential. If they could
+  // change the CLI route, leave discovery entirely to Claude Code.
+  const userSettings = resolve(options.env?.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    for (const name of ['settings.json', 'settings.local.json']) {
+      const file = join(dir, '.claude', name)
+      if (file === userSettings || (dir === homedir() && name === 'settings.json')) continue
+      try {
+        const settings = JSON.parse(readFileSync(file, 'utf8'))
+        if (settings.apiKeyHelper || Object.keys(settings.env ?? {}).some(key => /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR)/i.test(key))) return
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+      }
+    }
+    if (dir === dirname(dir)) break
+  }
+  const url = new URL(base)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+    throw new Error('Invalid Claude gateway address')
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/v1/models'
+  const headers: Record<string, string> = { 'anthropic-version': '2023-06-01' }
+  if (env.ANTHROPIC_AUTH_TOKEN) headers.authorization = 'Bearer ' + env.ANTHROPIC_AUTH_TOKEN
+  else if (env.ANTHROPIC_API_KEY) headers['x-api-key'] = env.ANTHROPIC_API_KEY
+  const ids = new Set<string>()
+  for (;;) {
+    const response = await fetch(url, { headers, signal, redirect: 'error' })
+    if (!response.ok) throw new Error('Claude gateway model discovery failed (' + response.status + ')')
+    const page = await response.json()
+    if (!Array.isArray(page?.data)) throw new Error('Invalid Claude gateway model list')
+    for (const model of page.data) {
+      if (typeof model?.id !== 'string' || !model.id) throw new Error('Invalid Claude gateway model id')
+      ids.add(model.id)
+    }
+    if (!page.has_more) return ids
+    if (typeof page.last_id !== 'string' || !page.last_id || page.last_id === url.searchParams.get('after_id'))
+      throw new Error('Invalid Claude gateway model page')
+    url.searchParams.set('after_id', page.last_id)
+  }
 }
 
 /** Claude Code's launch args that add text to its system prompt. */
@@ -1080,7 +1105,7 @@ function ordinaryExit(error: unknown): boolean {
   const exit = (error as { exit?: { killed?: unknown; signal?: unknown; code?: unknown } } | undefined)?.exit
   return exit === undefined || (exit.killed !== true && !exit.signal && typeof exit.code === 'number')
 }
-const historyKey = (history: string) => createHash('sha256').update(history).digest('hex')
+const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex')
 /**
  * Whether a saved session may be resumed by a turn on `instanceId`. Sessions saved before
  * instances existed belong to the default `claude` instance.
@@ -1090,29 +1115,30 @@ function sessionBoundTo(saved: SavedSession, instanceId: string): boolean {
 }
 
 function sessionCredentialIdentity(identity: string | undefined, subject: string | undefined, credentialKey: string | undefined): string | null {
-  return credentialKey ? historyKey(JSON.stringify([identity, subject, credentialKey])) : null
+  return credentialKey ? sha256Hex(JSON.stringify([identity, subject, credentialKey])) : null
 }
 
 function sessionUsesCredential(saved: SavedSession, identity: string | null): boolean {
   // Legacy sessions have no proof of which credential opened them. Opaque settings cannot prove a match either.
   return identity !== null && saved.credentialIdentity === identity
 }
-/** The session now holds `history`: the next turn resumes it, and an undo back to here can cut it after its latest turn. */
-function fingerprintSession(saved: SavedSession, history: string): void {
-  saved.historyKey = historyKey(history)
+/** The session now holds up through `headEntryId`: the next turn resumes it, and an undo back to here can cut it after its latest turn. */
+function recordSessionHead(saved: SavedSession, headEntryId: string | null): void {
+  saved.headEntryId = headEntryId
   const latest = saved.turns?.[saved.turns.length - 1]
-  if (latest) latest.key = saved.historyKey
+  if (latest) latest.headEntryId = headEntryId
 }
 /**
- * Where to resume when the history is what an earlier turn of the session left (an undo, an edit):
+ * Where to resume when `headEntryId` matches what an earlier turn of the session left (an undo, an edit):
  * the session cut before the prompt of the turn after it, with the turns kept. Undefined when no
- * remembered turn left this history, the turn after it has no prompt of Mousse's, or the session's
+ * remembered turn left this head, the turn after it has no prompt of Mousse's, or the session's
  * file does not hold that prompt.
  */
-function cutForHistory(saved: SavedSession, key: string, home: string): { at: string; turns: SessionTurn[] } | undefined {
+function cutForHead(saved: SavedSession, headEntryId: string | null, home: string): { at: string; turns: SessionTurn[] } | undefined {
+  if (headEntryId === null) return undefined
   const turns = saved.turns ?? []
   for (let index = turns.length - 2; index >= 0; index -= 1) {
-    if (turns[index].key !== key) continue
+    if (turns[index].headEntryId !== headEntryId) continue
     const next = turns[index + 1].prompt
     const at = next ? cutBefore(home, saved.sessionId, next) : undefined
     return at ? { at, turns: turns.slice(0, index + 1) } : undefined
@@ -1139,6 +1165,8 @@ export class ClaudeSubscriptionProviderService {
   private settingsError?: string
   /** Another service of the instance writes its settings now (`freezeSettings`). */
   private settingsFrozen = false
+  /** The session each thread continues, in files of their own beside `settings.json`. */
+  private readonly sessions: SavedSessions<SavedSession>
   private stopped = false
   private readonly queries = new Map<string, Query>()
   /** One-shot queries that answered and are still exiting, by thread: the thread's next start waits for its exit. */
@@ -1198,6 +1226,7 @@ export class ClaudeSubscriptionProviderService {
   ) {
     this.dir = dependencies.stateDir ?? claudeSubscriptionDir(profileHome)
     this.settingsPath = join(this.dir, 'settings.json')
+    this.sessions = new SavedSessions(this.dir, () => !this.settingsError && !this.settingsFrozen, isSavedSession)
     this.liveConfig = dependencies.live === false ? null : { ...DEFAULT_LIVE_TIMINGS, ...dependencies.live }
     this.loadSettings()
     // Start folders a killed service left behind (`CLAUDE_MCP_START_FOLDER`), removed in the background.
@@ -1217,7 +1246,9 @@ export class ClaudeSubscriptionProviderService {
       const policy = (parsed as Settings).loginPolicy
       if (policy !== undefined && policy !== 'cli' && policy !== 'isolated')
         throw new Error('unknown login policy')
-      this.settings = parsed as Settings
+      // Sessions have files of their own (`SavedSessions`); a list an older version kept here goes with the next save.
+      const { sessions: _older, ...settings } = parsed as Settings & { sessions?: unknown }
+      this.settings = settings
     } catch (error) {
       if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT')
         this.settingsError = `Mousse could not read this profile's Claude settings (${this.settingsPath}). Fix or remove the file, then recheck.`
@@ -1227,7 +1258,7 @@ export class ClaudeSubscriptionProviderService {
     // Claude Code always uses the terminal sign-in. Sessions saved by older versions may belong to
     // a profile-private config dir, so they are not resumed; that dir stays on disk untouched.
     this.settings.loginPolicy = 'cli'
-    this.settings.sessions = {}
+    this.sessions.clear()
     delete this.settings.signedIn
   }
   standaloneWorkspace(threadId: string): string {
@@ -1270,19 +1301,6 @@ export class ClaudeSubscriptionProviderService {
     return this.dependencies.signedOut?.() === true
   }
   /**
-   * The copy of `fields` in this service's `settings.json` for an older Mousse. It reads and writes
-   * the settings object loaded now (Recheck replaces it) and saves through `save()`, the file's one writer.
-   */
-  vendorMirror(fields: readonly MirrorField[]): VendorMirror {
-    return settingsMirror(fields, {
-      settings: () => this.settings as Record<string, unknown>,
-      settingsError: () => this.settingsError ?? (this.settingsFrozen ? 'Another Claude service writes these settings now.' : undefined),
-      save: () => this.save(),
-      exists: () => existsSync(this.settingsPath),
-      signedOutKey: 'cliDisconnected'
-    })
-  }
-  /**
    * `claude` as Mousse starts it, with the environment of its own commands (status, turns): what the
    * sign-in and sign-out of an instance with its own home run with. Undefined when no executable is found.
    */
@@ -1308,39 +1326,40 @@ export class ClaudeSubscriptionProviderService {
    * history in the prompt (the account or home it was saved under changed).
    */
   forgetConversation(threadId: string): void {
-    if (!this.settings.sessions?.[threadId]) return
-    const { [threadId]: _dropped, ...rest } = this.settings.sessions
-    this.settings.sessions = rest
-    this.save()
+    if (this.sessions.get(threadId)) this.sessions.drop(threadId)
   }
   /**
    * Native fork (issue #360): binds `threadId` to a branch of the session that ran the turn whose
    * prompt is `prompt`, cut after that turn, and returns the branch's session id. The cut is read
    * now, so turns the source thread runs later stay out of the fork; the branch itself is made by the
    * fork's first turn (Claude Code copies the session up to the cut into a new one), so the source
-   * session is never changed. Null when no saved session of `instanceId` holds that turn any more, a
-   * turn of the source thread is running, or its session file cannot be read.
+   * session is never changed. Null when no saved session of `instanceId` holds that turn any more, or
+   * each that does is running a turn or has a session file that cannot be read.
    */
   forkConversation(source: { prompt: string; instanceId?: string }, threadId: string): string | null {
     const instanceId = source.instanceId ?? CLAUDE_INSTANCE_ID
-    for (const [sourceThread, saved] of Object.entries(this.settings.sessions ?? {})) {
-      const turns = saved.turns ?? []
-      const index = turns.findIndex((turn) => turn.prompt === source.prompt)
-      if (index < 0 || saved.fork || !sessionBoundTo(saved, instanceId)) continue
-      if (this.activeThreads.has(sourceThread)) return null
-      const home = claudeHomeOf(this.environment())
-      const next = turns[index + 1]?.prompt
-      const at = index + 1 < turns.length ? (next ? cutBefore(home, saved.sessionId, next) : undefined) : sessionEnd(home, saved.sessionId)
-      if (!at) return null
-      const sessionId = randomUUID()
-      this.settings.sessions = {
-        ...this.settings.sessions,
-        [threadId]: { sessionId, cwd: saved.cwd, ...(saved.model ? { model: saved.model } : {}), instanceId, credentialIdentity: saved.credentialIdentity, turns: turns.slice(0, index + 1), fork: { from: saved.sessionId, at } }
-      }
-      this.save()
-      return sessionId
+    const turnIndex = (saved: SavedSession) => saved.turns?.findIndex((turn) => turn.prompt === source.prompt) ?? -1
+    const home = claudeHomeOf(this.environment())
+    const cutAfter = (saved: SavedSession, index: number): string | undefined => {
+      const next = saved.turns?.[index + 1]
+      if (!next) return sessionEnd(home, saved.sessionId)
+      return next.prompt ? cutBefore(home, saved.sessionId, next.prompt) : undefined
     }
-    return null
+    // Earlier forks of the thread hold the same turn: the first session that is not running and can be cut will do.
+    let at: string | undefined
+    const found = this.sessions.find((saved, thread) => {
+      const index = turnIndex(saved)
+      if (index < 0 || saved.fork || this.activeThreads.has(thread) || !sessionBoundTo(saved, instanceId)) return false
+      at = cutAfter(saved, index)
+      return at !== undefined
+    })
+    if (!found || !at) return null
+    const [, saved] = found
+    const turns = saved.turns ?? []
+    const index = turnIndex(saved)
+    const sessionId = randomUUID()
+    this.sessions.set(threadId, { sessionId, cwd: saved.cwd, ...(saved.model ? { model: saved.model } : {}), instanceId, credentialIdentity: saved.credentialIdentity, turns: turns.slice(0, index + 1), fork: { from: saved.sessionId, at } })
+    return sessionId
   }
   /**
    * `/compact`: Claude Code's own compaction of the thread's saved session, outside a turn: the session is
@@ -1359,9 +1378,9 @@ export class ClaudeSubscriptionProviderService {
    * read uncached either way: prompt caching is off for this one process, so it is not written back to a cache the
    * summary replaces at once (a one-hour write costs twice an uncached read). The next turn caches as usual.
    */
-  async compactConversation(threadId: string, history: string, instanceId: string | undefined, focus: string | undefined, signal: AbortSignal, options: { cacheCold?: boolean } = {}): Promise<boolean> {
-    const saved = this.settings.sessions?.[threadId]
-    if (!saved || !sessionBoundTo(saved, instanceId ?? CLAUDE_INSTANCE_ID) || saved.historyKey !== historyKey(history)) return false
+  async compactConversation(threadId: string, headEntryId: string | null, instanceId: string | undefined, focus: string | undefined, signal: AbortSignal, options: { cacheCold?: boolean } = {}): Promise<ProviderCheckpoint | null> {
+    const saved = this.sessions.get(threadId)
+    if (!saved || !sessionBoundTo(saved, instanceId ?? CLAUDE_INSTANCE_ID) || headEntryId === null || saved.headEntryId !== headEntryId) return null
     if (this.activeThreads.has(threadId)) throw new Error('A Claude turn is already running for this thread')
     // The thread is held, and a Stop heard, from here on: a Stop during the sign-in check is not lost.
     this.activeThreads.add(threadId)
@@ -1382,10 +1401,10 @@ export class ClaudeSubscriptionProviderService {
     let compacted = false
     try {
       throwIfStopped()
-      if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return false
+      if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return null
       const policy = await this.dependencies.turnSettings?.(saved.cwd)
       throwIfStopped()
-      if (policy?.refuse) return false
+      if (policy?.refuse) return null
       const compactionEnv = () => this.finalEnv({
         ...this.environment(),
         ...this.compactionEntrypoint(saved),
@@ -1394,13 +1413,13 @@ export class ClaudeSubscriptionProviderService {
       const env = compactionEnv()
       const signIn = await this.readSignIn(env, controller.signal)
       throwIfStopped()
-      if (signIn.result.kind !== 'signed_in') return false
+      if (signIn.result.kind !== 'signed_in') return null
       const subject = this.probedSubject(env, signIn.result)
-      const canResume = () => this.settings.sessions?.[threadId] === saved &&
+      const canResume = () => this.sessions.get(threadId) === saved &&
         !this.stopped && !this.signedOut() && signIn.epoch === this.signInEpoch &&
         subject === this.accountSubject(compactionEnv()) &&
         sessionUsesCredential(saved, sessionCredentialIdentity(signIn.identity, subject, this.turnCredentialKey(saved.cwd, policy?.settings)))
-      if (!canResume()) return false
+      if (!canResume()) return null
       // A live process holds the conversation as it was; it is closed so the next turn resumes the compacted one.
       const live = this.live.get(threadId)
       if (live && !live.dead) {
@@ -1420,24 +1439,30 @@ export class ClaudeSubscriptionProviderService {
         if (!canResume()) throw new Error('The Claude Code session or sign-in changed before compaction could start. Try again.')
         sent = true
       })
+      let nextSessionId = saved.sessionId
       for await (const message of query) {
         if (message.type === 'system' && message.subtype === 'compact_boundary') compacted = true
         if (message.type !== 'result') continue
         const failure = resultFailure(message)
         if (failure) throw failure
         answered = true
-        if (message.session_id && message.session_id !== saved.sessionId) {
-          saved.sessionId = message.session_id
-          this.save()
-        }
+        if (message.session_id) nextSessionId = message.session_id
         break
       }
       throwIfStopped()
       return compacted
+        ? {
+            provider: CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+            instanceId: saved.instanceId ?? instanceId ?? CLAUDE_INSTANCE_ID,
+            sessionId: nextSessionId,
+            ...(saved.model ? { model: saved.model } : {}),
+            headEntryId
+          }
+        : null
     } catch (error) {
       if (!stopped()) throw error
       // Stopped: a compaction is never taken. A session that changed, or may have, is not resumed.
-      if (sent && (compacted || !answered) && this.settings.sessions?.[threadId]?.sessionId === saved.sessionId) this.forgetConversation(threadId)
+      if (sent && (compacted || !answered) && this.sessions.get(threadId)?.sessionId === saved.sessionId) this.forgetConversation(threadId)
       throw signal.reason ?? new Error('Compaction stopped')
     } finally {
       query?.close()
@@ -1714,9 +1739,7 @@ export class ClaudeSubscriptionProviderService {
    */
   private oneShotOptions(controller: AbortController): Options {
     // The folder is each process's place (`openOneShot`).
-    const base = this.dependencies.lockedEnv
-      ? this.housekeepingOptions('', controller)
-      : this.options('', controller, this.finalEnv({ ...claudeSignInEnvironment(this.environment()), ...this.entrypointEnv(this.environment()) }))
+    const base = this.options('', controller, this.finalEnv({ ...claudeSignInEnvironment(this.environment()), ...this.entrypointEnv(this.environment()) }))
     return {
       ...base,
       // One request on the wire: no retry of a 429 or a 5xx, and no second, non-streaming request after a failed stream
@@ -1919,6 +1942,18 @@ export class ClaudeSubscriptionProviderService {
   accountSubject(env = this.environment()): string | undefined {
     return (this.dependencies.accountSubject ?? claudeAccountSubject)(env)
   }
+  /** Where the settings of a turn in `cwd` come from: that folder, and the user's own launch arguments `--settings` and `--disallowedTools`. */
+  private turnSettingsPlaces(cwd?: string): ClaudeSettingsOptions {
+    let args: Record<string, string | null> = {}
+    try {
+      args = claudeExtraArgs(storedCliArgs(this.launchSettings()))
+    } catch {
+      // Arguments Claude Code cannot be started with: the turn's own start says so (`options`).
+    }
+    const launchSettings = args.settings
+    const launchDenied = [args.disallowedTools, args['disallowed-tools']].filter(Boolean).join(',')
+    return { ...(cwd ? { cwd } : {}), ...(launchSettings ? { launchSettings } : {}), ...(launchDenied ? { launchDenied } : {}) }
+  }
   /**
    * Whether the user's Claude settings forbid `bypassPermissions` (`claudeBypassDisabled`) or turn auto
    * mode off (`claudeAutoModeDisabled`) for a turn in `cwd`, read again every time: nothing is cached,
@@ -1926,7 +1961,7 @@ export class ClaudeSubscriptionProviderService {
    */
   permissionLimits(cwd?: string): PermissionLimits | undefined {
     const env = this.environment()
-    const options = cwd ? { cwd } : {}
+    const options = this.turnSettingsPlaces(cwd)
     const bypassDisabled = claudeBypassDisabled(env, options)
     const autoDisabled = claudeAutoModeDisabled(env, options)
     if (!bypassDisabled && !autoDisabled) return undefined
@@ -2117,7 +2152,7 @@ export class ClaudeSubscriptionProviderService {
    */
   private authLaunchKey(): string {
     const launch = this.launchTarget()
-    return launch ? historyKey(JSON.stringify([launch.command, launch.args, storedCliArgs(this.launchSettings())])) : ''
+    return launch ? sha256Hex(JSON.stringify([launch.command, launch.args, storedCliArgs(this.launchSettings())])) : ''
   }
   /**
    * A turn of `threadId` is being set up (`DriverRuntime.warm`, before its workspace and snapshots): its own sign-in
@@ -2140,21 +2175,27 @@ export class ClaudeSubscriptionProviderService {
   }
   /**
    * The sign-in a turn starts on. Every turn waits for a reading of its own, started after it was asked for (`since`,
-   * or its setup's `warm`) and under `TURN_SIGN_IN_FRESH_MS` old, never one taken for an earlier turn. A turn of the
-   * instance's own account takes the one its setup started, or the check its start ran (`status`), when nothing that
-   * names the account changed since: no other reading since, and the same account subject read now
-   * (`claudeAccountSubject`). Any other turn, a bot's included, reads again.
+   * or its setup's `warm`) and under `TURN_SIGN_IN_FRESH_MS` old, never one taken for an earlier turn. A turn on the
+   * instance's own account (a thread's, or a bot's on the owner's entry) takes the one its setup started, or the check
+   * its start ran (`status`), when nothing that names the account changed since: no other reading since, and the same
+   * account subject read now under the turn's own environment (`claudeAccountSubject`). Any other turn (a bot's on an
+   * entry of its own) reads again.
    */
   /** `seen.unanswered`: a check this turn depends on gave no answer, set before its retry starts (a Stop can end that). */
-  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean, seen: { unanswered: boolean } = { unanswered: false }) {
+  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, seen: { unanswered: boolean } = { unanswered: false }) {
     const warmed = this.warmReadings.get(threadId)
     this.warmReadings.delete(threadId)
     /** A check that gave no answer is tried once more for the turn: one already taken since it began counts as its first. */
     let retried = false
-    if (own) {
+    if (owner) {
       if (warmed) {
-        await warmed.reading
+        // A Stop ends the wait; the shared reading goes on for whoever else waits on it.
         signal.throwIfAborted()
+        await new Promise<void>((settle, reject) => {
+          const stop = (): void => reject(signal.reason)
+          signal.addEventListener('abort', stop, { once: true })
+          void warmed.reading.then(() => settle(), reject).finally(() => signal.removeEventListener('abort', stop))
+        })
       }
       const reading = this.cliProbe
       if (
@@ -2395,7 +2436,8 @@ export class ClaudeSubscriptionProviderService {
       }
     }
     beforeStart?.()
-    created = sdk.query({ prompt, options: { ...given, onProcessSpawned: onSpawned } as Options })
+    // The SDK also passes how long the spawn took, which is not a `windowsTree`.
+    created = sdk.query({ prompt, options: { ...given, onProcessSpawned: (pid: number) => onSpawned(pid) } as Options })
     noteClaudeQuerySpawn(created, () => spawned)
     return created
   }
@@ -2564,24 +2606,9 @@ export class ClaudeSubscriptionProviderService {
       includePartialMessages: true
     }
   }
-  /**
-   * The options of a query that runs no turn (model discovery, usage). A locked entry's run as its
-   * turns do: in a folder of Mousse's own, with no settings files, plugins, launch arguments or MCP
-   * servers, and the locked environment; every other entry's run as the user set Claude Code up.
-   */
+  /** The options of a query that runs no turn (model discovery, usage). */
   private housekeepingOptions(cwd: string, controller: AbortController): Options {
-    const lockedEnv = this.dependencies.lockedEnv
-    if (!lockedEnv) return this.options(cwd, controller)
-    const folder = join(this.dir, 'locked')
-    mkdirSync(join(folder, 'tmp'), { recursive: true, mode: 0o700 })
-    return {
-      ...this.options(folder, controller, this.finalEnv(lockedEnv(folder))),
-      settingSources: [],
-      strictMcpConfig: true,
-      plugins: [],
-      extraArgs: {},
-      mcpServers: {}
-    }
+    return this.options(cwd, controller)
   }
   async refreshModels(cwd: string, signal?: AbortSignal): Promise<void> {
     // A refresh before the first sign-in check (or after it went stale) checks first.
@@ -2610,8 +2637,9 @@ export class ClaudeSubscriptionProviderService {
           controller.signal.addEventListener('abort', () => resolveIdle(), { once: true })
         )
       }
+      const options = this.housekeepingOptions(cwd, controller)
       const pending = this.createQuery(idle(), {
-        ...this.housekeepingOptions(cwd, controller),
+        ...options,
         tools: [],
         canUseTool: async () => ({ behavior: 'deny', message: 'Model discovery cannot run tools' })
       }).then((created) => {
@@ -2620,7 +2648,14 @@ export class ClaudeSubscriptionProviderService {
       })
       query = await Promise.race([pending, aborted])
       controller.signal.throwIfAborted()
-      const listed = await Promise.race([query.supportedModels(), aborted])
+      const [listed, gateway] = await Promise.race([
+        Promise.all([
+          query.supportedModels(),
+          // The comparison is optional. An unreachable gateway or unsupported auth cannot veto the CLI listing.
+          gatewayModelIds(options, cwd, AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])).catch(() => undefined)
+        ]),
+        aborted
+      ])
       controller.signal.throwIfAborted()
       // A model whose catalog route needs a newer Mousse is not offered, even when Claude Code lists it.
       const { read, gated } = this.catalogs()
@@ -2636,8 +2671,13 @@ export class ClaudeSubscriptionProviderService {
           : {}
         signal?.throwIfAborted()
         if (controller.signal.reason !== timeout) controller.signal.throwIfAborted()
-        this.settings.models = claudeModelOptions(models, extras)
         this.settings.modelRoutes = Object.fromEntries(models.flatMap((model) => (model.resolvedModel ? [[model.value, bareModelId(model.resolvedModel)]] : [])))
+        const routes = this.settings.modelRoutes
+        this.settings.models = claudeModelOptions(models, extras).map((model) => {
+          const resolved = routes[model.id]
+          if (!gateway || gateway.has(bareModelId(model.id)) || (resolved && gateway.has(resolved))) return model
+          return { ...model, label: model.label + ' (not listed by gateway)' }
+        })
         this.settings.modelsRefreshedAt = new Date().toISOString()
         this.save()
         try {
@@ -2900,53 +2940,45 @@ export class ClaudeSubscriptionProviderService {
     this.readyToCommit.clear()
     return oneShotsStopped
   }
-  commitConversation(threadId: string, history: string): void {
+  commitConversation(threadId: string, headEntryId: string | null): void {
     // The turn committed, so the background-task notifications it consumed are done.
     this.commitObligations(threadId)
     if (!this.readyToCommit.delete(threadId)) return
-    const saved = this.settings.sessions?.[threadId]
+    const saved = this.sessions.get(threadId)
     if (saved) {
-      fingerprintSession(saved, history)
-      this.save()
+      recordSessionHead(saved, headEntryId)
+      this.sessions.save(threadId)
     }
   }
   /**
-   * A stopped turn leaves its session resumable. `history` is the canonical history exactly as the
-   * stopped turn left it (its request included, no reply), which is what the next turn will send
-   * as its history; saving its fingerprint with the session lets that turn resume the native
-   * session instead of replaying the conversation. A stop before the SDK had a session saves nothing.
-   * A thread whose live query is still open reuses it on the next turn instead of resuming.
+   * A stopped turn leaves its session resumable at `headEntryId`.
    */
-  commitInterrupted(threadId: string, history: string): void {
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
     this.liveCommits.delete(threadId)
-    this.recordBoundary(threadId, history)
-    this.fingerprintInterruptedSession(threadId, history)
+    this.recordBoundary(threadId, headEntryId)
+    this.recordInterruptedSession(threadId, headEntryId)
   }
-  private fingerprintInterruptedSession(threadId: string, history: string): void {
+  private recordInterruptedSession(threadId: string, headEntryId: string | null): void {
     const sessionId = this.interruptedSessions.get(threadId)
     this.interruptedSessions.delete(threadId)
-    const saved = this.settings.sessions?.[threadId]
+    const saved = this.sessions.get(threadId)
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    fingerprintSession(saved, history)
-    this.save()
+    recordSessionHead(saved, headEntryId)
+    this.sessions.save(threadId)
   }
   /**
-   * A turn failed (not a stop) after its message reached Claude. `history` is the canonical history as
-   * the failed turn left it, which is what the next request will carry unless something is undone first.
-   * A turn a usage limit ended also leaves its session resumable, like a stopped one.
-   *
-   * True when the thread's live process holds the turn up to the failure: a request that carries `history` continues it
-   * there (`reusableLive`), with what Claude answered and every tool result.
+   * A turn failed (not a stop) after its message reached Claude. True when the thread's live
+   * process holds the turn up to `headEntryId` so the next request can continue it in place.
    */
-  commitFailed(threadId: string, history: string): boolean {
-    const kept = this.recordBoundary(threadId, history)
-    this.fingerprintInterruptedSession(threadId, history)
+  commitFailed(threadId: string, headEntryId: string | null): boolean {
+    const kept = this.recordBoundary(threadId, headEntryId)
+    this.recordInterruptedSession(threadId, headEntryId)
     return kept
   }
-  private recordBoundary(threadId: string, history: string): boolean {
+  private recordBoundary(threadId: string, headEntryId: string | null): boolean {
     const live = this.live.get(threadId)
     if (!live || live.dead || live.meta.pushedFailed !== true) return false
-    live.meta.expectedKey = historyKey(history)
+    live.meta.expectedHeadEntryId = headEntryId
     return true
   }
   private commitObligations(threadId: string): void {
@@ -2981,14 +3013,13 @@ export class ClaudeSubscriptionProviderService {
 
   /**
    * Whether a bot's turn runs on a warm process kept between its turns (`acquireLive` with `bot`), as threads do: a chat
-   * turn (the engine marks it, `BotAuthority.warm`) on the owner's own entry, where the process is the SDK's and the turn's
-   * signal ends it. A turn may be offered commands: one that runs a command marks its process to close when it ends
-   * (`ClaudeLockedGate`'s `onCommand`, before the call is let through), and the close ends everything it started
-   * (`closeBotLive`), so nothing a command started runs on into a later turn. A turn on a locked entry, whose processes
-   * the bot supervisor holds per dispatch, and every work or run turn stay one process per turn.
+   * turn (the engine marks it, `BotAuthority.warm`), where the process is the SDK's and the turn's signal ends it. A turn
+   * may be offered commands: one that runs a command marks its process to close when it ends (`ClaudeBotGate`'s
+   * `onCommand`, before the call is let through), and the close ends everything it started (`closeBotLive`), so nothing
+   * a command started runs on into a later turn. Every work or run turn stays one process per turn.
    */
-  private botKeepsWarm(turn: ClaudeLockedTurn): boolean {
-    return Boolean(this.liveConfig && turn.ownerEntry && turn.authority.warm)
+  private botKeepsWarm(turn: ClaudeBotTurn): boolean {
+    return Boolean(this.liveConfig && turn.authority.warm)
   }
   /** Closes a live process and ends everything it started. */
   private closeLiveSession(threadId: string, live: LiveSession<TurnContext>, reason: 'closed' | 'idle' | 'idle-cap' = 'closed'): void {
@@ -3128,14 +3159,11 @@ export class ClaudeSubscriptionProviderService {
    * or when the last turn on the process ended without saving one (a failure, a stop) and this
    * request's history is the boundary that turn left: the process holds exactly that, nothing was undone.
    */
-  private reusableLive(threadId: string, hard: readonly unknown[], resume: string | undefined, historyNow: string): LiveSession<TurnContext> | undefined {
+  private reusableLive(threadId: string, hard: readonly unknown[], resume: string | undefined, headNow: string | null): LiveSession<TurnContext> | undefined {
     const live = this.live.get(threadId)
     if (!hard[ACCOUNT_PART] || !hard[TURN_CREDENTIALS_PART] || !live || live.dead || live.sessionId === undefined) return undefined
     if (JSON.stringify(hard) !== JSON.stringify(live.meta.hardParts)) return undefined
-    // The history this request carries must be the one the process holds: the saved fingerprint says
-    // so, or, after a turn that did not finish, the boundary that turn left (`expectedKey`). A history
-    // that differs (an undo, an edit) is not what the process remembers.
-    return resume === live.sessionId || (live.meta.expectedKey !== undefined && live.meta.expectedKey === historyNow) ? live : undefined
+    return resume === live.sessionId || (headNow !== null && live.meta.expectedHeadEntryId === headNow) ? live : undefined
   }
   /**
    * The thread's live query for this turn: the open one when it is still the right one, a new one
@@ -3150,7 +3178,7 @@ export class ClaudeSubscriptionProviderService {
    */
   private async acquireLive(
     threadId: string,
-    key: { hard: readonly unknown[]; soft: string; mode: PermissionMode; flags: LiveFlags; historyNow: string; entrypoint?: string },
+    key: { hard: readonly unknown[]; soft: string; mode: PermissionMode; flags: LiveFlags; headNow: string | null; entrypoint?: string },
     resume: string | undefined,
     create: (live: LiveSession<TurnContext>) => Options,
     mcp: Omit<LaunchContext, 'threadId'> & { servers: () => TurnMcp; mousse: McpAttachment | null },
@@ -3164,7 +3192,7 @@ export class ClaudeSubscriptionProviderService {
       live = undefined
     }
     if (live) {
-      const reusable = this.reusableLive(threadId, key.hard, resume, key.historyNow)
+      const reusable = this.reusableLive(threadId, key.hard, resume, key.headNow)
       // Launch settings and integrations apply the next time the process starts; pending work keeps this one.
       const keep = reusable !== undefined && (live.meta.softKey === key.soft || live.obligations.size > 0)
       let switchFailed = false
@@ -3286,6 +3314,19 @@ export class ClaudeSubscriptionProviderService {
    * not the thread's. A `null` effort is the model's default; Ultracode runs at it with `ultracode` on, and leaving
    * Ultracode turns it off, since only a change of level does that by itself. Fast is turned on and off the same way.
    */
+  /**
+   * Switches a live process to the turn's permission mode. One that refuses, or names another mode as the one in effect,
+   * runs in a mode nobody chose: it is closed, so the turn fails and the next one starts a process in the mode asked for.
+   */
+  private async switchLivePermissionMode(live: LiveSession<TurnContext>, mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
+    try {
+      await live.setPermissionMode(mode)
+    } catch (error) {
+      this.closeLiveSession(live.threadId, live)
+      throw error
+    }
+  }
+
   private async switchLiveFlags(live: LiveSession<TurnContext>, flags: LiveFlags): Promise<boolean> {
     const previous = live.meta.flags as LiveFlags | undefined
     const settings: Parameters<Query['applyFlagSettings']>[0] = {
@@ -3374,8 +3415,15 @@ export class ClaudeSubscriptionProviderService {
     }
     for (let run = live.claimContinuation(); run; run = live.claimContinuation()) live.discardContinuation(run)
   }
-  /** Mousse's side of one turn's permission decisions; a live query reads the current turn's, not the first's. */
-  private permissionCallbacks(turnOf: () => TurnContext): Pick<Options, 'hooks' | 'canUseTool'> {
+  /**
+   * Mousse's side of one turn's permission decisions; a live query reads the current turn's, not the first's.
+   * `reportedMode` is the mode Claude Code last said it runs in (`claudeReportedMode`), undefined until it says one.
+   */
+  private permissionCallbacks(turnOf: () => TurnContext, reportedMode: () => string | undefined): Pick<Options, 'hooks' | 'canUseTool'> {
+    /** Claude Code does not bypass permissions in a turn that asked for it: a setting Mousse did not see forbids it. */
+    const refusedFullAccess = (turn: TurnContext) => turn.permissionMode === 'full' && (reportedMode() ?? 'bypassPermissions') !== 'bypassPermissions'
+    /** The mode the turn really has: what a limit Mousse does see would have made it. */
+    const modeOf = (turn: TurnContext): ThreadPermissionMode => (refusedFullAccess(turn) ? 'accept_edits' : turn.permissionMode)
     return {
       hooks: {
         PreToolUse: [
@@ -3436,7 +3484,7 @@ export class ClaudeSubscriptionProviderService {
                 // does not allow without asking: the user's own allow rules must not skip Mousse's
                 // check. Other tools (MCP tools, reads) follow Claude Code's own rules.
                 const action = event.hook_event_name === 'PreToolUse' ? claudeActionOf(event.tool_name) : 'read'
-                const modeAsks = claudeModeAsks(turn.permissionMode, action)
+                const modeAsks = claudeModeAsks(modeOf(turn), action)
                 if (turn.restricted || modeAsks)
                   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', ...stamp } }
                 return stamp ? { hookSpecificOutput: { hookEventName: 'PreToolUse', ...stamp } } : {}
@@ -3501,7 +3549,7 @@ export class ClaudeSubscriptionProviderService {
         }
         const childDenial = claudeChildToolDenial(input.child, toolName, args)
         if (childDenial) return { behavior: 'deny', message: childDenial }
-        // While a person is asked about the call it does not run: a steer does not wait for it (it answers it).
+        // While a person is asked about the call it does not run: a steer waits for their answer instead, and never gives it.
         const asking = <T>(ask: () => Promise<T>): Promise<T> => {
           input.onToolAwaiting?.(context.toolUseID, true)
           return ask().finally(() => input.onToolAwaiting?.(context.toolUseID, false))
@@ -3565,30 +3613,40 @@ export class ClaudeSubscriptionProviderService {
             }
           }
           if (turn.restricted) return { behavior: 'allow', updatedInput: args }
-          // Only calls Claude Code refuses to auto-approve even in bypass mode arrive here.
+          // The run refuses what needs approval, and nobody would answer a card.
           if (input.approvals === 'never') return { behavior: 'deny', message: APPROVALS_REFUSED_MESSAGE }
           const action = claudeActionOf(toolName)
+          const mode = modeOf(turn)
           // Reading never asks under Ask or Auto-accept edits: Claude Code reaches here only for what
           // it does not allow itself, and a read-only built-in changes nothing.
-          if (action === 'read' && turn.permissionMode !== 'full') return { behavior: 'allow', updatedInput: args }
-          // Under Full access a call that reaches here is Claude Code's own refusal to auto-approve
-          // (its safety check), which Mousse cannot skip; the prompt says so. The full command text is
-          // kept up to the cap: the card wraps and scrolls.
+          if (action === 'read' && mode !== 'full') return { behavior: 'allow', updatedInput: args }
+          // Full access asks nothing of its own accord: a call only Claude Code's own check stops there runs, whatever it
+          // checks. It still asks when a rule, a hook or a setting of the user's or their organization's wants it to, or
+          // may. `mode` is the one the turn really has, after every limit, so a turn held below Full access never gets
+          // here as full.
+          const asker = mode === 'full'
+            ? fullAccessAsker(context, () => claudeAskSources(this.environment(), this.turnSettingsPlaces(input.cwd)))
+            : undefined
+          if (mode === 'full' && !asker) return { behavior: 'allow', updatedInput: args }
+          if (asker === 'unknown') {
+            const { decisionReasonType: type, decisionReasonCode: code } = context as ClaudeAskFacts
+            console.warn('[claude-subscription] Claude Code asks under Full access for a reason Mousse does not know', { threadId: input.threadId, tool: toolName, type: String(type), code: String(code) })
+          }
+          // The full command text is kept up to the cap: the card wraps and scrolls.
           const what = action === 'command' ? `run a command (${toolName})` : action === 'edit' ? `edit files (${toolName})` : `use ${toolName}`
-          const own = turn.permissionMode === 'full' ? 'Claude Code asks even in Full access: its own safety check.\n' : ''
+          const own = asker ? describeFullAccessAsker(asker) : refusedFullAccess(turn) ? FULL_ACCESS_REFUSED : ''
           // Claude Code says when an ask must not be remembered (a safety check, a path outside the allowed folders, a
           // rule that forces a person's answer): that holds in every mode, so there is no "always" and no rule for it.
           const unskippable = context.suppressAlwaysAllowRule === true || Boolean(context.blockedPath) || Boolean(context.decisionReason) || context.matchedAskRule !== undefined
           const reason = own
-            ? 'Claude Code asks even in Full access: its own safety check.'
-            : unskippable
+            || (unskippable
               ? `Claude Code asks for this itself and does not allow it to be remembered${context.decisionReason ? `: ${context.decisionReason.slice(0, 300)}` : '.'}`
-              : ''
+              : '')
           const answer = await asking(() => this.questions.requestAnswers(
             [
               {
                 id: 'permission',
-                prompt: `${own}Allow Claude Code to ${what}?\n${JSON.stringify(args).slice(0, 4000)}`,
+                prompt: `${own ? `${own}\n` : ''}Allow Claude Code to ${what}?\n${JSON.stringify(args).slice(0, 4000)}`,
                 options: [
                   { id: 'allow', label: 'Allow once' },
                   { id: 'reject', label: 'Reject' }
@@ -3632,7 +3690,7 @@ export class ClaudeSubscriptionProviderService {
    * prompt; a fork's first turn that cannot open its branch fails, and the resend forks again.
    */
   async chat(input: ClaudeSubscriptionChatInput): Promise<string> {
-    turnTimingMark(input.threadId, 'provider')
+    turnBoundaryMark(input.threadId, 'provider')
     try {
       return await this.chatTurn(input, true)
     } catch (error) {
@@ -3687,29 +3745,27 @@ export class ClaudeSubscriptionProviderService {
     if (this.activeThreads.has(input.threadId))
       throw new Error('A Claude turn is already running for this thread')
     const locked = input.locked
-    if (locked && (input.continuation || (!locked.ownerEntry && !this.dependencies.lockedEnv)))
+    if (locked && input.continuation)
       throw new AppError({
         code: 'policy_unenforceable',
-        message: input.continuation ? 'A bot turn never continues work Claude Code started itself.' : 'This Claude Code entry is not locked, so it cannot run a bot.',
+        message: 'A bot turn never continues work Claude Code started itself.',
         errorInfo: { category: 'unavailable', retryable: false }
       })
     this.activeThreads.add(input.threadId)
-    // A locked turn takes none of the user's MCP servers or skills.
+    // A bot turn takes none of the user's MCP servers or skills.
     const integrations = locked ? undefined : input.integrations
     // No MCP credential is in Claude Code's environment, which every command it runs inherits: the servers, their
     // secrets resolved, go through a channel it reads at its start or over its input (`launch`, #358).
-    // A locked turn's environment is built from nothing (`lockedEnv`), with the instance's key last.
+    // A bot turn's environment is built from nothing (`lockedEnv`), with the owner's sign-in added.
     // The compaction threshold is set over both: Claude Code's own session holds the tool calls and
     // results that fill its context, so only its auto-compact can keep it under the threshold.
-    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked)) }
+    const compaction = this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked))
     // Bot turns start with the platform allowlist. The owner's entry keeps only its sign-in,
     // including one stored in Claude settings, since the turn loads none of those settings.
     const ownerEnv = this.environment()
-    const baseEnv = locked && !locked.ownerEntry
-      ? this.dependencies.lockedEnv!(locked.cwd)
-      : locked
-        ? claudeSignInEnvironment(ownerEnv, {}, lockedEnv({ platform: process.platform, base: ownerEnv, driver: 'claude', credential: 'subscription', scratch: locked.authority.workspace?.scratch ?? locked.cwd }))
-        : ownerEnv
+    const baseEnv = locked
+      ? claudeSignInEnvironment(ownerEnv, {}, lockedEnv({ platform: process.platform, base: ownerEnv, driver: 'claude', credential: 'subscription', scratch: locked.authority.workspace?.scratch ?? locked.cwd }))
+      : ownerEnv
     const entrypoint = this.entrypointEnv(baseEnv)
     // A bot turn always defers Mousse's tools behind Claude Code's tool search (the bot's tool catalogue, docs/plans/
     // bot-context.md §15): its tool list stays names only, whatever the size of the list or Claude Code's own default.
@@ -3778,26 +3834,47 @@ export class ClaudeSubscriptionProviderService {
     const previous = this.live.get(input.threadId)
     if (previous && !input.continuation) previous.meta.pushedFailed = false
     const instanceId = input.instanceId ?? CLAUDE_INSTANCE_ID
+    /** Nothing is sent yet: a session file that cannot be written ends this turn, never the thread's next one. */
+    const changeSaved = (change: () => void): void => {
+      try {
+        change()
+      } catch (error) {
+        this.controllers.delete(controller)
+        this.activeThreads.delete(input.threadId)
+        input.signal?.removeEventListener('abort', cancel)
+        throw error
+      }
+    }
     // A native session belongs to one instance; another instance starts fresh.
-    let stored = this.settings.sessions?.[input.threadId]
+    // A turn nothing is kept of goes on with nothing either.
+    let stored = input.unwritten ? undefined : this.sessions.get(input.threadId)
     if (stored?.fork && (input.historyHandedOver || input.handoffUnplanned || locked)) {
       // The prompt carries the parent's history, or whether turns ran elsewhere since the branch was made
       // is unknown: the branch is not resumed beside it.
-      this.forgetConversation(input.threadId)
+      changeSaved(() => this.forgetConversation(input.threadId))
       stored = undefined
     }
     const candidate = stored && sessionBoundTo(stored, instanceId) ? stored : undefined
-    const historyNow = historyKey(input.history ?? '')
+    const headNow = input.headEntryId ?? null
     let saved: SavedSession | undefined
     let resume: string | undefined
     let branch: { from: string; at: string; id: string; turns: SessionTurn[]; fork: boolean } | undefined
     let credentialIdentity: SavedSession['credentialIdentity']
     const metrics = new ClaudeMetricsCollector()
     const editCounter = new ClaudeNativeEditCounter(input.cwd, input.onLineEdits)
-    const savedHistoryKey = stored?.historyKey
+    const savedHeadEntryId = stored?.headEntryId
     if (stored) {
-      delete stored.historyKey
-      this.save()
+      const taken = stored
+      changeSaved(() => {
+        delete taken.headEntryId
+        try {
+          this.sessions.save(input.threadId)
+        } catch (error) {
+          // Its file still names the boundary: the next turn may continue from it.
+          if (savedHeadEntryId !== undefined) taken.headEntryId = savedHeadEntryId
+          throw error
+        }
+      })
     }
     const frames = new TurnFrames(input, metrics)
     // A Stop cancels the turn's controller: what its aborted result drops reads as stopped.
@@ -3838,15 +3915,21 @@ export class ClaudeSubscriptionProviderService {
       for (const steer of read?.steers ?? []) steer.steered()
     }
     /**
-     * A one-shot turn that ends by a Stop, an interrupt or a failure hands back every steer Claude Code has not read,
-     * by its token, oldest first: the ones the restarted query carried unread, then the ones not sent yet.
+     * A one-shot turn that ends by a Stop, an interrupt or a failure hands back every batch Claude Code has not read,
+     * oldest first: the ones the restarted query carried unread (its process is killed before it can send them, and
+     * what it wrote before it died shows whether it read them), then the ones not sent yet.
      */
     const returnUnreadOneShotSteers = (): void => {
       const unread = [...(carried?.steers ?? []), ...steers.splice(0)]
       carried = undefined
-      for (const steer of unread) input.returnSteer?.(steer.text, steer.token)
+      for (const steer of unread) {
+        if (input.signal?.aborted) input.delivery?.held(steer.token)
+        else input.delivery?.rejected(steer.token)
+      }
     }
-    let steerTimer: ReturnType<typeof setInterval> | undefined
+    // Checks the usage-limit hold of a live turn (not steers: those come through `delivery`).
+    let holdTimer: ReturnType<typeof setInterval> | undefined
+    let unregister: (() => void) | undefined
     let interruptRequested = false
     /**
      * Steers pushed into the live turn, by message id. Pushed is not read: a steer is accepted only once the model
@@ -3854,7 +3937,7 @@ export class ClaudeSubscriptionProviderService {
      * `started` lifecycle comes before that request goes out). One it has not answered when the turn ends is settled by
      * `settleUnreadSteers`.
      */
-    const pushedSteers = new Map<string, { text: string; token?: string; steered: () => void; settled: boolean; placed: boolean }>()
+    const pushedSteers = new Map<string, { token: string; steered: () => void; settled: boolean; placed: boolean }>()
     /** The model answered the steer pushed as `id`: it is accepted, and the reply goes on below it. */
     const steerRead = (id: string): void => {
       const entry = pushedSteers.get(id)
@@ -3889,8 +3972,8 @@ export class ClaudeSubscriptionProviderService {
      * its next request counts as read only when the turn finished (`success`, and not at Send now's cut): after a Stop, an interrupt or a failure
      * that request may never have gone out, so it is handed back (#928). Never throws.
      */
-    const pendingLiveSteers: Array<{ text: string; token?: string; returned: boolean }> = []
-    const dropPendingLiveSteer = (pending: { text: string; token?: string; returned: boolean }): void => {
+    const pendingLiveSteers: Array<{ token: string; returned: boolean }> = []
+    const dropPendingLiveSteer = (pending: { token: string; returned: boolean }): void => {
       const idx = pendingLiveSteers.indexOf(pending)
       if (idx >= 0) pendingLiveSteers.splice(idx, 1)
     }
@@ -3898,7 +3981,7 @@ export class ClaudeSubscriptionProviderService {
       if (live && liveRun) {
         for (const [id, entry] of pushedSteers) {
           if (entry.settled) continue
-          // Send now's interrupt aborted the request that would have carried a steer only taken: it is handed back.
+          // Send now's interrupt aborted the request that would have carried a steer only taken: not read.
           const fate = await live.unreadFate(liveRun, id, success && !sendNowCut)
           if (entry.settled) continue
           if (fate === 'read') {
@@ -3906,92 +3989,99 @@ export class ClaudeSubscriptionProviderService {
             continue
           }
           entry.settled = true
-          if (fate === 'unknown')
-            console.warn('[claude] a steer Claude Code had not read is handed back, but Claude Code could not confirm it dropped it; it may run twice', { threadId: input.threadId })
-          input.returnSteer?.(entry.text, entry.token)
+          // Claude Code could not confirm it dropped it (a cancel nobody confirmed): it may still run there.
+          if (fate === 'unknown' || liveRun.mayRunTwice.has(id)) input.delivery?.uncertain(entry.token)
+          else if (input.signal?.aborted) input.delivery?.held(entry.token)
+          else input.delivery?.rejected(entry.token)
         }
       }
-      // Return live steers still preparing images or waiting in `liveSteerChain`, oldest first, while this turn is active.
+      // Batches still preparing images or waiting in `liveSteerChain`, oldest first: never pushed.
       for (const pending of pendingLiveSteers.splice(0)) {
         if (pending.returned) continue
         pending.returned = true
-        input.returnSteer?.(pending.text, pending.token)
+        if (input.signal?.aborted) input.delivery?.held(pending.token)
+        else input.delivery?.rejected(pending.token)
       }
     }
-    // Serializes live steer preparation + dispatch in drain order whenever an image steer is being prepared.
+    // Serializes live steer preparation + dispatch in offer order whenever an image steer is being prepared.
     let liveSteerChain: Promise<void> | undefined
-    const collectSteer = () => {
-      if (controller.signal.aborted) return
-      if (liveRun && (liveRun.settled || liveRun.abandoned || liveRun.resultSeen)) return
-      // The hold (docs/design/steer-and-interruptions.md §2.4): while a foreground tool is announced or running, nothing
-      // is drained; a steer goes in as a cut once it has its result, or at once on Send now.
-      const holds = Boolean(input.peekSteer && input.drainSteerEntry)
-      if (holds && input.peekSteer!()?.delivery !== 'cut') return
-      const drained = input.drainSteerEntry ? input.drainSteerEntry(holds ? { expect: 'cut' } : undefined) : undefined
-      const steer = (drained ? drained.text : holds ? undefined : input.drainSteer?.())?.trim()
-      if (!steer) return
-      // A steer sent with images goes in with them.
-      const images = drained?.images ?? []
-      const forced = drained?.forced === true
-      // The check at dispatch, right before the cut is sent: a tool announced meanwhile keeps the steer waiting. On a
-      // bot's turn, so does a call its gate let start that Mousse has not seen announced yet (`ClaudeLockedGate.busy`).
-      /** The steer's text with the note of this moment in place of the one taken at its drain. */
-      const withNoteNow = (text: string, entry: { token: string; note?: string }): string => {
-        const base = entry.note && text.endsWith(`\n\n${entry.note}`) ? text.slice(0, -(entry.note.length + 2)) : text
-        const note = input.steerNote ? input.steerNote(entry.token) : entry.note
-        return note ? `${base}\n\n${note}` : base
-      }
-      const mayCut = (): boolean => !turn.locked?.busy && (!drained || !input.mayCut || input.mayCut(drained.token))
-      // Accepted by its drain's token, when the drain has one (`TurnSink.steerAccepted`).
+    /**
+     * A batch offered to the turn (`TurnDelivery.offer`). On a live turn it is pushed as a user message: `now` while the
+     * model writes (it cuts the reply), `next` while a tool runs (Claude Code takes it at its next step, and the tool
+     * ends on its own); Send now pushes `now` and stops the running tools. On a one-shot turn the query is
+     * interrupted and restarted with it. `canProceed` is asked right before the push and before an interrupt.
+     */
+    const offer = (batch: DeliveryBatch, trigger: DeliveryTrigger): void => {
+      const delivery = input.delivery
+      if (!delivery) return
+      // A Stop: it waits for the person. A turn that failed or ended takes nothing more.
+      if (input.signal?.aborted) return delivery.held(batch.token)
+      if (controller.signal.aborted) return delivery.rejected(batch.token, { until: 'turn_end' })
+      const token = batch.token
+      const images = [...batch.images]
       const steered = (): void => {
-        if (drained) input.onSteer?.(steer, drained.token)
-        else input.onSteer?.(steer)
+        input.onSteerRead?.()
+        delivery.consumed(token)
       }
+      // On a bot's turn a call its gate let start that Mousse has not seen announced yet keeps it back too.
+      const canProceed = (): boolean => !turn.locked?.busy && batch.canProceed()
       if (live && liveRun) {
-        // A live turn is steered without interrupting it: the text joins the stream as an immediate
-        // message, and background helpers keep running.
-        // Known from the moment of the push, so the turn's end settles it whenever it comes.
+        if (liveRun.settled || liveRun.abandoned || liveRun.resultSeen) return delivery.rejected(token, { until: 'turn_end' })
+        const interrupt = trigger === 'interrupt'
+        // Send now for messages Claude Code already holds (`next`): nothing new is pushed; the tools the turn
+        // waits for stop, and Claude Code reads them at its next request.
+        if (interrupt && !batch.messages.length) {
+          const owned = new Set(batch.owned.map((entry) => entry.token))
+          const ids = [...pushedSteers].filter(([, entry]) => owned.has(entry.token) && !entry.settled).map(([id]) => id)
+          if (!ids.length || !canProceed()) return delivery.rejected(token)
+          // Owned until the stop settles: the interrupt it may fall back to is checked against this batch then.
+          delivery.providerOwned(token)
+          void live.stopFor(liveRun, ids[ids.length - 1]!, frames.foregroundCalls(), canProceed, batch.automatic === true).finally(() => delivery.consumed(token))
+          return
+        }
         const pushed = (id: string): void => {
-          // A person's steer answers what they are being asked; only once it is really pushed (it may still wait). An
-          // agent's steer never does, even one the hold's limit sent in: the person keeps their question.
-          if (!drained || drained.cut !== false) this.questions.autoRejectPendingForThread(input.threadId)
-          input.steerTaken?.(drained?.token)
-          pushedSteers.set(id, { text: steer, ...(drained ? { token: drained.token } : {}), steered, settled: false, placed: false })
+          pushedSteers.set(id, { token, steered, settled: false, placed: false })
           frames.atNextMessage(() => steerPlace(id))
+          delivery.providerOwned(token)
         }
         const liveSession = live
         const run = liveRun
         const queued = Boolean(liveSteerChain || (input.prepareImages && images.length))
-        const pending = queued ? { text: steer, ...(drained ? { token: drained.token } : {}), returned: false } : undefined
+        const pending = queued ? { token, returned: false } : undefined
         if (pending) pendingLiveSteers.push(pending)
         const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => {
           if (pending?.returned) return Promise.resolve()
-          // The note names the calls open at the push (image preparation or a subagent's move can take a while).
-          const content = () => steerContent(drained ? withNoteNow(steer, drained) : steer, prepared)
-          return liveSession.steer(run, content, (id) => {
+          // A person's batch cuts the reply being written, where no call it issued is lost by that (`steerCutsReply`);
+          // any other, and an agent's note, waits for the next step. Decided again at the push: a call may start while
+          // a subagent moves to the background.
+          const cuts = (): boolean => interrupt || (batch.person && frames.steerCutsReply())
+          return liveSession.steer(run, steerContent(batch.text, prepared), (id) => {
             if (pending) dropPendingLiveSteer(pending)
             pushed(id)
           }, {
-            forced,
-            subagents: frames.foregroundSubagents(),
+            interrupt,
+            // Never past a subagent still in the foreground: the cut would end it.
+            priority: () => (cuts() && !frames.foregroundSubagents().length ? 'now' : 'next'),
+            subagents: cuts() ? frames.foregroundSubagents() : [],
             // Moved once: a later steer does not ask again.
             moved: (callId) => frames.markBackgrounded(callId),
-            // Waited for from now on: the next peek holds, without trying the move again.
             notMovable: (callId) => {
               frames.markNotMovable(callId)
               const title = frames.tools.get(callId) ?? 'Agent'
               input.onTool?.({ phase: 'update', callId, title, toolName: title, activity: { notMovable: true } })
             },
-            mayCut,
-            foreground: () => frames.foregroundCalls()
+            canProceed,
+            foreground: () => frames.foregroundCalls(),
+            ...(batch.automatic ? { automatic: true } : {})
           }).then((id) => {
             if (pending) dropPendingLiveSteer(pending)
             if (id === false && !pending?.returned) {
               if (pending) pending.returned = true
-              input.returnSteer?.(steer, drained?.token)
+              delivery.rejected(token)
             }
           }, () => {
             if (pending) dropPendingLiveSteer(pending)
+            delivery.rejected(token)
             cancel()
           })
         }
@@ -4006,23 +4096,21 @@ export class ClaudeSubscriptionProviderService {
         }
         return
       }
-      // The check at dispatch, right before the interrupt that cuts: a tool announced meanwhile keeps the steer waiting.
-      if (!forced && !mayCut()) {
-        input.returnSteer?.(steer, drained?.token)
-        return
+      // A one-shot query: interrupted, then restarted with the batch. At the query's end (the boundary) it is the restart.
+      if (trigger !== 'boundary' && !canProceed()) return delivery.rejected(token)
+      // Send now for what the restart already carries brings nothing of its own.
+      if (!batch.messages.length) delivery.consumed(token)
+      else {
+        steers.push({ text: batch.text, token, ...(images.length ? { images } : {}), steered })
+        delivery.providerOwned(token)
       }
-      // Taken, not accepted: it is accepted only once the restarted query reads it, and handed back if the turn ends first.
-      input.steerTaken?.(drained?.token)
-      steers.push({ text: steer, ...(drained ? { token: drained.token } : {}), ...(images.length ? { images } : {}), steered })
-      if (query && !interruptRequested) {
+      if (trigger !== 'boundary' && query && !interruptRequested) {
         interruptRequested = true
-        // From the cut's check to the interrupt landing, a bot's gate lets no call start: none is cut mid-run.
+        // From the check to the interrupt landing, a bot's gate lets no call start: none is cut mid-run.
         turn.locked?.cut(true)
-        if (!drained || drained.cut !== false) this.questions.autoRejectPendingForThread(input.threadId)
         // An interrupt that fails never ends the turn: the query had already answered (its input ends with its result,
         // and the SDK then rejects the interrupt as "Query closed before response received"), or it runs to its end.
-        // Either way the steer waits in `steers` and restarts the turn once the query ends, as an interrupted one would.
-        // Ending the turn here stopped a bot's chat reply as an error when the owner wrote just as it finished.
+        // Either way the batch waits in `steers` and restarts the turn once the query ends, as an interrupted one would.
         void query.interrupt().catch((error: unknown) => {
           console.warn('[claude] the interrupt for a steer did not land; the steer goes in once the query ends', { threadId: input.threadId, error: error instanceof Error ? error.message : String(error) })
         })
@@ -4046,20 +4134,21 @@ export class ClaudeSubscriptionProviderService {
     // Full access needs Claude Code to allow bypassing permissions. The gateway already lowers the
     // mode when the user's settings forbid it; reading them again here keeps a settings edit made
     // since then from ever starting a bypass Claude Code would refuse.
-    const bypassDisabled = claudeBypassDisabled(this.environment(), { cwd: input.cwd })
+    const settingsPlaces = this.turnSettingsPlaces(input.cwd)
+    const bypassDisabled = claudeBypassDisabled(this.environment(), settingsPlaces)
     // A bot turn asks about every call, whatever the input says: its grant gate answers.
     const requestedMode = locked ? 'ask' : normalizePermissionMode(input.permissionMode)
     // The same for auto mode: settings that turned it off since admission make the turn Auto-accept edits.
-    const threadMode: ThreadPermissionMode = (requestedMode === 'full' && bypassDisabled) || (requestedMode === 'auto' && claudeAutoModeDisabled(this.environment(), { cwd: input.cwd }))
+    const threadMode: ThreadPermissionMode = (requestedMode === 'full' && bypassDisabled) || (requestedMode === 'auto' && claudeAutoModeDisabled(this.environment(), settingsPlaces))
       ? 'accept_edits'
       : requestedMode
-    const turn: TurnContext = { input, controller, integrations, editCounter, restricted, permissionMode: threadMode, ...(lockedTurn ? { locked: new ClaudeLockedGate(lockedTurn, Boolean(input.mcp), () => { if (live?.meta.bot) live.meta.closeAfterTurn = true }) } : {}) }
+    const turn: TurnContext = { input, controller, integrations, editCounter, restricted, permissionMode: threadMode, ...(lockedTurn ? { locked: new ClaudeBotGate(lockedTurn, Boolean(input.mcp), () => { if (live?.meta.bot) live.meta.closeAfterTurn = true }) } : {}) }
     // The bot's private temporary folder is in use until this turn ends; the last of its turns to end empties it.
     const releaseBotTemp = botTemp ? holdClaudeBotTemp(botTemp.dir) : undefined
-    // The folder of the turn's settings file (`claudeLockedSettingsFile`), removed when it ends.
+    // The folder of the turn's settings file (`claudeBotSettingsFile`), removed when it ends.
     let lockedSettingsFolder: string | undefined
     try {
-      const owner = !locked || locked.ownerEntry === true
+      const owner = true
       /**
        * A turn whose sign-in check gave no answer ends before anything reaches Claude Code, refused or stopped during the
        * retry. The saved session holds what it held: its fingerprint goes back and the next turn may continue it. Mousse
@@ -4068,21 +4157,21 @@ export class ClaudeSubscriptionProviderService {
        * only when the history before it is what the process holds. An undo or an edit stays refused.
        */
       const keepUnsentBoundary = () => {
-        if (stored && savedHistoryKey !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.historyKey === undefined) {
-          stored.historyKey = savedHistoryKey
-          this.save()
+        if (stored && savedHeadEntryId !== undefined && this.sessions.get(input.threadId) === stored && stored.headEntryId === undefined) {
+          stored.headEntryId = savedHeadEntryId
+          this.sessions.save(input.threadId)
         }
         if (input.continuation) return
         const kept = this.live.get(input.threadId)
         const historyHeld =
-          (savedHistoryKey !== undefined && savedHistoryKey === historyNow && stored?.sessionId === kept?.sessionId) ||
-          (kept?.meta.expectedKey !== undefined && kept.meta.expectedKey === historyNow)
+          (headNow !== null && savedHeadEntryId === headNow && stored?.sessionId === kept?.sessionId) ||
+          (headNow !== null && kept?.meta.expectedHeadEntryId === headNow)
         if (kept && !kept.dead && historyHeld) kept.meta.pushedFailed = true
       }
       const seen = { unanswered: false }
       let signIn: Awaited<ReturnType<ClaudeSubscriptionProviderService['turnSignIn']>>
       try {
-        signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked, seen)
+        signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, seen)
       } catch (error) {
         // Stopped during the retry of a check that gave no answer: nothing was sent either.
         if (seen.unanswered && controller.signal.aborted) keepUnsentBoundary()
@@ -4114,18 +4203,29 @@ export class ClaudeSubscriptionProviderService {
       // Settings and sign-in can change during setup, even if the adapter admitted the turn on the
       // previous account. Compare with the credential that actually opened the saved session.
       credentialIdentity = sessionCredentialIdentity(signIn.identity, probedSubject, credentialKey)
-      if (candidate && sessionUsesCredential(candidate, credentialIdentity)) saved = candidate
+      if (candidate && sessionUsesCredential(candidate, credentialIdentity)) {
+        saved = candidate
+        // Adopt a compacted replacement session ID published atomically by RunEngine.runCompaction.
+        if (
+          input.priorCheckpoint?.sessionId &&
+          input.priorCheckpoint.headEntryId &&
+          input.priorCheckpoint.headEntryId === headNow &&
+          saved.sessionId !== input.priorCheckpoint.sessionId
+        ) {
+          saved.sessionId = input.priorCheckpoint.sessionId
+        }
+      }
       const sameSetup = saved?.cwd === resolve(input.cwd)
       // A model change can still continue the same session (issue #359).
-      if (!fresh && saved && !saved.fork && sameSetup && savedHistoryKey === historyNow) resume = saved.sessionId
+      if (!fresh && saved && !saved.fork && sameSetup && headNow !== null && savedHeadEntryId === headNow) resume = saved.sessionId
       // Issue #360: fork from a saved boundary or cut back to an earlier turn on undo or edit.
       if (saved?.fork && branching) branch = { ...saved.fork, id: saved.sessionId, turns: saved.turns ?? [], fork: true }
       else if (saved && !saved.fork && !resume && sameSetup && branching && !input.continuation && !locked) {
-        const cut = cutForHistory(saved, historyNow, claudeHomeOf(env))
+        const cut = cutForHead(saved, headNow, claudeHomeOf(env))
         if (cut) branch = { from: saved.sessionId, at: cut.at, id: randomUUID(), turns: cut.turns, fork: false }
       }
       metrics.beginQuery(resume ?? branch?.from, saved?.usageBaseline)
-      turnTimingMark(input.threadId, 'signIn')
+      turnBoundaryMark(input.threadId, 'signIn')
       controller.signal.throwIfAborted()
       input.signal?.throwIfAborted()
       const chosen = claudeSpeedOf(input.model)
@@ -4159,11 +4259,23 @@ export class ClaudeSubscriptionProviderService {
         // Not the token: a new one for the same tools is given to the running process (`renewMousseServer`).
         input.mcp ? [input.mcp.url, input.mcp.tools ?? null] : null,
         readOnlyChild,
-        botWarm ? claudeBotLaunchKey(botWarm, claudeLockedOptions(lockedTurn!, { env, mousseTools: Boolean(input.mcp) }), flags) : null,
+        botWarm ? claudeBotLaunchKey(botWarm, claudeBotOptions(lockedTurn!, { env, mousseTools: Boolean(input.mcp) }), flags) : null,
         signIn.identity ?? null,
-        credentialKey ?? null
+        credentialKey ?? null,
+        // A process whose turns are not saved never takes one that is, nor the other way round.
+        input.unwritten ?? false
       ]
-      const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, historyNow)
+      const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, headNow)
+      if (!resume && !branch && !reusable && candidate) {
+        const reason = !saved
+          ? 'credential_changed'
+          : fresh
+            ? 'provider_switched'
+            : !sameSetup
+              ? 'runtime_key_changed'
+              : 'head_mismatch'
+        recordSessionReplaced({ provider: 'claude', threadId: input.threadId, reason, previousSessionId: candidate.sessionId })
+      }
       /** The prompt, with the history in front when no session holds it: none resumed, cut or kept warm. */
       const contentFor = (reuse: boolean): SDKUserMessage['message']['content'] => {
         const prompt = (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
@@ -4230,11 +4342,11 @@ export class ClaudeSubscriptionProviderService {
         this.mcpPolicyNoted.add(input.threadId)
         this.notifyHost(() => this.liveHost?.notice?.(input.threadId, claudeMcpPolicyText(names)))
       }
+      let framed = false
       const observe = (message: SDKMessage, measure = true): void => {
-        turnTimingMark(input.threadId, 'firstFrame')
+        if (!framed) { framed = true; turnBoundaryMark(input.threadId, 'firstFrame') }
         if (message.type === 'stream_event' && !message.parent_tool_use_id) {
-          if (message.event.type === 'message_start') turnTimingMark(input.threadId, 'messageStart')
-          else if (message.event.type === 'content_block_delta' && message.event.delta.type === 'text_delta') turnTimingFirstText(input.threadId)
+          if (message.event.type === 'message_start') turnBoundaryMark(input.threadId, 'messageStart')
         }
         if (userServers.size > 0) {
           const left = claudeMcpLeftOut(message, userServers)
@@ -4242,7 +4354,9 @@ export class ClaudeSubscriptionProviderService {
         }
         frames.observe(message, measure)
       }
-      const buildOptions = (sdkController: AbortController, turnOf: () => TurnContext, isLive: boolean): Options => {
+      /** The mode the turn's one-shot query says it runs in; a kept process keeps its own (`LiveSession.reportedMode`). */
+      let oneShotMode: string | undefined
+      const buildOptions = (sdkController: AbortController, turnOf: () => TurnContext, isLive: boolean, reportedMode: () => string | undefined): Options => {
         // Mousse's instructions first, then the user's own append text.
         const base = this.options(input.cwd, sdkController, env, appendTexts, turnSettings)
         return {
@@ -4262,39 +4376,33 @@ export class ClaudeSubscriptionProviderService {
           ...(permissionMode === 'bypassPermissions' || (isLive && !readOnlyChild && !bypassDisabled) ? { allowDangerouslySkipPermissions: true } : {}),
           // The skills enabled in Mousse reach Claude as a local plugin, next to the user's own.
           ...(integrations?.pluginPath ? { plugins: [{ type: 'local' as const, path: integrations.pluginPath }] } : {}),
-          ...this.permissionCallbacks(turnOf)
+          ...this.permissionCallbacks(turnOf, reportedMode)
         }
       }
-      // A locked turn: the locked profile over everything above, and nothing that would widen it.
+      // A bot turn: its options over everything above, and nothing that would widen it.
       const lockedOptions = (settingsFolder: string, sdkController: AbortController, turnOf: () => TurnContext): Options => {
-        const base = buildOptions(sdkController, turnOf, false)
-        const spawnLocked = locked!.ownerEntry ? undefined : claudeLockedSpawn({
-          onProcess: locked!.onProcess,
-          onWindowsTree: (tree) => this.trackWindowsTree(tree)
-        })
-        const own = claudeLockedOptions(lockedTurn!, {
+        const base = buildOptions(sdkController, turnOf, false, () => undefined)
+        const own = claudeBotOptions(lockedTurn!, {
           env,
-          mousseTools: Boolean(input.mcp),
-          // On the owner's entry the process is the turn's own and the SDK's: the turn's signal ends it.
-          ...(spawnLocked ? { spawn: (options) => {
-            if (this.stopped) throw new Error('Claude provider is stopped')
-            return spawnLocked(options)
-          } } : {})
+          mousseTools: Boolean(input.mcp)
         })
         const settings = { ...(typeof base.settings === 'object' ? base.settings : {}), ...(own.settings as SdkSettings) }
-        const options: Options = { ...base, ...own, settings: claudeLockedSettingsFile(settings, settingsFolder) }
-        for (const name of CLAUDE_LOCKED_REMOVED_OPTIONS) delete options[name]
+        const options: Options = { ...base, ...own, settings: claudeBotSettingsFile(settings, settingsFolder) }
+        for (const name of CLAUDE_BOT_REMOVED_OPTIONS) delete options[name]
         // The same thread's own session resumes; nothing else is carried over.
         if (resume) options.resume = resume
+        if (input.unwritten) options.persistSession = false
         return options
       }
-      // A steer collected before the live run exists would have nowhere to go, so a live turn starts
-      // polling only once its message is pushed.
+      // A batch offered before the live run exists would have nowhere to go, so a turn takes queued messages only once
+      // its message is pushed.
       const startSteering = (): void => {
-        if (steerTimer) return
-        steerTimer = setInterval(() => {
+        // Without a saved session there is nothing to start over from for a message taken in on the way: it waits for the end.
+        if (input.unwritten) return
+        unregister ??= input.delivery?.register({ offer })
+        if (holdTimer) return
+        holdTimer = setInterval(() => {
           try {
-            collectSteer()
             endHeldTurn()
           } catch {
             cancel()
@@ -4314,7 +4422,7 @@ export class ClaudeSubscriptionProviderService {
         // The user may have changed the thread's mode since the turn that left this work running: the
         // process must not carry on in the wider one. If it cannot be switched, the turn fails.
         if (live.meta.permissionMode !== permissionMode) {
-          await live.setPermissionMode(permissionMode)
+          await this.switchLivePermissionMode(live, permissionMode)
           live.meta.permissionMode = permissionMode
         }
         // The same for a model or effort changed since: the turn runs on the thread's current choice. Claude's own turn
@@ -4335,7 +4443,7 @@ export class ClaudeSubscriptionProviderService {
         assertSignIn('live')
         liveRun.attach(observe)
       } else {
-        const key = { hard, soft: this.launchKey(env, integrations, launchSettings, input.mcp?.relay ?? null), mode: permissionMode, flags, historyNow, entrypoint: env.CLAUDE_CODE_ENTRYPOINT }
+        const key = { hard, soft: this.launchKey(env, integrations, launchSettings, input.mcp?.relay ?? null), mode: permissionMode, flags, headNow, entrypoint: env.CLAUDE_CODE_ENTRYPOINT }
         try {
           // A bot's chat turn on the owner's entry runs on its warm process (`botWarm`); every other bot turn is one query.
           // The warm process's settings file lives as long as it does, in a folder of its own.
@@ -4346,7 +4454,7 @@ export class ClaudeSubscriptionProviderService {
           live = fresh || (locked && !botWarm) || !signIn.identity || !credentialKey ? undefined : await this.acquireLive(input.threadId, key, resume, (created) => {
             assertSignIn('live')
             created.current = turn
-            if (!botWarm) return buildOptions(created.lifetime, () => created.current ?? turn, true)
+            if (!botWarm) return buildOptions(created.lifetime, () => created.current ?? turn, true, () => created.reportedMode)
             const folder = mkdtempSync(join(tmpdir(), 'mousse-claude-settings-'))
             created.meta.cleanup = () => removeSettingsFolder(folder)
             return lockedOptions(folder, created.lifetime, () => created.current ?? turn)
@@ -4364,22 +4472,19 @@ export class ClaudeSubscriptionProviderService {
           // it; the adapter reports that boundary (`commitFailed`), and the process, which never saw the
           // message, continues from there without replaying it.
           if (error instanceof AppError && error.code === 'claude_background_work_blocks_change') {
-            if (stored && savedHistoryKey) {
-              stored.historyKey = savedHistoryKey
-              this.save()
+            if (stored && savedHeadEntryId !== undefined) {
+              stored.headEntryId = savedHeadEntryId
+              this.sessions.save(input.threadId)
             }
             const refusing = this.live.get(input.threadId)
-            // Only when the history before the refused request is what the process holds (only the new message
-            // differs) may the next request continue from the boundary the refusal leaves. An undo or an edit
-            // changed what the process remembers: that stays refused until the helpers finish or Stop.
             const historyHeld =
-              (savedHistoryKey !== undefined && savedHistoryKey === historyKey(input.history ?? '') && stored?.sessionId === refusing?.sessionId) ||
-              (refusing?.meta.expectedKey !== undefined && refusing.meta.expectedKey === historyKey(input.history ?? ''))
+              (headNow !== null && savedHeadEntryId === headNow && stored?.sessionId === refusing?.sessionId) ||
+              (headNow !== null && refusing?.meta.expectedHeadEntryId === headNow)
             if (refusing && !refusing.dead && historyHeld) refusing.meta.pushedFailed = true
           }
           throw error
         }
-        if (live) turnTimingMark(input.threadId, live === reusable ? 'processWarm' : 'processNew')
+        if (live) turnBoundaryMark(input.threadId, live === reusable ? 'processWarm' : 'processNew')
         if (live && live === reusable) branch = undefined
         // The process found holding the conversation was replaced (its launch settings changed, or it could not switch
         // its model), or the turn runs as a one-shot query: the prompt carries what no resumed session does.
@@ -4392,7 +4497,7 @@ export class ClaudeSubscriptionProviderService {
             live.current = turn
             // The permission mode follows the composer: a live query switches it for this turn.
             if (live.meta.permissionMode !== permissionMode) {
-              await live.setPermissionMode(permissionMode)
+              await this.switchLivePermissionMode(live, permissionMode)
               live.meta.permissionMode = permissionMode
               controller.signal.throwIfAborted()
             }
@@ -4402,8 +4507,7 @@ export class ClaudeSubscriptionProviderService {
               try {
                 assertSignIn('live')
                 promptId = live.push(liveRun, userMessage(live.sessionId ?? resume ?? branch?.id ?? ''))
-                turnBoundaryPromptSent(input.threadId, 'prompt')
-                turnTimingMark(input.threadId, 'prompt')
+                turnBoundaryMark(input.threadId, 'prompt')
                 break
               } catch (error) {
                 if (!(error instanceof CancelInProgress)) throw error
@@ -4450,7 +4554,7 @@ export class ClaudeSubscriptionProviderService {
           sendNowCut = result === liveRun.sendNowAbort
           const failure = sendNowCut ? usageLimitFromResult(result, liveRun.rateLimits) : claudeResultFailure(result, liveRun.rateLimits, frames.retries)
           if (failure) throw failure
-          if (sendNowCut) input.onSendNowCut?.()
+          if (sendNowCut || (input.continuation && result.num_turns === 0)) input.onNoReply?.()
           const resultText = 'result' in result ? frames.resultText(result.result) : ''
           if (frames.segmentEmpty && resultText) {
             frames.text += resultText
@@ -4467,12 +4571,13 @@ export class ClaudeSubscriptionProviderService {
             errorInfo: { category: 'cancelled', retryable: false }
           })
         } else if (outcome.reason === 'deadline') {
-          frames.text = 'A background task finished, but Claude did not respond to it.'
-          input.onText(frames.text)
+          // Claude never answered. The turn opened with the row that says which task finished; that is all there is to
+          // say, and words of ours would read as the agent's. An answer that comes later still opens its own turn.
+          input.onNoReply?.()
         }
         frames.sessionId ??= live.sessionId
         success = true
-        live.meta.expectedKey = undefined
+        live.meta.expectedHeadEntryId = undefined
         live.meta.pushedFailed = false
       } else {
         // A one-shot query: the prompt ends with the turn, which ends the process.
@@ -4482,8 +4587,7 @@ export class ClaudeSubscriptionProviderService {
         const threadId = input.threadId
         let nextPrompt: AsyncIterable<SDKUserMessage> = (async function* (): AsyncGenerator<SDKUserMessage> {
           assertSignIn('fresh')
-          turnBoundaryPromptSent(threadId, 'prompt')
-          turnTimingMark(threadId, 'prompt')
+          turnBoundaryMark(threadId, 'prompt')
           yield* messages()
         })()
         /** The query that answered, still exiting (`awaitOneShotExit`). */
@@ -4493,7 +4597,7 @@ export class ClaudeSubscriptionProviderService {
         /** The last query ran on a steer and ended with no words of the model's after it (`onSteerUnanswered`). */
         let steerUnanswered = false
         // Made before the options: a sandbox that closes Mousse's entries in the temporary folder closes this one too.
-        const options = locked ? lockedOptions(lockedSettingsFolder ??= mkdtempSync(join(tmpdir(), 'mousse-claude-settings-')), controller, () => turn) : buildOptions(controller, () => turn, false)
+        const options = locked ? lockedOptions(lockedSettingsFolder ??= mkdtempSync(join(tmpdir(), 'mousse-claude-settings-')), controller, () => turn) : buildOptions(controller, () => turn, false, () => oneShotMode)
         /**
          * Stop ended a query whose prompt carries steers it had not been seen reading, and sent its process SIGTERM
          * (`endOneShot`). What the process wrote before it died is still read, until its output ends or
@@ -4541,6 +4645,7 @@ export class ClaudeSubscriptionProviderService {
               if (next.done) break
               const message = next.value
               metrics.observe(message)
+              oneShotMode = claudeReportedMode(message) ?? oneShotMode
               const routed = turnOutput.take(message)
               // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
               if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
@@ -4586,7 +4691,8 @@ export class ClaudeSubscriptionProviderService {
           if (frames.rateLimits.hold && !success && !controller.signal.aborted) throw usageLimitFromWindows(frames.rateLimits)
           const completed = query
           query = undefined
-          collectSteer()
+          // The query is over: what waits for the turn's end restarts it.
+          if (!interruptRequested && !controller.signal.aborted) await input.delivery?.atBoundary()
           if (!detached) completed.close()
           if (!steers.length) {
             if (steerUnanswered) input.onSteerUnanswered?.()
@@ -4644,11 +4750,8 @@ export class ClaudeSubscriptionProviderService {
       assertSignIn()
       const sessionId = frames.sessionId
       if (!success || !sessionId) throw new Error('Claude Code ended before completing the turn')
-      this.settings.sessions = {
-        ...this.settings.sessions,
-        [input.threadId]: { sessionId, cwd: resolve(input.cwd), model: selected.baseId, usageBaseline: metrics.snapshot(), instanceId, credentialIdentity, turns: withTurn(sessionId), ...ranEntrypoint() }
-      }
-      this.save()
+      if (input.unwritten) return frames.text
+      this.sessions.set(input.threadId, { sessionId, cwd: resolve(input.cwd), model: selected.baseId, usageBaseline: metrics.snapshot(), instanceId, credentialIdentity, turns: withTurn(sessionId), ...ranEntrypoint() })
       this.readyToCommit.add(input.threadId)
       if (live && liveRun) this.liveCommits.set(input.threadId, { live, run: liveRun })
       input.onSession?.({ sessionId, ...(promptId ? { promptId } : {}) })
@@ -4659,7 +4762,6 @@ export class ClaudeSubscriptionProviderService {
       if (branch && !frames.text && cutRefused(error)) throw new CutRefused(error instanceof Error ? error.message : String(error), branch.fork)
       throw error
     } finally {
-      turnTimingEnd(input.threadId)
       // Only this turn's controller: a live query is not the turn's to abort.
       controller.abort()
       // Background helpers keep calling tools after the turn ended, or was cancelled: they are checked by
@@ -4680,7 +4782,9 @@ export class ClaudeSubscriptionProviderService {
       // A bot's warm process outlives only a turn that finished: one that failed, was stopped or reached its deadline ends
       // with its process, and the next turn starts a fresh one. So does one asked to close meanwhile (`releaseBotProcess`).
       if (live?.meta.bot && (!success || live.meta.closeAfterTurn)) this.closeLiveSession(input.threadId, live)
-      // No steer is collected after the abort above: a one-shot turn's steers Claude Code never read go back now.
+      // Nothing more is offered to this turn: a one-shot turn's batches Claude Code never read go back now.
+      unregister?.()
+      unregister = undefined
       returnUnreadOneShotSteers()
       // After the cancel above has started: a steer Claude Code has not read is accepted or handed back before the turn
       // ends, never left behind.
@@ -4701,7 +4805,7 @@ export class ClaudeSubscriptionProviderService {
       }
       if (exiting) void exiting.then(release)
       else release()
-      if (steerTimer) clearInterval(steerTimer)
+      if (holdTimer) clearInterval(holdTimer)
       input.signal?.removeEventListener('abort', cancel)
       const quota = (liveRun?.rateLimits ?? frames.rateLimits).planUse()
       // Asked to resume a session, Claude Code ran the turn in another one: the conversation it held is not there.
@@ -4715,8 +4819,8 @@ export class ClaudeSubscriptionProviderService {
         // that session, and the adapter may fingerprint it (`commitInterrupted`, `commitFailed`).
         const stopped = !success && sessionId !== undefined && (input.signal?.aborted === true || usageLimited)
         const savedSessionId = baseline?.sessionId ?? (stopped ? sessionId : undefined)
-        if (savedSessionId && this.configured()) {
-          const current = this.settings.sessions?.[input.threadId]
+        if (savedSessionId && !input.unwritten && this.configured()) {
+          const current = this.sessions.get(input.threadId)
           // A fork's branch Claude Code made is the thread's session now, whatever became of the turn.
           const { fork: _made, entrypoint: _ranWith, ...kept }: Partial<SavedSession> = current?.sessionId === savedSessionId ? current : {}
           // The prompt of a turn that did not finish but reached the session is a turn of it: a later cut
@@ -4725,22 +4829,18 @@ export class ClaudeSubscriptionProviderService {
           // A cut whose new session Claude Code never made (it ended or was stopped first) changed nothing:
           // the session saved is the one it came from, which keeps its own turns.
           const cutNotMade = branch !== undefined && savedSessionId !== branch.id
-          this.settings.sessions = {
-            ...this.settings.sessions,
-            [input.threadId]: {
-              ...kept,
-              ...(success || cutNotMade ? {} : { turns: reached ? withTurn(savedSessionId) : turnsBefore(savedSessionId) }),
-              sessionId: savedSessionId,
-              cwd: resolve(input.cwd),
-              // The model the turn ran on, which a compaction resumes the session with.
-              model: parseThinkingSuffixFromModelId(claudeSpeedOf(input.model).model).baseId,
-              ...(baseline ? { usageBaseline: baseline } : {}),
-              instanceId,
-              ...(credentialIdentity !== undefined ? { credentialIdentity } : {}),
-              ...ranEntrypoint(_ranWith)
-            }
-          }
-          this.save()
+          this.sessions.set(input.threadId, {
+            ...kept,
+            ...(success || cutNotMade ? {} : { turns: reached ? withTurn(savedSessionId) : turnsBefore(savedSessionId) }),
+            sessionId: savedSessionId,
+            cwd: resolve(input.cwd),
+            // The model the turn ran on, which a compaction resumes the session with.
+            model: parseThinkingSuffixFromModelId(claudeSpeedOf(input.model).model).baseId,
+            ...(baseline ? { usageBaseline: baseline } : {}),
+            instanceId,
+            ...(credentialIdentity !== undefined ? { credentialIdentity } : {}),
+            ...ranEntrypoint(_ranWith)
+          })
           if (stopped) this.interruptedSessions.set(input.threadId, savedSessionId)
         }
       } finally {
@@ -4775,13 +4875,13 @@ export class ClaudeSubscriptionProviderService {
    * Disconnects this profile. Only Mousse-side state is cleared: the terminal sign-in is shared
    * with the user's own `claude`, so `claude auth logout` never runs here. (An instance with its own
    * home signs out in that home first: `claudeCodeDriver`.) The gateway keeps the signed-out flag in
-   * the instance config (and mirrors it to `settings.json`).
+   * the instance config.
    */
   async logout(): Promise<void> {
-    this.settings.sessions = {}
     // Everything running stops first, whatever saving does next: a turn, a warm process and its
     // helpers, a sign-in. A failed save is reported after.
     await this.abortInFlight()
+    this.sessions.clear()
     this.save()
   }
   /**
@@ -4828,7 +4928,7 @@ export class ClaudeSubscriptionProviderService {
 }
 
 /** A steer a one-shot query took: its text and images, its drain's token when it had one, and its acceptance. */
-type OneShotSteer = { text: string; token?: string; images?: ChatImageAttachment[]; steered: () => void }
+type OneShotSteer = { text: string; token: string; images?: ChatImageAttachment[]; steered: () => void }
 
 /** The images Claude takes: JPEG, PNG, GIF or WebP within the per-image size (`shared/imageLimits.ts`). */
 function claudeTakesImage(image: ChatImageAttachment): boolean {

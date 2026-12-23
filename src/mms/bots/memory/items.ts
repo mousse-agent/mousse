@@ -37,15 +37,21 @@ function itemOf(value: unknown): BotItem | undefined {
   return { ...item, links: Array.isArray(item.links) ? item.links.filter((link): link is string => typeof link === 'string') : [], rev: typeof item.rev === 'number' ? item.rev : 0 } as BotItem
 }
 
+/** An item written before a password was saved may say it. */
+function shownItem(item: BotItem | undefined, hide: (text: string) => string): BotItem | undefined {
+  return item && { ...item, text: hide(item.text), ...(item.note === undefined ? {} : { note: hide(item.note) }), links: item.links.map(hide) }
+}
+
 /** Every item of a bot, open and closed, by its latest change. */
 export function botItems(store: BotMemoryStore, botId: string): BotItem[] {
   // The keys `item:…` and nothing else: `;` is the character after `:`.
   const rows = store.db.statement("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'").all(botId) as Array<{ value: unknown }>
-  return rows.map((row) => itemOf(row.value)).filter((item): item is BotItem => Boolean(item)).sort((a, b) => b.rev - a.rev)
+  const hide = store.hiding(botId)
+  return rows.map((row) => shownItem(itemOf(row.value), hide)).filter((item): item is BotItem => Boolean(item)).sort((a, b) => b.rev - a.rev)
 }
 
 export function botItem(store: BotMemoryStore, botId: string, id: string): BotItem | undefined {
-  return itemOf(store.db.statement('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?').get(botId, `${BOT_ITEM_KEY}${id.slice(1)}`)?.value)
+  return shownItem(itemOf(store.db.statement('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?').get(botId, `${BOT_ITEM_KEY}${id.slice(1)}`)?.value), store.hiding(botId))
 }
 
 /** The change counter: the newest change of any item has it. */
@@ -83,9 +89,10 @@ export type BotItemSaveResult =
 
 const refuse = (reason: string): BotItemSaveResult => ({ error: 'refused', reason })
 
-function checkedText(text: string, max: number, what: string): string | BotItemSaveResult {
-  const line = oneLine(text)
-  if (line.length > max) return refuse(`Keep ${what} to one line under ${max} characters: the details are in the chat row it points to.`)
+function checkedText(store: BotMemoryStore, botId: string, text: string, max: number, what: string): string | BotItemSaveResult {
+  // An open item is part of every message: a password memory keeps is only named in it.
+  const line = oneLine(store.hideSecrets(botId, text))
+  if (line.length > max) return refuse(`Keep ${what} to one line of at most ${max} characters (got ${line.length}): the details are in the chat row it points to.`)
   const guard = guardMemoryText(line)
   return guard.ok ? line : refuse(guard.message)
 }
@@ -107,25 +114,29 @@ function put(store: BotMemoryStore, botId: string, item: BotItem): void {
  * returns that item. A write outside a chat turn the owner started is marked (`by: 'run'`) until such a turn confirms it.
  */
 export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItemSave): BotItemSaveResult {
-  const text = input.text === undefined ? undefined : checkedText(input.text, MAX_BOT_ITEM_TEXT_CHARS, 'an item')
+  const text = input.text === undefined ? undefined : checkedText(store, botId, input.text, MAX_BOT_ITEM_TEXT_CHARS, 'an item')
   if (typeof text === 'object') return text
-  const note = input.note === undefined ? undefined : checkedText(input.note, MAX_BOT_ITEM_NOTE_CHARS, 'a note')
+  const note = input.note === undefined ? undefined : checkedText(store, botId, input.note, MAX_BOT_ITEM_NOTE_CHARS, 'a note')
   if (typeof note === 'object') return note
   const links: string[] = []
   for (const value of input.links ?? []) {
     const link = oneLine(value)
     if (!link) continue
-    if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters.`)
+    if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters (got ${link.length}).`)
     const guard = guardMemoryText(link)
     if (!guard.ok) return refuse(guard.message)
     if (!links.includes(link)) links.push(link)
   }
+  if (input.id === undefined && links.length > MAX_BOT_ITEM_LINKS)
+    return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (got ${links.length}).`)
   if (input.state !== undefined && !(BOT_ITEM_STATES as readonly unknown[]).includes(input.state)) return refuse(`state is one of ${BOT_ITEM_STATES.join(', ')}.`)
   let source: number | undefined
   if (input.source !== undefined) {
     source = parseJournalRef(input.source)
     const row = source === undefined ? undefined : store.journalRow(botId, source)
-    if (!row || row.redactedAt || !isSourceRow(row)) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
+    if (!row) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
+    if (row.redactedAt) return refuse(`${String(input.source)} was removed from your chat and cannot be used as an item source.`)
+    if (!isSourceRow(row)) return refuse(`${String(input.source)} is a ${row.kind} row; an item source must be a chat row (owner_msg, bot_msg, ask, run_report, or a bot message notice).`)
   }
   return store.write((): BotItemSaveResult => {
     const all = botItems(store, botId)
@@ -139,13 +150,13 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       if (!text) return refuse('A new item needs its text: what was asked or promised, in one line.')
       const same = input.ownerAsk ? undefined : all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
       if (same) return { item: same, added: false, open: openItems(all).length }
-      if (all.length >= MAX_BOT_ITEMS) return refuse('The list is full. Tell your owner.')
+      if (all.length >= MAX_BOT_ITEMS) return refuse(`The list is full (${all.length}/${MAX_BOT_ITEMS} items, open and closed). Tell your owner.`)
       const next = Math.max(store.getState<number>(botId, BOT_ITEM_NEXT_KEY) ?? 0, ...all.map((entry) => Number(entry.id.slice(1)) || 0)) + 1
       const state = input.state ?? 'todo'
       if (!input.ownPromise) source ??= defaultSource(store, botId, input)
       item = {
         id: `i${next}`, text, state, ...(note ? { note } : {}), ...(source !== undefined ? { source } : {}),
-        links: links.slice(0, MAX_BOT_ITEM_LINKS), by, createdAt: at, updatedAt: at,
+        links, by, createdAt: at, updatedAt: at,
         ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: at } : {}), ...(input.ownerAsk ? { ownerAsk: input.ownerAsk } : {}), rev, ...conversation
       }
       store.setState(botId, BOT_ITEM_NEXT_KEY, next)
@@ -154,10 +165,11 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       const id = parseItemRef(input.id)
       const current = id ? all.find((entry) => entry.id === id) : undefined
       if (!current) return { error: 'not_found', reason: `There is no item ${input.id}. item_list shows your items.` }
+      if (text === '') return refuse('An item text cannot be empty; omit text to keep the current wording.')
       if (text === undefined && note === undefined && input.state === undefined && !links.length && source === undefined)
         return refuse('Say what changes: text, state, note, links or source.')
       const merged = [...current.links, ...links.filter((link) => !current.links.includes(link))]
-      if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links.`)
+      if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (currently ${current.links.length}, total would be ${merged.length}).`)
       const state = input.state ?? current.state
       const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, ...rest } = current
       const nextNote = note === undefined ? oldNote : note

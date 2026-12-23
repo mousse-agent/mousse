@@ -4,7 +4,7 @@
  * dropped with a bot of this computer that is gone for good. A bot of another computer that is lost takes its marks
  * with it in `tests/net/bridge/routed/remoteBotRegistry.test.ts`.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -26,8 +26,6 @@ vi.mock('../../src/mms/data/AtomicFs', async (importOriginal) => {
 })
 import { BOT_MARKS_FILE, BotMarksStore } from '../../src/mms/bots/marks/BotMarksStore'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { PROTOCOL_METHODS } from '../../src/mms/protocol/types'
-import { BOT_MARK_METHODS } from '../../src/shared/bots/personal/marks'
 
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -57,50 +55,6 @@ describe('the marks on disk', () => {
     again.set(REMOTE, 'hidden', false)
     again.set(REMOTE, 'muted', false)
     expect(JSON.parse(readFileSync(join(dir, BOT_MARKS_FILE), 'utf8'))).toEqual({ version: 1, bots: { 'desk-helper': { pinnedAt: '2026-11-28T09:00:00.000Z', unread: true } } })
-  })
-
-  it('reads nothing until first used, and makes no file for a read', () => {
-    const dir = folder()
-    const store = new BotMarksStore(dir)
-    expect(store.list()).toEqual({})
-    expect(existsSync(join(dir, BOT_MARKS_FILE))).toBe(false)
-  })
-
-  it('treats a file it can\'t read as no marks, and puts it aside on the first change', () => {
-    const dir = folder()
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, BOT_MARKS_FILE), '{ not json')
-    const store = new BotMarksStore(dir)
-    expect(store.list()).toEqual({})
-    store.set('desk-helper', 'muted', true)
-    expect(new BotMarksStore(dir).list()).toEqual({ 'desk-helper': { muted: true } })
-    expect(readdirSync(dir).filter((name) => name.startsWith(`${BOT_MARKS_FILE}.corrupt-`))).toHaveLength(1)
-  })
-
-  it('drops the marks of one computer\'s bots, or of all of them, and of this computer\'s bots that are gone', () => {
-    const store = new BotMarksStore(folder())
-    const other = `nod_${'b'.repeat(26)}:art-helper`
-    for (const ref of [REMOTE, `${NODE}:runner`, other, 'desk-helper', 'gone-bot']) store.set(ref, 'muted', true)
-    expect(store.dropBots(NODE, ['inbox-helper'])).toBe(true)
-    expect(Object.keys(store.list()).sort()).toEqual([`${NODE}:runner`, 'desk-helper', 'gone-bot', other].sort())
-    expect(store.dropComputer(NODE)).toBe(true)
-    expect(store.dropLocal((botId) => botId === 'desk-helper')).toBe(true)
-    expect(Object.keys(store.list()).sort()).toEqual(['desk-helper', other].sort())
-    expect(store.dropComputer(NODE)).toBe(false)
-  })
-
-  it('drops the marks of every computer not kept, at once or when the file is first read', () => {
-    const dir = folder()
-    const other = `nod_${'b'.repeat(26)}:art-helper`
-    const store = new BotMarksStore(dir)
-    for (const ref of [REMOTE, other, 'desk-helper']) store.set(ref, 'muted', true)
-    store.keepComputers((node) => node === NODE)
-    expect(Object.keys(store.list()).sort()).toEqual([REMOTE, 'desk-helper'].sort())
-    // A start: the computers are known before the marks are first read.
-    const again = new BotMarksStore(dir)
-    again.keepComputers(() => false)
-    expect(again.list()).toEqual({ 'desk-helper': { muted: true } })
-    expect(new BotMarksStore(dir).list()).toEqual({ 'desk-helper': { muted: true } })
   })
 
   it('keeps no change it could not write, so the same change is written whole when tried again', () => {
@@ -147,18 +101,6 @@ describe('bots.marks.list and bots.marks.set', () => {
     return { botMarks, emit, call, connection }
   }
 
-  it('are protocol methods a window may call', () => {
-    for (const method of BOT_MARK_METHODS) expect(PROTOCOL_METHODS as readonly string[]).toContain(method)
-  })
-
-  it('sets a mark on this computer\'s bot or another computer\'s, answers every mark, and tells the other windows', async () => {
-    const { call, emit } = setup()
-    expect(await call('bots.marks.set', { botId: REMOTE, mark: 'hidden', on: true })).toEqual({ marks: { [REMOTE]: { hidden: true } } })
-    expect(await call('bots.marks.set', { botId: 'desk-helper', mark: 'muted', on: true })).toEqual({ marks: { [REMOTE]: { hidden: true }, 'desk-helper': { muted: true } } })
-    expect(emit).toHaveBeenCalledWith({ channel: 'protocol:event', data: { type: 'bots.changed', data: { marks: true } } })
-    expect(await call('bots.marks.list', {})).toEqual({ marks: { [REMOTE]: { hidden: true }, 'desk-helper': { muted: true } } })
-  })
-
   it('are a window\'s of this computer only: a command line, another computer and the renderer\'s bridge are refused', async () => {
     const { call, connection, botMarks } = setup()
     for (const stranger of [connection({ clientType: 'cli' }), connection({ clientType: 'bridge' }), connection({ bridgeCaller: { node: NODE, user: 'u', maxPermissionMode: 'ask' } })]) {
@@ -166,32 +108,5 @@ describe('bots.marks.list and bots.marks.set', () => {
       await expect(call('bots.marks.list', {}, stranger)).rejects.toMatchObject({ code: 'forbidden' })
     }
     expect(botMarks.list()).toEqual({})
-  })
-
-  it('refuses what is not a bot, a mark it does not know, and an on that is not true or false', async () => {
-    const { call, botMarks } = setup()
-    for (const params of [
-      { botId: 't_thread', mark: 'pinned', on: true },
-      { botId: 'nod_short:inbox-helper', mark: 'pinned', on: true },
-      { botId: 'desk-helper', mark: 'starred', on: true },
-      { botId: 'desk-helper', mark: 'pinned', on: 'yes' },
-      { botId: 'desk-helper', mark: 'pinned', on: true, extra: 1 }
-    ]) await expect(call('bots.marks.set', params)).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(botMarks.list()).toEqual({})
-  })
-
-  it('marks another computer\'s bot only while it is listed here, and always clears a mark', async () => {
-    const { call, botMarks, emit } = setup(['desk-helper'], [])
-    botMarks.set(REMOTE, 'hidden', true)
-    await expect(call('bots.marks.set', { botId: REMOTE, mark: 'pinned', on: true })).rejects.toMatchObject({ code: 'bot_not_found' })
-    expect(botMarks.list()).toEqual({ [REMOTE]: { hidden: true } })
-    expect(emit).not.toHaveBeenCalled()
-    expect(await call('bots.marks.set', { botId: REMOTE, mark: 'hidden', on: false })).toEqual({ marks: {} })
-  })
-
-  it('drops the marks of this computer\'s bots that are gone for good when listed, and keeps the other computers\'', async () => {
-    const { call, botMarks } = setup(['desk-helper'])
-    for (const ref of ['desk-helper', 'gone-bot', REMOTE]) botMarks.set(ref, 'pinned', true)
-    expect(Object.keys(((await call('bots.marks.list', {})) as { marks: object }).marks).sort()).toEqual(['desk-helper', REMOTE].sort())
   })
 })

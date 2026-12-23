@@ -20,6 +20,7 @@ import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
 import { WorkedVersions } from '../../src/mms/harness/workedVersions'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { PiStubAdapter } from '../support/piStub'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const homes: string[] = []
 afterEach(() => {
@@ -78,9 +79,9 @@ function fixture(options: { own: true; installs?: string } | { own: false; runti
     return harness.startTurn({
       binding,
       input: { runId: 'r', attemptId: `a-${Math.random()}`, threadId: 't', cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-      control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+      control: { delivery: noDelivery(), heartbeat: noop },
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
     }).result
   }
   const claude = async () => (await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')!
@@ -118,23 +119,6 @@ describe("the user's own CLI", () => {
     // Rolled back by hand: only newer versions are known, and those are Update's.
     await updatedElsewhere('2.1.0')
     expect((await claude()).rollback).toBeUndefined()
-    harness.stop()
-  })
-
-  it('offers the last version that worked over the one an update replaced', async () => {
-    const { harness, turn, runTurn, claude, updatedElsewhere } = await ownCli()
-    await runTurn()
-    await updatedElsewhere('2.2.0')
-    // A failed turn records nothing.
-    turn.fails = true
-    await expect(runTurn()).rejects.toThrow(/API Error/)
-    await updatedElsewhere('2.3.0')
-    // 2.2.0 replaced, 2.1.0 worked last.
-    expect((await claude()).rollback?.version).toBe('2.1.0')
-    // A turn that works on the new version: the offer falls back to the version it replaced.
-    turn.fails = false
-    await runTurn()
-    expect((await claude()).rollback?.version).toBe('2.2.0')
     harness.stop()
   })
 

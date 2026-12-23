@@ -98,37 +98,3 @@ export function planThreadNotification(channels: NotificationChannels, context: 
 }
 
 export type { ThreadToastPayload } from '../../shared/threadToast'
-
-export { botNotificationContent, botNotificationKind } from '../../shared/bots/personal/notification'
-
-/** The bots' names the main process has seen in replies, and the rows it already announced, per profile. */
-export class BotNotificationIndex {
-  private readonly names = new Map<string, Map<string, string>>()
-  private readonly announced = new Map<string, Set<string>>()
-
-  /** Notes names from a `bots.list` reply (`{bots}`), or one bot from `{bot}` or `{summary}`. */
-  note(profileId: string, data: unknown): void {
-    const value = data as { bots?: unknown; bot?: unknown; summary?: unknown } | null
-    const rows = Array.isArray(value?.bots) ? value.bots : [value?.bot ?? value?.summary]
-    let names = this.names.get(profileId)
-    for (const row of rows as Array<{ id?: unknown; name?: unknown } | null | undefined>) {
-      if (!row || typeof row.id !== 'string' || typeof row.name !== 'string') continue
-      if (!names) this.names.set(profileId, (names = new Map()))
-      names.set(row.id, row.name)
-    }
-  }
-
-  name(profileId: string, botId: string): string | undefined {
-    return this.names.get(profileId)?.get(botId)
-  }
-
-  /** True the first time a row is seen; a changed row (an answered ask) comes again and is not news. */
-  first(profileId: string, messageId: string): boolean {
-    let seen = this.announced.get(profileId)
-    if (!seen) this.announced.set(profileId, (seen = new Set()))
-    if (seen.has(messageId)) return false
-    seen.add(messageId)
-    if (seen.size > 500) seen.delete(seen.values().next().value as string)
-    return true
-  }
-}

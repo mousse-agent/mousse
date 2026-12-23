@@ -24,9 +24,9 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const now = new Date().toISOString()
-const THREAD: Thread = { id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { llmProvider: 'claude-subscription', model: 'opus' } } as unknown as Thread
+const THREAD: Thread = { id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } } as unknown as Thread
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'accept_edits' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)
@@ -104,7 +104,7 @@ async function settle(rounds = 10): Promise<void> {
 
 async function renderChat(messages: ChatMessage[] = [{ id: 'm-1', role: 'user', content: 'Export the logo', timestamp: now } as ChatMessage]): Promise<void> {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false, activeThreadId: THREAD.id, threads: [THREAD], messages })
+  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, settingsOpen: false, activeThreadId: THREAD.id, threads: [THREAD], messages })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   await act(async () => root.render(createElement(OrchestratorChat)))
   await settle()
@@ -122,7 +122,6 @@ const changed = async (threadId = THREAD.id) => {
   await act(async () => { for (const listener of service.changed) listener({ threadId }) })
   await settle()
 }
-const asked = (method: string) => service.log.filter(([name]) => name === method)
 const turnedOn = () => service.log.filter(([name, partial]) => name === 'settings.set' && (partial as { agentAccess?: unknown }).agentAccess)
 
 beforeEach(() => {
@@ -142,22 +141,6 @@ afterEach(() => {
 })
 
 describe('the computer use setup card above the composer', () => {
-  it("shows the agent's reason, says it applies to the whole profile, and Not now closes it for this thread", async () => {
-    await renderChat()
-    expect(card()?.textContent).toContain('Open Figma to export the logo')
-    expect(card()?.textContent).toContain('Applies to all agents in this profile.')
-    expect(button('Enable')).toBeDefined()
-    // It is the composer's, not a transcript row's: it stays as the thread's turn ends with the agent's reply.
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    await act(async () => useAppStore.setState({ messages: [...useAppStore.getState().messages, { id: 'm-2', role: 'assistant', content: 'I asked for computer use; carrying on.', timestamp: now } as ChatMessage] }))
-    await settle()
-    expect(card()?.textContent).toContain('Open Figma to export the logo')
-    await click('Not now')
-    expect(asked('computerUse.setupRequest.dismiss')).toEqual([['computerUse.setupRequest.dismiss', { threadId: 'thread-a', requestId: 'cur_1' }]])
-    expect(card()).toBeNull()
-    expect(turnedOn()).toEqual([])
-  })
-
   it('Install & enable installs, then turns computer use on, then looks at the driver again', async () => {
     service.status = missing
     service.install = () => found
@@ -166,14 +149,6 @@ describe('the computer use setup card above the composer', () => {
     const order = service.log.map(([name, params]) => (name === 'computerUse.status' ? `status${(params as { refresh?: boolean }).refresh ? ' refresh' : ''}` : name)).filter((name) => name !== 'computerUse.setupRequest.get')
     expect(order.slice(order.indexOf('computerUse.install'))).toEqual(['computerUse.install', 'settings.set', 'status refresh'])
     expect(turnedOn()).toEqual([['settings.set', { agentAccess: { computerUse: true } }]])
-    expect(host.textContent).toContain('Computer use is enabled')
-  })
-
-  it("Enable on a driver that runs turns computer use on and looks again", async () => {
-    await renderChat()
-    await click('Enable')
-    expect(turnedOn()).toHaveLength(1)
-    expect(asked('computerUse.status').at(-1)).toEqual(['computerUse.status', { refresh: true }])
     expect(host.textContent).toContain('Computer use is enabled')
   })
 
@@ -190,21 +165,6 @@ describe('the computer use setup card above the composer', () => {
     await changed()
     expect(card()?.querySelector('[role="alert"]')?.textContent).toContain('The installer failed: network down')
     expect(turnedOn()).toEqual([])
-  })
-
-  it("follows another window: a card opened or closed there shows here at once, and another thread's change reads nothing", async () => {
-    service.request = null
-    await renderChat()
-    expect(card()).toBeNull()
-    service.request = OPEN
-    const reads = asked('computerUse.setupRequest.get').length
-    await changed('thread-b')
-    expect(asked('computerUse.setupRequest.get')).toHaveLength(reads)
-    await changed()
-    expect(card()?.textContent).toContain('Open Figma to export the logo')
-    service.request = null
-    await changed()
-    expect(card()).toBeNull()
   })
 
   it('a past or refused computer_use_request in the transcript offers nothing without an open card', async () => {

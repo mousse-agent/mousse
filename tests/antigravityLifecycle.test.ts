@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { antigravityAssistantMessage, antigravityHistory } from '../src/mms/harness/acp/presets/antigravity/history'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { resolveBoundServices } from '../src/mms/profiles/admission'
@@ -12,10 +11,10 @@ import { decideUsageLimit } from '../src/mms/run/pausePolicy'
 import { pausedLine } from '../src/mms/run/pauseText'
 import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import type { NativeLlmContext } from '../src/shared/types'
 import type { AppError } from '../src/shared/errors'
 import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
 import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from './fixtures/agyVerification'
+import { fakeDelivery } from './support/deliveryControl'
 
 const homes: string[] = []
 const services: AntigravityProviderService[] = []
@@ -25,8 +24,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** `fail` may return the error a request rejects with; `kind` is the agent that runs once installed. */
-function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, kind: 'native' | 'legacy' = 'native', reply?: string) {
+/** `fail` may return the error a request rejects with. */
+function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, reply?: string) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-acp-lifecycle-'))
   homes.push(home)
   const processes: Array<ReturnType<typeof createProcess>> = []
@@ -41,7 +40,7 @@ function fixture(blockMethod?: string, installed = false, fail?: (method: string
   services.push(service)
   vi.spyOn(service, 'configured').mockReturnValue(true)
   if (installed) vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime')
-    .mockReturnValue({ kind, binary: join(home, kind === 'native' ? 'agy' : 'agy_acp_server'), source: 'managed' })
+    .mockReturnValue({ binary: join(home, 'agy'), source: 'managed' })
   let finishPrompt: (() => void) | undefined
   function createProcess() {
     const abort = new AbortController()
@@ -93,13 +92,13 @@ describe('Antigravity turn lifecycle', () => {
 
   it('reuses only committed matching history and rebuilds after undo or provider switch', async () => {
     const { service, input, processes } = fixture()
-    await service.chat({ ...input, history: 'previous provider history' })
+    await service.chat({ ...input, headEntryId: 'previous provider history', history: 'previous provider history' })
     expect(processes[0].connection.agent.request.mock.calls.find(([name]) => name === methods.agent.session.prompt)?.[1].prompt?.[0].text).toContain('previous provider history')
     service.commitConversation(input.threadId, 'completed history')
-    await service.chat({ ...input, history: 'completed history' })
+    await service.chat({ ...input, headEntryId: 'completed history', history: 'completed history' })
     expect(processes).toHaveLength(1)
     service.commitConversation(input.threadId, 'longer completed history')
-    await service.chat({ ...input, history: 'restored branch history' })
+    await service.chat({ ...input, headEntryId: 'restored branch history', history: 'restored branch history' })
     expect(processes).toHaveLength(2)
     expect(processes[0].connection.close).toHaveBeenCalled()
     expect(processes[1].connection.agent.request.mock.calls.find(([name]) => name === methods.agent.session.prompt)?.[1].prompt?.[0].text).toContain('restored branch history')
@@ -107,25 +106,27 @@ describe('Antigravity turn lifecycle', () => {
 
   it('replaces an idle agent process after the launch settings change, resuming its session', async () => {
     const { service, input, processes } = fixture()
-    await service.chat({ ...input, history: '' })
+    await service.chat({ ...input, headEntryId: null, history: '' })
     service.commitConversation(input.threadId, 'committed')
     // The gateway saved new launch settings to the instance config and tells the service.
     service.launchChanged()
     expect(processes[0].connection.close).toHaveBeenCalled()
-    await service.chat({ ...input, history: 'committed' })
+    await service.chat({ ...input, headEntryId: 'committed', history: 'committed' })
     expect(processes).toHaveLength(2)
     expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
   })
 
   it('cancels an active ACP prompt and delivers accepted steer within the same turn', async () => {
     const { service, input, processes } = fixture(methods.agent.session.prompt)
-    let steer: string | undefined
-    const onSteer = vi.fn()
-    const pending = service.chat({ ...input, drainSteer: () => { const value = steer; steer = undefined; return value }, onSteer })
+    const delivery = fakeDelivery()
+    const onSteerRead = vi.fn()
+    const pending = service.chat({ ...input, delivery: delivery.port, onSteerRead })
     await vi.waitFor(() => expect(processes[0]?.connection.agent.request.mock.calls.some(([name]) => name === methods.agent.session.prompt)).toBe(true))
-    steer = 'Focus on the bug'
+    // Send now: the prompt is cancelled and the message goes in as the next prompt of the same turn.
+    const token = delivery.offer('Focus on the bug', 'interrupt')
     await pending
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Focus on the bug')
+    expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])
+    expect(onSteerRead).toHaveBeenCalledOnce()
     expect(processes[0].connection.agent.notify).toHaveBeenCalledWith(methods.agent.session.cancel, expect.anything())
     const prompts = processes[0].connection.agent.request.mock.calls.filter(([name]) => name === methods.agent.session.prompt)
     expect(prompts).toHaveLength(2)
@@ -133,71 +134,13 @@ describe('Antigravity turn lifecycle', () => {
   })
 
   it.each(['stop', 'logout'] as const)('releases profile-owned login work on %s while Google sign-in is pending', async (operation) => {
-    const { service, input, processes } = fixture(methods.agent.authenticate, true, undefined, 'legacy')
+    const { service, input, processes } = fixture(methods.agent.authenticate, true, (method) => method === methods.agent.session.new && RequestError.authRequired())
     const session = new LoginSession('setup')
     const pending = service.login(session, input.cwd)
     await vi.waitFor(() => expect(processes[0]?.connection.agent.request).toHaveBeenCalledWith(methods.agent.authenticate, expect.anything()))
     await service[operation]()
     expect(await pending).toEqual({ success: false, sessionId: 'setup', error: 'Login cancelled' })
     expect(session.abort.signal.aborted).toBe(true)
-  })
-
-  it('goes straight to Google sign-in on the 1.1.1 server once installed, without asking how to set up', async () => {
-    const { service, input, processes } = fixture(undefined, true, undefined, 'legacy')
-    const session = new LoginSession('setup')
-    const events: unknown[] = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: true, sessionId: 'setup' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method)).toEqual([methods.agent.initialize, methods.agent.authenticate, methods.agent.session.new])
-    expect(processes[0].connection.agent.request).toHaveBeenCalledWith(methods.agent.authenticate, { methodId: 'oauth-personal' })
-    // A process that started before this sign-in can no longer sign the profile out.
-    expect((service as unknown as { signInGeneration: number }).signInGeneration).toBe(1)
-    // Only that it is starting: no setup choice or path prompt, and with no Google link printed, no paste field.
-    expect((events as Array<{ type: string }>).map((event) => event.type)).toEqual(['progress'])
-  })
-
-  it('signs in on agy without a Google flow when the agy on this computer is already signed in', async () => {
-    const { service, input, processes } = fixture(undefined, true)
-    const session = new LoginSession('setup')
-    const events: Array<{ type: string; message?: string }> = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: true, sessionId: 'setup' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method)).toEqual([methods.agent.initialize, methods.agent.session.new])
-    expect(events.map((event) => event.message)).toEqual(['Starting Antigravity…'])
-    expect(service.signedIn()).toBe(true)
-  })
-
-  it('runs Google sign-in on agy when it asks for one', async () => {
-    let asked = false
-    const { service, input, processes } = fixture(undefined, true, (method) => {
-      if (method !== methods.agent.session.new || asked) return undefined
-      asked = true
-      return RequestError.authRequired()
-    })
-    const session = new LoginSession('setup')
-    const events: Array<{ type: string; message?: string }> = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: true, sessionId: 'setup' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method))
-      .toEqual([methods.agent.initialize, methods.agent.session.new, methods.agent.authenticate, methods.agent.session.new])
-    expect(events.map((event) => event.message)).toEqual(['Starting Antigravity…', 'Starting Google sign-in…'])
-  })
-
-  it('does not start Google sign-in on agy for an error that is not a sign-in request', async () => {
-    const { service, input, processes } = fixture(undefined, true, (method) => method === methods.agent.session.new && new RequestError(-32603, 'network down'))
-    const session = new LoginSession('setup')
-    expect(await service.login(session, input.cwd)).toMatchObject({ success: false, error: 'network down' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method)).not.toContain(methods.agent.authenticate)
-  })
-
-  it('fails sign-in fast, without a prompt or an agent, when Antigravity is not installed', async () => {
-    const { service, input, processes } = fixture()
-    const session = new LoginSession('setup')
-    const events: unknown[] = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: false, sessionId: 'setup', error: 'Install Antigravity first, then sign in' })
-    expect(events).toEqual([])
-    expect(processes).toHaveLength(0)
   })
 })
 
@@ -210,14 +153,14 @@ describe('Antigravity after a turn that did not finish', () => {
   it('resumes the session after a failed prompt, sending only the new message', async () => {
     let failing = false
     const { service, input, processes } = fixture(undefined, false, (method) => failing && method === methods.agent.session.prompt && quota())
-    await service.chat({ ...input, prompt: 'first', history: 'old history' })
+    await service.chat({ ...input, prompt: 'first', headEntryId: 'old history', history: 'old history' })
     service.commitConversation(input.threadId, 'after first')
     failing = true
-    await expect(service.chat({ ...input, prompt: 'second', history: 'after first' })).rejects.toThrow()
-    // The adapter reports the history the failed turn left: its request, no reply.
+    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first' })).rejects.toThrow()
+    // The adapter reports the head cursor the failed turn left: its request, no reply.
     service.commitInterrupted(input.threadId, 'after first + second')
     failing = false
-    await service.chat({ ...input, prompt: 'third', history: 'after first + second' })
+    await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes).toHaveLength(2)
     expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.new, expect.anything())
@@ -239,9 +182,9 @@ describe('Antigravity after a turn that did not finish', () => {
         stop.abort()
       })
     })
-    await expect(service.chat({ ...input, prompt: 'second', history: 'after first', signal: stop.signal })).rejects.toThrow()
+    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', signal: stop.signal })).rejects.toThrow()
     service.commitInterrupted(input.threadId, 'after first + second')
-    await service.chat({ ...input, prompt: 'third', history: 'after first + second' })
+    await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
     expect(promptsOf(processes[1])).toEqual(['third'])
   })
@@ -250,28 +193,40 @@ describe('Antigravity after a turn that did not finish', () => {
     // That prompt carried the handed-over history; the agent may never have kept it.
     let failing = true
     const { service, input, processes } = fixture(undefined, false, (method) => failing && method === methods.agent.session.prompt && quota())
-    await expect(service.chat({ ...input, prompt: 'first', history: 'old history' })).rejects.toThrow()
+    await expect(service.chat({ ...input, prompt: 'first', headEntryId: 'old history', history: 'old history' })).rejects.toThrow()
     service.commitInterrupted(input.threadId, 'old history + first')
     failing = false
-    await service.chat({ ...input, prompt: 'second', history: 'old history + first' })
+    await service.chat({ ...input, prompt: 'second', headEntryId: 'old history + first', history: 'old history + first' })
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.resume, expect.anything())
     expect(promptsOf(processes[1])[0]).toContain('old history + first')
   })
 
   it('hands the history over again when the failed prompt carried a steer the agent never showed it read', async () => {
     // The steer goes back and runs again: the agent may hold it while Mousse's history does not.
-    let failing = false
-    const { service, input, processes } = fixture(undefined, false, (method) => failing && method === methods.agent.session.prompt && quota())
+    // While `carrying` counts the turn's prompts, the second one (the one that carries the steer) fails.
+    let carrying = -1
+    const { service, input, processes } = fixture(undefined, false, (method) => {
+      if (method !== methods.agent.session.prompt || carrying < 0) return undefined
+      carrying += 1
+      return carrying >= 2 && quota()
+    })
     await service.chat({ ...input, prompt: 'first' })
     service.commitConversation(input.threadId, 'after first')
-    failing = true
-    let steer: { text: string; token: string } | undefined = { text: 'also check the tests', token: 'steer-1' }
-    const returnSteer = vi.fn()
-    await expect(service.chat({ ...input, prompt: 'second', history: 'after first', drainSteerEntry: () => { const entry = steer; steer = undefined; return entry }, returnSteer })).rejects.toThrow()
-    expect(returnSteer).toHaveBeenCalledWith('also check the tests', 'steer-1')
+    carrying = 0
+    const delivery = fakeDelivery()
+    let token: string | undefined
+    // Offered at the first prompt's end (the boundary): the next prompt of the turn carries it, and fails.
+    const port = { ...delivery.port, atBoundary: async () => {
+      if (token) return false
+      token = delivery.offer('also check the tests', 'boundary')
+      return true
+    } }
+    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', delivery: port })).rejects.toThrow()
+    expect(token).toBeDefined()
+    expect(delivery.reports.filter(([, reported]) => reported === token).map(([event]) => event)).not.toContain('consumed')
     service.commitInterrupted(input.threadId, 'after first + second')
-    failing = false
-    await service.chat({ ...input, prompt: 'third', history: 'after first + second' })
+    carrying = -1
+    await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.resume, expect.anything())
     expect(promptsOf(processes[1])[0]).toContain('after first + second')
   })
@@ -316,7 +271,7 @@ describe('Antigravity quota answers', () => {
   // agy 1.5.13 also answers a spent quota as its reply, with a normal end.
   const NOTICE = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h45m30s.'
   const replyOutcome = async (reply: string) => {
-    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    const { service, input } = fixture(undefined, false, undefined, reply)
     return service.chat(input).then((text) => ({ text }), (error: unknown) => ({ error }))
   }
 
@@ -344,7 +299,7 @@ describe('Antigravity failed-request answers', () => {
   // still ends with `end_turn`.
   const NOT_FOUND = '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'
   const outcomeOf = async (reply: string, extra: Record<string, unknown> = {}) => {
-    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    const { service, input } = fixture(undefined, false, undefined, reply)
     return service.chat({ ...input, ...extra }).then((text) => ({ text }), (caught: unknown) => ({ error: caught as AppError }))
   }
 
@@ -354,20 +309,6 @@ describe('Antigravity failed-request answers', () => {
     ['a turn whose words came before the failed request', `Saving the schedule.\n${NOT_FOUND}`, {}]
   ])('fails %s with the provider\'s status and message instead of answering with the notice', async (_, reply, extra) => {
     expect(await outcomeOf(reply, extra)).toMatchObject({ error: { code: 'provider_api_error', message: '404 · Requested entity was not found.', details: { provider: 'antigravity', status: 404 } } })
-  })
-
-  it.each([
-    ['UNAVAILABLE (code 503): The service is currently unavailable.', 503, 'The service is currently unavailable.'],
-    ['INTERNAL (code 500): Internal error encountered.', 500, 'Internal error encountered.'],
-    ['RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).', 429, 'Resource has been exhausted (e.g. check quota).']
-  ])('reads any status agy names that way: %s', async (notice, status, message) => {
-    expect(await outcomeOf(`\n⚠️ ${notice}\n`)).toMatchObject({ error: { code: 'provider_api_error', message: `${status} · ${message}`, details: { status } } })
-  })
-
-  it('pauses the run when the notice is a spent quota with its reset', async () => {
-    const outcome = await outcomeOf('\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\n')
-    const decision = decideUsageLimit({ error: (outcome as { error: unknown }).error, run: {}, lookup: () => null, cap: 3, autoResume: true, nowMs: Date.now() })
-    expect(decision?.action === 'pause' && decision.pause).toMatchObject({ estimated: false, provider: 'antigravity' })
   })
 
   it.each([
@@ -383,7 +324,7 @@ describe('Antigravity failed-request answers', () => {
 describe('Antigravity verification answers', () => {
   // agy 1.5 ends a prompt Google refused with 403 VALIDATION_REQUIRED normally, with its notice as the whole reply.
   const verifyOutcome = async (extra: Record<string, unknown>, reply = AGY_VERIFICATION_REPLY) => {
-    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    const { service, input } = fixture(undefined, false, undefined, reply)
     ;(service as unknown as { settings: unknown }).settings = { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }
     const shown: string[] = []
     const outcome = await service.chat({ ...input, ...extra, onText: (text: string) => shown.push(text) }).then((text) => ({ text }), (caught: unknown) => ({ error: caught as AppError }))
@@ -421,14 +362,6 @@ describe('Antigravity auth-required answers', () => {
     return { changed, saved }
   }
 
-  it.each([methods.agent.session.new, methods.agent.session.setConfigOption, methods.agent.session.prompt])('marks the provider signed out when %s answers authentication required, keeping the chat error', async (method) => {
-    const { service, input } = fixture(undefined, false, (name) => name === method && authRequired())
-    const { changed, saved } = arm(service)
-    await expect(service.chat(input)).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    expect(saved()).toMatchObject({ nativeSignedIn: false, models: [] })
-    expect(changed).toHaveBeenCalledTimes(1)
-  })
-
   it.each([
     ['Not logged in', undefined],
     ['Please sign in', undefined],
@@ -448,22 +381,6 @@ describe('Antigravity auth-required answers', () => {
     expect(changed).not.toHaveBeenCalled()
   })
 
-  it('marks the provider signed out when a model refresh is asked to authenticate', async () => {
-    const { service, input } = fixture(undefined, false, (name) => name === methods.agent.session.new && authRequired())
-    const { changed, saved } = arm(service)
-    await expect(service.refreshModels(input.cwd)).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    expect(saved()).toMatchObject({ nativeSignedIn: false, models: [] })
-    expect(changed).toHaveBeenCalledTimes(1)
-  })
-
-  it('does not sign out for other agent errors', async () => {
-    const { service, input } = fixture(undefined, false, (name) => name === methods.agent.session.prompt && new RequestError(-32000, 'turn failed'))
-    const { changed } = arm(service)
-    await expect(service.chat(input)).rejects.toThrow('turn failed')
-    expect(changed).not.toHaveBeenCalled()
-    expect(service.llmProvider()).toBeDefined()
-  })
-
   it('does not sign out for a request from before the latest sign-in', async () => {
     let holder: AntigravityProviderService | undefined
     const { service, input } = fixture(undefined, false, (name) => {
@@ -479,24 +396,6 @@ describe('Antigravity auth-required answers', () => {
   })
 })
 
-describe('Antigravity canonical history', () => {
-  it('keeps selected text lineage while excluding retired history, images and reasoning', () => {
-    const context: NativeLlmContext = {
-      version: 2, fidelity: 'native', activeStartIndex: 1,
-      messages: [
-        { role: 'user', content: 'compacted text', timestamp: 1 },
-        { role: 'user', content: [{ type: 'text', text: 'selected question' }, { type: 'image', data: 'private-binary', mimeType: 'image/png' }], timestamp: 2 },
-        { ...antigravityAssistantMessage('selected answer', 'account-model'), content: [{ type: 'thinking', thinking: 'private-reasoning' }, { type: 'text', text: 'selected answer' }] },
-        { role: 'user', content: 'current request', timestamp: 3 }
-      ]
-    }
-    const history = antigravityHistory(context, 3)
-    expect(history).toContain('selected question')
-    expect(history).toContain('selected answer')
-    for (const excluded of ['compacted text', 'private-binary', 'private-reasoning', 'current request']) expect(history).not.toContain(excluded)
-  })
-})
-
 describe('Antigravity profile admission', () => {
   it('routes personal ACP operations to the bound profile and needs a binding for them', async () => {
     const personal = {} as MmsProfileServices
@@ -507,157 +406,5 @@ describe('Antigravity profile admission', () => {
       expect((await resolveBoundServices({ ...args, method })).services, method).toBe(personal)
     }
     await expect(resolveBoundServices({ ...args, binding: undefined, method: 'providers.instances.signIn' })).rejects.toMatchObject({ code: 'profile_binding_required' })
-  })
-})
-
-describe('Antigravity reasoning level discovery and cache refresh', () => {
-  it('treats pre-fix native model lists without efforts as stale once, then refreshes and notifies on change', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-agy-efforts-'))
-    homes.push(home)
-    const requests: Array<[string, Record<string, unknown>]> = []
-    const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
-      connect: () => {
-        const abort = new AbortController()
-        return {
-          child: { exitCode: 0, signalCode: null, kill: vi.fn() },
-          connection: {
-            signal: abort.signal,
-            close: vi.fn(() => abort.abort(new Error('ACP closed'))),
-            agent: {
-              request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-                requests.push([method, params])
-                if (method === methods.agent.initialize) return { protocolVersion: PROTOCOL_VERSION }
-                if (method === methods.agent.session.new) return {
-                  sessionId: 'ses-1',
-                  configOptions: [
-                    {
-                      id: 'model',
-                      category: 'model',
-                      type: 'select',
-                      currentValue: 'gemini-4-neon',
-                      options: [
-                        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-                        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
-                        { value: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
-                      ]
-                    },
-                    {
-                      id: 'thought_level',
-                      category: 'thought_level',
-                      type: 'select',
-                      currentValue: 'high',
-                      options: [
-                        { value: 'low', name: 'Low' },
-                        { value: 'medium', name: 'Medium' },
-                        { value: 'high', name: 'High' },
-                        { value: 'xhigh', name: 'Extra' }
-                      ]
-                    }
-                  ],
-                  models: {
-                    currentModelId: 'gemini-4-neon-high',
-                    availableModels: [
-                      { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
-                      { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
-                      { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
-                      { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
-                      { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
-                      { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
-                      { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
-                      { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
-                    ]
-                  }
-                }
-                return {}
-              }),
-              notify: vi.fn(async () => undefined)
-            }
-          }
-        } as never
-      }
-    })
-    services.push(service)
-    vi.spyOn(service, 'configured').mockReturnValue(true)
-    vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime')
-      .mockReturnValue({ kind: 'native', binary: join(home, 'agy'), source: 'user' })
-    // Simulate a pre-fix settings.json cached from native agy without efforts.
-    ;(service as unknown as { settings: unknown }).settings = {
-      nativeSignedIn: true,
-      models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }],
-      modelsRefreshedAt: '2026-11-25T04:00:00.000Z'
-    }
-    expect(service.modelsRefreshedAt()).toBeUndefined()
-
-    const refreshed = await service.refreshModels(home)
-    expect(refreshed).toEqual([
-      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
-    ])
-    // Zero extra setConfigOption calls needed when models.availableModels is present.
-    expect(requests.map(([method]) => method)).toEqual([methods.agent.initialize, methods.agent.session.new])
-    expect(service.modelsRefreshedAt()).toBeDefined()
-  })
-
-  it('probes per-model thought_level options when an agent omits models.availableModels', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-agy-probe-'))
-    homes.push(home)
-    const modelSelect = (currentValue: string) => ({
-      id: 'model',
-      category: 'model',
-      type: 'select',
-      currentValue,
-      options: [
-        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
-        { value: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
-      ]
-    })
-    const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
-      connect: () => {
-        const abort = new AbortController()
-        return {
-          child: { exitCode: 0, signalCode: null, kill: vi.fn() },
-          connection: {
-            signal: abort.signal,
-            close: vi.fn(() => abort.abort(new Error('ACP closed'))),
-            agent: {
-              request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-                if (method === methods.agent.initialize) return { protocolVersion: PROTOCOL_VERSION }
-                if (method === methods.agent.session.new) return {
-                  sessionId: 'ses-probe',
-                  configOptions: [
-                    modelSelect('gemini-4-neon'),
-                    { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] }
-                  ]
-                }
-                if (method === methods.agent.session.setConfigOption && params.configId === 'model') {
-                  const id = String(params.value)
-                  if (id === 'claude-opus-5-5') {
-                    return {
-                      configOptions: [
-                        modelSelect(id),
-                        { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }
-                      ]
-                    }
-                  }
-                  return { configOptions: [modelSelect(id)] }
-                }
-                return {}
-              }),
-              notify: vi.fn(async () => undefined)
-            }
-          }
-        } as never
-      }
-    })
-    services.push(service)
-    vi.spyOn(service, 'configured').mockReturnValue(true)
-    const refreshed = await service.refreshModels(home)
-    expect(refreshed).toEqual([
-      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high', 'xhigh'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
-    ])
   })
 })

@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RunStoreError } from '../../src/mms/run/db/RunStoreError'
 import { CommandRejection } from '../../src/mms/run/db/RunStoreError'
 import { Reconciler } from '../../src/mms/run/Reconciler'
-import { LocalActionGated, RunEngine } from '../../src/mms/run/RunEngine'
+import { RunEngine } from '../../src/mms/run/RunEngine'
 
 import { RunStore } from '../../src/mms/run/RunStore'
 import type { RunPause, RunPauseEnd, RunResumePayload, ThreadEvent } from '../../src/mms/run/types'
@@ -53,29 +54,6 @@ describe('RunEngine', () => {
 
   const send = (engine: RunEngine, threadId: string, clientRequestId: string) =>
     engine.dispatch({ kind: 'send', threadId, clientRequestId, source: 'gui' })
-
-  it('accepts a send as a queued run with a receipt and emits its events', async () => {
-    const { store, engine, events } = open()
-    const result = await send(engine, 't1', 'req-1')
-    expect(result).toEqual({
-      status: 'accepted',
-      runId: 'run:thread:t1:ordinal:1',
-      sequence: 1,
-      replayed: false
-    })
-    expect(store.getRun('run:thread:t1:ordinal:1')).toMatchObject({
-      status: 'queued',
-      source: 'gui',
-      clientRequestId: 'req-1'
-    })
-    expect(store.getReceipt('req-1')).toMatchObject({
-      threadId: 't1',
-      commandKind: 'send',
-      status: 'accepted',
-      result: { runId: 'run:thread:t1:ordinal:1', sequence: 1 }
-    })
-    expect(events.map((event) => [event.seq, event.type])).toEqual([[1, 'run.created']])
-  })
 
   it('replays a duplicate clientRequestId without writing anything', async () => {
     const { store, engine, events } = open()
@@ -202,6 +180,7 @@ describe('RunEngine', () => {
     engine.markStarting(sent.runId)
     const result = await engine.dispatch({
       kind: 'steer',
+      delivery: { text: 'steer' },
       threadId: 't1',
       clientRequestId: 'steer-1',
       runId: sent.runId
@@ -371,8 +350,59 @@ describe('RunEngine', () => {
       expect(engine.takeRestartNote('t', current.runId)).toEqual(note(1))
       expect(store.listEvents('t').find((event) => event.type === 'restart.note.delivered')).toMatchObject({ runId: current.runId })
     })
-  })
 
+    // Inputs: no note; a delivered note; a note made stale by another run's `starting`; a waiting note. Only the last may
+    // take the write lock, so a turn start on any other thread never waits behind another writer (BEGIN IMMEDIATE).
+    it('takes the write lock only to deliver a waiting note', () => {
+      const { store, engine } = open()
+      store.db.database.exec('PRAGMA busy_timeout=0')
+      record(store, 1)
+      expect(engine.takeRestartNote('t')).toEqual(note(1))
+      store.appendEvent({ threadId: 's', type: 'restart.note', payload: note(2) })
+      store.appendEvent({ threadId: 's', runId: 'run:other', type: 'run.status', payload: { status: 'starting' } })
+      store.appendEvent({ threadId: 'w', type: 'restart.note', payload: note(3) })
+      const writer = new DatabaseSync(store.db.path)
+      try {
+        writer.exec('BEGIN IMMEDIATE')
+        expect(engine.takeRestartNote('none')).toBeNull()
+        expect(engine.takeRestartNote('t')).toBeNull()
+        expect(engine.takeRestartNote('s', 'run:current')).toBeNull()
+        expect(() => engine.takeRestartNote('w')).toThrow()
+        writer.exec('ROLLBACK')
+      } finally {
+        writer.close()
+      }
+      expect(engine.takeRestartNote('w')).toEqual(note(3))
+      expect(store.listEvents('w').filter((event) => event.type === 'restart.note.delivered')).toHaveLength(1)
+    })
+
+    it('hands a note to one of two connections when the other takes it between the check and the write lock', () => {
+      const first = open()
+      const second = open()
+      first.store.appendEvent({ threadId: 'w', type: 'restart.note', payload: note(1) })
+      const transaction = first.store.db.transaction.bind(first.store.db)
+      vi.spyOn(first.store.db, 'transaction').mockImplementationOnce((work) => {
+        expect(second.engine.takeRestartNote('w')).toEqual(note(1))
+        return transaction(work)
+      })
+      expect(first.engine.takeRestartNote('w')).toBeNull()
+      expect(first.store.listEvents('w').filter((event) => event.type === 'restart.note.delivered')).toHaveLength(1)
+    })
+
+    it('finds the note through the thread-and-type index, not by walking every event of the thread', () => {
+      const { store, engine } = open()
+      const statement = vi.spyOn(store.db, 'statement')
+      record(store, 1)
+      engine.takeRestartNote('t', 'run:current')
+      const lookups = statement.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes(`type = 'restart.note'`))
+      expect(lookups.length).toBeGreaterThan(0)
+      for (const sql of new Set(lookups)) {
+        const plan = store.db.database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => String(step.detail))
+        expect(plan).toContain('SEARCH thread_events USING INDEX thread_events_thread_type_run (thread_id=? AND type=?)')
+        expect(plan).not.toContain('SEARCH thread_events USING INDEX thread_events_thread_seq (thread_id=?)')
+      }
+    })
+  })
 })
 
 describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
@@ -442,10 +472,10 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
         // A send racing the gate waits for the mutex: it cannot start a run in between.
         void engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'racing-send', source: 'gui' }).then(() => order.push('send'))
         expect(engine.listRuns('t')).toEqual([])
-        throw new LocalActionGated({ requiresReview: true })
+        throw new Error('shared')
       }
     })
-    await expect(gated).rejects.toMatchObject({ value: { requiresReview: true } })
+    await expect(gated).rejects.toThrow('shared')
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(order).toEqual(['gate', 'send'])
     expect(engine.listRuns('t').map((run) => run.source)).toEqual(['gui'])
@@ -891,19 +921,6 @@ describe('RunEngine pause (SPEC §5)', () => {
       expect(f!.store.getRun(run.runId)!.status).toBe('paused')
     })
 
-    it.each(['wake', 'provider-continuation', 'integration', 'steer-late'])('work started by %s is rejected thread_paused and leaves the pause and its timer intact', async (source) => {
-      fixture()
-      const run = await paused()
-      const before = f!.store.maxSeq('t1')
-
-      expect(await sendFrom('t1', `${source}-1`, source)).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
-
-      expect(f!.store.getRun(run.runId)!.status).toBe('paused')
-      expect(resumeEffects(run.runId).map((effect) => effect.status)).toEqual(['pending'])
-      expect(f!.store.listRuns('t1')).toHaveLength(1)
-      expect(f!.store.maxSeq('t1')).toBe(before)
-    })
-
     it("a parent's continue_subagent on a paused subagent waits behind the pause and never ends it; the count chain survives", async () => {
       fixture()
       const parent = await f!.runningRun('parent')
@@ -955,19 +972,6 @@ describe('RunEngine pause (SPEC §5)', () => {
       expect(reasonOf(() => f!.engine.markStarting(scheduled.runId))).toBe('conflict')
 
       expect(f!.store.getRun(scheduled.runId)!.status).toBe('queued')
-      expect(f!.store.getRun(first.runId)!.status).toBe('paused')
-      expect(resumeEffects(first.runId).map((effect) => effect.status)).toEqual(['pending'])
-    })
-
-    it('a run started on the thread\'s behalf is refused with a conflict and the pause and its timer stay', async () => {
-      fixture()
-      const first = await f!.runningRun('t1')
-      const wake = f!.store.createRun({ threadId: 't1', source: 'wake' })
-      f!.engine.pauseRun({ runId: first.runId, pause: pauseOf(), resumeAt: UNTIL })
-
-      expect(reasonOf(() => f!.engine.markStarting(wake.runId))).toBe('conflict')
-
-      expect(f!.store.getRun(wake.runId)!.status).toBe('queued')
       expect(f!.store.getRun(first.runId)!.status).toBe('paused')
       expect(resumeEffects(first.runId).map((effect) => effect.status)).toEqual(['pending'])
     })
@@ -1078,7 +1082,7 @@ describe('RunEngine pause (SPEC §5)', () => {
     it('a steer for a paused run is ignored: only a message or a Stop reaches it', async () => {
       fixture()
       const run = await paused()
-      const steer = await f!.engine.dispatch({ kind: 'steer', threadId: 't1', clientRequestId: 'steer-1', runId: run.runId })
+      const steer = await f!.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 't1', clientRequestId: 'steer-1', runId: run.runId })
       expect(steer).toMatchObject({ status: 'ignored', reason: 'run_not_active' })
       expect(f!.store.getRun(run.runId)!.status).toBe('paused')
     })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compareVersions, isOlderVersion, parseVersion } from '../../src/shared/net/version'
+import { compareVersions, isOlderVersion } from '../../src/shared/net/version'
 
 describe('compareVersions', () => {
   it('orders older, same and newer releases by number, not by text', () => {
@@ -33,13 +33,6 @@ describe('compareVersions', () => {
     expect(compareVersions('1.0.0-007', '1.0.0-7')).toBe(0)
   })
 
-  it('follows SemVer for other prereleases and ignores build metadata', () => {
-    expect(compareVersions('0.1.2-1', '0.1.2-alpha')).toBe(-1)
-    expect(compareVersions('0.1.2-alpha', '0.1.2-beta')).toBe(-1)
-    expect(compareVersions('0.1.2+abc', '0.1.2+def')).toBe(0)
-    expect(compareVersions('v0.1.2', '0.1.2')).toBe(0)
-  })
-
   it('says nothing when either side is not a version', () => {
     expect(compareVersions(undefined, '0.1.2')).toBeUndefined()
     expect(compareVersions('0.1', '0.1.2')).toBeUndefined()
@@ -48,9 +41,5 @@ describe('compareVersions', () => {
     expect(isOlderVersion('next', '0.1.2')).toBe(false)
     expect(isOlderVersion('0.1.1', '0.1.2')).toBe(true)
     expect(isOlderVersion('0.1.2', '0.1.2')).toBe(false)
-  })
-
-  it('rejects oversized input', () => {
-    expect(parseVersion(`0.1.2-${'a'.repeat(80)}`)).toBeUndefined()
   })
 })

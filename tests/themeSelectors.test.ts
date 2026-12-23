@@ -14,7 +14,7 @@ const OWNERS: Record<string, string[]> = {
   'rail-item': ['src/renderer/components/NavigationRail.tsx', 'src/renderer/components/profiles/ProfileSwitcher.tsx'],
   sidebar: ['src/renderer/components/ThreadsSidebar.tsx'],
   titlebar: ['src/renderer/components/TitleBar.tsx'],
-  'chat-header': ['src/renderer/components/TitleBarNav.tsx', 'src/renderer/components/chats/ChatWorkspace.tsx', 'src/renderer/components/bots/BotChatView.tsx', 'src/renderer/components/bots/BotThreadHeader.tsx'],
+  'chat-header': ['src/renderer/components/TitleBarNav.tsx', 'src/renderer/components/bots/BotChatView.tsx', 'src/renderer/components/bots/BotThreadHeader.tsx'],
   chat: ['src/renderer/components/OrchestratorChat.tsx', 'src/renderer/components/bots/BotChatView.tsx'],
   transcript: ['src/renderer/chat/components/agent-elements/message-list.tsx', 'src/renderer/components/bots/BotChatView.tsx'],
   'user-message': ['src/renderer/chat/components/agent-elements/user-message.tsx', 'src/renderer/components/bots/BotChatView.tsx'],
@@ -64,13 +64,11 @@ const DECISIONS: Record<string, string> = {
   'an agent-made quick action': 'src/renderer/chat/components/agent-elements/tools/quick-action-tool.tsx',
   'an approval in the composer\'s dock': 'src/renderer/components/ComposerNotice.tsx',
   'an approval in the composer (a plain question is not a decision)': 'src/renderer/components/ComposerQuestionModal.tsx',
-  'Needs you asks (bots, workflows, first-creation)': 'src/renderer/components/asks/AskCard.tsx',
-  'a workflow run\'s approval': 'src/renderer/components/workflows/WorkflowRunPanel.tsx',
   'a bot\'s ask in its chat': 'src/renderer/components/bots/BotAskReplies.tsx',
-  'a bot owner\'s permission decision': 'src/renderer/components/chats/BotPermissionDecision.tsx',
   'a device asking to be let in (Allow, over any screen)': 'src/renderer/components/netEngine/AllowPrompt.tsx',
   'an editor access request': 'src/renderer/components/EditorAskPrompt.tsx',
-  'an editor access request left in Settings': 'src/renderer/components/devices/DeviceAccessRows.tsx',
+  'a device or an editor asking to be let in, in Settings → Devices': 'src/renderer/components/netEngine/page/IssueList.tsx',
+  'a device asking to be let in, on its own card there': 'src/renderer/components/netEngine/page/HereCard.tsx',
   'an SSH route approval': 'src/renderer/components/devices/ApproveSshRouteDialog.tsx',
   'an SSH host key to trust (every dialog that shows one)': 'src/renderer/components/devices/HostKeyConfirm.tsx',
   'trusting a repository\'s Git settings': 'src/renderer/components/ThreadsContextMenu.tsx'
@@ -86,8 +84,7 @@ const GUARDED: Record<string, string> = {
   'the Automations page (permission modes, schedules)': 'src/renderer/components/AutomationsPage.tsx',
   'the composer\'s permission mode menu': 'src/renderer/components/ComposerPermissionPicker.tsx',
   'an automation draft, also in a chat': 'src/renderer/components/automations/DraftCard.tsx',
-  'an agent definition (grants, scripts)': 'src/renderer/components/agentDefinitions/AgentEditor.tsx',
-  'a device\'s limits': 'src/renderer/components/devices/DeviceLimitsDialog.tsx',
+  'what a device can do here, one by one': 'src/renderer/components/netEngine/page/PairPanels.tsx',
   'a bot\'s About panel (what it may use, which devices reach it)': 'src/renderer/components/bots/BotAboutPanel.tsx'
 }
 

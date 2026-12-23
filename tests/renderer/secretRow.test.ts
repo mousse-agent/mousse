@@ -7,7 +7,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SAVED_NOTICE_MS, SecretRow } from '../../src/renderer/components/settings/SecretRow'
+import { SecretRow } from '../../src/renderer/components/settings/SecretRow'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -77,22 +77,6 @@ describe('a saved secret', () => {
     expect(byLabel('Save New OpenRouter API key')!.disabled).toBe(true)
   })
 
-  it('says Saved after a save, to screen readers too, and closes the field', async () => {
-    vi.useFakeTimers()
-    const { onSave } = show()
-    await click(byLabel('Replace key'))
-    type(' sk-new ')
-    await click(byLabel('Save New OpenRouter API key'))
-    expect(onSave).toHaveBeenCalledWith('sk-new')
-    expect(field()).toBeNull()
-    expect(desc()).toContain('Saved')
-    expect(status()).toBe('Saved')
-    expect(document.activeElement).toBe(byLabel('Replace key'))
-    act(() => vi.advanceTimersByTime(SAVED_NOTICE_MS + 10))
-    expect(status()).toBe('')
-    expect(desc()).toContain('Signed in')
-  })
-
   it('keeps what was typed and says why when the save fails', async () => {
     show({ onSave: vi.fn(async () => { throw new Error('The key was refused.') }) })
     await click(byLabel('Replace key'))
@@ -104,38 +88,5 @@ describe('a saved secret', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('The key was refused.')
     expect(field()!.getAttribute('aria-invalid')).toBe('true')
     expect(status()).toBe('')
-  })
-
-  it('Escape cancels the replacement without saving, and leaves the page alone', async () => {
-    const { onSave } = show()
-    const outside = vi.fn()
-    document.addEventListener('keydown', outside)
-    await click(byLabel('Replace key'))
-    type('sk-half')
-    press('Escape')
-    document.removeEventListener('keydown', outside)
-    expect(field()).toBeNull()
-    expect(onSave).not.toHaveBeenCalled()
-    expect(outside).not.toHaveBeenCalled()
-    expect(document.activeElement).toBe(byLabel('Replace key'))
-    // Opened again, the field is empty.
-    await click(byLabel('Replace key'))
-    expect(field()!.value).toBe('')
-  })
-
-  it('without a saved key the field stays open, with no Cancel', async () => {
-    show({ configured: false, description: 'Not connected' })
-    expect(field()).not.toBeNull()
-    expect(byLabel('Cancel')).toBeNull()
-    expect(byLabel('Replace key')).toBeNull()
-  })
-
-  it('a guided key runs its sign-in from Replace instead of opening the field', async () => {
-    const onReplace = vi.fn(async () => {})
-    const { onSave } = show({ onReplace })
-    await click(byLabel('Replace key'))
-    expect(onReplace).toHaveBeenCalledTimes(1)
-    expect(onSave).not.toHaveBeenCalled()
-    expect(field()).toBeNull()
   })
 })

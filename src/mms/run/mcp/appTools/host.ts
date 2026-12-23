@@ -1,13 +1,12 @@
 import type { Ref } from '../../../../shared/ref'
 import type { ThreadRefOpening } from '../../../refs/threadRefs'
-import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
-import type { BotWorkLevel } from '../../../../shared/bots/personal/definition'
+import type { BotChatSearchEntry, BotChatTranscript } from '../../../../shared/bots/personal/authority'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
 import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
 import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
@@ -30,6 +29,7 @@ import type { AnsweredBy } from '../../ThreadApprovals'
 import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
 import type { AppearanceToolHost } from './appearance'
+import type { SettingsToolHost } from './settings'
 import type { VoiceSettingsToolHost } from './voice'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
@@ -95,7 +95,7 @@ export interface AgentSendResult {
 }
 
 interface BotThreadWork {
-  level?: BotWorkLevel
+  /** For a personal bot: one of its owner's custom slots, whose model the thread runs on. */
   slot?: string
 }
 
@@ -170,7 +170,7 @@ export type AgentRemoteThreadResult =
       title: string
       /** The mode it was set to there; null until that computer confirmed it. */
       permissionMode: PermissionMode | null
-      model: { instanceId: string; model: string } | null
+      model: { instanceId: string; model: string; effort?: string } | null
       /** The run the first message started there. */
       runId?: string
       /** What became of the first message; absent when none was asked for. */
@@ -211,7 +211,7 @@ export interface RemoteThreadsHost {
   /** That computer's search, or why it was not searched. */
   search(target: { node: string; computer: string; status: ComputerStatusKind }, query: string, limit: number): Promise<RemoteSearchResult>
   events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }>
-  messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }>
+  messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number; hasMore: boolean }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
   /** `git_status` and `git_diff` with a thread there: the Git panel's reads of its checkout, as that computer allows them. */
@@ -242,7 +242,7 @@ export interface RemoteThreadsHost {
    * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
    * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
    */
-  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head' }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
@@ -319,6 +319,8 @@ export interface QueueSnapshot {
   /** Pending and steering items, in order; internal items are left out. */
   items: QueuedMessage[]
   claimed: QueuedMessage[]
+  /** Messages handed to a provider whose delivery is unknown (a daemon stopped): they wait for a person to resend or dismiss them. */
+  uncertain?: QueuedMessage[]
   /** Changes with every change to `items` and `claimed`; a command that names an older one is refused. */
   revision: string
   /** False while the queue takes no new messages (a merge-back waits for the thread's next turn). */
@@ -348,8 +350,6 @@ export interface AgentQueueResult {
   recorded?: boolean
   /** The change had been made before: nothing new happened. */
   replayed: boolean
-  /** The side effects (ending the queued run the item owned, giving its notice rows back) are committed. False for a result returned while they are still being retried. */
-  effectsSettled: boolean
 }
 
 /** A request that waits for an answer (or was answered), as `approval_respond` reads it before answering. */
@@ -491,7 +491,6 @@ export interface AppToolHost extends DelegationToolsHost {
   }
   /** The run engine of the thread tools (`thread_read`, the queue, fork and merge-back); MCP only. */
   engine?: RunEngine
-  browserRuntime?(): BrowserRuntimePort | undefined
   skills?(): SkillsRegistry | undefined
   /** The profile's Skills settings, read when a model asks for a skill. */
   skillSettings?(): MousseIntegrationsSettings['skills']
@@ -508,6 +507,8 @@ export interface AppToolHost extends DelegationToolsHost {
   /** Continuous daemon PR watching (`watch_pull_request`, `unwatch_pull_request`); read at call time. */
   pullRequestWatch?(): import('../../../git/PullRequestWatchService').PullRequestWatchService | undefined
   web?: WebTools
+  /** The profile's agent browser (`browser_*` tools); read at call time. */
+  browser?(): import('../../../browser/AgentBrowser').AgentBrowser | undefined
   devGui?: DevGuiTools
   /**
    * The host serves `git_status` and `git_diff` (they read through `git/scopedRead`); absent: no git
@@ -544,6 +545,8 @@ export interface AppToolHost extends DelegationToolsHost {
    * it (its scheduled jobs, the secrets its owner gave it). Undefined for a thread that is no bot's.
    */
   botHomeOf?(threadId: string): string | undefined
+  /** The personal bot that owns `threadId`, or undefined when it is no bot's thread. */
+  botIdOf?(threadId: string): string | undefined
   awaitLiveRun?(threadId: string): Promise<LiveRunGate | undefined> | undefined
   /** The permission mode the caller's run enforces, from its attempt's binding. */
   permissionModeFor?(runId: string): PermissionMode | undefined
@@ -577,6 +580,10 @@ export interface AppToolHost extends DelegationToolsHost {
    * transcript is read.
    */
   searchThreads?(query: string, limit: number, options?: Pick<ThreadSearchOptions, 'allow' | 'titlesOnly' | 'maxMessageThreads' | 'hideSubagents'>): ThreadSearchHit[] | Promise<ThreadSearchHit[]>
+  /** Searches active personal bots and their owner-visible chat messages (`thread_search`). */
+  searchBotChats?(query: string, limit: number, options?: { titlesOnly?: boolean }): BotChatSearchEntry[]
+  /** Reads an active personal bot's owner-visible chat by `bot:<id>`, `bot:<name>`, or `mousse://bot/<id>` (`thread_read`). */
+  readBotChat?(ref: string): BotChatTranscript | undefined
   /** The thread's visible transcript. */
   threadMessages?(threadId: string): ChatMessage[]
   /** This computer's node, once it has one: an id qualified with it names something of this computer. */
@@ -625,6 +632,11 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   watchSettle?(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode?: string }): { watchId: string }
   /**
+   * The active, unexpired, unheld settle watch covering this exact caller thread, target thread (and node for remote)
+   * and run id, if any (`thread_wait` skips blocking when delivery is already owned).
+   */
+  activeSettleWatch?(input: { watcherThreadId: string; targetThreadId: string; targetNode?: string; runId: string }): { watchId: string } | null
+  /**
    * Creates a thread for `actor` (`thread_create`): in the project's folder or its own worktree, on the model
    * asked for or the caller's, with a permission mode no wider than the caller's, recorded as launched by the
    * caller's thread (never nested under it), and optionally with a first message sent as the caller's. The
@@ -645,6 +657,12 @@ export interface AppToolHost extends DelegationToolsHost {
    * here, `<pairing>:<thread>` for one on another computer, or why it can't, with `resolve`'s sentence.
    */
   threadRef?(ref: Ref): ThreadRefOpening
+  /**
+   * A thread's reference link (`mousse://thread/cmp_<computer>:<thread>`, what Copy link writes) for a thread here (its
+   * plain id) or on another computer (`<pairing>:<thread>`): the same string on every device. Undefined where the link
+   * as before still finds it, or that computer's id is not known here (`agentThreadRefLink`).
+   */
+  threadRefLink?(threadId: string): string | undefined
   /**
    * Adds a note row to the thread's record (the creator's: what it launched, and on which model). `launched` names
    * the thread it started. The chat does not show the note.
@@ -667,6 +685,8 @@ export interface AppToolHost extends DelegationToolsHost {
   setThreadArchived?(threadId: string, archived: boolean, options: { actor: AgentActor; clientRequestId: string }): Promise<AgentArchiveResult>
   /** Archives the caller's own thread once its running turn ends well (`thread_archive` from a thread's agent). */
   archiveOwnThreadAfterTurn?(options: { actor: AgentActor }): AgentArchiveOwnResult
+  /** What archiving `threadId` would stop right now (`OrchestratorService.archiveBlockers`), for `thread_read` view `summary`. */
+  archiveBlockers?(threadId: string, options?: { exceptRunId?: string }): ArchiveBlocker[]
   /**
    * Hides a thread the calling bot started from its owner's sidebar, or shows it there again (`thread_update hidden`).
    * `changed` is false when it already was so.
@@ -703,12 +723,16 @@ export interface AppToolHost extends DelegationToolsHost {
   computerUse?(): import('./computer').ComputerUseToolHost | undefined
   /** Renders applet previews (`preview_applet`); absent: the tool says previews are unavailable here. */
   appletPreview?(): import('./applets').AppletPreviewer | undefined
+  /** The profile's pictures from the web, which a preview draws with; absent: a preview shows none. */
+  webPictures?(): import('../../../webPictures/WebPictures').WebPictures | undefined
   /** The profiler's tools (Settings → Labs), read at every call; absent: they are never listed. */
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
   appearance?(): AppearanceToolHost | undefined
   /** The profile's voice chat settings (`voice_settings_read`, `voice_settings_set`), read at every call; absent: unavailable. */
   voice?(): VoiceSettingsToolHost | undefined
+  /** The profile's settings, for a bot's `settings_read` and `settings_set`; absent: they are never listed. */
+  settings?(): SettingsToolHost | undefined
   /** The request `requestId` in any state, or undefined when nobody asked it. */
   approvalRequest?(requestId: string): ApprovalRequestInfo | undefined
   /**

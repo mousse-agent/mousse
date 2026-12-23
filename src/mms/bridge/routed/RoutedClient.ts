@@ -5,30 +5,29 @@ import {
   ROUTED_RUN_WAIT_DEADLINE_MS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_METHODS,
-  ROUTED_RENAMED_METHODS,
   ROUTED_REPLY_BLOB_VERSION,
-  ROUTED_DROPPABLE_KEYS,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_STAGED_KEY,
   isRoutedPagedReply,
   isRoutedReply,
   routedKeysAt,
   routedNetMethod,
-  routedParamsForOwner,
   type RoutedPage,
   type RoutedPaged,
   type RoutedReply,
   type RoutedRow,
-  type RoutedStreamKind,
-  type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
+import { CLONE_TIMEOUT_MS } from '../../../shared/sourceControl'
 import { engineLimits } from '../../netEngine/limits'
+import type { LiveSubject } from '../../../shared/bridge/live'
+import { LiveReader, type LiveReaderOptions } from '../../../shared/bridge/liveReader'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 import type { BridgeClient } from '../peers'
+import { remoteCallWait, remoteCallWaiting, timeRemoteCall } from '../../diagnostics/remoteCallTiming'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import {
   computerConnecting,
@@ -44,7 +43,7 @@ import {
   type ComputerRef
 } from './computerErrors'
 import { readPagedReply } from './pages'
-import { uploadInParts, type RoutedStager } from './stager'
+import { uploadInParts } from './stager'
 import { sendIdOf, sendWithValues, valueOfBytes, type SendDeps, type SendValue } from './sendUpload'
 
 /** A value larger than this goes ahead of the call as a staged value instead of inside it. */
@@ -76,9 +75,7 @@ const LONG_METHODS = new Set([
   'actions.redo',
   'actions.revertCode',
   'workspace.restore',
-  'workspace.discardPendingChanges',
-  // A clone downloads the repository.
-  'sourceControl.clone'
+  'workspace.discardPendingChanges'
 ])
 
 export interface RoutedClientDeps {
@@ -95,7 +92,6 @@ export interface RoutedClientDeps {
    */
   changed(node: NodeId, signal: AbortSignal): Promise<void>
   computer(node: NodeId): ComputerRef
-  stager?: RoutedStager
   /**
    * Reads a durable result the owner sent as an artifact (a result over a reply's size) and answers the reply it
    * holds. `method` is the owner's method name. Without it such a reply is unreadable.
@@ -119,11 +115,8 @@ export interface RoutedCallOptions {
   signal?: AbortSignal
   /** Reports what the owner sends while the call runs. */
   onProgress?: (data: unknown) => void
-  /**
-   * Told, before the call is sent, which of its keys the owner's version does not take, so the call goes without them
-   * (`ROUTED_DROPPABLE_KEYS`). Decided where every call is, so it keeps its place among a thread's sends.
-   */
-  onDropped?: (keys: readonly string[]) => void
+  /** Send at most once: no busy retry and no reconnect retry (a thread browser's hold and input from a window here). */
+  noRetry?: boolean
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -141,11 +134,22 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 
 /** A key press or a resize that is not answered in this long is not worth waiting for: a terminal's next input would queue behind it. */
 const SEQUENCED_DEADLINE_MS = 15_000
+/**
+ * A change to a queued message, or a question about one, is quick there. Its row waits for the answer, so it is short:
+ * with the wait for a lost link it still ends before the window's own request does, and says which computer it was.
+ */
+const QUEUE_DEADLINE_MS = 15_000
+const QUEUE_METHODS = new Set(['queue.list', 'queue.remove', 'queue.reorder', 'queue.edit', 'queue.promoteToSteer', 'queue.resolveUncertain', 'orchestrator.sendAccepted'])
 const deadlineOf = (method: string): number =>
   ROUTED_METHODS[method]?.sequenced
     ? SEQUENCED_DEADLINE_MS
+    : QUEUE_METHODS.has(method)
+      ? QUEUE_DEADLINE_MS
     : method === 'runs.wait'
       ? ROUTED_RUN_WAIT_DEADLINE_MS
+    // A clone takes as long as its download; the computer that clones stops one that goes silent.
+    : method === 'sourceControl.clone'
+      ? CLONE_TIMEOUT_MS
     : LONG_METHODS.has(method)
       ? LONG_DEADLINE_MS
       : DEFAULT_DEADLINE_MS
@@ -169,11 +173,15 @@ interface Wire {
   durable: boolean
   deadlineMs: number
   enveloped: boolean
+  /** Send at most once: no busy retry and no reconnect retry (ephemeral calls such as browser view/control). */
+  noRetry?: boolean
 }
 
 export interface BotCallOptions extends RoutedCallOptions {
   /** Whether the call changes something: sent once, and found again by its request id after a lost reply. */
   write: boolean
+  /** Send at most once with no busy retry and no reconnect retry (ephemeral calls such as browser view/control). */
+  noRetry?: boolean
   /** The call's own deadline; a lost link adds its wait for the link to come back. Default one minute. */
   deadlineMs?: number
 }
@@ -223,7 +231,8 @@ export class RoutedClient {
    * before it said them, which has none of the methods added since.
    */
   async botVersions(node: NodeId, session?: BridgeClient): Promise<Record<string, number> | undefined> {
-    return (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.bots
+    return timeRemoteCall({ to: node, method: 'net.info' }, async () =>
+      (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.bots)
   }
 
   /**
@@ -266,7 +275,7 @@ export class RoutedClient {
       this.infoCache.set(session, held)
       held.catch(() => this.infoCache.delete(session))
     }
-    return held
+    return remoteCallWaiting('versions', () => held)
   }
 
   /** The keys of a call that the owner's version of the row accepts; the first it does not know, or undefined. */
@@ -275,19 +284,20 @@ export class RoutedClient {
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>
-  ): Promise<{ outdated: boolean; key?: string; version?: number }> {
+  ): Promise<{ outdated: boolean; key?: string }> {
     const versions = await this.versions(node)
     const version = versions?.[method]
     if (version === undefined) return { outdated: true }
     const known = new Set(routedKeysAt(row, version))
-    const droppable = ROUTED_DROPPABLE_KEYS[method] ?? []
     for (const [key, value] of Object.entries(params))
-      if (value !== undefined && !known.has(key) && !droppable.includes(key)) return { outdated: true, key }
+      if (value !== undefined && !known.has(key)) return { outdated: true, key }
+    if (method === 'threads.setPermissionMode' && params.mode === 'auto' && version < 2)
+      return { outdated: true, key: 'mode' }
     // The owner knows `files` but not videos in it: it would refuse them only after they were uploaded.
     const videoSince = (ROUTED_VIDEO_FILES_SINCE as Readonly<Record<string, number>>)[method]
     if (videoSince !== undefined && version < videoSince && threadFilesHaveVideo(params[ROUTED_FILES_KEY]))
       return { outdated: true, key: ROUTED_FILES_KEY }
-    return { outdated: false, version }
+    return { outdated: false }
   }
 
   /**
@@ -296,9 +306,11 @@ export class RoutedClient {
    * session: a later read answers what the first one learned. `signal` ends only this caller's wait for the computer.
    */
   async versionsOrRefusal(node: NodeId, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
-    const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer, signal)
-    return this.guard(node, session, computer, () => this.versions(node, session))
+    return timeRemoteCall({ to: node, method: 'net.info' }, async () => {
+      const computer = this.deps.computer(node)
+      const session = await this.sessionFor(node, computer, signal)
+      return this.guard(node, session, computer, () => this.versions(node, session))
+    })
   }
 
   /** Whether a call to `node` goes out now: its status is not a refusal and a session is open. Asks nothing of it. */
@@ -329,35 +341,36 @@ export class RoutedClient {
   ): Promise<unknown> {
     const row = ROUTED_METHODS[method]
     if (!row) throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
+    // A wait for a run is as long as the run, whatever its deadline.
+    const long = method === 'runs.wait' || deadlineOf(method) > DEFAULT_DEADLINE_MS
+    return timeRemoteCall({ to: node, method, threadId: given.threadId, botId: given.botId, write: !!row.durable, long }, () =>
+      this.callRow(node, method, row, given, options))
+  }
+
+  private async callRow(
+    node: NodeId,
+    method: string,
+    row: RoutedRow,
+    given: Record<string, unknown>,
+    options: RoutedCallOptions
+  ): Promise<unknown> {
     const computer = this.deps.computer(node)
     const session = await this.sessionFor(node, computer, options.signal)
-    // An owner that runs an older Mousse knows a renamed row only by its old name.
-    const renamed = ROUTED_RENAMED_METHODS[method]
-    if (renamed) {
-      const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-      if (versions?.[method] === undefined && versions?.[renamed.legacy] !== undefined)
-        return this.call(node, renamed.legacy, renamed.params(given), options)
-    }
-    const known = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
-    const verdict = await this.guard(node, session, computer, () => this.unsupportedKey(node, method, row, known))
+    const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
+    const verdict = await this.guard(node, session, computer, () => this.unsupportedKey(node, method, row, params))
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
-    // A value the owner's version of the row does not take yet is sent as the nearest one it does.
-    const params = routedParamsForOwner(method, verdict.version ?? row.version, known)
-    if (options.onDropped) {
-      const dropped = Object.keys(known).filter((key) => !Object.hasOwn(params, key))
-      if (dropped.length) options.onDropped(dropped)
-    }
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
     const reply = await this.inOrder(node, method, params, asked, async () => {
       const big = (row.stageable ?? []).filter((key) => params[key] !== undefined && sizeOf(params[key]) > ROUTED_INLINE_MAX_BYTES)
       // Values too large for the request can travel as one send: their bytes arrive first, then the call names them.
       // This gives a marked call the same stage IDs on every retry, including over a v1 link.
-      if (big.length && (await this.takesSends(node, session, computer, method, row, params[ROUTED_AGENT_KEY] !== undefined)))
+      if (big.length && (session.putStaged || params[ROUTED_AGENT_KEY] !== undefined)) {
+        await this.requireSendUpload(node, session, computer, method, row)
         return this.sendWithValues(node, computer, method, row, params, big, options, asked)
-      // To an older owner they go up first, with a deadline that follows their progress: a large image over a slow relay
-      // takes as long as it keeps moving. The call's own total time starts once they are up.
-      const sent = big.length ? await this.stageLarge(node, session, computer, method, row, params, big, asked) : params
+      }
+      // Without a bulk lane, upload each value in parts over routed RPCs.
+      const sent = big.length ? await remoteCallWaiting('upload', () => this.stageLarge(node, session, computer, method, row, params, big, asked)) : params
       return this.callOnce(node, computer, method, row, sent, options, asked)
     })
     // The ids in a refusal's details are the owner's own; they are named as the results are.
@@ -380,9 +393,9 @@ export class RoutedClient {
     asked: AbortSignal
   ): Promise<RoutedReply> {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
-    const release = ROUTED_LARGE_READS.includes(method) ? await this.enterLargeRead(node, signal, computer) : undefined
+    const release = ROUTED_LARGE_READS.includes(method) ? await remoteCallWaiting('largeRead', () => this.enterLargeRead(node, signal, computer)) : undefined
     try {
-      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true }
+      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true, ...(options.noRetry ? { noRetry: true } : {}) }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
     } catch (error) {
       // The computer said it is busy: the big reads waiting behind this one are told so now, not one pair at a time.
@@ -408,7 +421,7 @@ export class RoutedClient {
     const tail = before.then(() => mine)
     this.lastSend.set(key, tail)
     try {
-      await new Promise<void>((resolve, reject) => {
+      await remoteCallWaiting('order', () => new Promise<void>((resolve, reject) => {
         const give = (): void =>
           reject(
             this.deps.signal.aborted
@@ -421,7 +434,7 @@ export class RoutedClient {
           signal.removeEventListener('abort', give)
           resolve()
         })
-      })
+      }))
       return await work()
     } finally {
       done()
@@ -429,12 +442,14 @@ export class RoutedClient {
     }
   }
 
-  /** A marked send needs stable stage IDs on v1 links too, where parts travel as routed calls. */
-  private async takesSends(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, row: RoutedRow, agent: boolean): Promise<boolean> {
-    const bulk = typeof session.putStaged === 'function'
-    if (!bulk && !agent) return false
+  /** Both carriers use a send manifest for large agent sends. The transport decides how the bytes travel. */
+  private async requireSendUpload(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, row: RoutedRow): Promise<void> {
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    return versions?.['send.open'] !== undefined && (bulk || versions['stage.part'] !== undefined) && routedKeysAt(row, versions[method] ?? 0).includes(ROUTED_STAGED_KEY)
+    if (
+      versions?.['send.open'] === undefined ||
+      (!session.putStaged && versions['stage.part'] === undefined) ||
+      !routedKeysAt(row, versions[method] ?? 0).includes(ROUTED_STAGED_KEY)
+    ) throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
   }
 
   /**
@@ -455,6 +470,7 @@ export class RoutedClient {
     for (const key of big) delete rest[key]
     const send = sendIdOf(method, options.idem)
     const openWire: Wire = { net: routedNetMethod('send.open'), durable: true, deadlineMs: DEFAULT_DEADLINE_MS, enveloped: true }
+    const uploaded = remoteCallWait('upload')
     return sendWithValues(
       big.map((key) => valueOfBytes(Buffer.from(JSON.stringify(params[key])))),
       { send, method },
@@ -463,11 +479,13 @@ export class RoutedClient {
         // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
         open: (manifest, signal) =>
           this.invoke(node, computer, 'send.open', openWire, manifest, { idem: `${send}:open:${newId('rpc')}`, signal }),
-        call: (stages, signal) =>
-          this.callOnce(node, computer, method, row, { ...rest, [ROUTED_STAGED_KEY]: Object.fromEntries(big.map((key, index) => [key, stages[index]!])) }, options, signal)
+        call: (stages, signal) => {
+          uploaded()
+          return this.callOnce(node, computer, method, row, { ...rest, [ROUTED_STAGED_KEY]: Object.fromEntries(big.map((key, index) => [key, stages[index]!])) }, options, signal)
+        }
       },
       asked
-    )
+    ).finally(uploaded)
   }
 
   /** What every send to `node` does the same way, whatever its call: the bulk lane, the wait for a lost link, the stall. */
@@ -521,7 +539,7 @@ export class RoutedClient {
    * files go ahead of the message (`bots.stage`).
    */
   async takesBotSends(node: NodeId): Promise<boolean> {
-    const session = await this.sessionFor(node, this.deps.computer(node))
+    const session = await timeRemoteCall({ to: node, method: 'net.info' }, () => this.sessionFor(node, this.deps.computer(node)))
     if (typeof session.putStaged !== 'function') return false
     const versions = await this.botVersions(node, session)
     return versions?.['bots.send.open'] !== undefined && (versions['bots.chat.send'] ?? 1) >= 2
@@ -542,30 +560,36 @@ export class RoutedClient {
     const asked = AbortSignal.any([this.deps.signal, ...(signal ? [signal] : [])])
     const request = message.params.clientRequestId
     const send = sendIdOf('bots.chat.send', request)
-    const reply = await sendWithValues(
-      message.files.map((file) => file.value),
-      { send, method: 'bots.chat.send' },
-      {
-        ...this.sendLane(node, computer, 'bots.chat.send'),
-        // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
-        open: async (manifest, signal) => ({
-          ok: true,
-          result: await this.callBot(node, 'bots.send.open', { botId: message.botId, send, items: manifest.items }, { write: true, idem: `${send}:open:${newId('rpc')}`, signal })
-        }),
-        call: async (stages, signal) => ({
-          ok: true,
-          result: await this.callBot(
-            node,
-            'bots.chat.send',
-            { ...message.params, sent: message.files.map((file, index) => ({ stage: stages[index]!, name: file.name })) },
-            { write: true, idem: request, signal }
-          )
-        })
-      },
-      asked,
-      // As large as a file attached there; the router sends a file over 25 MiB only to a computer that takes it.
-      { item: REMOTE_BOT_LARGE_FILE_BYTES }
-    )
+    const reply = await timeRemoteCall({ to: node, method: 'bots.chat.send', botId: message.botId, write: true }, () => {
+      const uploaded = remoteCallWait('upload')
+      return sendWithValues(
+        message.files.map((file) => file.value),
+        { send, method: 'bots.chat.send' },
+        {
+          ...this.sendLane(node, computer, 'bots.chat.send'),
+          // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
+          open: async (manifest, signal) => ({
+            ok: true,
+            result: await this.runBot(node, 'bots.send.open', { botId: message.botId, send, items: manifest.items }, { write: true, idem: `${send}:open:${newId('rpc')}`, signal })
+          }),
+          call: async (stages, signal) => {
+            uploaded()
+            return {
+              ok: true,
+              result: await this.runBot(
+                node,
+                'bots.chat.send',
+                { ...message.params, sent: message.files.map((file, index) => ({ stage: stages[index]!, name: file.name })) },
+                { write: true, idem: request, signal }
+              )
+            }
+          }
+        },
+        asked,
+        // As large as a file attached there; the router sends a file over 25 MiB only to a computer that takes it.
+        { item: REMOTE_BOT_LARGE_FILE_BYTES }
+      ).finally(uploaded)
+    })
     return reply.ok ? reply.result : undefined
   }
 
@@ -576,65 +600,72 @@ export class RoutedClient {
    * It takes none of the slots of large routed reads and asks no row versions: a bot call never waits behind a thread's.
    */
   async callBot(node: NodeId, method: string, params: Record<string, unknown>, options: BotCallOptions): Promise<unknown> {
+    const long = (options.deadlineMs ?? 0) > DEFAULT_DEADLINE_MS
+    return timeRemoteCall({ to: node, method, botId: params.botId, write: options.write, long }, () => this.runBot(node, method, params, options))
+  }
+
+  private async runBot(node: NodeId, method: string, params: Record<string, unknown>, options: BotCallOptions): Promise<unknown> {
     const computer = this.deps.computer(node)
     // A request over one message would be refused there anyway; the bot's own rows keep every value well below it.
     if (sizeOf(params) > ROUTED_INLINE_MAX_BYTES)
       throw new DomainRpcError('too_large', `This is too large to send to a bot on ${computer.name}.`, { node, name: computer.name, method })
     const deadlineMs = options.deadlineMs ?? DEFAULT_DEADLINE_MS
+    const noRetry = options.noRetry === true
     const signal = AbortSignal.any([
       this.deps.signal,
       ...(options.signal ? [options.signal] : []),
-      AbortSignal.timeout(deadlineMs + RECONNECT_WINDOW_MS)
+      AbortSignal.timeout(noRetry ? deadlineMs : deadlineMs + RECONNECT_WINDOW_MS)
     ])
-    const wire: Wire = { net: method, durable: options.write, deadlineMs, enveloped: false }
+    const wire: Wire = {
+      net: method,
+      durable: !noRetry && options.write,
+      deadlineMs,
+      enveloped: false,
+      ...(noRetry ? { noRetry: true } : {})
+    }
     const reply = await this.invoke(node, computer, method, wire, params, { ...options, signal })
     return reply.ok ? reply.result : undefined
   }
 
-  /** Opens (or reopens) a stream only this computer reads, on `node`. */
-  async openStream(
-    node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
-  ): Promise<RoutedStreamOpened> {
-    const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer)
-    const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    if (versions?.['stream.open'] === undefined) throw computerOutdated(computer, 'stream.open')
-    // A bot's terminal is read from version 2.
-    if (request.botId !== undefined && versions['stream.open'] < 2) throw computerOutdated(computer, 'stream.open', 'botId')
-    const reply = await this.guard(node, session, computer, () =>
-      session.rpc(routedNetMethod('stream.open'), request, {
-        id: newId('rpc'),
-        deadlineMs: 30_000,
-        signal: this.deps.signal
-      })
-    )
-    if (!isRoutedReply(reply)) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
-    if (!reply.ok) throw refusalError(reply.error)
-    return reply.result as RoutedStreamOpened
-  }
+  /** What this computer follows on others live, by the computer. */
+  private readonly readers = new Map<NodeId, Set<LiveReader>>()
 
-  /** Tells the owner this computer no longer reads a stream, so the room it held is free. Best effort. */
-  async closeStream(
-    node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
-  ): Promise<void> {
-    try {
-      const session = this.deps.session(node)
-      const versions = await this.versions(node, session)
-      if (versions?.['stream.close'] === undefined) return
-      await session.rpc(routedNetMethod('stream.close'), request, {
-        id: newId('rpc'),
-        deadlineMs: 10_000,
-        signal: this.deps.signal
-      })
-    } catch {
-      // The owner lets an unread stream go after ten idle minutes anyway.
-    }
+  /**
+   * Follows `subject` on `node` live until the reader is closed (`docs/plans/live-views.md`): it opens through the same
+   * gate as a call, opens again whenever it may, and its `state` says whether what it gave is what that computer shows.
+   */
+  follow(node: NodeId, subject: LiveSubject, on: Pick<LiveReaderOptions, 'apply' | 'notice' | 'changed'>): LiveReader {
+    const computer = this.deps.computer(node)
+    const held = this.readers.get(node) ?? new Set()
+    this.readers.set(node, held)
+    const reader: LiveReader = new LiveReader({
+      ...on,
+      online: () => this.deps.status?.(node)?.kind !== 'offline',
+      open: async (handlers) => {
+        const session = await this.sessionFor(node, computer)
+        if (!session.view) throw computerOutdated(computer, 'live views')
+        return session.view(subject, handlers)
+      },
+      closed: () => {
+        held.delete(reader)
+        if (!held.size && this.readers.get(node) === held) this.readers.delete(node)
+      }
+    })
+    held.add(reader)
+    reader.start()
+    return reader
   }
 
   /**
-   * The session with `node`, gated on its status, for every call, bot call, version read and stream open. Online, the
+   * `node`'s status changed, or what this computer may do there: what waits for it or was refused goes on at once, and
+   * what it shows is offline while it is.
+   */
+  statusChanged(node: NodeId): void {
+    for (const reader of [...(this.readers.get(node) ?? [])]) reader.statusChanged()
+  }
+
+  /**
+   * The session with `node`, gated on its status, for every call, bot call, version read and live view. Online, the
    * session is used. Connecting, the call waits for the status to change, at most `connectWaitMs`, and is "connecting" if
    * it still is then. Offline, cut off for its version, or no longer letting this computer in, it fails at once with that
    * kind and nothing is sent (`statusRefusal`). A computer without a status (a v1 device) is asked for its session.
@@ -657,7 +688,7 @@ export class RoutedClient {
       }
       if (wait.aborted) throw new DomainRpcError('cancelled', 'The request was cancelled.')
       if (Date.now() >= giveUpAt) throw computerConnecting(computer)
-      await this.nextChange(node, giveUpAt, wait)
+      await remoteCallWaiting('connect', () => this.nextChange(node, giveUpAt, wait))
     }
   }
 
@@ -750,12 +781,7 @@ export class RoutedClient {
     }
   }
 
-  /**
-   * Moves a value too large for a request into a staged value the call names. An owner that takes parts
-   * (`routed.stage.part`) gets the value a part at a time, each part a write sent like any other: a lost link waits for
-   * the link to come back and finds the part again by its request id. An older owner gets it whole, sent once more
-   * after a lost link. Either way a failure says what happened, not "offline" for every hiccup.
-   */
+  /** Moves large values into resumable uploads that the routed call names by id. */
   private async stageLarge(
     node: NodeId,
     session: BridgeClient,
@@ -767,16 +793,12 @@ export class RoutedClient {
     signal: AbortSignal
   ): Promise<Record<string, unknown>> {
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    const inParts = versions?.['stage.open'] !== undefined
-    if ((!inParts && !this.deps.stager) || !routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY))
+    if (versions?.['stage.open'] === undefined || versions['stage.part'] === undefined || !routedKeysAt(row, versions[method] ?? 0).includes(ROUTED_STAGED_KEY))
       throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
     const out = { ...params }
     const staged: Record<string, string> = {}
     for (const key of big) {
-      staged[key] = inParts
-        ? await this.stageInParts(node, computer, params[key], signal)
-        : // A whole upload has no progress to follow: it gets the time one call does.
-          await this.stageWhole(node, computer, params[key], AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS)]))
+      staged[key] = await this.stageInParts(node, computer, params[key], signal)
       delete out[key]
     }
     out[ROUTED_STAGED_KEY] = staged
@@ -805,27 +827,6 @@ export class RoutedClient {
             ? new DomainRpcError('cancelled', 'The request was cancelled.')
             : timedOut(computer)
       throw error
-    }
-  }
-
-  /** One value, whole, to an owner from before parts (`RoutedStager`): sent once more after a lost link. */
-  private async stageWhole(node: NodeId, computer: ComputerRef, value: unknown, signal: AbortSignal): Promise<string> {
-    let session = await this.sessionFor(node, computer, signal)
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await this.deps.stager!.stage(session, value, signal)
-      } catch (error) {
-        if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
-        if (signal.aborted)
-          throw (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
-            ? timedOut(computer)
-            : new DomainRpcError('cancelled', 'The request was cancelled.')
-        const lost = isLinkLoss(error) || session.state() !== 'open'
-        if (!lost) throw translateNetError(error, computer, 'stage') ?? error
-        if (attempt > 0) throw computerOffline(computer)
-        // The whole value goes again, as a new upload: the owner lets go of a half-sent one when it expires.
-        session = await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)
-      }
     }
   }
 
@@ -914,12 +915,12 @@ export class RoutedClient {
           // then is the person told the computer is busy. The exchange already tried again for a stream that found no
           // place, and its error says how long (`waitedMs`), so that time counts. A durable write is not sent again
           // here: it is found by its request id. Numbered inputs may be; the owner drops a repeat.
-          if (!wire.durable && error instanceof NetError && error.code === 'rate_limited') {
+          if (!wire.durable && !wire.noRetry && error instanceof NetError && error.code === 'rate_limited') {
             const waited = (error.details as { waitedMs?: unknown } | undefined)?.waitedMs
             busySince ??= Date.now() - (typeof waited === 'number' && waited > 0 ? waited : 0)
             const left = Math.min(busySince + engineLimits().busyRetryMs, deadlineAt) - Date.now()
             if (left > 0) {
-              await this.sleep(Math.min(BUSY_RETRY_FIRST_MS * 2 ** Math.min(busyTries++, 4), left), signal)
+              await remoteCallWaiting('busy', () => this.sleep(Math.min(BUSY_RETRY_FIRST_MS * 2 ** Math.min(busyTries++, 4), left), signal))
               // A new request id: the refusal may be kept as the first one's answer there.
               id = newId('rpc') as RpcId
               continue
@@ -929,9 +930,9 @@ export class RoutedClient {
             throw mayHaveHappened(computer, method)
           throw translateNetError(error, computer, method, { reasons: !wire.enveloped }) ?? error
         }
-        // The link went away with the call in flight. A read is sent again once, a write is found again by
-        // its request id; neither goes on without end, and each loss gets its own wait for the link.
-        if (afterLoss && !wire.durable) throw computerOffline(computer)
+        // The link went away with the call in flight. Ephemeral calls never retry; a read retries once; a write is
+        // found again by its request id.
+        if (wire.noRetry || (afterLoss && !wire.durable)) throw computerOffline(computer)
         session = await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, wire.durable)
         afterLoss = true
       }
@@ -978,7 +979,7 @@ export class RoutedClient {
                 { node: computer.node, name: computer.name, offline: true }
               )
             : computerOffline(computer)
-        await this.nextChange(node, giveUpAt, signal)
+        await remoteCallWaiting('reconnect', () => this.nextChange(node, giveUpAt, signal))
       }
     }
   }

@@ -1,3 +1,4 @@
+import type { ArchiveBlocker } from '../../../../shared/archiveBlockers'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ThreadPullRequestLink } from '../../../../shared/pullRequests'
 import { cutEnd } from './messageRows'
@@ -97,7 +98,7 @@ export function modelOf(override: ModelOverride | undefined | null): { model: st
   return {
     model: override.model,
     ...(override.name ? { name: override.name } : {}),
-    ...(override.instanceId || override.llmProvider ? { agent: override.instanceId ?? override.llmProvider } : {}),
+    ...(override.instanceId ? { agent: override.instanceId } : {}),
     ...(override.effort ? { effort: override.effort } : {})
   }
 }
@@ -112,6 +113,31 @@ export function pullRequestOf(link: Pick<ThreadPullRequestLink, 'number' | 'url'
 export function lastCompletedAt(runs: ReadonlyArray<{ status?: unknown; completedAt?: unknown }>): string | null {
   const done = runs.find((run) => run.status === 'completed' && typeof run.completedAt === 'string')
   return done ? (done.completedAt as string) : null
+}
+
+/** Structured archive blockers for a summary or refusal; omitted when empty. */
+export function archiveBlockersSummary(blockers: readonly ArchiveBlocker[] | undefined): ArchiveBlocker[] | undefined {
+  if (!blockers?.length) return undefined
+  return blockers.map((blocker) => ({
+    kind: blocker.kind,
+    label: blocker.label,
+    ...(blocker.itemId !== undefined ? { itemId: blocker.itemId } : {}),
+    ...(blocker.at !== undefined ? { at: blocker.at } : {}),
+    ...(blocker.brief !== undefined ? { brief: blocker.brief } : {}),
+    ...(blocker.count !== undefined ? { count: blocker.count } : {})
+  }))
+}
+
+/** Recovery guidance for an archive refusal, naming only the tools that can clear the reported blockers. */
+export function archiveBlockerHint(blockers: readonly ArchiveBlocker[], who: string): string {
+  const actions: string[] = []
+  const kinds = new Set(blockers.map((blocker) => blocker.kind))
+  if (kinds.has('turn') || kinds.has('subagent') || kinds.has('provider')) actions.push('thread_stop')
+  if (kinds.has('command') || kinds.has('monitor')) actions.push('background_stop')
+  if (kinds.has('wake')) actions.push('reminder_cancel')
+  return actions.length
+    ? `If ${who} wants it archived anyway, stop or cancel them first (${actions.join(', ')}), then archive it; or tell ${who} what is still going.`
+    : `Tell ${who} what is still waiting before archiving.`
 }
 
 /** What `summary` tells the reader to do next. */

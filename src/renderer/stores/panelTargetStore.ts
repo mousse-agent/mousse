@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react'
+import { useCallback } from 'react'
 import { create } from 'zustand'
-import { profilePreferenceKey } from '../lib/profilePreferences'
+import { savedMainAreaWidth } from '../lib/panelSplit'
 import { useAppStore } from './appStore'
 import { botThreadShownNow, useShownBotThread } from '../lib/botThread'
 import { inboxShowsThread, useInboxShowsThread, useInboxStore } from '../components/automations/inbox/inboxStore'
@@ -79,10 +79,12 @@ export const usePanelTargetStore = create<PanelTargetState>((set, get) => ({
 
 /**
  * Whether a bound bot is the panel's target: its chat is on screen in Chats, not a thread it started (that thread's
- * panel serves it), and not a run's thread from Automations. One rule for App, the panel and every action.
+ * panel serves it), and not a run's thread on the Automations page. One rule for App, the panel and every action.
+ * `inboxThread` is the run the Automations inbox has open (`inboxShowsThread`), which it keeps after its page closes:
+ * it counts only while that page is on screen (`scheduledOpen`), as App's own check does.
  */
-export function botPanelTargetShown(binding: BotPanelBinding | null, app: { sidebarMode: string }, botThreadShown: boolean, inboxThread: boolean): binding is BotPanelBinding {
-  return binding !== null && app.sidebarMode === 'chats' && !botThreadShown && !inboxThread
+export function botPanelTargetShown(binding: BotPanelBinding | null, app: { sidebarMode: string; scheduledOpen: boolean }, botThreadShown: boolean, inboxThread: boolean): binding is BotPanelBinding {
+  return binding !== null && app.sidebarMode === 'chats' && !botThreadShown && !(app.scheduledOpen && inboxThread)
 }
 
 /** The panel's target now: the bot on screen, else the active thread. */
@@ -94,48 +96,29 @@ export function currentPanelTarget(): PanelTarget {
   return { kind: 'thread', threadId: app.activeThreadId }
 }
 
-/** The key saved panel state and tabs use for a target: the thread's id, or `bot:<botId>`. */
-export function panelTargetKey(target: PanelTarget): string {
-  return target.kind === 'bot' ? `bot:${target.botId}` : target.threadId ?? '__standalone__'
-}
-
 /** The bot the panel serves now (`botPanelTargetShown`), or null when it serves the thread. */
 export function useBotPanelTarget(): BotPanelBinding | null {
   const binding = usePanelTargetStore((s) => s.bot)
   const sidebarMode = useAppStore((s) => s.sidebarMode)
+  const scheduledOpen = useAppStore((s) => s.scheduledOpen)
   const botThread = useShownBotThread() !== null
   const inboxThread = useInboxShowsThread()
-  return botPanelTargetShown(binding, { sidebarMode }, botThread, inboxThread) ? binding : null
+  return botPanelTargetShown(binding, { sidebarMode, scheduledOpen }, botThread, inboxThread) ? binding : null
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// A bot target remembers its own panel width per profile (the key Agent settings used before, so a width set there
-// carries over); a thread keeps the app's `mainAreaWidth`.
+// Each bot remembers its own panel width in the profile workspace (`appStore.botPanelById`); a thread keeps
+// its own `mainAreaWidth`.
 
-const BOT_WIDTH_KEY = 'mousse:bot-about-width'
 export const DEFAULT_BOT_PANEL_WIDTH = 380
 
-const widthKey = (profileId: string) => (profileId ? profilePreferenceKey(profileId, BOT_WIDTH_KEY) : BOT_WIDTH_KEY)
-
-function readBotWidth(profileId: string): number | null {
-  const stored = Number.parseInt(window.localStorage.getItem(widthKey(profileId)) ?? '', 10)
-  return Number.isFinite(stored) && stored > 0 ? stored : null
-}
-
-/** The bot target's width (null: the bot default) and its setter, which saves it. */
-export function useBotPanelWidth(profileId: string): [number | null, (width: number | null) => void] {
-  const [width, setWidth] = useState(() => readBotWidth(profileId))
-  const [forProfile, setForProfile] = useState(profileId)
-  if (forProfile !== profileId) {
-    setForProfile(profileId)
-    setWidth(readBotWidth(profileId))
-  }
+/** The bot target's width (null: the bot default) and its setter, stored per profile and bot in `appStore`. */
+export function useBotPanelWidth(botId: string | null): [number | null, (width: number | null) => void] {
+  const width = useAppStore((s) => (botId ? s.botPanelById[botId]?.width ?? null : null))
+  const setBotPanel = useAppStore((s) => s.setBotPanel)
   const update = useCallback((next: number | null) => {
-    const value = next === null ? null : Math.round(next)
-    setWidth(value)
-    const key = widthKey(profileId)
-    if (value === null) window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, String(value))
-  }, [profileId])
+    if (!botId) return
+    setBotPanel(botId, { width: savedMainAreaWidth(next) })
+  }, [botId, setBotPanel])
   return [width ?? DEFAULT_BOT_PANEL_WIDTH, update]
 }

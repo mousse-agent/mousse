@@ -1,12 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { availableParallelism, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
-import { worktreeCheckoutPlan } from '../src/mms/worktree/worktreeCheckout'
 import { actionOptions } from './fixtures/gitFoundation'
 import { pressed } from './support/userRequest'
 
@@ -50,41 +49,7 @@ const nothingMade = (): void => {
   expect(spawnSync('git', ['config', '--get', 'core.sparseCheckout'], { cwd: repo }).status).toBe(1)
 }
 
-describe('the plan read from the project\'s Git config', () => {
-  it.each([
-    { name: 'no setting: parallel workers, every file', config: [] as string[][], file: undefined as string | undefined, workers: true, sparse: undefined as undefined | { cone: boolean; patterns: string } },
-    { name: 'the repository sets checkout.workers: Git\'s own setting stands', config: [['checkout.workers', '2']], file: undefined, workers: false, sparse: undefined },
-    { name: 'folders: cone mode, slashes dropped', config: [['extensions.worktreeConfig', 'true'], ['mousse.sparseCheckout', 'sparse.txt']], file: '# app only\n/app/\n\n', workers: true, sparse: { cone: true, patterns: 'app\n' } },
-    { name: 'patterns: no-cone mode, as written', config: [['extensions.worktreeConfig', 'true'], ['mousse.sparseCheckout', 'sparse.txt']], file: '/*.txt\n!/other/\n', workers: true, sparse: { cone: false, patterns: '/*.txt\n!/other/\n' } }
-  ])('$name', async ({ config, file, workers, sparse }) => {
-    for (const [key, value] of config) git(repo, 'config', key!, value!)
-    if (file !== undefined) writeFileSync(join(repo, 'sparse.txt'), file)
-    const plan = await worktreeCheckoutPlan(repo)
-    expect(plan.settings.includes('checkout.workers=0')).toBe(workers)
-    expect(plan.sparse ? { cone: plan.sparse.cone, patterns: plan.sparse.patterns } : undefined).toEqual(sparse)
-  })
-})
-
 describe('a new thread\'s worktree', () => {
-  it.runIf(availableParallelism() > 1)('is written by parallel checkout workers, unless the repository sets checkout.workers', async () => {
-    const trace = join(base, 'trace')
-    const workers = async (threadId: string): Promise<number> => {
-      process.env.GIT_TRACE2_EVENT = trace
-      try { await new ThreadWorkspaceManager(join(thread, threadId)).provision(threadId, 'main', repo) } finally { delete process.env.GIT_TRACE2_EVENT }
-      const started = readFileSync(trace, 'utf8').split('\n').filter((line) => line.includes('"child_start"') && line.includes('checkout--worker')).length
-      rmSync(trace)
-      return started
-    }
-    // Past Git's threshold for parallel checkout (100 files).
-    mkdirSync(join(repo, 'many'))
-    for (let index = 0; index < 120; index++) writeFileSync(join(repo, 'many', `f${index}.txt`), `${index}\n`)
-    git(repo, 'add', 'many'); git(repo, 'commit', '-qm', 'many')
-    mkdirSync(join(thread, 'one')); mkdirSync(join(thread, 'two'))
-    expect(await workers('one')).toBeGreaterThan(0)
-    git(repo, 'config', 'checkout.workers', '1')
-    expect(await workers('two')).toBe(0)
-  })
-
   it('holds only the pattern file\'s paths, reads clean, and records and undoes a turn without touching the paths outside', async () => {
     sparseProject('app\n')
     const made = await new ThreadWorkspaceManager(thread).provision('task', 'main', repo)

@@ -10,10 +10,9 @@ the `env` of your own or the managed Claude settings. A project's settings canno
 
 ## Why not `sdk-ts`
 
-Public reports ([anthropics/claude-code#97074](https://github.com/anthropics/claude-code/issues/97074),
-[pingdotgg/t3code#24649](https://github.com/pingdotgg/t3code/issues/24649)) say Anthropic's 5-hour
-meter charges `sdk-ts` traffic about 1.6–1.8 times more per token than the interactive CLI; the
-weekly limit is reported unaffected. One subscription's proxy history showed about 2.4 times more
+Public reports, such as [anthropics/claude-code#97074](https://github.com/anthropics/claude-code/issues/97074),
+say Anthropic's 5-hour meter charges `sdk-ts` traffic about 1.6–1.8 times more per token than the
+interactive CLI; the weekly limit is reported unaffected. One subscription's proxy history showed about 2.4 times more
 5-hour use per token under `sdk-ts` than under another app's own name passed through unchanged.
 That is one account and not an official metering rule; nothing in Mousse's tests measures the meter.
 
@@ -21,7 +20,7 @@ That is one account and not an official metering rule; nothing in Mousse's tests
 
 - **API credits.** Accounts on Anthropic API credits (for example the credits included with a
   subscription) have been reported to refuse any name Claude Code does not know, with "Credit
-  balance is too low" ([pingdotgg/t3code#29393](https://github.com/pingdotgg/t3code/issues/29393)).
+  balance is too low".
   If that happens, set `CLAUDE_CODE_ENTRYPOINT=sdk-ts` in that entry's variables.
 - **CLIProxyAPI.** It passes a name in its `native-entrypoints` list through unchanged:
 
@@ -41,9 +40,8 @@ That is one account and not an official metering rule; nothing in Mousse's tests
   field) under `mousse` exactly as under `sdk-ts`, and sends no classifier request of its own,
   in a local check with a synthetic server. It falls back to a billed local classifier when a
   response comes back without the server's verdict, for example through a proxy that drops it,
-  whatever the name. One report against Claude Code 2.1.322
-  ([pingdotgg/t3code#34562](https://github.com/pingdotgg/t3code/issues/34562)) saw the local
-  classifier under an unknown name; it did not reproduce on 2.1.325.
+  whatever the name. One public report against Claude Code 2.1.322 saw the
+  local classifier under an unknown name; it did not reproduce on 2.1.325.
 
 ## Sessions
 

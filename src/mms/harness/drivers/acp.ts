@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { methods } from '@agentclientprotocol/sdk'
-import { harnessAppError, RESERVED_AGENT_IDS, type HarnessCaps, type HarnessDriverKind, type RuntimeFacts } from '../../../shared/harness/types'
+import { harnessAppError, RESERVED_AGENT_IDS, type HarnessCaps } from '../../../shared/harness/types'
 import { endsOnLoopback, type ProviderLoginResult } from '../../../shared/providerAuth'
 import type { LlmModelOption } from '../../../shared/settings'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { LoginSession } from '../../providers/LoginSession'
 import { AcpAdapter } from './acp/adapter'
 import { decodeAuthMethods, type AcpAuthMethod } from '../acp/auth'
-import { connectAcpProcess, treeKilledChild, type AcpConnection, type AcpConnectionFactory, type AcpLaunchRequest, type AcpPurpose } from '../acp/connection'
+import { connectAcpProcess, treeKilledChild, type AcpConnection, type AcpConnectionFactory, type AcpLaunchRequest } from '../acp/connection'
 import { AGENT_DEFAULT_MODEL } from '../acp/models'
 import type { AcpLaunch, AcpPreset, AcpSource } from '../acp/preset'
 import { GENERIC_ACP_PRESET } from '../acp/presets/generic'
@@ -39,8 +39,6 @@ import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace
  * the methods the agent advertises (ACP `agent` and `terminal`), and counts only once a later
  * `session/new` succeeds.
  */
-
-const LABEL = 'ACP agent'
 
 /** `acp:generic`: best-effort, from its facts. */
 const GENERIC_ACP_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'acp:generic' as const, facts: GENERIC_ACP_FACTS }) })
@@ -579,8 +577,8 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
   const client = {
     chat: (input: Parameters<AcpSessions['chat']>[0]) => sessions.chat(input),
-    commitConversation: (threadId: string, history: string) => sessions.commitConversation(threadId, history),
-    commitInterrupted: (threadId: string, history: string) => sessions.commitInterrupted(threadId, history),
+    commitConversation: (threadId: string, headEntryId: string | null) => sessions.commitConversation(threadId, headEntryId),
+    commitInterrupted: (threadId: string, headEntryId: string | null) => sessions.commitInterrupted(threadId, headEntryId),
     standaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: (sessionId: string | undefined) => sessions.interrupt(sessionId)

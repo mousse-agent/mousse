@@ -2,7 +2,8 @@
  * What a routed call changes on this computer reaches the windows of this computer: the protocol server
  * pushes an event a routed handler raised to its subscribers, and reports a sequence from its own ring.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -63,6 +64,21 @@ describe('events raised by a routed call', () => {
     expect(mms.protocolSequence()).toBe(second!.sequence)
   }, 60_000)
 
+  it('says a file changed to the window that follows its folder', async () => {
+    const project = join(home, 'project')
+    mkdirSync(project)
+    execFileSync('git', ['init', '-q'], { cwd: project })
+    const { id: projectId } = mms.projects.openProject(project)
+    const window: unknown[] = []
+    client.onEvent((event) => { if (event.type === 'files.changed') window.push(event.data) })
+    await client.subscribe(0)
+    await client.request('files.follow', { folders: [{ projectId, files: true }, { root: project, paths: ['.', 'src'] }] })
+    writeFileSync(join(project, 'one.txt'), 'made by a terminal')
+    await vi.waitFor(() => expect(window).toContainEqual({ projectId, changed: ['files'] }))
+    await vi.waitFor(() => expect(window).toContainEqual({ root: project, changed: ['files'] }))
+    await expect(client.request('files.follow', { folders: [{ projectId, threadId: 't-1' }] })).rejects.toMatchObject({ code: 'invalid_params' })
+  }, 60_000)
+
   it('cannot be claimed by a client: a hello that says it is a bridge connection is refused', async () => {
     const claimed = new LocalMmsClient({
       homeDir: home,
@@ -72,41 +88,5 @@ describe('events raised by a routed call', () => {
     })
     await expect(claimed.connect()).rejects.toBeTruthy()
     await claimed.close().catch(() => undefined)
-  }, 60_000)
-
-  it('reach the in-daemon watchers of a thread (the private stream another computer reads), whoever raised them', async () => {
-    const heard: unknown[] = []
-    mms.events.on('thread:event', (data) => heard.push(data))
-    await client.subscribe(0)
-    // Raised by a routed call, which has no window to push through.
-    mms.events.emit({
-      channel: 'protocol:event',
-      data: { type: 'actions.updated', data: { threadId: 't-1' }, threadId: 't-1' }
-    })
-    // Raised by a request of a window: the server pushes it, and tells the watchers the same way.
-    await vi.waitFor(() =>
-      expect(heard).toEqual([
-        { type: 'actions.updated', data: { threadId: 't-1' }, threadId: 't-1' }
-      ])
-    )
-    // An event with no thread, and the list events watchers already have their own channels for, are not repeated.
-    mms.events.emit({ channel: 'protocol:event', data: { type: 'projects.updated', data: [] } })
-    mms.events.emit({
-      channel: 'protocol:event',
-      data: { type: 'threads.updated', data: { threads: [] }, threadId: 't-1' }
-    })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(heard).toHaveLength(1)
-  }, 60_000)
-
-  it('tell in-daemon watchers about a changed thread list, as an event raised by a window does', async () => {
-    const lists: unknown[] = []
-    mms.events.on('threads:updated', (data) => lists.push(data))
-    await client.subscribe(0)
-    mms.events.emit({
-      channel: 'protocol:event',
-      data: { type: 'threads.updated', data: { threads: [] } }
-    })
-    await vi.waitFor(() => expect(lists).toEqual([{ threads: [] }]))
   }, 60_000)
 })

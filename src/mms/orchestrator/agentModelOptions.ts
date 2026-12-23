@@ -2,7 +2,6 @@ import type { BotModelPick } from '../../shared/bots/personal/definition'
 import { describeStatus, type InstanceSnapshot } from '../../shared/harness/status'
 import type { ProviderSelection } from '../../shared/harness/types'
 import { findListedModel } from '../../shared/modelChoice'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { legacyProviderForInstance } from '../../shared/providerInstances'
 import { purposeAllowed } from '../harness/policy'
 import { accountOf, credentialOf, instanceReady } from '../models/modelCandidates'
@@ -45,13 +44,13 @@ function unavailable(snapshot: InstanceSnapshot): string | undefined {
 }
 
 /**
- * The picker's entries for an agent: every entry switched on in the scope (a locked one runs bot turns only),
+ * The picker's entries for an agent: every entry switched on in the scope,
  * with its models less the hidden ones, each with its reasoning levels.
  */
 export function agentModelEntries(snapshots: readonly InstanceSnapshot[]): AgentModelEntry[] {
   const entries: AgentModelEntry[] = []
   for (const snapshot of snapshots) {
-    if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') continue
+    if (!snapshot.enabled.effective) continue
     const why = unavailable(snapshot)
     entries.push({
       instanceId: snapshot.instanceId,
@@ -76,16 +75,15 @@ export function agentModelEntries(snapshots: readonly InstanceSnapshot[]): Agent
 /** Match a configured Work pick to the models the destination can run. Account hashes are local to a profile. */
 export function botThreadModelChoice(
   snapshots: readonly InstanceSnapshot[],
-  configured: BotModelPick,
+  pick: BotModelPick,
   remote?: { driver?: InstanceSnapshot['driver'] }
 ): ProviderSelection | undefined {
-  const pick = upgradeSelection(configured)
   const equivalentProvider = pick.instanceId && remote?.driver
     ? legacyProviderForInstance(pick.instanceId, { driver: remote.driver })
     : undefined
   const equivalent: ProviderSelection[] = []
   for (const snapshot of snapshots) {
-    if (!instanceReady(snapshot) || snapshot.config?.profile === 'locked') continue
+    if (!instanceReady(snapshot)) continue
     const credential = credentialOf(snapshot)
     if (pick.credential && credential !== 'unknown' && pick.credential !== credential) continue
     const account = accountOf(snapshot)

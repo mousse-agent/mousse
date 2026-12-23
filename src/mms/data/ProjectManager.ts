@@ -6,7 +6,7 @@ import { projectGroupIds } from '../../shared/projectGroups'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
 import { readProjectThreadDefaults, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
-import { combineQuickActions, quickActionsForProject, type ProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActions, type SideCardQuickActions } from '../../shared/quickActions'
+import { combineQuickActions, quickActionsForProject, type ProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot, type SideCardQuickActions } from '../../shared/quickActions'
 import { ProfileQuickActions } from '../quickActions/ProfileQuickActions'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 import type { ThreadDataStore } from './ThreadDataStore'
@@ -14,6 +14,7 @@ import { atomicWriteJsonSync, quarantineUnreadableFileSync } from './AtomicFs'
 import { getMousseHomeDir } from './paths'
 import { trustRepositoryPrograms } from '../git/repoPrograms'
 import { retireProjectSnapshots } from '../workspace/SnapshotWorkspace'
+import { folderAccess } from '../files/folderAccess'
 import type { ProjectIconChoice } from '../../shared/projectIcon'
 import { PROJECT_ICON_DETECTOR_VERSION, toStoredIconPath } from './projectIcon'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -34,7 +35,8 @@ const PROJECT_FOLDER_STAT_TIMEOUT_MS = 5_000
  * could not be read (no permission, say): the last answer then stands.
  */
 function folderGone(folder: string): Promise<boolean | undefined> {
-  return stat(folder).then((entry) => !entry.isDirectory(), (error: NodeJS.ErrnoException) =>
+  // As the volume's own call: with many projects on a drive that does not answer, one look waits for it, not each.
+  return folderAccess.read(folder, () => stat(folder)).then((entry) => !entry.isDirectory(), (error: NodeJS.ErrnoException) =>
     error.code === 'ENOENT' || error.code === 'ENOTDIR' ? true : undefined)
 }
 
@@ -60,7 +62,7 @@ export class ProjectManager {
 
   private readonly projectsPath: string
   private readonly actionsPath: string
-  private readonly actions: Record<string, ProjectQuickActions>
+  private readonly actions: Record<string, ProjectQuickActionsSnapshot>
   /** This profile's quick actions for every project, the built-in ones among them. */
   readonly quickActions: ProfileQuickActions
 
@@ -338,28 +340,31 @@ export class ProjectManager {
     return project
   }
 
-  setSettings(id: string, { repositories, ...defaults }: ProjectSettingsChange): Project {
+  setSettings(id: string, { repositories, trimFolders, ...defaults }: ProjectSettingsChange): Project {
     const project = this.getProject(id)
     if (!project) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
     this.saveProjectChanges(this.localCheckouts(project), (entry) => {
       if (Object.keys(defaults).length) entry.threadDefaults = { ...entry.threadDefaults, ...defaults }
       if (repositories !== undefined) entry.repositories = repositories
+      if (trimFolders !== undefined) {
+        if (trimFolders.length) entry.trimFolders = trimFolders
+        else delete entry.trimFolders
+      }
     })
     return project
   }
 
-  getQuickActions(id: string): ProjectQuickActions {
+  getQuickActions(id: string): ProjectQuickActionsSnapshot {
     if (!this.getProject(id)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
-    return this.actions[id] ?? { version: 0, actions: [], imported: [] }
+    return this.actions[id] ?? { version: 0, actions: [] }
   }
 
-  changeQuickAction(id: string, change: ProjectQuickActionChange): ProjectQuickActions {
+  changeQuickAction(id: string, change: ProjectQuickActionChange): ProjectQuickActionsSnapshot {
     const current = this.getQuickActions(id)
     const actionId = change.op === 'remove' ? change.id : change.action.id
     const existing = current.actions.find((action) => action.id === actionId)
     if (change.op === 'remove' && !existing) return current
     if (change.op === 'edit' && !existing) throw new DomainRpcError('not_found', 'This action was removed')
-    if (change.op === 'import' && (existing || current.imported.includes(actionId))) return current
     if (change.op === 'save' && existing) return current
     if (change.op !== 'remove' && !existing && current.actions.length >= 100) {
       throw new DomainRpcError('invalid_params', 'This checkout already has 100 quick actions')
@@ -371,8 +376,7 @@ export class ProjectManager {
         : [...current.actions, change.action]
     const next = {
       version: current.version + 1,
-      actions,
-      imported: change.op === 'import' ? [...current.imported, actionId] : current.imported
+      actions
     }
     atomicWriteJsonSync(this.actionsPath, { ...this.actions, [id]: next })
     this.actions[id] = next
@@ -397,10 +401,10 @@ export class ProjectManager {
     return { actions: quickActionsForProject(all, projectId, groups) }
   }
 
-  private loadActions(): Record<string, ProjectQuickActions> {
+  private loadActions(): Record<string, ProjectQuickActionsSnapshot> {
     try {
       if (!existsSync(this.actionsPath)) return {}
-      return JSON.parse(readFileSync(this.actionsPath, 'utf-8')) as Record<string, ProjectQuickActions>
+      return JSON.parse(readFileSync(this.actionsPath, 'utf-8')) as Record<string, ProjectQuickActionsSnapshot>
     } catch (error) {
       quarantineUnreadableFileSync(this.actionsPath, error)
       return {}

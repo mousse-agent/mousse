@@ -3,9 +3,10 @@ import {
   RELAY_REASON_TEXT,
   type NetEngineDeviceRelay,
   type NetEngineRelay,
+  type NetEngineRelayKind,
   type NetEngineRelays
 } from '../../shared/netEngine/local'
-import { parseRelayDestination } from '../../shared/netEngine/routes'
+import { relayDestination } from '../../shared/netEngine/routes'
 import { helperCode } from './helper/appChannel'
 
 /**
@@ -16,7 +17,11 @@ import { helperCode } from './helper/appChannel'
 
 /** One pairing's relays, as `peers.list` says. */
 export interface PeerRelayView {
-  routes: Array<{ destination: string; approved: boolean; source?: string }>
+  /**
+   * `destination` is `relay://host:port`, or a Mousse relay's opaque `mousse-relay:<id>` key; `kind` is whose relay it
+   * is, as the helper says (§7 `relay_kind`).
+   */
+  routes: Array<{ destination: string; approved: boolean; source?: string; kind: NetEngineRelayKind }>
   /** Its manifest's expiry (seconds since 1970) and whether the helper read it stale. */
   manifest?: { expiresAt: number; stale: boolean }
 }
@@ -28,11 +33,12 @@ export interface RelayView {
   relays: Map<string, NetEngineRelay>
   /** Each pairing's relays, by its identity. */
   peers: Map<string, PeerRelayView>
-  /** Each caller's relay entry at this host (`listed`, `limit`, `no_key`), by identity. */
+  /** Each caller's relay entry at this host (`listed`, `limit`, `way_off`, `no_key`), by identity. */
   grants: Map<string, string>
 }
 
 const STATES = new Set<NetEngineRelay['state']>(['registered', 'connecting', 'retrying', 'refused'])
+const KINDS = new Set<NetEngineRelayKind>(['mousse', 'own', 'other'])
 /** Where an approval of a relay route came from; any other source is not the owner's to take back here. */
 const SOURCES = new Set(['ticket', 'owner', 'manifest'])
 
@@ -92,12 +98,13 @@ export function readPeerRelays(answer: Record<string, unknown> | undefined): Map
     const routes: PeerRelayView['routes'] = []
     for (const route of Array.isArray(relay.routes) ? relay.routes : []) {
       if (!route || typeof route.destination !== 'string') continue
-      const destination = parseRelayDestination(route.destination)?.destination
+      const destination = relayDestination(route.destination)
       if (!destination || routes.some((item) => item.destination === destination)) continue
       routes.push({
         destination,
         approved: route.approved === true,
-        ...(typeof route.source === 'string' ? { source: route.source } : {})
+        ...(typeof route.source === 'string' ? { source: route.source } : {}),
+        kind: KINDS.has(route.relay_kind) ? route.relay_kind : 'other'
       })
     }
     const manifest = relay.manifest as Record<string, unknown> | null | undefined
@@ -127,30 +134,58 @@ export function readGrantRelays(answer: Record<string, unknown> | undefined): Ma
 export const dismissKey = (identity: string, destination: string): string =>
   `${identity.toLowerCase()} ${destination}`
 
+/** Why an offered relay route is allowed without asking the owner: it is a Plus computer's managed relay. */
+export type RelayTrust = 'mousse'
+
+/**
+ * The relay trust rule: only a Plus computer's managed relay is automatic. A relay route `identity` offers is allowed
+ * without asking when `identity` is on the owner's Mousse ID account (`fromAccount`) and the relay is a Mousse
+ * hosted relay. Every other relay (this computer's own, one allowed for another device, a stranger's) waits for Add
+ * route. Never for a route the owner said Not now to, stopped using or removed (`dismissed`), nor one already
+ * allowed. Undefined: the owner is asked.
+ */
+export function relayTrust(
+  view: RelayView | undefined,
+  identity: string,
+  route: PeerRelayView['routes'][number],
+  options: { dismissed?: ReadonlySet<string>; fromAccount?: (identity: string) => boolean } = {}
+): RelayTrust | undefined {
+  const key = identity.toLowerCase()
+  if (!view || route.approved || options.dismissed?.has(dismissKey(key, route.destination))) return undefined
+  if (!options.fromAccount?.(identity)) return undefined
+  return route.kind === 'mousse' ? 'mousse' : undefined
+}
+
 /**
  * What one pairing's row shows about relays, or undefined when nothing needs showing. `dismissed` holds the
  * destinations the owner said Not now to or stopped using (`dismissKey`): they are not asked about again. At most
- * `offersShown` are asked about at once; the rest wait their turn.
+ * `offersShown` are asked about at once; the rest wait their turn. `skip` names offered destinations that are being
+ * allowed without asking (`relayTrust`): they are not asked about.
  */
 export function deviceRelay(
   view: RelayView | undefined,
   identity: string,
   now: number,
   dismissed: ReadonlySet<string> = new Set(),
-  offersShown = Number.POSITIVE_INFINITY
+  offersShown = Number.POSITIVE_INFINITY,
+  options: { skip?: (destination: string) => boolean } = {}
 ): NetEngineDeviceRelay | undefined {
   if (!view) return undefined
   const key = identity.toLowerCase()
   const peer = view.peers.get(key)
   const offered = (
     peer?.routes
-      .filter((route) => !route.approved && !dismissed.has(dismissKey(key, route.destination)))
+      .filter(
+        (route) =>
+          !route.approved && !dismissed.has(dismissKey(key, route.destination)) && !options.skip?.(route.destination)
+      )
       .map((route) => route.destination) ?? []
   ).slice(0, offersShown)
-  // Approved through a source of this pairing's own; one approved as this computer's own relay has none.
+  // Approved through a source of this pairing's own, or automatically by the helper as an account peer's Mousse
+  // relay (which writes no approval row); one approved as this computer's own relay has neither.
   const allowed =
     peer?.routes
-      .filter((route) => route.approved && route.source && SOURCES.has(route.source))
+      .filter((route) => route.approved && ((route.source && SOURCES.has(route.source)) || (route.kind === 'mousse' && !route.source)))
       .map((route) => route.destination) ?? []
   const stale = !!peer?.manifest && (peer.manifest.stale || peer.manifest.expiresAt * 1000 <= now)
   const limit = view.grants.get(key) === 'limit'
@@ -159,9 +194,13 @@ export function deviceRelay(
   const maxes = [...view.relays.values()].flatMap((relay) =>
     relay.callersMax === undefined ? [] : [relay.callersMax]
   )
+  const kinds: Record<string, NetEngineRelayKind> = {}
+  for (const route of peer?.routes ?? [])
+    if (offered.includes(route.destination) || allowed.includes(route.destination)) kinds[route.destination] = route.kind
   return {
     ...(offered.length ? { offered } : {}),
     ...(allowed.length ? { allowed } : {}),
+    ...(Object.keys(kinds).length ? { kinds } : {}),
     ...(stale ? { stale: true } : {}),
     ...(limit ? { limit: maxes.length ? { callersMax: Math.max(...maxes) } : {} } : {})
   }

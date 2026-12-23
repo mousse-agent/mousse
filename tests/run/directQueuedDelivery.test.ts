@@ -1,38 +1,16 @@
-/**
- * Issue #142: a queued result notice that runs without a `turn.start` effect (recording the effect
- * failed) settles its rows by what its run ended as, never by the shape of the response: a turn
- * that lost the execution lease to a peer put the item back, an interrupted turn consumed nothing.
- */
+import { dirname } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { WorkerStoppedError } from '../../src/mms/run/EffectWorker'
-import { waitFor } from './phase6Fixture'
+import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
+import { Reconciler } from '../../src/mms/run/Reconciler'
+import type { EffectRecord } from '../../src/mms/run/types'
+import { holdTurnStarts, phase6Daemon, waitFor } from './phase6Fixture'
 import { useSubagentWorld } from './subagentWorld'
 
-// A peer that wins the execution lease race: the next `tryAcquireExecutionLease` finds it taken.
-const lease = vi.hoisted(() => ({ lose: 0, lost: 0 }))
-vi.mock('../../src/mms/queue/ThreadExecutionLease', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/mms/queue/ThreadExecutionLease')>()
-  return {
-    ...actual,
-    tryAcquireExecutionLease: (...args: Parameters<typeof actual.tryAcquireExecutionLease>) => {
-      if (lease.lose > 0) {
-        lease.lose -= 1
-        lease.lost += 1
-        return null
-      }
-      return actual.tryAcquireExecutionLease(...args)
-    }
-  }
-})
-
-describe('a queued result that runs directly (issue #142)', () => {
+describe('durable delivery of a queued subagent result (issue #142)', () => {
   const world = useSubagentWorld()
 
-  /** A finished subagent whose result sits in a queue item (owner `queue:<id>`), ready to drain directly. */
-  const queued = async (parentReply?: Parameters<typeof world>[1], options: { recordFails?: boolean } = {}) => {
-    const recordFails = options.recordFails ?? true
-    lease.lose = 0
-    lease.lost = 0
+  /** A finished subagent whose result sits in a queue item, ready to drain. */
+  const queued = async (parentReply?: Parameters<typeof world>[1]) => {
     const w = world(() => 'All modules look fine.', parentReply)
     w.steps['go'] = async (tools) => { w.out.first = await w.start(tools, 'API reviewer') }
     await w.say('go')
@@ -46,95 +24,121 @@ describe('a queued result that runs directly (issue #142)', () => {
     ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [row.inboxId], effectId: effect.effectId })
     // The steer is spent (its rows belong to the item); a pending one would hold up the control lane.
     w.d.engine.outbox.cancel(effect.effectId, new Date().toISOString(), 'test')
-    // Recording the turn's effect fails, so the item runs directly.
-    if (recordFails) vi.spyOn(w.d.orch as any, 'enqueueTurnStart').mockImplementation(() => { throw new Error('outbox unavailable') })
+    const [item] = w.d.engine.queue.list(w.parent.id)
+    expect(item.internal).toBe(true)
+    expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
     session.turnAdmitted = false
-    const drain = () => (w.d.orch as any).scheduleQueueDrain(session)
-    const noticeTurns = () => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.startsWith('<mousse_notice kind="subagent_result"'))
-    return { ...w, row, session, drain, noticeTurns }
+    const drain = () => new Promise<void>((onSettled) => {
+      ;(w.d.orch as any).scheduleQueueDrain(session, { onSettled })
+    })
+    const noticeTurns = () => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.includes('<mousse_notice kind="subagent_result"'))
+    return { ...w, row, item, drain, noticeTurns }
   }
+
+  it.each([
+    { scenario: 'only retired rows', currentText: undefined },
+    { scenario: 'a mix of retired and current rows', currentText: 'Current notice' }
+  ])('checks an already-admitted queued notice with $scenario', async ({ currentText }) => {
+    const w = await queued()
+    const { store, inbox } = w.d.engine
+    if (currentText) {
+      const current = inbox.append({ threadId: w.parent.id, kind: 'reconcile_notice', payload: { text: currentText } })
+      inbox.markDelivered([current.inboxId], `queue:${w.item.id}`)
+      w.d.engine.queue.mutate(w.parent.id, (items) => items.map((item) => (item.id === w.item.id ? { ...item, inboxIds: [w.row.inboxId, current.inboxId] } : item)))
+    }
+    const release = holdTurnStarts(w.d.engine, w.parent.id)
+    const admitted = new Promise<string>((resolve) => {
+      const unsubscribe = store.onEvent((event) => {
+        if (event.type !== 'effect.status' || event.threadId !== w.parent.id) return
+        const effect = event.payload as EffectRecord
+        if (effect.kind !== 'turn.start' || !effect.runId || (effect.payload as { queueItemId?: string }).queueItemId !== w.item.id) return
+        unsubscribe()
+        resolve(effect.runId)
+      })
+    })
+    const drained = w.drain()
+    let runId: string
+    try {
+      runId = await admitted
+      // The stored effect already includes the old text, as it would in a delivery written by an earlier build.
+      store.db.statement("UPDATE inbox SET kind = 'pr_update' WHERE inbox_id = ?").run(w.row.inboxId)
+    } finally {
+      release()
+    }
+    await drained
+    expect(w.noticeTurns()).toEqual([])
+    expect(w.adapter.turns.filter((turn) => turn.threadId === w.parent.id).map((turn) => turn.prompt))
+      .toEqual(currentText ? ['go', expect.stringContaining(currentText)] : ['go'])
+    expect(w.d.engine.getRun(runId)?.status).toBe(currentText ? 'completed' : 'cancelled')
+    expect(w.d.engine.queue.list(w.parent.id)).toEqual([])
+  })
 
   it('a turn that loses the lease race leaves the rows with its item, which delivers them once when it drains again', async () => {
     const w = await queued()
-    const recorded = vi.spyOn(w.d.engine.inbox, 'recordNoticeVisibility')
-    lease.lose = 1
-    w.drain()
-    await waitFor(() => lease.lost === 1, 'the lease to be lost')
-    // Nothing was consumed: the rows are not read, and they are still the item's.
+    const directory = w.d.store.getThreadDir(w.parent.id)
+    let writer: executionLease.ThreadLeaseHandle | null = null
+    const acquire = executionLease.tryAcquireExecutionLease
+    const race = vi.spyOn(executionLease, 'tryAcquireExecutionLease').mockImplementation((...args) => {
+      if (args[0] === directory && args[1]?.source === 'orchestrator' && !writer) writer = acquire(directory, { source: 'git-operation' })
+      return acquire(...args)
+    })
+    try {
+      await w.drain()
+      expect(writer).not.toBeNull()
+      expect(w.noticeTurns()).toEqual([])
+      expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `queue:${w.item.id}` })
+      expect(w.d.engine.queue.list(w.parent.id)[0]).toMatchObject({ id: w.item.id, state: 'pending' })
+    } finally {
+      race.mockRestore()
+      if (writer) executionLease.releaseExecutionLeaseHandle(writer)
+    }
     await waitFor(() => w.noticeTurns().length === 1, 'the item to drain again and deliver')
     await waitFor(() => w.d.engine.inbox.get(w.row.inboxId)!.status === 'acknowledged', 'the rows to be read')
     expect(w.d.engine.delegations.get(w.out.first.delegationId)!.status).toBe('acknowledged')
-    // What the notice showed was recorded again when the item drained again.
-    expect(recorded.mock.calls.length).toBeGreaterThanOrEqual(2)
     expect(w.d.engine.inbox.get(w.row.inboxId)!.payload).toMatchObject({ noticeShown: true })
     w.reconciler.runOnce()
     expect(w.noticeTurns()).toHaveLength(1)
     expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toEqual([])
   })
 
-  /** The direct turn is held open until `release`; `stop` aborts it. */
-  const heldDirect = async (stop: 'user' | 'shutdown') => {
+  it('a turn cut off by a shutdown gives the rows back, and rule 4 delivers them once after boot', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
     const w = await queued(async (input) => {
       if (input.prompt.startsWith('<mousse_notice kind="subagent_result"')) await gate
       return 'Parent done.'
     })
-    w.drain()
-    await waitFor(() => w.noticeTurns().length === 1, 'the direct turn to start')
+    const drained = w.drain()
+    await waitFor(() => w.noticeTurns().length === 1, 'the delivery to reach the provider')
     const run = w.d.engine.getActiveRun(w.parent.id)!
-    if (stop === 'user') await w.d.orch.abortRun(run.runId, 'stop-1', w.parent.id)
-    else w.session.activeTurn!.abort.abort(new WorkerStoppedError())
-    await waitFor(() => w.session.activeTurn?.abort.signal.aborted === true, 'the turn to be aborted')
+    const [effect] = w.d.engine.outbox.listForRun(run.runId).filter((entry) => entry.kind === 'turn.start')
+    const stopping = w.d.worker.stop()
     release()
-    await waitFor(() => w.d.engine.getRun(run.runId)?.status === 'interrupted', 'the run to end')
-    return { ...w, run }
-  }
+    await stopping
+    await drained
+    // A shutdown leaves the run it cut off to the next boot (SPEC §12.9).
+    expect(w.d.engine.getRun(run.runId)!.status).toBe('running')
+    expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: effect.effectId })
+    const home = dirname(w.d.engine.store.db.directory)
+    await w.d.stop()
 
-  it('a turn the user stopped has its rows acknowledged by the Stop: no redelivery behind a Stop, not even at boot, and the result stays readable', async () => {
-    const w = await heldDirect('user')
-    expect(w.d.engine.getRun(w.run.runId)!.outcome?.interruptedBy).toBe('user')
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    // A Stop acknowledges the inbox rows of the thread it stops (`RunEngine.stopSubtree`); the task keeps its result.
-    expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'acknowledged' })
-    expect(w.d.engine.delegations.get(w.out.first.delegationId)!.status).toBe('result_available')
-    ;(w.d.orch as any).recoverQueuedRows()
-    w.reconciler.runOnce()
-    expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'acknowledged' })
-    expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toEqual([])
-    expect(w.noticeTurns()).toHaveLength(1)
-  })
-
-  it('a turn cut off by a shutdown gives the rows back, and rule 4 delivers them once', async () => {
-    const w = await heldDirect('shutdown')
-    expect(w.d.engine.getRun(w.run.runId)!.outcome?.interruptedBy).toBe('daemon_restart')
-    await waitFor(() => w.d.engine.inbox.get(w.row.inboxId)!.status === 'pending', 'the rows to be given back')
-    const wakeRunId = w.reconciler.runOnce().wakes.wakes[0]
-    await waitFor(() => w.d.engine.getRun(wakeRunId)?.status === 'completed', 'the wake')
-    expect(w.d.engine.inbox.get(w.row.inboxId)!.status).toBe('acknowledged')
-    expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toHaveLength(1)
-    w.reconciler.runOnce()
-    expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toHaveLength(1)
-  })
-
-  it('a turn whose rows cannot be redirected to its effect records no effect, so it runs once, directly', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    const w = await queued(async (input) => {
-      if (input.prompt.startsWith('<mousse_notice kind="subagent_result"')) await gate
-      return 'Parent done.'
-    }, { recordFails: false })
-    const redirect = vi.spyOn(w.d.engine.inbox, 'redirectDelivery').mockImplementationOnce(() => { throw new Error('inbox unavailable') })
-    w.drain()
-    await waitFor(() => w.noticeTurns().length === 1, 'the direct turn to start')
-    expect(redirect).toHaveBeenCalledTimes(1)
-    const run = w.d.engine.getActiveRun(w.parent.id)!
-    // The effect and the redirect are one transaction: the failed redirect left no effect for the worker to claim.
-    expect(w.d.engine.outbox.listForThread(w.parent.id).filter((effect) => effect.kind === 'turn.start' && effect.runId === run.runId)).toEqual([])
-    expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: expect.stringMatching(/^queue:/) })
-    release()
-    await waitFor(() => w.d.engine.getRun(run.runId)?.status === 'completed', 'the run to end')
-    await waitFor(() => w.d.engine.inbox.get(w.row.inboxId)!.status === 'acknowledged', 'the rows to be read')
-    expect(w.noticeTurns()).toHaveLength(1)
+    const restarted = phase6Daemon(home, [w.adapter], { pid: 2, orchestratorBoot: true })
+    try {
+      expect(restarted.engine.getRun(run.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
+      // Delivering the notice again carries the cut-off turn on: no continuation of its own.
+      expect(restarted.boot.continued).toEqual([])
+      expect(restarted.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'pending' })
+      const { store, outbox, tools } = restarted.engine
+      const reconciler = new Reconciler({ store, outbox, tools, capabilitiesFor: (id) => restarted.orch.capabilitiesForThread(id) })
+      const [wakeRunId] = reconciler.runOnce().wakes.wakes
+      await waitFor(() => restarted.engine.getRun(wakeRunId)?.status === 'completed', 'the wake')
+      expect(restarted.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'acknowledged' })
+      expect(restarted.engine.delegations.get(w.out.first.delegationId)!.status).toBe('acknowledged')
+      expect(reconciler.runOnce().wakes.wakes).toEqual([])
+      expect(restarted.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake').map((run) => run.runId)).toEqual([wakeRunId])
+      expect(w.noticeTurns()).toHaveLength(2)
+    } finally {
+      await restarted.stop()
+    }
   })
 })

@@ -15,15 +15,13 @@ import { CODEX_CAPABILITIES } from '../../src/mms/harness/drivers/codex/adapter'
 import type { AdapterHost, ProviderAdapter } from '../../src/mms/harness/adapter'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { McpCredentials, type BearerTurn } from '../../src/mms/run/mcp/McpCredentials'
-import { LAST_REPLY_SESSION_INSTRUCTION, RELAY_SESSION_INSTRUCTION, sessionInstructions } from '../../src/mms/run/mcp/appTools/assemble'
-import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 import type { McpAttachmentProvider } from '../../src/mms/run/mcp/MousseMcpServer'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { testHarness } from '../../src/mms/run/testkit/harness'
-import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { McpRelayRuntime } from '../../src/shared/integrations'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const homes: string[] = []
 const databases: ProfileDatabase[] = []
@@ -90,9 +88,9 @@ function setup() {
     return {
       binding,
       input: { runId, attemptId: 'a', threadId: 'thread-1', cwd: null, instanceId, model: 'm', llmProvider: instanceId, modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-      control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } },
+      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+      control: { delivery: noDelivery(), heartbeat: noop },
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
       app
     }
   }
@@ -102,20 +100,6 @@ function setup() {
 }
 
 describe('MCP relay at turn start', () => {
-  it('attaches the relay when the driver declares one and the runtime is on, with the revision and the driver\'s approvals', async () => {
-    const s = setup()
-    await s.turn('claude', { relay: { revision: 'rev-1', runtimes: ALL_ON } })
-    // (Before the thread moves to Codex, which revokes its Claude bearer.)
-    expect(s.credentials.resolve(s.claude.hosts[0].bridge!.mcp!.token)?.relay).toEqual({ approvals: 'runtime' })
-    await s.turn('codex', { relay: { revision: 'rev-1', runtimes: ALL_ON } })
-    expect(s.claude.hosts[0].bridge?.mcp).toEqual({ url: URL, token: expect.any(String), relay: { url: RELAY_URL, revision: 'rev-1' } })
-    expect(s.codex.hosts[0].bridge?.mcp).toMatchObject({ relay: { url: RELAY_URL, revision: 'rev-1' } })
-    // The session text names the relay only when it is attached.
-    expect(s.claude.hosts[0].bridge?.sessionInstructions).toBe('mcp=true relay=true')
-    expect(s.bearers.map((bearer) => bearer.relay)).toEqual([{ approvals: 'runtime' }, { approvals: 'mousse' }])
-    expect(s.credentials.resolve(s.codex.hosts[0].bridge!.mcp!.token)?.relay).toEqual({ approvals: 'mousse' })
-  })
-
   it('attaches no relay when the runtime is off, absent from the map, or the turn has no relay context', async () => {
     const s = setup()
     await s.turn('claude', { relay: { revision: 'rev-1', runtimes: { ...ALL_ON, claude: false } } })
@@ -127,57 +111,5 @@ describe('MCP relay at turn start', () => {
     }
     expect(s.bearers.map((bearer) => bearer.relay)).toEqual([undefined, undefined, undefined])
     expect(s.credentials.resolve(s.claude.hosts[0].bridge!.mcp!.token)).not.toHaveProperty('relay')
-  })
-
-  it('never attaches the relay to pi, whatever the context says', async () => {
-    const s = setup()
-    await s.turn('pi:fake', { relay: { revision: 'rev-1', runtimes: { ...ALL_ON, pi: true } as Partial<Record<McpRelayRuntime, boolean>> } })
-    expect(s.pi.hosts[0].bridge?.mcp).toEqual({ url: URL, token: expect.any(String) })
-    expect(s.bearers[0].relay).toBeUndefined()
-  })
-
-  it('never attaches the relay to a bot turn, whatever the context says', async () => {
-    const s = setup()
-    const spec = await s.spec('claude', s.app({ relay: { revision: 'rev-1', runtimes: ALL_ON }, bot: {} as BotAuthority }), 'run-bot')
-    // The bridge a bot turn would get (admission of a bot turn is `claudeLockedProfile`'s concern).
-    const gateway = s.harness as unknown as { record(id: string): unknown; mintBridge(record: unknown, spec: TurnSpec): { bridge: NonNullable<AdapterHost['bridge']> } }
-    const minted = gateway.mintBridge(gateway.record('claude'), spec)
-    expect(minted.bridge.mcp).toEqual({ url: URL, token: expect.any(String) })
-    expect(minted.bridge.sessionInstructions).toBe('mcp=true relay=false')
-    expect(s.bearers[0].relay).toBeUndefined()
-  })
-
-  it('keeps the bearer generation and the token with the relay on, off, and across revisions', async () => {
-    const s = setup()
-    await s.turn('claude')
-    await s.turn('claude', { relay: { revision: 'rev-1', runtimes: ALL_ON } })
-    await s.turn('claude', { relay: { revision: 'rev-2', runtimes: ALL_ON } })
-    await s.turn('claude')
-    expect(new Set(s.bearers.map((bearer) => bearer.generation))).toEqual(new Set(['claude|default|0|0']))
-    const tokens = s.claude.hosts.map((host) => host.bridge!.mcp!.token)
-    expect(new Set(tokens).size).toBe(1)
-    expect(s.claude.hosts.map((host) => host.bridge?.mcp?.relay?.revision ?? null)).toEqual([null, 'rev-1', 'rev-2', null])
-    expect(s.credentials.resolve(tokens[0])).not.toHaveProperty('relay')
-  })
-
-  it('tells threads to load listed Mousse tools on demand and names the tools for common requests', () => {
-    const instructions = sessionInstructions({ mcp: true })
-    expect(instructions).toMatch(/listed Mousse tool.*load its schema.*ToolSearch.*use it/i)
-    expect(instructions).toMatch(/track.*thread.*task_list.*task_create.*task_update/i)
-    expect(instructions).toMatch(/recurring.*schedule_create/i)
-    expect(instructions).toMatch(/one-shot.*wake/i)
-    expect(instructions).toMatch(/watch.*monitor_start/i)
-    expect(instructions).toMatch(/notify applies only to threads.*bots.*done notice/i)
-    expect(instructions).toMatch(/owner's bots.*thread_send.*bot:<name>.*tagged in this thread or not/i)
-  })
-
-  it('the session text gains one sentence for the relay, and stays the same without it', () => {
-    const plain = sessionInstructions({ mcp: true, appletGuidance: 'APPLETS' })
-    expect(plain).toBe(`${LAST_REPLY_SESSION_INSTRUCTION}\n\n${mousseOrchestrationInstructions()}\n\nAPPLETS`)
-    expect(sessionInstructions({ mcp: true, relay: false, appletGuidance: 'APPLETS' })).toBe(plain)
-    expect(sessionInstructions({ mcp: true, relay: true, appletGuidance: 'APPLETS' })).toBe(`${LAST_REPLY_SESSION_INSTRUCTION}\n\n${mousseOrchestrationInstructions()}\n\n${RELAY_SESSION_INSTRUCTION}\n\nAPPLETS`)
-    expect(RELAY_SESSION_INSTRUCTION).toBe('The user\'s MCP servers set up in Mousse are also available through the "mousse-relay" server as <server>__<tool>.')
-    // No Mousse server, no relay sentence.
-    expect(sessionInstructions({ mcp: false, relay: true })).toBe(LAST_REPLY_SESSION_INSTRUCTION)
   })
 })

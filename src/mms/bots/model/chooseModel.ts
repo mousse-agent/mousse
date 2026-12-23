@@ -1,4 +1,4 @@
-import type { BotDepth, BotModelChoice } from '../../../shared/bots/personal/definition'
+import type { BotModelChoice } from '../../../shared/bots/personal/definition'
 import type { BotModelTier } from '../../../shared/bots/personal/modelTiers'
 import { bareBotModelId } from '../../../shared/bots/personal/modelTiers'
 import type { ProviderSelection } from '../../../shared/harness/types'
@@ -38,38 +38,18 @@ export type BotModelChoiceResult =
   | { selection: ProviderSelection }
   | { problem: BotModelProblem; until?: string; instanceId?: string }
 
-/**
- * The tiers each depth tries, best first. "Maybe not Haiku": small is used for `quick` only when
- * no standard model exists, and for the others only when nothing else does. Unknown tiers come last.
- * `deep` tries a frontier model first only on a subscription, where it costs nothing more; one paid
- * by use (an API key, a gateway) comes after the standard tier, as for `normal`, so work by usage
- * never runs on a pricier model than the chat would.
- */
-type TierStep = { tier: BotModelTier; subscriptionOnly?: boolean }
-const TIER_ORDER: Record<BotDepth, readonly TierStep[]> = {
-  quick: [{ tier: 'standard' }, { tier: 'small' }, { tier: 'frontier' }, { tier: 'unknown' }],
-  normal: [{ tier: 'standard' }, { tier: 'frontier' }, { tier: 'small' }, { tier: 'unknown' }],
-  deep: [{ tier: 'frontier', subscriptionOnly: true }, { tier: 'standard' }, { tier: 'frontier' }, { tier: 'small' }, { tier: 'unknown' }]
-}
+/** The tiers by usage tries, best first: small only when nothing else is ready. Unknown tiers come last. */
+const TIER_ORDER: readonly BotModelTier[] = ['standard', 'frontier', 'small', 'unknown']
 
 const LEVEL = new Map<string, number>(REASONING_LEVELS.map((level, index) => [level, index]))
-const byLevel = (efforts: readonly string[]) =>
-  [...efforts].filter((effort) => effort !== 'none' && effort !== 'off').sort((a, b) => (LEVEL.get(a) ?? 99) - (LEVEL.get(b) ?? 99))
 
 /** The reasoning levels a model offers for a pick by hand (#673), lowest first: every one it lists but `off`. */
 export function offeredEfforts(efforts: readonly string[]): string[] {
   return [...new Set(efforts)].filter((effort) => effort !== 'off').sort((a, b) => (LEVEL.get(a) ?? 99) - (LEVEL.get(b) ?? 99))
 }
 
-/**
- * The effort a depth runs at: `quick` low (else the lowest offered), `deep` high (else the
- * highest offered), `normal` the model's default. Absent: the model's own default.
- */
-export function effortFor(depth: BotDepth, candidate: Pick<BotModelCandidate, 'efforts' | 'defaultEffort'>): string | undefined {
-  const efforts = byLevel(candidate.efforts)
-  if (!efforts.length) return undefined
-  if (depth === 'quick') return efforts.includes('low') ? 'low' : efforts[0]
-  if (depth === 'deep') return efforts.includes('high') ? 'high' : efforts[efforts.length - 1]
+/** The effort a model runs at when none was picked: its default, where it names one it offers. */
+export function defaultEffortOf(candidate: Pick<BotModelCandidate, 'efforts' | 'defaultEffort'>): string | undefined {
   return candidate.defaultEffort && candidate.efforts.includes(candidate.defaultEffort) ? candidate.defaultEffort : undefined
 }
 
@@ -104,8 +84,9 @@ export function nameMatch(wanted: string, candidate: Pick<BotModelCandidate, 'mo
   return 0
 }
 
-const selectionOf = (candidate: BotModelCandidate, depth: BotDepth): { selection: ProviderSelection } => {
-  const effort = effortFor(depth, candidate)
+/** A candidate at its default effort. */
+export const selectionOf = (candidate: BotModelCandidate): { selection: ProviderSelection } => {
+  const effort = defaultEffortOf(candidate)
   return { selection: { instanceId: candidate.instanceId, model: candidate.model, ...(effort ? { effort } : {}) } }
 }
 
@@ -118,7 +99,7 @@ function earliestReset(limited: readonly BotModelCandidate[]): { until?: string;
 }
 
 /**
- * Picks a model. `auto`: the best tier for the depth (`TIER_ORDER`), then subscriptions, newer releases and a
+ * Picks a model. `auto`: the best tier (`TIER_ORDER`), then subscriptions, newer releases and a
  * stable order. `named`: the candidates the owner's words name (exact names before family words),
  * ranked the same way; none: `named_unavailable`. Candidates at their usage limit are left out;
  * when that leaves none, `all_limited` with the earliest reset.
@@ -134,10 +115,10 @@ export function chooseBotModel(choice: BotModelChoice, candidates: readonly BotM
   if (!pool.length) return { problem: 'no_provider' }
   const ready = pool.filter((candidate) => !limitedNow(candidate, now))
   if (!ready.length) return { problem: 'all_limited', ...earliestReset(pool) }
-  if (choice.mode === 'named') return selectionOf(ready.sort(compareCandidates)[0]!, choice.depth)
-  for (const { tier, subscriptionOnly } of TIER_ORDER[choice.depth]) {
-    const inTier = ready.filter((candidate) => candidate.tier === tier && (!subscriptionOnly || candidate.credential === 'subscription'))
-    if (inTier.length) return selectionOf(inTier.sort(compareCandidates)[0]!, choice.depth)
+  if (choice.mode === 'named') return selectionOf(ready.sort(compareCandidates)[0]!)
+  for (const tier of TIER_ORDER) {
+    const inTier = ready.filter((candidate) => candidate.tier === tier)
+    if (inTier.length) return selectionOf(inTier.sort(compareCandidates)[0]!)
   }
   return { problem: 'no_provider' }
 }

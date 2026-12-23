@@ -1,6 +1,6 @@
-import type { ProviderUsage, ProviderUsageWindow, UsageAccount, UsageResets, UsagePlanCredits } from '../../shared/providerAuth'
-import { accountActive, nextResetGain, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, weeklyExhausted } from '../../shared/usageLimits'
-export { accountActive, nextResetGain, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, weeklyExhausted, type UsageLimitSummary, type UsageResetGain } from '../../shared/usageLimits'
+import type { ProviderUsage, UsageResets, UsagePlanCredits, UsageStaleReason } from '../../shared/providerAuth'
+import { accountActive, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts } from '../../shared/usageLimits'
+export { accountActive, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, type UsageLimitSummary, type UsageResetGain } from '../../shared/usageLimits'
 
 /**
  * How much is left, in steps the eye can sort at a glance: plenty above half, getting low from half
@@ -58,15 +58,34 @@ export function resetClock(resetsAt: string, now: number): string {
   return `${date.toLocaleDateString([], far ? { weekday: 'short', day: 'numeric', month: 'short' } : { weekday: 'short' })} ${time}`
 }
 
-/**
- * The line under a bar: the countdown and the exact time, "Resets in 1h 12m · 16:40" or "Resets in
- * 6d 2h · Sat 09:17"; "Resets at 16:40" within the last minute; undefined when the provider did not say.
- */
-export function formatResetLine(resetsAt: string | undefined, now: number): string | undefined {
+/** True when `resetsAt` is a valid timestamp at or before `now`. */
+export function resetPassed(resetsAt: string | undefined, now: number): boolean {
+  if (!resetsAt) return false
+  const at = Date.parse(resetsAt)
+  return !Number.isNaN(at) && at <= now
+}
+
+/** Text for a window with no usable percentage: notes when its reset time already passed. */
+export function formatWindowUnknown(resetsAt: string | undefined, now: number): string {
+  return resetPassed(resetsAt, now) ? 'Unknown · reset passed' : 'Unknown'
+}
+
+/** Compact reset countdown for single-line limit rows ("1h 12m", "3d 4h", or "at 16:40" within a minute). */
+export function formatResetShort(resetsAt: string | undefined, now: number): string | undefined {
   const minutes = minutesUntil(resetsAt, now)
   if (minutes === undefined) return undefined
-  const clock = resetClock(resetsAt!, now)
-  return minutes < 1 ? `Resets at ${clock}` : `Resets in ${formatCountdown(minutes)} · ${clock}`
+  if (minutes < 1) return `at ${resetClock(resetsAt!, now)}`
+  return formatCountdown(minutes)
+}
+
+/** One plain short line for why a shown reading could not be refreshed. */
+export function staleReasonLabel(reason: UsageStaleReason | undefined): string | undefined {
+  switch (reason) {
+    case 'other_account': return 'Codex CLI is signed in to another account'
+    case 'cli_missing': return 'Codex CLI not found'
+    case 'read_failed': return "Couldn't refresh"
+    default: return undefined
+  }
 }
 
 /** The exact reset on hover: "Resets Thu 16:40 · in 3d 4h". */

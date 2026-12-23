@@ -4,15 +4,15 @@
  * own Full control there needs `confirmed`; a change made against an older revision is refused with the current row;
  * an agent's call is refused; the read carries nothing but what the page shows.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { accessPreset, type AccessPresetId } from '../../../../src/shared/net/accessPresets'
 import { ROUTED_AGENT_KEY, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import type { RemoteDevicesReceipt, RemoteDevicesView } from '../../../../src/shared/bridge/remoteDevices'
-import { cleanupAll, linked } from './routerFixture'
+import { cleanupAll, holdTurn, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
 }, 120_000)
 afterAll(cleanupAll)
 
@@ -38,7 +38,7 @@ describe('Settings → Devices of another computer', () => {
     expect(row.device).toBe(t.callerNode)
     expect(row.policy.terminal).toBe(true)
     // Only these fields travel: no keys, addresses, routes or route kinds, SSH records or invitations.
-    const allowed = new Set(['device', 'name', 'kind', 'direction', 'online', 'version', 'platform', 'policy', 'revision', 'caller', 'pending', 'removing'])
+    const allowed = new Set(['device', 'name', 'kind', 'direction', 'online', 'version', 'platform', 'policy', 'revision', 'caller', 'removing'])
     for (const entry of view.devices) for (const key of Object.keys(entry)) expect(allowed, key).toContain(key)
     expect(Object.keys(view).sort()).toEqual(['devices', 'level', 'v', 'workOnThreads'])
     // No device of the owner is listed by its own entry: the owner itself is not on its own page.
@@ -50,21 +50,12 @@ describe('Settings → Devices of another computer', () => {
     expect((await read()).level).toBe('read')
     const before = stored()
     const row = await callerRow()
-    const refused = await t.refused(write('devices.policy', { device: row.device, change: { bots: 'off' }, revision: row.revision }))
+    const refused = await t.refused(write('devices.policy', { device: row.device, change: { terminal: false }, revision: row.revision }))
     expect(JSON.stringify(refused)).toContain('full_control_needed')
     const blocked = await t.refused(write('devices.workOnThreads', { enabled: false, revision: (await read()).workOnThreads.revision, confirmed: true }))
     expect(JSON.stringify(blocked)).toContain('full_control_needed')
     expect(stored()).toEqual(before)
     expect(t.owner.net.nodePolicyConfig().workOnThreads).not.toBe(false)
-  }, 60_000)
-
-  it('applies a Full control change there and answers with the stored row', async () => {
-    const row = await callerRow()
-    const receipt = await write('devices.policy', { device: row.device, change: { bots: 'use' }, revision: row.revision })
-    expect(receipt.applied).toBe(true)
-    expect(receipt.device?.policy.bots).toBe('use')
-    expect(receipt.device?.revision).not.toBe(row.revision)
-    expect(stored().bots).toBe('use')
   }, 60_000)
 
   it('refuses a change that ends its own Full control unless a person confirmed it', async () => {
@@ -92,14 +83,41 @@ describe('Settings → Devices of another computer', () => {
   }, 60_000)
 
   it('refuses a change made against an older revision, with the row as it is now', async () => {
+    await level('work')
     const row = await callerRow()
     // Changed on the owner meanwhile.
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'off' })
-    const refused = await t.refused(write('devices.policy', { device: row.device, change: { bots: 'full' }, revision: row.revision }))
+    await level('full')
+    const refused = await t.refused(write('devices.policy', { device: row.device, change: { agentReach: 'all' }, revision: row.revision }))
     expect(refused.code).toBe('changed_there')
-    expect(stored().bots).toBe('off')
+    expect(stored()).toMatchObject(accessPreset('full').fields)
     // Read again, the page shows what is stored there now.
-    expect((await callerRow()).policy.bots).toBe('off')
+    expect((await callerRow()).policy).toMatchObject(accessPreset('full').fields)
+  }, 60_000)
+
+  it('asks before it leaves a thread the device started here beyond its new access, and names none to the other computer', async () => {
+    const thread = t.thread('Private plans')
+    t.owner.orchestrator.setThreadPermissionMode(thread.id, 'full')
+    const turn = holdTurn(t.owner, 'Done.')
+    void t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'Go.', mode: 'agent', clientRequestId: 'running-1' }).catch(() => undefined)
+    const runId = await turn.entered
+    const lower = { device: t.callerNode, change: accessPreset('work').fields, confirmed: true }
+    const asked = await t.refused(write('devices.policy', { ...lower, revision: (await callerRow()).revision, running: 'ask' }))
+    expect(asked).toMatchObject({ code: 'work_running', details: { count: 1, runs: expect.any(String) } })
+    const finish = { then: 'finish', runs: (asked.details as { runs: string }).runs }
+    expect(JSON.stringify(asked)).not.toContain('Private plans')
+    expect(stored()).toMatchObject(accessPreset('full').fields)
+    const off = { device: t.callerNode, blocked: true, confirmed: true, revision: (await callerRow()).revision }
+    expect((await t.refused(write('devices.block', { ...off, running: finish }))).code).toBe('bad_request')
+    expect((await t.refused(write('devices.block', { ...off, running: 'ask' }))).code).toBe('work_running')
+    expect((await t.refused(write('devices.remove', { device: t.callerNode, confirmed: true, revision: off.revision, running: 'ask' }))).code).toBe('work_running')
+    // An answer to a question about other threads is asked again.
+    expect((await t.refused(write('devices.policy', { ...lower, revision: off.revision, running: { ...finish, runs: '' } }))).code).toBe('work_running')
+
+    const receipt = await write('devices.policy', { ...lower, revision: (await callerRow()).revision, running: finish })
+    expect(receipt).toMatchObject({ applied: true, device: { policy: { maxPermissionMode: 'accept_edits' } } })
+    expect(t.owner.runEngine.getRun(runId)!.status).toBe('running')
+    turn.release()
+    await vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)!.status).toBe('completed'), { timeout: 15_000 })
   }, 60_000)
 
   it("refuses an agent's call: the rows take no agent mark", () => {
@@ -107,9 +125,9 @@ describe('Settings → Devices of another computer', () => {
     expect(() =>
       method.validate!({
         device: t.callerNode,
-        change: { bots: 'off' },
+        change: { terminal: false },
         revision: 'x',
-        [ROUTED_AGENT_KEY]: { thread: 't', run: 'r', title: 'Agent', hops: 1, mode: 'full' }
+        [ROUTED_AGENT_KEY]: { thread: 't', run: 'r', title: 'Agent', hops: 1, mode: 'full', webhookRooted: false }
       })
     ).toThrow(/does not take agent/)
   })

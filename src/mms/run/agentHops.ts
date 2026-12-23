@@ -3,11 +3,14 @@ import type { RunStore } from './RunStore'
 import type { RunRecord } from './types'
 
 /** Sources of a run that carries on the work of the thread's previous run without a person asking for it. */
-const CARRY_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation'])
+const CARRY_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation', 'restart'])
 
-/** The run a new run carries on: the paused run it resumes, or the thread's latest for a carry-on source. */
+/**
+ * The run a new run carries on: the paused run it resumes, the run a restart cut off, the one that started the task a
+ * provider's continuation reports on, or the thread's latest for a carry-on source.
+ */
 function carriedOn(store: RunStore, threadId: string, source: string, continuationOf?: string): RunRecord | null | undefined {
-  if (continuationOf && isResumeSource(source)) return store.getRun(continuationOf)
+  if (continuationOf && (isResumeSource(source) || source === 'restart' || source === 'provider-continuation')) return store.getRun(continuationOf)
   if (CARRY_ON_SOURCES.has(source)) return store.listRuns(threadId, { limit: 1 })[0]
   return undefined
 }

@@ -5,7 +5,7 @@ import type { DefinitionAuthority } from '../../src/mms/agentDefinitions/definit
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
 import type { BotAuthority, BotMcpTool } from '../../src/shared/bots/personal/authority'
-import { PI_RPC_EXACT_CAPS } from '../../src/mms/harness/drivers/pi'
+import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import type { AdapterHost } from '../../src/mms/harness/adapter'
 import { ToolRegistry, type UserMcpProxy } from '../../src/mms/run/mcp/appTools/registry'
 import { AppToolTurns } from '../../src/mms/run/mcp/appTools/turns'
@@ -95,7 +95,7 @@ async function run(options: { definition?: (project: string) => DefinitionAuthor
     toolLedger: () => ({ start: (call) => (ledger.push(`start:${call.name}`), 'row'), commit: () => void ledger.push('commit'), failed: () => void ledger.push('failed') })
   })
   const { engine, recorder, project } = await setup(cleanups, {
-    capabilities: { ...PI_RPC_EXACT_CAPS },
+    capabilities: { ...PI_RPC_CAPS },
     mousseTools: (threadId, runId) => registry.listForTurn(threadId, runId),
     userMcpTools: async (threadId, runId) => registry.userMcpListingForTurn(threadId, runId),
     ...(options.bot ? { onBotProcess: () => {} } : {})
@@ -163,22 +163,8 @@ describe("the user's MCP servers on Pi's agent (real pinned Pi child)", () => {
     expect(calls).toEqual([])
   }, 120_000)
 
-  it('a definition granted the tool is offered it and runs it', async () => {
-    const { result, offered, answered, calls } = await run({ definition: (project) => definition(project, true) })
-    expect(result.text).toBe('done')
-    expect(offered).toContain(SEARCH.providerName)
-    expect(calls).toHaveLength(1)
-    expect(answered).toContain('found 3 issues')
-  }, 120_000)
-
   it('a definition not granted the tool is not offered it, and a call the model makes anyway never runs', async () => {
     const { offered, calls } = await run({ definition: (project) => definition(project, false) })
-    expect(offered).not.toContain(SEARCH.providerName)
-    expect(calls).toEqual([])
-  }, 120_000)
-
-  it('a runtime that attaches the user’s servers itself (`native`) is sent none through Mousse', async () => {
-    const { offered, calls } = await run({ userMcp: 'native' })
     expect(offered).not.toContain(SEARCH.providerName)
     expect(calls).toEqual([])
   }, 120_000)

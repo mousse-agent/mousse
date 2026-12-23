@@ -318,8 +318,9 @@ export function AutomationDetail({
   const savedAgentName = draft.agentId ? (draft.agentId === initial.agentId && item?.who.kind === 'saved_agent' ? item.who.name : 'Saved agent') : undefined
   const whoLabel = savedAgentName ?? (selection ? `${selectionName}${listedModel ? '' : ' (not available now)'}` : defaultName)
   const chooseModel = (llmProvider: string, pick: ModelPick, instanceId?: string) => {
+    if (!instanceId) return
     const name = catalog.providers.find((provider) => listingServes(provider, { instanceId, llmProvider }))?.models.find((model) => model.id === pick.model)?.label
-    patch({ agentId: '', selection: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(name ? { name } : {}) } })
+    patch({ agentId: '', selection: { instanceId, llmProvider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(name ? { name } : {}) } })
   }
 
   // May: the effective mode a run gets, from what is chosen here, held to what the person holds.

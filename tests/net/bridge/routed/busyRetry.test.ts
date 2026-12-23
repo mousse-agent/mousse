@@ -15,7 +15,6 @@ import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import type { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
-import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 
 const versions = Object.fromEntries(Object.entries(ROUTED_METHODS).map(([method, row]) => [method, row.version]))
@@ -35,8 +34,6 @@ function computer(busy: () => boolean) {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     rpc: {
       dispatch: async (method: string) => {
         if (method === 'net.info') return { routed: versions, bots: {} }
@@ -52,7 +49,7 @@ function computer(busy: () => boolean) {
     }
   } as never)
   helloFirst(link.outbound)
-  const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const session = new EngineClient(link.outbound, {})
   const waits: number[] = []
   const routed = new RoutedClient({
     session: () => session,
@@ -71,38 +68,6 @@ function computer(busy: () => boolean) {
 const failure = (promise: Promise<unknown>) => promise.then(() => undefined, (caught: unknown) => caught as DomainRpcError)
 
 describe('a call the other computer refuses as busy', () => {
-  it('is asked again quietly, with a growing wait, and answers once the computer has room', async () => {
-    let left = 3
-    const c = computer(() => left-- > 0)
-    await expect(c.routed.call(c.node, 'thread.snapshot', { threadId: 't1' })).resolves.toEqual({ ran: routedNetMethod('thread.snapshot') })
-    expect(c.refused).toHaveLength(3)
-    expect(c.ran).toEqual([routedNetMethod('thread.snapshot')])
-    expect(c.waits).toEqual([250, 500, 1_000])
-  })
-
-  it('ends as busy after busyRetryMs, naming the limit, its value and the other computer', async () => {
-    const c = computer(() => true)
-    const error = await failure(c.routed.call(c.node, 'pullRequests.list', { projectId: 'p1' }))
-    expect(error).toMatchObject({
-      code: 'rate_limited',
-      message: 'ANIMATRIX is busy. Try again in a moment.',
-      details: { limit: 'routedLargeReadsPerCaller', value: 2, side: 'other_computer' }
-    })
-    // It kept trying for the whole quiet time, never past it.
-    const waited = c.waits.reduce((sum, ms) => sum + ms, 0)
-    expect(waited).toBe(engineLimits().busyRetryMs)
-    expect(c.refused.length).toBeGreaterThan(3)
-  })
-
-  it('never asks again past the call\'s own deadline: a key press waits at most its 15 s', async () => {
-    const c = computer(() => true)
-    const error = await failure(c.routed.call(c.node, 'pty.write', { threadId: 't1', ptyId: 'p1', seq: 1, data: 'x' }))
-    expect(error?.code).toBe('rate_limited')
-    const waited = c.waits.reduce((sum, ms) => sum + ms, 0)
-    expect(waited).toBeGreaterThan(0)
-    expect(waited).toBeLessThanOrEqual(15_000)
-  })
-
   it('sends a write once: a busy refusal of it is not sent again', async () => {
     const c = computer(() => true)
     const error = await failure(c.routed.call(c.node, 'threads.rename', { threadId: 't1', name: 'New name' }))

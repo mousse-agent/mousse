@@ -5,7 +5,7 @@ import { PROJECT_SHELL_AGENT_ID } from '../../shared/types'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { useComputersStore } from '../lib/computers'
 import { errorText } from '../lib/errorText'
-import { createTerminalView, routePty, type TerminalView } from '../lib/terminalView'
+import { createTerminalView, type TerminalView } from '../lib/terminalView'
 
 /**
  * A bot's terminals (the Terminal view of its side panel): each a shell in the bot's files folder, on this computer or
@@ -95,8 +95,6 @@ function failedState(error: unknown): Pick<BotTerminal, 'state' | 'failure' | 'e
 // attached to whichever view shows it now.
 
 const views = new Map<string, TerminalView>()
-/** The output route of each terminal's running shell, by terminal id. */
-const routes = new Map<string, () => void>()
 /** Words to type into a terminal's shell once, by terminal id (`open`'s `type`). */
 const typing = new Map<string, string>()
 /** How long a new shell may stay silent before its words are typed anyway. */
@@ -105,28 +103,10 @@ const TYPE_AFTER_MS = 1500
 const attempts = new Map<string, number>()
 let nextId = 1
 
-/** The live shell of terminal `id`, with what its calls name; none while it is not running. */
-function liveShell(id: string): { ref: BotTerminalRef; ptyId: string } | null {
-  const current = useBotTerminals.getState().terminals[id]
-  return current?.state === 'live' && current.ptyId ? { ref: refOf(current), ptyId: current.ptyId } : null
-}
-
 function viewOf(id: string): TerminalView {
   let view = views.get(id)
   if (view) return view
-  view = createTerminalView({
-    transparent: true,
-    // Typing into a shell that has ended fails on every key; that is expected, not an error.
-    onInput: (data) => {
-      const shell = liveShell(id)
-      if (shell) void window.mousse.pty.bot.write(shell.ref, shell.ptyId, data).catch(() => {})
-    },
-    onResize: (cols, rows) => {
-      const shell = liveShell(id)
-      if (!shell) return false
-      void window.mousse.pty.bot.resize(shell.ref, shell.ptyId, cols, rows).catch(() => {})
-    }
-  })
+  view = createTerminalView({ transparent: true, takesFiles: () => !useBotTerminals.getState().terminals[id]?.node })
   views.set(id, view)
   return view
 }
@@ -152,26 +132,6 @@ export function attachBotTerminal(id: string, host: HTMLElement): () => void {
   }
 }
 
-/** Gives terminal `id` the output and end of shell `ptyId`. */
-function route(id: string, ptyId: string): void {
-  routes.get(id)?.()
-  routes.set(id, routePty(ptyId, {
-    data(data) {
-      views.get(id)?.write(data)
-      typeOnce(id)
-    },
-    exit() {
-      unroute(id)
-      patch(id, { state: 'ended', ptyId: undefined })
-    }
-  }))
-}
-
-function unroute(id: string): void {
-  routes.get(id)?.()
-  routes.delete(id)
-}
-
 function patch(id: string, change: Partial<BotTerminal>): void {
   useBotTerminals.setState((state) => {
     const current = state.terminals[id]
@@ -193,7 +153,6 @@ function typeOnce(id: string): void {
 
 /** Stops the shell a terminal runs, if it runs one; the terminal stays. */
 function stopShell(terminal: BotTerminal): void {
-  unroute(terminal.id)
   if (!terminal.ptyId) return
   askToStop(refOf(terminal), terminal.ptyId)
 }
@@ -255,24 +214,39 @@ async function start(id: string): Promise<void> {
   const attempt = (attempts.get(id) ?? 0) + 1
   attempts.set(id, attempt)
   // A shell started again starts on a clear screen.
-  views.get(id)?.terminal.reset()
+  const view = viewOf(id)
+  view.reset()
   patch(id, { state: 'starting', ptyId: undefined, failure: undefined, error: undefined })
   const stale = () => attempts.get(id) !== attempt || !useBotTerminals.getState().terminals[id]
+  const ref = refOf(terminal)
+  // The panel shows a new tab first, so its shell starts at the size it is shown at.
+  await new Promise((resolve) => setTimeout(resolve))
+  if (stale()) return
   try {
-    const created = await window.mousse.pty.bot.create(refOf(terminal), `${PROJECT_SHELL_AGENT_ID}:bot-${terminal.botId}`)
+    const size = view.size()
+    const created = await window.mousse.pty.bot.create(ref, `${PROJECT_SHELL_AGENT_ID}:bot-${terminal.botId}`, size)
+    const { ptyId } = created
     // Cancelled, restarted or closed meanwhile: the shell that started after all is not wanted.
     if (stale()) {
-      askToStop(refOf(terminal), created.ptyId)
+      askToStop(ref, ptyId)
       return
     }
-    // The new shell has no size yet, whatever an earlier one (or a fit before it ran) was told.
-    views.get(id)?.newShell()
-    route(id, created.ptyId)
-    patch(id, { state: 'live', ptyId: created.ptyId, folder: created.folder })
-    views.get(id)?.fit()
+    patch(id, { state: 'live', previous: undefined, ptyId, folder: created.folder })
+    view.connect({
+      ptyId,
+      size,
+      write: (data) => window.mousse.pty.bot.write(ref, ptyId, data),
+      resize: (cols, rows) => window.mousse.pty.bot.resize(ref, ptyId, cols, rows),
+      outputSince: (afterSequence) => window.mousse.pty.bot.outputSince(ref, ptyId, afterSequence),
+      onOutput: () => typeOnce(id),
+      onExit: () => {
+        view.disconnect()
+        patch(id, { state: 'ended', ptyId: undefined })
+      }
+    })
     if (typing.has(id)) window.setTimeout(() => { if (attempts.get(id) === attempt) typeOnce(id) }, TYPE_AFTER_MS)
   } catch (error) {
-    if (!stale()) patch(id, failedState(error))
+    if (!stale()) patch(id, { ...failedState(error), previous: undefined })
   }
 }
 

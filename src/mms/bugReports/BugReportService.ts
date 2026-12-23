@@ -1,11 +1,14 @@
 /**
  * Files bug reports on GitHub: from an error's Report button, and from an agent's `report_bug` once the person
- * approved its draft. Nothing is sent that the person did not see in the draft.
+ * approved its draft. Nothing of the person's is sent that they did not see in the draft.
  *
  * Who files it (Settings → General → Error reports → File with gh, which shows the `anonymous` flag's opposite):
- * - anonymous (default): Mousse's own account, through a relay (`MOUSSE_BUG_RELAY_URL`) that is not running yet, so no token
- *   ships in the app. Until it runs, a `mousse-bug` token can be given for testing: the secret
- *   `MOUSSE_BUG_GITHUB_TOKEN` (Settings → Secrets) or the same environment variable.
+ * - anonymous (default): Mousse Plus's report service (`RELAY_URL`; `MOUSSE_BUG_RELAY_URL` overrides it for tests) files
+ *   it as Mousse's bot, so no token ships in the app and nothing names the person. Besides the draft it gets only the
+ *   app version and the system (`linux`, `darwin` or `win32`). It answers with a revoke key, kept with the report and
+ *   never shown or logged, that Revoke sends back. Every address the service's name resolves to is tried in turn
+ *   (`relayFetch`), so one Plus server down does not stop reports. When the service is down or cannot be reached, the
+ *   report opens on GitHub instead; when it says too many reports came, nothing is sent.
  * - not anonymous: the person's own GitHub sign-in (`gh auth token`).
  * When neither works, the person gets a prefilled new-issue page instead and submits it there.
  *
@@ -21,6 +24,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { readFile } from 'node:fs/promises'
 import { homedir, release, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
+import { Agent, fetch as undiciFetch } from 'undici'
 import {
   BUG_REPORT_BODY_MAX,
   BUG_REPORT_ISSUES_URL,
@@ -61,6 +65,23 @@ const CLOCK_SLACK_MS = 10 * 60_000
 /** Signatures looked for in one search: GitHub allows five ORs in a query. */
 const SEARCH_SIGNATURES = 6
 const API = 'https://api.github.com'
+/** Mousse Plus's report service: files and revokes anonymous reports as Mousse's bot. */
+const RELAY_URL = 'https://api.mousse.work/v1/reports'
+/** How long one address of the report service gets to connect before the next one is tried as well. */
+export const RELAY_ATTEMPT_MS = 750
+let relayAgent: Agent | undefined
+/**
+ * `fetch` to the report service with Node's Happy Eyeballs on: every A and AAAA record of its name is tried, the next
+ * one `RELAY_ATTEMPT_MS` after the last started without connecting, so a down or silent Plus server is passed over.
+ * It needs no network helper: reports work with networking off.
+ */
+export const relayFetch: typeof fetch = (url, init) => {
+  relayAgent ??= new Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: RELAY_ATTEMPT_MS })
+  return undiciFetch(url as string, { ...(init as object), dispatcher: relayAgent }) as unknown as Promise<Response>
+}
+/** The longest revoke key and server message kept. */
+const REVOKE_TOKEN_MAX = 512
+const MESSAGE_MAX = 300
 
 /** An issue as GitHub's search returns it. */
 interface SearchItem { number: number; html_url: string; title?: string; body?: string | null; created_at?: string }
@@ -73,8 +94,6 @@ export interface BugReportServiceOptions {
   /** The profile's home, where the list of filed reports is kept. */
   profileHome: string
   settings: () => ErrorReportSettings
-  /** A saved secret's value, by name. */
-  secret?: (name: string) => string | undefined
   /** The person's own GitHub token (`gh auth token`); undefined when they are not signed in. */
   ghToken?: GhTokenReader
   fetch?: typeof fetch
@@ -84,8 +103,13 @@ export interface BugReportServiceOptions {
   changed?: () => void
 }
 
-/** A credential and where it came from, for the words of an error. */
-interface Credential { token: string; via: 'relay' | 'mousse' | 'you' }
+/** A filed report as `bug-reports.json` keeps it: with the relay's revoke key, which never leaves this service. */
+type StoredBugReport = FiledBugReport & { revokeToken?: string }
+
+/** What the relay said, or that it could not be used (down, unreachable, or an answer this app does not know). */
+type RelayAnswer =
+  | { ok: true; status: number; body: Record<string, unknown> }
+  | { ok: false; status?: number; body?: Record<string, unknown> }
 
 export class BugReportError extends Error {
   constructor(readonly code: 'disabled' | 'invalid' | 'not_found' | 'failed', message: string) {
@@ -99,6 +123,7 @@ export class BugReportService {
   private readonly pending = new Map<string, PendingBugReport & { resolve: (outcome: BugReportOutcome | null) => void; timer: ReturnType<typeof setTimeout> }>()
   private readonly listPath: string
   private readonly fetcher: typeof fetch
+  private readonly relayFetcher: typeof fetch
   private readonly now: () => number
   private readonly env: NodeJS.ProcessEnv
   /** The person's own reports on GitHub were added once already. */
@@ -107,6 +132,7 @@ export class BugReportService {
   constructor(private readonly options: BugReportServiceOptions) {
     this.listPath = join(options.profileHome, 'bug-reports.json')
     this.fetcher = options.fetch ?? fetch
+    this.relayFetcher = options.fetch ?? relayFetch
     this.now = options.now ?? Date.now
     this.env = options.env ?? process.env
   }
@@ -167,17 +193,18 @@ export class BugReportService {
 
     const now = this.now()
     while (this.sent.length && now - this.sent[0]!.at > SAME_BUG_MS) this.sent.shift()
-    const same = this.sent.find((entry) => entry.signature === signature && entry.outcome.status !== 'browser')
+    // A report that opened on GitHub or was turned away was not filed, so the same bug may be sent again.
+    const same = this.sent.find((entry) => entry.signature === signature && (entry.outcome.status === 'filed' || entry.outcome.status === 'existing'))
     if (same) return same.outcome
     if (this.sent.filter((entry) => now - entry.at < 60 * 60_000).length >= PER_HOUR) {
       return { status: 'limited', message: 'Too many reports from this computer in the last hour. Try again later.' }
     }
 
-    const outcome = await this.send(draft, settings.anonymous)
+    const { outcome, revokeToken } = await this.send(draft, settings.anonymous)
     this.sent.push({ at: now, signature, outcome })
     const filedAt = new Date(now).toISOString()
     if (outcome.status === 'filed' || outcome.status === 'existing') {
-      this.remember({ number: outcome.number, url: outcome.url, title, signature, filedAt, anonymous: settings.anonymous, ...(outcome.status === 'existing' ? { existing: true } : {}) })
+      this.remember({ number: outcome.number, url: outcome.url, title, signature, filedAt, anonymous: settings.anonymous, ...(outcome.status === 'existing' ? { existing: true } : {}), ...(revokeToken ? { revokeToken } : {}) })
     } else if (outcome.status === 'browser') {
       // The person submits it on GitHub, so its number is not known here; list() finds it by its signature.
       this.remember({ url: signatureSearchUrl(signature), title, signature, filedAt, anonymous: settings.anonymous, browser: true })
@@ -192,16 +219,18 @@ export class BugReportService {
    */
   async list(): Promise<FiledBugReportView[]> {
     const reports = this.readList()
-    const credential = await this.credential(this.settings().anonymous).catch(() => undefined)
-    const found = await this.findSubmitted(reports, credential?.via === 'relay' ? undefined : credential?.token)
+    // Public issues read without a sign-in; with gh, the person's own sign-in is used for its higher rate limit.
+    const token = this.settings().anonymous ? undefined : await this.options.ghToken?.().catch(() => undefined)
+    const found = await this.findSubmitted(reports, token)
     const added = await this.addOwnIssues(reports)
     if (found || added) this.writeList(reports)
     if (!reports.length) return []
-    const views = await Promise.all(reports.map(async (report): Promise<FiledBugReportView> => {
+    const views = await Promise.all(reports.map(async (stored): Promise<FiledBugReportView> => {
+      const report = shown(stored)
       if (report.number === undefined) return { ...report, state: 'pending' }
       try {
-        const issue = await this.api<{ state: string; state_reason?: string | null }>(`/repos/${BUG_REPORT_REPOSITORY}/issues/${report.number}`, { token: credential?.via === 'relay' ? undefined : credential?.token })
-        const closedBy = issue.state === 'closed' ? await this.closingPullRequests(report.number, credential).catch(() => []) : []
+        const issue = await this.api<{ state: string; state_reason?: string | null }>(`/repos/${BUG_REPORT_REPOSITORY}/issues/${report.number}`, { token })
+        const closedBy = issue.state === 'closed' ? await this.closingPullRequests(report.number, token).catch(() => []) : []
         return { ...report, state: issue.state === 'closed' ? 'closed' : 'open', ...(issue.state_reason ? { stateReason: issue.state_reason } : {}), ...(closedBy.length ? { closedBy } : {}) }
       } catch {
         return { ...report, state: 'unknown' }
@@ -211,8 +240,9 @@ export class BugReportService {
   }
 
   /**
-   * Revokes a report: closes its issue as not planned with a note, with the account that filed it. A 👍 added to an
-   * issue someone else opened is taken back instead. The report stays listed as revoked.
+   * Revokes a report: closes its issue as not planned with a note, with the account that filed it. An anonymous one
+   * goes back to the relay with its revoke key; one sent before Mousse kept that key cannot be revoked from here. A 👍
+   * added to an issue someone else opened is taken back instead. The report stays listed as revoked.
    */
   async revoke(number: number): Promise<FiledBugReport> {
     const reports = this.readList()
@@ -220,19 +250,33 @@ export class BugReportService {
     if (!report) throw new BugReportError('not_found', 'That report is not in this computer’s list.')
     if (!report.revokedAt) {
       // A report submitted on GitHub's page is the person's own issue, so their sign-in closes it.
-      const anonymous = report.anonymous && !report.browser
-      const credential = await this.credential(anonymous)
-      if (!credential) throw new BugReportError('failed', anonymous ?'Mousse’s report account is not set up on this computer, so the issue could not be closed. Close it on GitHub instead.' : 'Sign in with gh (gh auth login) to close the issue, or close it on GitHub.')
-      if (credential.via === 'relay') await this.relay({ action: 'revoke', number, signature: report.signature })
-      else if (report.existing) await this.unreact(number, credential.token)
+      if (report.anonymous && !report.browser) await this.revokeAnonymous(number, report.revokeToken)
       else {
-        await this.api(`/repos/${BUG_REPORT_REPOSITORY}/issues/${number}/comments`, { token: credential.token, method: 'POST', body: { body: 'The reporter withdrew this report.' } })
-        await this.api(`/repos/${BUG_REPORT_REPOSITORY}/issues/${number}`, { token: credential.token, method: 'PATCH', body: { state: 'closed', state_reason: 'not_planned' } })
+        const token = await this.options.ghToken?.().catch(() => undefined)
+        if (!token) throw new BugReportError('failed', 'Sign in with gh (gh auth login) to close the issue, or close it on GitHub.')
+        if (report.existing) await this.unreact(number, token)
+        else {
+          await this.api(`/repos/${BUG_REPORT_REPOSITORY}/issues/${number}/comments`, { token, method: 'POST', body: { body: 'The reporter withdrew this report.' } })
+          await this.api(`/repos/${BUG_REPORT_REPOSITORY}/issues/${number}`, { token, method: 'PATCH', body: { state: 'closed', state_reason: 'not_planned' } })
+        }
       }
       report.revokedAt = new Date(this.now()).toISOString()
+      // The key did its one job; it is not kept past it.
+      delete report.revokeToken
       this.writeList(reports)
     }
-    return report
+    return shown(report)
+  }
+
+  /** Asks the relay to close (or take back) an anonymous report, with the key it gave when it filed it. */
+  private async revokeAnonymous(number: number, revokeToken: string | undefined): Promise<void> {
+    if (!revokeToken) throw new BugReportError('failed', NOT_REVOCABLE)
+    const answer = await this.relay({ action: 'revoke', number, revokeToken })
+    if (answer.ok && answer.body.status === 'revoked') return
+    if (answer.status === 403) throw new BugReportError('failed', 'Mousse did not accept this computer’s key for that report, so it is still open.')
+    if (answer.status === 404) throw new BugReportError('failed', 'Mousse has no record of that report, so it could not be revoked here.')
+    if (answer.status === 429) throw new BugReportError('failed', relayMessage(answer.body) ?? 'Too many requests to Mousse. Try again later.')
+    throw new BugReportError('failed', 'Mousse could not be reached, so the report is still open. Try again later.')
   }
 
   // ----- Agents' reports -----
@@ -299,24 +343,26 @@ export class BugReportService {
 
   // ----- GitHub -----
 
-  private async send(draft: BugReportDraft, anonymous: boolean): Promise<BugReportOutcome> {
-    const browser = (reason: string): BugReportOutcome => ({ status: 'browser', url: prefilledIssueUrl(draft), reason })
-    const credential = await this.credential(anonymous).catch(() => undefined)
-    if (!credential) {
-      return browser(anonymous
-        ? 'The report opens on GitHub. Submit it there from your GitHub account; the issue is public.'
-        : 'You are not signed in with gh, so the report opens on GitHub. Submit it there from your GitHub account; the issue is public.')
+  private async send(draft: BugReportDraft, anonymous: boolean): Promise<{ outcome: BugReportOutcome; revokeToken?: string }> {
+    const browser = (reason: string): { outcome: BugReportOutcome } => ({ outcome: { status: 'browser', url: prefilledIssueUrl(draft), reason } })
+    if (anonymous) {
+      const answer = await this.relay({ action: 'file', ...draft, appVersion: mousseVersion(), ...(RELAY_PLATFORMS.has(process.platform) ? { platform: process.platform } : {}) })
+      const filed = answer.ok ? filedByRelay(answer.body) : undefined
+      if (filed) return filed
+      if (answer.status === 429) return { outcome: { status: 'limited', message: relayMessage(answer.body) ?? 'Too many reports right now. Try again later.' } }
+      return browser('Mousse could not send it just now, so the report opens on GitHub. Submit it there from your GitHub account; the issue is public.')
     }
+    const token = await this.options.ghToken?.().catch(() => undefined)
+    if (!token) return browser('You are not signed in with gh, so the report opens on GitHub. Submit it there from your GitHub account; the issue is public.')
     try {
-      if (credential.via === 'relay') return await this.relay({ action: 'file', ...draft }) as BugReportOutcome
-      const existing = await this.findSame(draft.signature, credential.token)
+      const existing = await this.findSame(draft.signature, token)
       if (existing?.state === 'open') {
-        await this.api(`/repos/${BUG_REPORT_REPOSITORY}/issues/${existing.number}/reactions`, { token: credential.token, method: 'POST', body: { content: '+1' } })
-        return { status: 'existing', number: existing.number, url: existing.url }
+        await this.api(`/repos/${BUG_REPORT_REPOSITORY}/issues/${existing.number}/reactions`, { token, method: 'POST', body: { content: '+1' } })
+        return { outcome: { status: 'existing', number: existing.number, url: existing.url } }
       }
       const body = existing ? `${draft.body}\n\nMaybe the same as #${existing.number}, which is closed.` : draft.body
-      const created = await this.api<{ number: number; html_url: string }>(`/repos/${BUG_REPORT_REPOSITORY}/issues`, { token: credential.token, method: 'POST', body: { title: draft.title, body } })
-      return { status: 'filed', number: created.number, url: created.html_url }
+      const created = await this.api<{ number: number; html_url: string }>(`/repos/${BUG_REPORT_REPOSITORY}/issues`, { token, method: 'POST', body: { title: draft.title, body } })
+      return { outcome: { status: 'filed', number: created.number, url: created.html_url } }
     } catch (error) {
       return browser(`GitHub did not take the report (${error instanceof Error ? error.message : 'unknown error'}), so it opens there for you to submit.`)
     }
@@ -327,7 +373,7 @@ export class BugReportService {
    * unauthenticated when there is no token. One never found is dropped after FIND_MS. When the search fails, nothing
    * changes. Says whether `reports` changed.
    */
-  private async findSubmitted(reports: FiledBugReport[], token?: string): Promise<boolean> {
+  private async findSubmitted(reports: StoredBugReport[], token?: string): Promise<boolean> {
     const waiting = reports.filter((report) => report.number === undefined)
       .sort((a, b) => b.filedAt.localeCompare(a.filedAt)).slice(0, SEARCH_SIGNATURES)
     if (!waiting.length) return false
@@ -360,7 +406,7 @@ export class BugReportService {
    * the list (reports sent through the prefilled page before this computer remembered them). Once per run; nothing
    * without gh or when the search fails. Says whether `reports` changed.
    */
-  private async addOwnIssues(reports: FiledBugReport[]): Promise<boolean> {
+  private async addOwnIssues(reports: StoredBugReport[]): Promise<boolean> {
     if (this.ownIssuesAdded) return false
     const token = await this.options.ghToken?.().catch(() => undefined)
     if (!token) return false
@@ -404,10 +450,10 @@ export class BugReportService {
    * The merged pull requests that close an issue, as GitHub links them: its timeline's cross-references from this
    * repository's pull requests whose description closes it. Works without a sign-in.
    */
-  private async closingPullRequests(number: number, credential?: Credential): Promise<number[]> {
+  private async closingPullRequests(number: number, token?: string): Promise<number[]> {
     type Source = { number?: number; body?: string | null; pull_request?: { merged_at?: string | null }; repository?: { full_name?: string } }
     const events = await this.api<Array<{ event?: string; source?: { issue?: Source } }>>(
-      `/repos/${BUG_REPORT_REPOSITORY}/issues/${number}/timeline?per_page=100`, { token: credential?.via === 'relay' ? undefined : credential?.token })
+      `/repos/${BUG_REPORT_REPOSITORY}/issues/${number}/timeline?per_page=100`, { token })
     const closing = events.flatMap((event) => {
       const source = event.event === 'cross-referenced' ? event.source?.issue : undefined
       return source && typeof source.number === 'number' && source.pull_request?.merged_at &&
@@ -423,25 +469,25 @@ export class BugReportService {
     if (mine) await this.api(`/repos/${BUG_REPORT_REPOSITORY}/issues/${number}/reactions/${mine.id}`, { token, method: 'DELETE' })
   }
 
-  private async credential(anonymous: boolean): Promise<Credential | undefined> {
-    if (anonymous) {
-      if (this.env.MOUSSE_BUG_RELAY_URL) return { token: '', via: 'relay' }
-      const token = this.env.MOUSSE_BUG_GITHUB_TOKEN || this.options.secret?.('MOUSSE_BUG_GITHUB_TOKEN')
-      return token ? { token, via: 'mousse' } : undefined
+  /**
+   * One request to the relay: its answer when it gave JSON, or a failure (down, unreachable, timed out, not JSON) with
+   * its status when there was one. Nothing of it is logged: a revoke payload carries the report's key.
+   */
+  private async relay(payload: Record<string, unknown>): Promise<RelayAnswer> {
+    try {
+      const response = await this.relayFetcher(this.env.MOUSSE_BUG_RELAY_URL?.trim() || RELAY_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'user-agent': 'mousse-bug-report' },
+        body: JSON.stringify({ repository: BUG_REPORT_REPOSITORY, ...payload }),
+        signal: AbortSignal.timeout(20_000)
+      })
+      const body = await response.json().catch(() => undefined) as unknown
+      const object = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : undefined
+      if (response.ok && object) return { ok: true, status: response.status, body: object }
+      return { ok: false, status: response.status, ...(object ? { body: object } : {}) }
+    } catch {
+      return { ok: false }
     }
-    const token = await this.options.ghToken?.()
-    return token ? { token, via: 'you' } : undefined
-  }
-
-  private async relay(payload: Record<string, unknown>): Promise<unknown> {
-    const response = await this.fetcher(String(this.env.MOUSSE_BUG_RELAY_URL), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ repository: BUG_REPORT_REPOSITORY, ...payload }),
-      signal: AbortSignal.timeout(20_000)
-    })
-    if (!response.ok) throw new Error(`relay ${response.status}`)
-    return response.json()
   }
 
   private async api<T = unknown>(path: string, request: { token?: string; method?: string; body?: unknown }): Promise<T> {
@@ -464,7 +510,7 @@ export class BugReportService {
 
   // ----- The local list -----
 
-  private readList(): FiledBugReport[] {
+  private readList(): StoredBugReport[] {
     try {
       const parsed = JSON.parse(readFileSync(this.listPath, 'utf8')) as { reports?: unknown }
       return Array.isArray(parsed.reports) ? parsed.reports.filter(isFiled) : []
@@ -473,7 +519,7 @@ export class BugReportService {
     }
   }
 
-  private writeList(reports: FiledBugReport[]): void {
+  private writeList(reports: StoredBugReport[]): void {
     const dir = dirname(this.listPath)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     const temp = `${this.listPath}.${process.pid}.tmp`
@@ -482,17 +528,48 @@ export class BugReportService {
     this.options.changed?.()
   }
 
-  private remember(report: FiledBugReport): void {
+  private remember(report: StoredBugReport): void {
+    const reports = this.readList()
+    // A +1 on an issue this computer filed itself keeps the filed entry and its revoke key, which closes the issue.
+    if (report.existing && reports.some((entry) => entry.number === report.number && !entry.existing && !entry.revokedAt)) return
     // One entry per issue, and one per signature among those not found on GitHub yet.
-    const reports = this.readList().filter((entry) => report.number !== undefined
+    const kept = reports.filter((entry) => report.number !== undefined
       ? entry.number !== report.number
       : !(entry.number === undefined && entry.signature === report.signature))
-    reports.push(report)
-    this.writeList(reports)
+    kept.push(report)
+    this.writeList(kept)
   }
 }
 
 const SIGNATURE_IN_BODY = /mousse-sig-[0-9a-f]{12}/
+
+/** The systems the relay is told, by name; any other is left out. */
+const RELAY_PLATFORMS = new Set<string>(['linux', 'darwin', 'win32'])
+
+const NOT_REVOCABLE = 'This report was sent before Mousse kept a key to revoke it, so it can’t be revoked from here. Open the issue on GitHub to ask for it to be closed.'
+
+/** A stored report as a window sees it: without its revoke key, and saying when it cannot be revoked from here. */
+function shown({ revokeToken, ...report }: StoredBugReport): FiledBugReport {
+  return report.anonymous && !report.browser && report.number !== undefined && !report.revokedAt && !revokeToken ? { ...report, revocable: false } : report
+}
+
+/** A relay's 200 for a filed report: its outcome and revoke key, or undefined when it is not one. */
+function filedByRelay(body: Record<string, unknown>): { outcome: BugReportOutcome; revokeToken?: string } | undefined {
+  const { status, number, revokeToken } = body
+  if ((status !== 'filed' && status !== 'existing') || typeof number !== 'number' || !Number.isInteger(number) || number < 1) return undefined
+  // Only a link to the issue in the report repository is followed; anything else becomes one.
+  const url = typeof body.url === 'string' && body.url.startsWith(`${BUG_REPORT_ISSUES_URL}/`) ? body.url : `${BUG_REPORT_ISSUES_URL}/${number}`
+  return {
+    outcome: { status, number, url },
+    ...(typeof revokeToken === 'string' && revokeToken && revokeToken.length <= REVOKE_TOKEN_MAX ? { revokeToken } : {})
+  }
+}
+
+/** The relay's own words for a refusal, when it gave short text. */
+function relayMessage(body: Record<string, unknown> | undefined): string | undefined {
+  const message = body?.message
+  return typeof message === 'string' && message.trim() ? message.trim().slice(0, MESSAGE_MAX) : undefined
+}
 
 /** A GitHub search for a signature: where a report not found yet links to. */
 function signatureSearchUrl(signature: string): string {
@@ -503,14 +580,15 @@ function signatureSearchUrl(signature: string): string {
  * The issue among `items` (newest first) that a report sent through the prefilled page became: the first one made
  * after it was sent that carries its signature. An older issue with the same signature is someone else's.
  */
-function submittedIssue(report: FiledBugReport, items: readonly SearchItem[]): SearchItem | undefined {
+function submittedIssue(report: StoredBugReport, items: readonly SearchItem[]): SearchItem | undefined {
   const sent = Date.parse(report.filedAt) - CLOCK_SLACK_MS
   return items.filter((item) => (item.body ?? '').includes(report.signature) && Date.parse(item.created_at ?? '') >= sent).at(-1)
 }
 
-function isFiled(value: unknown): value is FiledBugReport {
-  const entry = value as FiledBugReport
-  return Boolean(entry) && (entry.number === undefined || typeof entry.number === 'number') && typeof entry.url === 'string' && typeof entry.title === 'string' && typeof entry.signature === 'string' && typeof entry.filedAt === 'string'
+function isFiled(value: unknown): value is StoredBugReport {
+  const entry = value as StoredBugReport
+  return Boolean(entry) && (entry.number === undefined || typeof entry.number === 'number') && typeof entry.url === 'string' && typeof entry.title === 'string' && typeof entry.signature === 'string' && typeof entry.filedAt === 'string' &&
+    (entry.revokeToken === undefined || typeof entry.revokeToken === 'string')
 }
 
 function osName(platform: NodeJS.Platform): string {

@@ -39,9 +39,9 @@ export function withClosure(event: AcpToolEvent, aborted: boolean): AcpToolEvent
 /** The slice of an ACP agent's runtime a turn drives. */
 export interface AcpTurnClient {
   chat(input: AcpChatInput): Promise<string>
-  commitConversation(threadId: string, history: string): void
-  /** A turn that did not finish: the history it left, so the next turn may resume the agent's session (`AcpSessions.commitInterrupted`). */
-  commitInterrupted?(threadId: string, history: string): void
+  commitConversation(threadId: string, headEntryId: string | null): void
+  /** A turn that did not finish: the head cursor it left, so the next turn may resume (`AcpSessions.commitInterrupted`). */
+  commitInterrupted?(threadId: string, headEntryId: string | null): void
   /** Per-thread private working directory when a chat has no project workspace. */
   standaloneWorkspace?(threadId: string): string
   configured(): boolean
@@ -64,8 +64,8 @@ export interface AcpAdapterOptions {
  * An agent over the Agent Client Protocol (SPEC §13.4). The agent runs its own loop and tools
  * inside the project workspace (weak containment), reports text, thoughts, tool calls, and
  * turn usage when the agent includes `PromptResponse.usage`, and keeps its own ACP session, resumed while the history
- * fingerprint matches. Steers cancel the active prompt and are sent as the next one, or join it as a second prompt on an
- * agent that takes them so (`AcpQuirks.nativeSteerFrom`).
+ * fingerprint matches. Queued messages join the running prompt as a second prompt on an agent that takes them so
+ * (`AcpQuirks.nativeSteerFrom`), and are otherwise sent as the next prompt (Send now cancels the running one).
  *
  * The runtime is read through `client()` on every turn: a profile installs its services after the
  * orchestrator (and its adapter registry) is built.
@@ -136,38 +136,32 @@ export class AcpAdapter implements ProviderAdapter {
         images: input.images,
         signal: input.signal,
         turnPreamble: host.bridge?.turnPreamble || undefined,
-        history: input.nativeHistory,
+        headEntryId: input.headEntryId ?? null,
+        history: input.priorHistory,
         // SPEC §15.2: the Mousse MCP server in the ACP session (HTTP, or the stdio bridge when the
         // agent does not advertise HTTP) and the session instructions in the session's first prompt.
         mcp: host.bridge?.mcp ?? null,
         orchestrationInstructions: host.bridge?.sessionInstructions || undefined,
         ...(host.bot ? { bot: true as const, botAuthority: host.bot } : {}),
+        ...(input.unwritten ? { unwritten: true as const } : {}),
         ...(input.child && !host.bot ? { delegated: true as const } : {}),
+        // A read-only subagent: every turn says so, so a change of the thread's access applies from its next turn.
+        ...(input.child?.readOnly && !host.bot ? { readOnlyChild: true as const } : {}),
         ...(host.bridge?.permission ? { prompter: host.bridge.permission } : {}),
-        drainSteer: () => ctl.drainSteer(),
-        // Per drain, with its token (docs/design/steer-and-interruptions.md §2.6, §2.7): read only once the prompt that
-        // carries it reached the agent, handed back otherwise.
-        ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => ctl.drainSteerEntry!(opts) } : {}),
+        // Queued messages: read only once the prompt that carries them reached the agent, handed back otherwise.
+        delivery: ctl.delivery,
         ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-        // The hold: offered only for a turn on it.
-        ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-        ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-        steerTaken: (token) => ctl.steerTaken?.(token),
-        returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-        onBoundary: () => sink.boundary?.(),
         onProviderTurn: () => {
-          sink.providerTurn?.()
           // The prompt reached the agent, so its runtime is up and the model is next: the turn is no longer starting.
           // An agent that sends nothing until its reply (Antigravity) would otherwise read "Starting…" all through it.
           sink.status?.('waiting')
         },
         onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-        onSteer: (steer, token) => {
+        onSteerRead: () => {
           progress()
           // The reply goes on below the steered message: what it wrote before keeps its row, above it.
           streams.thinking.break()
           streams.text.break()
-          sink.steerAccepted(steer, token)
         },
         onText: (content) => {
           progress()
@@ -210,9 +204,8 @@ export class AcpAdapter implements ProviderAdapter {
         }
       })
     } catch (error) {
-      // A stopped or failed turn, or one a usage limit ended: the history it left (its request, no reply), so the next
-      // turn resumes the agent's session where the runtime judged that safe, instead of handing the history over again.
-      if (host.context.nativeHistoryNow) client.commitInterrupted?.(input.threadId, host.context.nativeHistoryNow())
+      // A stopped or failed turn, or one a usage limit ended: record the head cursor it left.
+      if (host.context.headEntryIdNow) client.commitInterrupted?.(input.threadId, host.context.headEntryIdNow())
       throw error
     } finally {
       acceptingContext = false
@@ -241,7 +234,7 @@ export class AcpAdapter implements ProviderAdapter {
       })
       sink.usage(usage)
     }
-    client.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(text))
+    client.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text))
     streams.thinking.complete()
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`
@@ -255,7 +248,6 @@ export class AcpAdapter implements ProviderAdapter {
       usage,
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef,
       drain: { toolCalls: toolCalls.size, toolsSettled: [...toolCalls.values()].every((status) => status === 'completed') }
     }

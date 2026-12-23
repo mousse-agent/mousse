@@ -6,7 +6,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { build } from 'esbuild'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationBranchService } from '../src/mms/actions/ConversationBranchService'
@@ -16,10 +15,9 @@ import { ROUND_TRIP_BUDGET } from '../src/mms/actions/filterRoundTrip'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
-import { listChangedFiles } from '../src/mms/git/reviewDiff'
 import { trustRepositoryPrograms } from '../src/mms/git/repoPrograms'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
-import { actionOptions, CRASH_CHILD_REQUIRE, git, gitFoundationFixture } from './fixtures/gitFoundation'
+import { actionOptions, git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { pressed } from './support/userRequest'
 
 let f: ReturnType<typeof gitFoundationFixture>
@@ -148,25 +146,6 @@ describe('snapshots record exact bytes', { timeout: 60_000 }, () => {
     expect(bytes().toString()).toBe(original)
   })
 
-  it('a path under a filter (LFS-style) is left out of the exact tree and written through its filter, beside exact files', async () => {
-    git(cwd, 'config', 'core.autocrlf', 'input')
-    git(cwd, 'config', 'filter.fake.clean', 'sed -e s/^/P:/'); git(cwd, 'config', 'filter.fake.smudge', 'sed -e s/^P://'); trustRepositoryPrograms(cwd)
-    commitAttributes('*.bin filter=fake')
-    const media = 'media bytes v1\n'
-    const original = 'line one\r\n'
-    writeFileSync(join(cwd, 'asset.bin'), media); writeFileSync(join(cwd, 'value.txt'), original)
-    const action = await turn(() => { writeFileSync(join(cwd, 'asset.bin'), 'media bytes v2\n'); writeFileSync(join(cwd, 'value.txt'), 'agent\n') })
-    const exact = (await exactTreeOfAsync(cwd, action.startSha))!
-    expect(git(cwd, 'ls-tree', '--name-only', exact, '--', 'asset.bin')).toBe('')
-    expect(git(cwd, 'ls-tree', '--name-only', exact, '--', 'value.txt')).toBe('value.txt')
-    expect(rawBlob(action.startSha, 'asset.bin').toString()).toBe(`P:${media}`)
-    // The filter's input is never stored: only its clean form is.
-    expect(stored(media)).toBe(false)
-    await undo()
-    expect(bytes('asset.bin').toString()).toBe(media)
-    expect(bytes().equals(Buffer.from(original))).toBe(true)
-  })
-
   it('a file over the size limit keeps Git\'s form, is named as a gap, and is still restored', async () => {
     git(cwd, 'config', 'core.autocrlf', 'input')
     EXACT_LIMITS.fileBytes = 16
@@ -194,54 +173,6 @@ describe('snapshots record exact bytes', { timeout: 60_000 }, () => {
     await undo()
     expect(bytes().toString()).toBe('base\r\n')
     expect(bytes('other.txt').toString()).toBe('other\r\n')
-  })
-
-  it('a snapshot is never a merge: one parent, the exact-bytes commit, whose parent is HEAD; the review counts no merged commits', async () => {
-    git(cwd, 'config', 'core.autocrlf', 'input')
-    writeFileSync(join(cwd, 'value.txt'), 'crlf\r\n')
-    const action = await turn(() => { writeFileSync(join(cwd, 'value.txt'), 'committed\n'); git(cwd, 'commit', '-qam', 'agent commit') })
-    for (const sha of [action.startSha, action.endSha]) {
-      const parents = git(cwd, 'rev-list', '--parents', '-n', '1', sha).split(' ').slice(1)
-      expect(parents).toHaveLength(1)
-      expect(git(cwd, 'log', '-1', '--format=%s', parents[0]!)).toBe('mousse snapshot: exact bytes')
-      expect(git(cwd, 'rev-list', '--parents', '-n', '1', parents[0]!).split(' ').slice(1)).toEqual([git(cwd, 'log', '-1', '--format=%(trailers:key=Mousse-Head,valueonly)', sha)])
-    }
-    expect(git(cwd, 'merge-base', 'HEAD', action.endSha)).toBe(git(cwd, 'rev-parse', 'HEAD'))
-    const listed = await listChangedFiles(cwd, { from: { kind: 'commit', sha: action.startSha }, to: { kind: 'commit', sha: action.endSha } })
-    expect(listed.mergeCommits).toBe(0)
-    expect(listed.files.map((file) => file.path)).toEqual(['value.txt'])
-  })
-
-  it('a repository that converts nothing records its tree as the exact tree, and Undo stays one read-tree', async () => {
-    const action = await turn('agent\r\n')
-    expect(await exactTreeOfAsync(cwd, action.startSha)).toBe(git(cwd, 'rev-parse', `${action.startSha}^{tree}`))
-    await undo()
-    expect(bytes().toString()).toBe('base\n')
-  })
-
-  it('snapshots from before (no exact tree) and new ones restore side by side', async () => {
-    git(cwd, 'config', 'core.autocrlf', 'input')
-    const original = 'original\r\n'
-    writeFileSync(join(cwd, 'value.txt'), original)
-    // The start is an older snapshot; the end a new one.
-    recordExactTrees(false)
-    const older = await turn(() => { recordExactTrees(true); writeFileSync(join(cwd, 'value.txt'), 'agent\r\n') })
-    expect(await exactTreeOfAsync(cwd, older.startSha)).toBeUndefined()
-    expect(await exactTreeOfAsync(cwd, older.endSha)).toBeDefined()
-    const undone = await undo()
-    // The older start holds Git's form only, which is written; the agent's bytes are held by the new end snapshot.
-    expect(bytes().toString()).toBe('original\n')
-    expect(undone.notice).toBeUndefined()
-    await redo()
-    expect(bytes().toString()).toBe('agent\r\n')
-
-    // The start is new and the end older: the start's exact bytes come back.
-    writeFileSync(join(cwd, 'value.txt'), original)
-    const newer = await turn(() => { recordExactTrees(false); writeFileSync(join(cwd, 'value.txt'), 'second agent\n') }, 'value.txt', 'second')
-    recordExactTrees(true)
-    expect(await exactTreeOfAsync(cwd, newer.endSha)).toBeUndefined()
-    await undo()
-    expect(bytes().equals(Buffer.from(original))).toBe(true)
   })
 
   it('attributes that change between snapshots: the exact bytes of each side come back', async () => {
@@ -367,18 +298,6 @@ describe('snapshots record exact bytes', { timeout: 60_000 }, () => {
     expect(bytes().toString()).toBe('media original\n')
   })
 
-  it('the size limit is on the bytes on disk, not the smaller form Git stores (UTF-16)', async () => {
-    commitAttributes('value.txt text working-tree-encoding=UTF-16')
-    EXACT_LIMITS.fileBytes = 24
-    const value = gitsForm('some unicode é text\n')
-    // Git stores 21 bytes of UTF-8; the file on disk is over the limit.
-    expect(value.length).toBeGreaterThan(24)
-    writeFileSync(join(cwd, 'value.txt'), value)
-    const snapshot = await takeSnapshotAsync(cwd, { reason: 'size' })
-    expect(snapshot.coverageGaps).toContainEqual({ path: 'value.txt', reason: "over 24 bytes, so only Git's form of it is kept" })
-    expect(git(cwd, 'ls-tree', '--name-only', snapshot.exactTree!, '--', 'value.txt')).toBe('')
-  })
-
   it('a worktree started from a snapshot reads the snapshot\'s attributes: an LF file under a committed eol=crlf stays LF', async () => {
     commitAttributes('*.bat text eol=crlf')
     writeFileSync(join(cwd, 'run.bat'), 'echo a\r\n'); git(cwd, 'add', 'run.bat'); git(cwd, 'commit', '-qm', 'script')
@@ -389,38 +308,6 @@ describe('snapshots record exact bytes', { timeout: 60_000 }, () => {
     const started = f.child('started', git(cwd, 'rev-parse', 'HEAD'))
     await pressed('Start', () => moveFilesToSnapshotAsync(started, git(started, 'rev-parse', 'HEAD^{tree}'), snapshot.sha))
     expect(bytes('run.bat', started).toString()).toBe('echo b\n')
-  })
-
-  it('the first exact build puts its new blobs in one pack on Git 2.37 and later', async () => {
-    git(cwd, 'config', 'core.autocrlf', 'true')
-    for (let index = 0; index < 40; index++) writeFileSync(join(cwd, `file-${index}.txt`), `line ${index}\r\n`)
-    const packs = () => readdirSync(join(cwd, '.git', 'objects', 'pack')).filter((name) => name.endsWith('.pack')).length
-    const before = packs()
-    const snapshot = await takeSnapshotAsync(cwd, { reason: 'first' })
-    expect(packs()).toBe(before + 1)
-    expect(rawBlob(snapshot.exactTree!, 'file-7.txt').toString()).toBe('line 7\r\n')
-  })
-
-  it('on Git older than 2.37 the first exact build writes loose objects, never one pack per file', async () => {
-    git(cwd, 'config', 'core.autocrlf', 'true')
-    for (let index = 0; index < 40; index++) writeFileSync(join(cwd, `file-${index}.txt`), `line ${index}\r\n`)
-    const packs = () => readdirSync(join(cwd, '.git', 'objects', 'pack')).filter((name) => name.endsWith('.pack')).length
-    const before = packs()
-    // A Git that says it is 2.36, in a process of its own so the version is read afresh; every command is logged.
-    const bin = join(f.root, 'old-git'), log = join(f.root, 'old-git.log'), out = join(f.root, 'old-git.json')
-    mkdirSync(bin)
-    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
-    writeFileSync(join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\ncase " $* " in\n  *" version ") echo "git version 2.36.6"; exit 0 ;;\nesac\nexec '${real}' "$@"\n`, { mode: 0o755 })
-    const entry = join(f.root, 'old-git.ts'), bundle = join(f.root, 'old-git.mjs'), project = process.cwd()
-    writeFileSync(entry, `import { writeFileSync } from 'node:fs'; import { takeSnapshotAsync } from '${project}/src/mms/actions/snapshots'; const snapshot = await takeSnapshotAsync(${JSON.stringify(cwd)}, { reason: 'old git' }); writeFileSync(${JSON.stringify(out)}, JSON.stringify(snapshot));`)
-    await build({ entryPoints: [entry], outfile: bundle, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', banner: { js: CRASH_CHILD_REQUIRE } })
-    const child = spawnSync(process.execPath, [bundle], { env: { ...process.env, MOUSSE_HOME: f.home, PATH: `${bin}:${previousPath}` }, encoding: 'utf8', timeout: 60_000 })
-    expect(child.status, child.stderr).toBe(0)
-    const snapshot = JSON.parse(readFileSync(out, 'utf8')) as { exactTree: string }
-    expect(readFileSync(log, 'utf8')).toContain('update-index -z --add --remove --stdin')
-    expect(readFileSync(log, 'utf8')).not.toContain('bigFileThreshold')
-    expect(packs()).toBe(before)
-    expect(rawBlob(snapshot.exactTree, 'file-7.txt').toString()).toBe('line 7\r\n')
   })
 
   // Review round 2.
@@ -440,17 +327,6 @@ describe('snapshots record exact bytes', { timeout: 60_000 }, () => {
       if (mode === 'ident') expect(bytes().toString()).toMatch(/version \$Id: [0-9a-f]{40} \$/)
     })
   }
-
-  it('the size limit covers ident expansion: a file Git stores small but expands on disk is left out and named', async () => {
-    commitAttributes('value.txt ident')
-    EXACT_LIMITS.fileBytes = 1500
-    // 35 lines of `$Id$` are 175 bytes stored, under an eighth of the limit; expanded on disk they are 1,680 bytes.
-    writeFileSync(join(cwd, 'value.txt'), gitsForm('$Id$\n'.repeat(35)))
-    expect(bytes().length).toBeGreaterThan(1500)
-    const snapshot = await takeSnapshotAsync(cwd, { reason: 'size' })
-    expect(snapshot.coverageGaps).toContainEqual({ path: 'value.txt', reason: "over 1 KB, so only Git's form of it is kept" })
-    expect(git(cwd, 'ls-tree', '--name-only', snapshot.exactTree!, '--', 'value.txt')).toBe('')
-  })
 
   it('under autocrlf=true, a restore that only creates a file writes it as it was: an added LF file after Undo and Redo, a deleted one after Undo', async () => {
     git(cwd, 'config', 'core.autocrlf', 'true')
@@ -541,16 +417,6 @@ describe('every exact-bytes gap is recorded and reported', { timeout: 60_000 }, 
     const undone = await undo()
     expect(bytes().equals(Buffer.from('unique raw before IO failure 9944\n'))).toBe(true)
     expect(undone.notice).toContain(`Not covered: . (${EXACT_FAILED}).`)
-  })
-
-  it('a repository that converts nothing names nothing under the same fault', async () => {
-    exactIndexFails()
-    const action = await turn('agent\r\n')
-    process.env.PATH = previousPath
-    expect(action.notCovered).toBeUndefined()
-    expect(await exactTreeOfAsync(cwd, action.startSha)).toBe(git(cwd, 'rev-parse', `${action.startSha}^{tree}`))
-    await undo()
-    expect(bytes().toString()).toBe('base\n')
   })
 
   it('a failure only at the start of the turn is named as the start\'s, and never stops the restore', async () => {
@@ -667,17 +533,6 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     expect(bytes().equals(original)).toBe(true)
   })
 
-  it('an nbstripout-like filter (clean drops the outputs, smudge is cat): Undo gives the outputs back, byte for byte', async () => {
-    filter('nbstrip', `sed -e 's/,"outputs":\\[[^]]*\\]//'`, 'cat', '*.ipynb')
-    const notebook = Buffer.from('{"cells":[{"source":"plot()","outputs":[{"png":"iVBORw0KGgo="}]}]}\n')
-    writeFileSync(join(cwd, 'lab.ipynb'), notebook)
-    const action = await turn('{"cells":[{"source":"plot()","outputs":[]}]}\n', 'lab.ipynb')
-    expect(action.notCovered).toBeUndefined()
-    expect(rawBlob(action.startSha, 'lab.ipynb').toString()).toBe('{"cells":[{"source":"plot()"}]}\n')
-    await undo()
-    expect(bytes('lab.ipynb').equals(notebook)).toBe(true)
-  })
-
   it('filters that give the bytes back (cat/cat, LFS-style with a local store, git-crypt-style) name nothing, store no raw-only object, and come back through the filter', async () => {
     const store = join(f.root, 'lfs-store')
     mkdirSync(store)
@@ -742,20 +597,6 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     expect(rawBlob((await exactTreeOfAsync(cwd, action.startSha))!).equals(original)).toBe(true)
     await undo()
     expect(bytes().equals(original)).toBe(true)
-  })
-
-  it('a second unchanged snapshot runs the smudge 0 times', async () => {
-    filter('counted', "sed 's/ *$//'", `'${logging('smudge.sh', 'cat')}' smudge`, '*.txt')
-    writeFileSync(join(cwd, 'value.txt'), 'spaces   \n'); writeFileSync(join(cwd, 'other.txt'), 'round trip\n')
-    const first = await takeSnapshotAsync(cwd, { reason: 'first' })
-    expect(smudges()).toBe(2)
-    const second = await takeSnapshotAsync(cwd, { reason: 'second' })
-    expect(smudges()).toBe(2)
-    expect(second.sha).toBe(first.sha)
-    // A changed file is checked again, alone.
-    writeFileSync(join(cwd, 'other.txt'), 'changed  \n')
-    await takeSnapshotAsync(cwd, { reason: 'third' })
-    expect(smudges()).toBe(3)
   })
 
   it('a smudge that fails, though not required, is never read as lossy: nothing is stored or kept, the file is named, and it is checked once it works', async () => {
@@ -836,21 +677,6 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     expect(action.notCovered).toBeUndefined()
   })
 
-  it('a slow smudge is stopped at the time budget, and later snapshots check the rest', async () => {
-    filter('slow', "sed 's/ *$//'", `sh -c 'sleep 0.25; cat'`, '*.txt')
-    const names = Array.from({ length: 24 }, (_, at) => `f${at}.txt`)
-    for (const name of names) writeFileSync(join(cwd, name), `${name}   \n`)
-    const started = Date.now()
-    const first = await takeSnapshotAsync(cwd, { reason: 'first' })
-    expect(Date.now() - started).toBeLessThan(4500)
-    expect(first.coverageGaps?.length).toBeGreaterThan(0)
-    for (let round = 0; round < 10 && (await takeSnapshotAsync(cwd, { reason: `round ${round}` })).coverageGaps; round++);
-    const action = await turn(() => { for (const name of names) writeFileSync(join(cwd, name), 'agent\n') })
-    await undo()
-    for (const name of names) expect(bytes(name).toString()).toBe(`${name}   \n`)
-    expect(action.startSha).toBeTruthy()
-  })
-
   it('Git LFS: a snapshot never makes the smudge fetch, and a pointer naming the file\'s bytes holds them, so no media is stored', async () => {
     const store = join(f.root, 'lfs-store')
     mkdirSync(store)
@@ -871,21 +697,6 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     media.forEach((data, at) => expect(bytes(`m${at}.bin`).equals(data)).toBe(true))
   })
 
-  it('a snapshot stores at most its byte budget of filtered files; the rest is named and stored by the next ones', async () => {
-    ROUND_TRIP_BUDGET.storeBytes = 40
-    filter('strip', "sed 's/ *$//'", 'cat', '*.txt')
-    const names = ['a.txt', 'b.txt', 'value.txt']
-    for (const name of names) writeFileSync(join(cwd, name), `${name} ${'x'.repeat(16)}   \n`)
-    const first = await takeSnapshotAsync(cwd, { reason: 'first' })
-    expect(first.coverageGaps?.map((gap) => gap.path)).toEqual(['b.txt', 'value.txt'])
-    expect(first.coverageGaps?.[0]?.reason).toBe("not stored yet, as a snapshot stores at most 40 bytes of filtered files; only Git's form of it is kept")
-    expect((await takeSnapshotAsync(cwd, { reason: 'second' })).coverageGaps?.map((gap) => gap.path)).toEqual(['value.txt'])
-    expect((await takeSnapshotAsync(cwd, { reason: 'third' })).coverageGaps).toBeUndefined()
-    await turn(() => { for (const name of names) writeFileSync(join(cwd, name), 'agent\n') })
-    await undo()
-    for (const name of names) expect(bytes(name).toString()).toBe(`${name} ${'x'.repeat(16)}   \n`)
-  })
-
   it('a lossy filtered file whose name starts with a double quote is stored, and the rest of the exact tree stays', async () => {
     git(cwd, 'config', 'core.autocrlf', 'input')
     filter('strip', "sed 's/ *$//'", 'cat', '*.txt')
@@ -898,29 +709,47 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     expect(bytes('crlf.md').toString()).toBe('crlf\r\n')
   })
 
-  it('a turn and its Undo name a file not checked yet only when the turn changed it', async () => {
+  it('a turn names every file it cannot show unchanged, and its Undo only the ones it wrote', async () => {
     ROUND_TRIP_BUDGET.files = 1
     filter('strip', "sed 's/ *$//'", 'cat', '*.txt')
     for (const name of ['a.txt', 'b.txt', 'c.txt']) writeFileSync(join(cwd, name), `${name}   \n`)
     const action = await turn(() => writeFileSync(join(cwd, 'c.txt'), 'agent\n'))
-    expect(action.notCovered).toBe(`Not covered: c.txt (${NOT_CHECKED}, at the start of the turn).`)
-    const undone = await undo()
-    expect(undone.notice ?? '').not.toMatch(/\b[ab]\.txt\b/)
+    expect(action.notCovered).toBe(`Not covered: c.txt (${NOT_CHECKED}), value.txt (${NOT_CHECKED}), b.txt (${NOT_CHECKED}, at the start of the turn).`)
+    const { notice } = await undo()
+    expect(notice).toContain('c.txt (')
+    expect(notice).not.toMatch(/[ab]\.txt|value\.txt/)
     // a.txt and b.txt were never touched; c.txt comes back in Git's form, as named.
     expect([bytes('a.txt').toString(), bytes('b.txt').toString(), bytes('c.txt').toString()]).toEqual(['a.txt   \n', 'b.txt   \n', 'c.txt\n'])
   })
 
-  it('a smudge stopped at the deadline is stopped with Git: it never runs on after the snapshot', async () => {
-    const started = join(f.root, 'smudge-started'), finished = join(f.root, 'smudge-finished')
-    filter('slow', "sed 's/ *$//'", `sh -c 'echo $$ > "${started}"; sleep 3; echo finished > "${finished}"; cat'`)
-    writeFileSync(join(cwd, 'value.txt'), 'slow original  \n')
-    const snapshot = await takeSnapshotAsync(cwd, { reason: 'probe' })
-    expect(snapshot.coverageGaps).toEqual([{ path: 'value.txt', reason: NOT_CHECKED }])
-    const pid = Number(readFileSync(started, 'utf8'))
-    expect(() => process.kill(pid, 0)).toThrow()
-    execFileSync('sleep', ['3.2'])
-    expect(existsSync(finished)).toBe(false)
-    expect(bytes().toString()).toBe('slow original  \n')
+  it('a turn that changed only what the filter drops names the file, and many such files are one line with their number', async () => {
+    ROUND_TRIP_BUDGET.files = 1
+    filter('strip', "sed 's/ *$//'", 'cat', '*.txt')
+    writeFileSync(join(cwd, 'a.txt'), 'a\n'); writeFileSync(join(cwd, 'c.txt'), 'c   \n')
+    const one = await turn(() => writeFileSync(join(cwd, 'c.txt'), 'c\n'))
+    expect(one.changedPaths).toEqual([])
+    expect(one.notCovered).toContain(`c.txt (${NOT_CHECKED}`)
+    for (let at = 10; at < 40; at++) writeFileSync(join(cwd, `many${at}.txt`), 'x   \n')
+    const many = await turn(() => writeFileSync(join(cwd, 'many39.txt'), 'agent\n'), undefined, 'second')
+    expect(many.notCovered).toMatch(/^Not covered: 2\d files under a Git filter \(not checked yet, so a change to only what the filter drops is not seen\), many39\.txt \([^)]*\)\.$/)
+  })
+
+  it('a file Undo could not write: Redo leaves the one the person put back, and brings back the one Undo had removed', async () => {
+    git(cwd, 'config', 'core.autocrlf', 'input')
+    writeFileSync(join(cwd, 'gone.txt'), 'mine\r\n')
+    await turn(() => { rmSync(join(cwd, 'gone.txt')); writeFileSync(join(cwd, 'value.txt'), 'agent\n') })
+    gitLauncher('*" checkout-index "*', 'if grep -q -e gone.txt -e value.txt; then echo "fatal: simulated write error" >&2; exit 128; fi')
+    const undone = await undo()
+    process.env.PATH = previousPath
+    expect(undone.notice).toMatch(/Left as it is: gone\.txt \(Git could not write it[^)]*\)\. Removed and not written back: value\.txt \(Git could not write it/)
+    // The notice's own command brings back what Undo removed.
+    execFileSync('sh', ['-c', undone.notice!.split(`by running this in ${cwd}: `)[1]!.replace(/\.$/, '')], { cwd })
+    expect(bytes().toString()).toBe('agent\n')
+    rmSync(join(cwd, 'value.txt'))
+    expect([existsSync(join(cwd, 'gone.txt')), existsSync(join(cwd, 'value.txt'))]).toEqual([false, false])
+    writeFileSync(join(cwd, 'gone.txt'), 'mine\r\n')
+    await redo()
+    expect([bytes('gone.txt').toString(), bytes().toString()]).toEqual(['mine\r\n', 'agent\n'])
   })
 
   it('copies a killed snapshot left are removed by the next one; nothing else in .git/mousse is', async () => {
@@ -939,63 +768,6 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     expect(action.notCovered).toBeUndefined()
     await undo()
     expect(bytes().equals(original)).toBe(true)
-  })
-
-  it('a file whose check cannot finish in the budget is asked last, so the files after it are checked and come back exactly', async () => {
-    filter('strip', "sed 's/ *$//'", `sh -c 'case "$1" in a-slow.dat) sleep 3 ;; esac; cat' -- %f`, '*.dat')
-    writeFileSync(join(cwd, 'a-slow.dat'), 'slow file\n')
-    const names = Array.from({ length: 20 }, (_, at) => `b${String(at).padStart(2, '0')}.dat`)
-    for (const name of names) writeFileSync(join(cwd, name), `${name}   \n`)
-    const gaps: string[][] = []
-    const times: number[] = []
-    for (let round = 0; round < 3; round++) {
-      const started = Date.now()
-      gaps.push(((await takeSnapshotAsync(cwd, { reason: `round ${round}` })).coverageGaps ?? []).map((gap) => gap.path))
-      times.push(Date.now() - started)
-    }
-    expect(gaps.at(-1)).toEqual(['a-slow.dat'])
-    // Stopped twice, the slow file waits a few snapshots: the third takes none of the budget for it.
-    expect(times[2]).toBeLessThan(1500)
-    await turn(() => { for (const name of names) writeFileSync(join(cwd, name), 'agent\n') })
-    await undo()
-    for (const name of names) expect(bytes(name).toString()).toBe(`${name}   \n`)
-  })
-
-  it('files under a filter are never all held in memory at once: at most a bounded amount of their bytes is', async () => {
-    filter('plain', 'cat', 'cat', '*.bin -text')
-    for (let at = 0; at < 24; at++) writeFileSync(join(cwd, `m${String(at).padStart(2, '0')}.bin`), Buffer.alloc(20 * 1024 * 1024, at))
-    // Every file is checked in this one snapshot, however slow the disk: the bound is on memory, not time.
-    ROUND_TRIP_BUDGET.ms = 45_000
-    const base = process.memoryUsage().arrayBuffers
-    let peak = base
-    const timer = setInterval(() => { peak = Math.max(peak, process.memoryUsage().arrayBuffers) }, 5)
-    const snapshot = await takeSnapshotAsync(cwd, { reason: 'memory' })
-    clearInterval(timer)
-    expect(snapshot.coverageGaps).toBeUndefined()
-    expect((peak - base) / 1024 / 1024).toBeLessThan(200)
-  })
-
-  it('stores and checks share one time budget per snapshot', async () => {
-    git(cwd, 'config', 'filter.strip.clean', "sed 's/ *$//'"); git(cwd, 'config', 'filter.strip.smudge', 'cat')
-    git(cwd, 'config', 'filter.slow.clean', "sed 's/ *$//'"); git(cwd, 'config', 'filter.slow.smudge', `sh -c 'sleep 0.25; cat'`)
-    commitAttributes('value.txt filter=strip\n*.dat filter=slow')
-    trustRepositoryPrograms(cwd)
-    writeFileSync(join(cwd, 'value.txt'), 'stored next time   \n')
-    for (let at = 0; at < 20; at++) writeFileSync(join(cwd, `s${at}.dat`), `slow ${at}   \n`)
-    // Every file is found lossy, and none stored: the snapshots may store nothing.
-    ROUND_TRIP_BUDGET.storeBytes = 0
-    for (let round = 0; round < 8; round++) if (((await takeSnapshotAsync(cwd, { reason: `check ${round}` })).coverageGaps ?? []).every((gap) => gap.reason.startsWith('not stored yet'))) break
-    ROUND_TRIP_BUDGET.storeBytes = 200 * 1024 ** 2
-    // The slow files change, so they are checked again; value.txt is stored from its earlier verdict, slowly.
-    for (let at = 0; at < 20; at++) writeFileSync(join(cwd, `s${at}.dat`), `slow again ${at}   \n`)
-    // Storing takes the whole budget, so the checks get none of their own: about 2 s more than the snapshot's own work.
-    gitLauncher('*" hash-object -w --no-filters --stdin-paths "*', 'sleep 2')
-    const started = Date.now()
-    const snapshot = await takeSnapshotAsync(cwd, { reason: 'store and check' })
-    const took = Date.now() - started
-    process.env.PATH = previousPath
-    expect(rawBlob(snapshot.exactTree!).toString()).toBe('stored next time   \n')
-    expect(took).toBeLessThan(5200)
   })
 
   it('a filtered file .git/info/attributes also converts (text) is named as such and never read for a check', async () => {

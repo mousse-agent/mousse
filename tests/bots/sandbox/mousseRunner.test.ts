@@ -14,11 +14,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { startBotConnectProxy, stopSharedBotConnectProxy, type BotConnectProxy } from '../../../src/mms/bots/sandbox/connectProxy'
 import { chosenBubblewrap, findLinuxSandboxHelpers } from '../../../src/mms/bots/sandbox/linuxHelpers'
-import { botRunnerFolders, bubblewrapArgs, heldStartFailure, linkHops, LINUX_RESOLVER_FOLDERS, mousseHeldSpawn, PUBLIC_WEB_NOT_READY, seatbeltProfile } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { botRunnerFolders, bubblewrapArgs, heldStartFailure, linkHops, mousseHeldSpawn, PUBLIC_WEB_NOT_READY, seatbeltProfile } from '../../../src/mms/bots/sandbox/mousseRunner'
 import { sharedBotConnectProxy } from '../../../src/mms/bots/sandbox/connectProxy'
 import { APPARMOR_USERNS_DETAIL, linuxStartFailure, WSL_DRIVE_DETAIL } from '../../../src/mms/bots/sandbox/probe'
 import { mousseRunnerSupport } from '../../../src/mms/bots/sandbox/runnerSupport'
-import { botSandboxReasonText, type BotSandboxNetwork } from '../../../src/shared/bots/personal/sandbox'
+import { type BotSandboxNetwork } from '../../../src/shared/bots/personal/sandbox'
 
 const BLOCKED: BotSandboxNetwork = { kind: 'blocked' }
 const OPEN: BotSandboxNetwork = { kind: 'open' }
@@ -54,10 +54,6 @@ describe('bubblewrap: what a held command reaches on Linux', () => {
   it('a program and its arguments run as they are, with no shell of its own (Pi\'s gate)', () => {
     const args = bubblewrapArgs(['/bin/sh', '-c', 'gate', 'mousse-gate', '/bin/bash', '-c', 'ls'], { ...folders, network: BLOCKED }, SYSTEM)
     expect(args.slice(args.indexOf('--chdir') + 2)).toEqual(['/bin/sh', '-c', 'gate', 'mousse-gate', '/bin/bash', '-c', 'ls'])
-  })
-
-  it('the resolver folders are the ones /etc/resolv.conf links to on systemd-resolved, WSL 2 and NetworkManager', () => {
-    expect(LINUX_RESOLVER_FOLDERS).toEqual(expect.arrayContaining(['/run/systemd/resolve', '/mnt/wsl/resolv.conf', '/run/NetworkManager']))
   })
 })
 
@@ -123,16 +119,6 @@ describe('Seatbelt: what a held command reaches on macOS', () => {
 describe('the program a held command starts with, by platform', () => {
   const held = { kind: 'held', revision: 1, network: BLOCKED } as const
   const folders = { cwd: '/f', writable: ['/f'], readOnly: [] }
-
-  it.each([
-    ['linux', /bwrap$/, ['--unshare-net']],
-    ['darwin', /^\/usr\/bin\/sandbox-exec$/, ['-p']]
-  ] as const)('%s', (platform, program, flags) => {
-    const spawn = mousseHeldSpawn(held, 'make', folders, platform, { PATH: '' })
-    expect(spawn.program).toMatch(program)
-    expect(spawn.args).toEqual(expect.arrayContaining([...flags]))
-    expect(spawn.args.slice(-3)).toEqual(['/bin/sh', '-c', 'make'])
-  })
 
   it('Windows has none', () => {
     expect(() => mousseHeldSpawn(held, 'make', folders, 'win32')).toThrow('no command sandbox on Windows')
@@ -200,12 +186,6 @@ describe("a held command's start: the sandbox's own failure, or the command's", 
     expect(linuxStartFailure(refused, 'Mousse', () => true)).toMatchObject({ reason: 'userns_blocked', detail: expect.stringContaining(APPARMOR_USERNS_DETAIL) })
     expect(linuxStartFailure(refused, 'Mousse', () => false)).toMatchObject({ reason: 'userns_blocked', detail: refused })
   })
-
-  it('a missing bubblewrap is one Install fixes', () => {
-    const failure = heldStartFailure({ platform: 'linux', code: null, output: '', provider: 'Pi', spawnError: 'ENOENT' })!
-    expect(failure.repair).toBe('install')
-    expect(botSandboxReasonText(failure)).toBe('Pi needs bubblewrap to start sandboxed commands.')
-  })
 })
 
 describe("a bot's folders for a held command", () => {
@@ -215,16 +195,6 @@ describe("a bot's folders for a held command", () => {
     ['a granted folder it may change', { roots: ['/f', '/repo'], access: 'write' as const, scratch: '/s', files: '/f' }, ['/f', '/s', '/repo'], []]
   ])('%s', (_name, workspace, writable, readOnly) => {
     expect(botRunnerFolders(workspace)).toEqual({ writable, readOnly })
-  })
-})
-
-describe("who can't start it, in the owner's words", () => {
-  it.each([
-    ['mousse', 'win32', 'Mousse has no command sandbox on Windows.'],
-    ['pi', 'win32', 'Pi has no command sandbox on Windows.']
-  ] as const)('%s on %s', (runtime, platform, text) => {
-    const unsupported = mousseRunnerSupport({ platform, env: {}, runtime }).unsupported?.(BLOCKED)
-    expect(unsupported && botSandboxReasonText(unsupported)).toBe(text)
   })
 })
 

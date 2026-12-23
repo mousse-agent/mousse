@@ -7,7 +7,17 @@
  * The method names and payloads match `src/main/extensions/registerExtensionIpc.ts`.
  */
 import { EXTENSION_ID_PATTERN } from '../../shared/extensions/manifest'
-import { EXTENSION_PANEL_SNAPSHOT_MAX_BYTES, EXTENSION_PANEL_SUMMON_PAYLOAD_MAX_BYTES, type ExtensionPanelOwnerKind } from '../../shared/extensions/types'
+import {
+  EXTENSION_PANEL_SNAPSHOT_MAX_BYTES,
+  EXTENSION_PANEL_SUMMON_PAYLOAD_MAX_BYTES,
+  type ExtensionPanelCloseRequest,
+  type ExtensionPanelCloseResponse,
+  type ExtensionPanelListRequest,
+  type ExtensionPanelListResponse,
+  type ExtensionPanelOpenRequest,
+  type ExtensionPanelOpenResponse,
+  type ExtensionPanelOwnerKind
+} from '../../shared/extensions/types'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
 import { EXTENSIONS_CAPABILITY } from './registerMethods'
@@ -52,6 +62,9 @@ function ownerKind(value: unknown): ExtensionPanelOwnerKind {
   if (value !== 'thread' && value !== 'bot') throw new DomainRpcError('invalid_params', 'ownerKind must be thread or bot')
   return value
 }
+
+/** The fields of a call the window makes itself, as `T` names them: neither side can add or drop one alone. */
+const fieldsOf = <T>(fields: Record<keyof T, true>): string[] => ['profileId', ...Object.keys(fields)]
 
 function whole(value: unknown, key: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new DomainRpcError('invalid_params', `${key} must be a whole number`)
@@ -125,17 +138,17 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
     method: 'extensions.panel.listSessions',
     refs: PANEL_REFS,
     validate: (params) => {
-      const p = domainObject(params ?? {}, ['profileId', 'ownerKind', 'ownerId'])
+      const p = domainObject(params ?? {}, fieldsOf<ExtensionPanelListRequest>({ ownerKind: true, ownerId: true }))
       if (p.ownerKind === undefined && p.ownerId === undefined) return {}
       return { owner: { ownerKind: ownerKind(p.ownerKind), ownerId: text(p.ownerId, 'ownerId') } }
     },
-    handle: async ({ panels }, params) => ({ sessions: await panels.listSessions(params.owner) })
+    handle: async ({ panels }, params): Promise<ExtensionPanelListResponse> => ({ sessions: await panels.listSessions(params.owner) })
   })
   register({
     method: 'extensions.panel.open',
     refs: PANEL_REFS,
     validate: (params) => {
-      const p = domainObject(params, ['profileId', 'extensionId', 'panelId', 'ownerKind', 'ownerId', 'focus', 'payload'])
+      const p = domainObject(params, fieldsOf<ExtensionPanelOpenRequest>({ extensionId: true, panelId: true, ownerKind: true, ownerId: true, focus: true, payload: true }))
       if (p.focus !== undefined && typeof p.focus !== 'boolean') throw new DomainRpcError('invalid_params', 'focus must be true or false')
       if (jsonBytes(p.payload) > EXTENSION_PANEL_SUMMON_PAYLOAD_MAX_BYTES) throw new DomainRpcError('too_large', 'The panel payload is too large.')
       return {
@@ -146,13 +159,13 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
         payload: p.payload
       }
     },
-    handle: ({ panels }, params) => panels.openPanel(params.owner, { extensionId: params.extensionId, panelId: params.panelId, focus: params.focus, payload: params.payload })
+    handle: ({ panels }, params): Promise<ExtensionPanelOpenResponse> => panels.openPanel(params.owner, { extensionId: params.extensionId, panelId: params.panelId, focus: params.focus, payload: params.payload })
   })
   register({
     method: 'extensions.panel.close',
     refs: PANEL_REFS,
-    validate: (params) => ({ sessionKey: text(domainObject(params, ['profileId', 'sessionKey']).sessionKey, 'sessionKey', 1024) }),
-    handle: ({ panels }, params) => panels.closePanel(params.sessionKey)
+    validate: (params) => ({ sessionKey: text(domainObject(params, fieldsOf<ExtensionPanelCloseRequest>({ sessionKey: true })).sessionKey, 'sessionKey', 1024) }),
+    handle: ({ panels }, params): Promise<ExtensionPanelCloseResponse> => panels.closePanel(params.sessionKey)
   })
   register({
     method: 'extensions.panel.attach',

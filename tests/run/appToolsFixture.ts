@@ -24,9 +24,7 @@ export function fakeAppToolHost(overrides: Partial<AppToolHost> = {}) {
     taskStatus: vi.fn(() => ({ status: 'running' })),
     taskCancel: vi.fn(async () => ({ cancelled: [] })),
     listDelegations: vi.fn(() => []),
-    listSubagents: vi.fn(() => []),
-    reportResult: vi.fn(() => ({ merged: false })),
-    named: { create: vi.fn(), createBatch: vi.fn(), recall: vi.fn() }
+    listSubagents: vi.fn(() => [])
   }
   const tasks = new TaskQueue()
   const enqueued: Array<{ threadId: string; input: unknown }> = []
@@ -46,7 +44,6 @@ export function fakeAppToolHost(overrides: Partial<AppToolHost> = {}) {
         itemId,
         revision: 'rev-1',
         replayed: false,
-        effectsSettled: true,
         ...(command.op === 'enqueue' ? { item: { id: 'item-1', threadId, content: command.content, enqueuedAt: '2026-10-27T00:00:00.000Z', order: 0, intent: 'normal' as const, state: 'pending' as const } } : {})
       }
     },

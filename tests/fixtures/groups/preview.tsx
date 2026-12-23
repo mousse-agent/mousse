@@ -15,7 +15,7 @@ import {
 import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
-import { atlas, creationChoices } from './atlas'
+import { atlas, savedAgents } from './atlas'
 import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
@@ -38,6 +38,16 @@ const joining = [
   'join-approved'
 ].includes(mode)
 if (joining) enableJoin(api, mode)
+// Join requests waiting for this owner: a client that offers approvals.
+if (mode === 'requests') {
+  const requests = [
+    { requestId: 'r'.repeat(32), displayName: 'Sam Park', comparison: '7f3a91c2b04e', expires: Date.now() + 864e5 },
+    { requestId: 's'.repeat(32), displayName: 'Lee', comparison: 'c81d220fa9b3', expires: Date.now() + 864e5 }
+  ]
+  api['groups.pending.list'] = async ({ groupId }) => ({ groupId, requests: groupId === 'atlas' ? requests : [] })
+  api['groups.pending.decide'] = async () => ({ revision: api.group.revision })
+  api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
+}
 Object.assign(window, {
   mousse: {
     platformRequest: {
@@ -45,6 +55,7 @@ Object.assign(window, {
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
         if (method === 'bots.marks.list') return { marks: {} }
+        if (method === 'agentDefinitions.list') return mode === 'zero' || mode === 'invite-created' ? [] : savedAgents
         throw new Error('Unavailable in this layout preview')
       }
     }
@@ -58,6 +69,7 @@ const panels: Record<string, Panel> = {
   channel: 'channel',
   access: 'access',
   offline: 'channel',
+  requests: 'group',
   'invite-settings': 'group'
 }
 useChatsStore.getState().activate('preview')
@@ -103,8 +115,6 @@ if (creating) {
   const creation = api.enableCreation()
   if (mode === 'signin') creation['groups.prepare'] = async () => ({ state: 'sign_in' })
   if (mode === 'pending') creation['groups.create'] = async () => ({ state: 'pending' })
-  if (mode !== 'zero' && mode !== 'invite-created')
-    useChatsStore.setState({ snapshot: { ...creationChoices, chats: [] } })
   useAppStore.setState({
     projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
   })

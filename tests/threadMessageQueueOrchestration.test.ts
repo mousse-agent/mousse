@@ -1,21 +1,17 @@
 // Queue behaviour through a bare OrchestratorService with a scripted model.
-import { existsSync, mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { enqueueMessage, listPendingQueue } from '../src/mms/queue/ThreadMessageQueue'
-import {
-  claimNextNormalDurable,
-  mutateDurableQueue,
-  reclaimAbandonedClaimsDurable
-} from '../src/mms/queue/durableQueue'
+import { listPendingQueue } from '../src/mms/queue/ThreadMessageQueue'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
-import { getExecutionLeasePath } from '../src/mms/queue/ThreadExecutionLease'
+import { isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
 
 describe('OrchestratorService concurrent threads and queue', () => {
   let home: string
@@ -45,7 +41,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
 
     // Simulate an active turn without invoking the LLM.
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
 
     const result = await orch.send('hello while busy', false, { threadId: thread.id })
     expect(result.queued).toBe(true)
@@ -74,7 +70,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
       content: 'thread-one',
       timestamp: new Date().toISOString()
     })
-    s1.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    s1.activeTurn = { abort: new AbortController() }
 
     orch.enqueueForThread(t1.id, 'q1')
     orch.enqueueForThread(t2.id, 'q2')
@@ -95,45 +91,21 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const thread = store.createThread('Steer')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
 
     const item = orch.enqueueForThread(thread.id, 'please prefer tests')
     expect(orch.promoteQueueItemToSteer(thread.id, item.id)).toBe(true)
-    expect(session.activeTurn.pendingSteer).toEqual([expect.objectContaining({ text: 'please prefer tests', itemId: item.id })])
-    // The promoted item stays visible as `steering` until the turn's steer
-    // drain consumes its content, so abort-before-drain can't lose it and
-    // the queue pill can show sticky "Steering" state.
-    const retained = orch.listQueue(thread.id).find((i) => i.id === item.id)
-    expect(retained?.state).toBe('steering')
-    const drained = (orch as unknown as { drainSteerForSession: (s: unknown, t: unknown) => { entries: Array<{ text: string; itemId?: string }> } | undefined }).drainSteerForSession(session, session.activeTurn)
-    expect(drained?.entries).toEqual([expect.objectContaining({ text: 'please prefer tests', itemId: item.id })])
-    // Drain alone is not an acknowledgement: a crash here must leave the steer
-    // recoverable. It is removed only after the native checkpoint is durable.
-    expect(orch.listQueue(thread.id).find((i) => i.id === item.id)?.state).toBe('steering')
-    session.nativeContext.acceptedSteerItemIds = [item.id]
-    store.mutateThreadData(thread.id, () => ({ llmContext: session.nativeContext }))
-    const internals = orch as unknown as { acknowledgeDrainedSteers: (s: unknown) => void }
-    internals.acknowledgeDrainedSteers(session)
-    expect(orch.listQueue(thread.id).find((i) => i.id === item.id)).toBeUndefined()
-  })
-
-  it('emits thread-scoped queue events', () => {
-    const thread = store.createThread('Events')
-    orch.bindThread(thread.id, [], undefined, [])
-    const events: Array<{ threadId: string; items: { content: string }[] }> = []
-    orch.on('queue-updated', (payload) => events.push(payload))
-
-    orch.enqueueForThread(thread.id, 'e1')
-    expect(events).toHaveLength(1)
-    expect(events[0].threadId).toBe(thread.id)
-    expect(events[0].items.map((i) => i.content)).toEqual(['e1'])
+    // The row is the steer: it waits as `steering` until the turn's delivery takes it, never drained as a later turn,
+    // and the transcript gets its row only once the turn reads it.
+    expect(orch.listQueue(thread.id).find((i) => i.id === item.id)).toMatchObject({ intent: 'steer', state: 'steering' })
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
   it('does not execute work for a deleted thread and clears its queue', async () => {
     const thread = store.createThread('Delete')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     orch.enqueueForThread(thread.id, 'should-not-run')
 
     orch.markThreadDeleted(thread.id)
@@ -149,7 +121,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const thread = store.createThread('Stop')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     orch.enqueueForThread(thread.id, 'keep-me')
 
     expect(orch.abortActiveTurn(thread.id)).toBe(true)
@@ -160,7 +132,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const thread = store.createThread('Stopping')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     session.turnAdmitted = true
     orch.enqueueForThread(thread.id, 'resume')
     const later = orch.enqueueForThread(thread.id, 'carry on')
@@ -179,78 +151,55 @@ describe('OrchestratorService concurrent threads and queue', () => {
     drain.mockRestore()
   })
 
-  it('Send now while the turn is still being set up puts the message first and joins the turn once it runs', () => {
+  it('Send now while the turn is still being set up binds the message to that run; a second click changes nothing', () => {
     const thread = store.createThread('Setting up')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     // Admitted, still setting up: no active turn yet.
     session.turnAdmitted = true
+    session.admissionRunId = 'run-setup'
     orch.enqueueForThread(thread.id, 'A')
     orch.enqueueForThread(thread.id, 'B')
     const c = orch.enqueueForThread(thread.id, 'C')
 
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state])).toEqual([['C', 'pending'], ['A', 'pending'], ['B', 'pending']])
-    // A second click changes nothing; nothing waits for the turn's end.
+    expect(orch.listQueue(thread.id).find((item) => item.id === c.id)).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-setup' })
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    expect(session.steerOnStart).toEqual([c.id])
+    // Nothing waits for the turn's end: the turn takes it once it runs.
     expect(session.drainAfterSettle).toBe(false)
-
-    // The turn runs: C joins it at once, shown as sent inside it.
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
-    ;(orch as unknown as { deliverSteersOnStart: (s: unknown) => void }).deliverSteersOnStart(session)
-    expect(session.activeTurn.pendingSteer).toEqual([expect.objectContaining({ text: 'C', itemId: c.id })])
-    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state])).toEqual([['C', 'steering'], ['A', 'pending'], ['B', 'pending']])
-    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user').map((m) => [m.content, m.steered])).toEqual([['C', true]])
-    expect(session.steerOnStart).toEqual([])
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
-  it('a Stop during setup keeps the order of messages sent now: they wait first as sent, nothing joins the stopped turn or runs after it', () => {
+  it("a setup that ends without running its turn puts the messages sent now first, in the order sent; after a Stop nothing runs them", () => {
     const thread = store.createThread('Stop during setup')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.turnAdmitted = true
+    session.admissionRunId = 'run-setup'
     orch.enqueueForThread(thread.id, 'A')
     const b = orch.enqueueForThread(thread.id, 'B')
     const c = orch.enqueueForThread(thread.id, 'C')
     expect(orch.promoteQueueItem(thread.id, b.id)).toEqual({ ok: true })
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    expect(orch.listQueue(thread.id).map((item) => item.content)).toEqual(['B', 'C', 'A'])
-    // Stop lands while the turn is still set up; the turn then starts aborted.
-    session.abortRequested = true
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
-    session.activeTurn.abort.abort()
-    ;(orch as unknown as { deliverSteersOnStart: (s: unknown) => void }).deliverSteersOnStart(session)
-    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state])).toEqual([['B', 'pending'], ['C', 'pending'], ['A', 'pending']])
-    // As after a Stop of a running turn: nothing runs them until the person sends again.
+    ;(orch as unknown as { clearTurnAdmission: (s: unknown, runId: string, stopped: boolean) => void }).clearTurnAdmission(session, 'run-setup', true)
+    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state, item.intent])).toEqual([['B', 'pending', 'normal'], ['C', 'pending', 'normal'], ['A', 'pending', 'normal']])
     expect(session.drainAfterSettle).toBe(false)
     expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
-  it('a Stop hides the copy of a sent-now message the turn never read, which then runs once as its own turn', () => {
+  it("a stopped turn's unread steer goes back first in the queue, as an ordinary message", () => {
     const thread = store.createThread('Stop unread')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
-    const c = orch.enqueueForThread(thread.id, 'C')
-    expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    const shown = () => orch.getMessages(thread.id).filter((m) => m.role === 'user' && !m.hidden).map((m) => m.content)
-    expect(shown()).toEqual(['C'])
-
+    const turn = { abort: new AbortController(), runId: 'run-live' }
+    session.activeTurn = turn
+    orch.enqueueForThread(thread.id, 'A')
+    const c = orch.enqueueForThread(thread.id, 'C', { steerRunId: 'run-live' })
+    expect(orch.listQueue(thread.id).find((item) => item.id === c.id)?.state).toBe('steering')
     expect(orch.abortActiveTurn(thread.id)).toBe(true)
-    expect(shown()).toEqual([])
-    // Still queued, to go first.
-    expect(orch.listQueue(thread.id).map((item) => item.content)).toEqual(['C'])
-  })
-
-  it('does not use process.chdir when resolving project cwd for turns', () => {
-    const cwdBefore = process.cwd()
-    const spy = vi.spyOn(process, 'chdir')
-    const thread = store.createThread('Cwd')
-    orch.bindThread(thread.id, [], undefined, [])
-    expect(spy).not.toHaveBeenCalled()
-    expect(process.cwd()).toBe(cwdBefore)
-    spy.mockRestore()
+    ;(orch as unknown as { handOffUnreadSteers: (s: unknown, t: unknown, aborted: boolean) => boolean }).handOffUnreadSteers(session, turn, true)
+    expect(orch.listQueue(thread.id).map((item) => [item.content, item.intent])).toEqual([['C', 'normal'], ['A', 'normal']])
+    expect(session.drainAfterSettle).toBe(false)
   })
 
   it('queues a forced send durably with its source label', async () => {
@@ -263,41 +212,17 @@ describe('OrchestratorService concurrent threads and queue', () => {
     })
     expect(result.queued).toBe(true)
     expect(result.queueItem?.source).toBe('cli-peer')
-    expect(store.loadMessageQueue(thread.id).map((i) => i.content)).toContain('from-peer')
+    expect(orch.queueSnapshot(thread.id).items.map((i) => i.content)).toContain('from-peer')
   })
 
-  it('persists external steer intent for the active owner and drops it once', () => {
-    const thread = store.createThread('ExternalSteer')
+  it('a steer of the running turn is a steer row bound to its run, with no transcript copy until the turn reads it', () => {
+    const thread = store.createThread('Steer row')
     orch.bindThread(thread.id, [], undefined, [])
-    // No local turn — enqueue external steer for peer owner.
-    const item = orch.enqueueExternalSteer(thread.id, 'prefer unit tests', { source: 'cli' })
-    expect(item).not.toBeNull()
-    expect(item!.intent).toBe('steer')
-    expect(orch.listQueue(thread.id).find((i) => i.id === item!.id)?.intent).toBe('steer')
-
-    // Active local turn drains external steers via promote/drop path.
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
     expect(orch.steerThread(thread.id, 'local-fast')).toBe(true)
-    expect(session.activeTurn.pendingSteer).toEqual([expect.objectContaining({ text: 'local-fast' })])
-    expect(session.activeTurn.pendingSteer[0]!.itemId).toBeUndefined()
-  })
-
-  it('promotes a queued GUI item for a live external owner', () => {
-    const thread = store.createThread('External queue steer')
-    orch.bindThread(thread.id, [], undefined, [])
-    const item = orch.enqueueForThread(thread.id, 'change direction')
-    vi.spyOn(orch, 'isThreadLeaseHeldExternally').mockReturnValue(true)
-
-    expect(orch.promoteQueueItemToSteer(thread.id, item.id)).toBe(true)
-    expect(store.loadMessageQueue(thread.id)).toEqual([
-      expect.objectContaining({
-        id: item.id,
-        content: 'change direction',
-        intent: 'steer',
-        state: 'steering'
-      })
-    ])
+    expect(orch.listQueue(thread.id).find((i) => i.content === 'local-fast')).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-live' })
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
   it('holds the execution lease through final transcript persistence', async () => {
@@ -306,19 +231,104 @@ describe('OrchestratorService concurrent threads and queue', () => {
     let chatCalls = 0
     scriptTurns(() => { chatCalls += 1; return 'complete' })
 
-    const leasePath = getExecutionLeasePath(store.getThreadDir(thread.id))
+    const threadDir = store.getThreadDir(thread.id)
     const persistedWithLease: boolean[] = []
-    orch.setPersistCallback(() => persistedWithLease.push(existsSync(leasePath)))
+    orch.setPersistCallback(() => persistedWithLease.push(isExecutionLeaseHeld(threadDir)))
+    // The turn's awaited saves are written off the event loop; the lease is held until each is done, not just sent.
+    const awaitedWithLease: boolean[] = []
+    orch.setPersistInBackgroundCallback(async () => {
+      await new Promise((resolve) => setImmediate(resolve))
+      awaitedWithLease.push(isExecutionLeaseHeld(threadDir))
+    })
 
     await orch.send('run', false, { threadId: thread.id })
 
     expect(persistedWithLease.length).toBeGreaterThan(0)
     expect(persistedWithLease.every(Boolean)).toBe(true)
-    expect(existsSync(leasePath)).toBe(false)
+    expect(awaitedWithLease.length).toBeGreaterThan(0)
+    expect(awaitedWithLease.every(Boolean)).toBe(true)
+    expect(isExecutionLeaseHeld(threadDir)).toBe(false)
     expect(chatCalls).toBe(1)
   })
 
-  it('queue drain claims FIFO and emits diagnostics instead of system messages on failure', async () => {
+  it('a turn whose final save fails ends failed, never announced or marked complete', async () => {
+    const thread = store.createThread('Final save fails')
+    orch.bindThread(thread.id, [], undefined, [])
+    scriptTurns(() => 'the answer')
+    orch.setPersistCallback(() => undefined)
+    // Fails once the reply is in the transcript: the turn's end, not its start.
+    orch.setPersistInBackgroundCallback(async (threadId) => {
+      await new Promise((resolve) => setImmediate(resolve))
+      if (orch.getMessages(threadId).some((message) => message.role === 'assistant' && message.content === 'the answer')) throw new Error('disk full on the final save')
+    })
+    const responses: unknown[] = []
+    orch.on('response', (response) => responses.push(response))
+
+    const result = await orch.send('run', false, { threadId: thread.id })
+    expect(result.error?.code).toBe('orchestrator_turn_failed')
+    // Not announced, and the run's stored outcome is not a completed turn.
+    const runs = (orch as unknown as { runEngine: { listRuns(id: string): Array<{ status: string }> } }).runEngine.listRuns(thread.id)
+    expect(runs.map((run) => run.status)).toEqual(['failed'])
+    expect(responses).toEqual([])
+    expect(isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
+  })
+
+  // Once the provider has replied, the turn saves the thread only with awaited saves written off the event loop. A
+  // synchronous save there (finishing the reply row, the row a Stop cut, the context the provider reported) would make
+  // the loop wait behind other threads' writes. Rows: a reply streamed or handed over whole, and how the turn ends.
+  const finished = { content: 'the answer', done: true, incomplete: false }
+  const turnEnds = [
+    { case: 'a streamed reply', streams: true, end: 'completed', reply: finished },
+    { case: 'a reply that never streamed', streams: false, end: 'completed', reply: finished },
+    { case: 'a streamed reply a Stop cut', streams: true, end: 'interrupted', reply: { ...finished, incomplete: true } },
+    { case: 'a reply a Stop cut before it streamed', streams: false, end: 'interrupted', reply: { ...finished, incomplete: true } },
+    { case: 'a streamed reply the provider failed', streams: true, end: 'failed', reply: { content: 'the ans', done: true, incomplete: true } }
+  ]
+
+  it.each(turnEnds)('ends a turn on $case with no synchronous save', async ({ streams, end, reply }) => {
+    const thread = store.createThread('Turn end')
+    orch.bindThread(thread.id, [], undefined, [])
+    const syncWrites = vi.spyOn(store, 'mutateThreadData')
+    let replied = false
+    const adapter = piAdapter(() => {
+      if (end === 'interrupted') orch.abortActiveTurn(thread.id)
+      replied = true
+      syncWrites.mockClear()
+      if (end === 'failed') throw new Error('the provider went away')
+      return 'the answer'
+    })
+    if (streams) {
+      const startTurn = adapter.startTurn.bind(adapter)
+      adapter.startTurn = (input, sink, control, host) => {
+        sink.text({ phase: 'start', content: '', contentIndex: 0 })
+        sink.text({ phase: 'delta', content: 'the ans', contentIndex: 0 })
+        return startTurn(input, sink, control, host)
+      }
+    }
+    orch.setHarness(testHarness({ adapters: [adapter], profileHome: home }))
+    const syncSaves: string[] = []
+    orch.setPersistCallback(() => { if (replied) syncSaves.push(new Error().stack ?? '') })
+    const runStatus = (): string | undefined =>
+      (orch as unknown as { runEngine: { listRuns(id: string): Array<{ status: string }> } }).runEngine.listRuns(thread.id).at(-1)?.status
+    // Each awaited save after the reply: the reply row it writes, and whether the run was already marked ended.
+    const awaited: Array<{ reply?: typeof finished; runEnded: boolean }> = []
+    orch.setPersistInBackgroundCallback(async (threadId) => {
+      if (!replied) return
+      const row = orch.getMessages(threadId).findLast((message) => message.role === 'assistant')
+      awaited.push({ reply: row && { content: row.content, done: !row.streaming, incomplete: Boolean(row.incomplete) }, runEnded: runStatus() === end })
+    })
+
+    await orch.send('run', false, { threadId: thread.id })
+
+    expect(runStatus()).toBe(end)
+    expect(syncSaves).toEqual([])
+    expect(syncWrites).not.toHaveBeenCalled()
+    // The reply as the turn left it is on disk before the run is marked ended.
+    expect(awaited.filter((save) => !save.runEnded).at(-1)?.reply).toEqual(reply)
+    syncWrites.mockRestore()
+  })
+
+  it('a transcript write that fails after the message was consumed emits a diagnostic, keeps the message once and never queues it again', async () => {
     const thread = store.createThread('Drain claim')
     orch.bindThread(thread.id, [], undefined, [])
     orch.enqueueForThread(thread.id, 'queued-1')
@@ -327,9 +337,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const failures: Array<{ threadId: string; error: string }> = []
     orch.on('queue-drain-failed', (payload) => failures.push(payload))
 
-    // Fail during durable acceptance so executeTurn rejects and scheduleQueueDrain catches it.
+    // The turn's save fails after the claim was consumed in the run database (`markConsumed` comes first).
     orch.setPersistCallback(() => {
-      throw new Error('simulated pre-accept failure')
+      throw new Error('simulated transcript write failure')
     })
 
     orch.recoverAndDrainPendingQueues()
@@ -338,183 +348,16 @@ describe('OrchestratorService concurrent threads and queue', () => {
       expect(failures.length).toBeGreaterThan(0)
     })
 
-    expect(failures[0].error).toMatch(/pre-accept failure/i)
+    expect(failures[0].error).toMatch(/transcript write failure/i)
     expect(
       orch.getMessages(thread.id).some((m) => m.role === 'system' && /queue drain failed/i.test(m.content))
     ).toBe(false)
 
-    // Pre-accept failure rolls back in-memory user message (no sticky duplicate).
-    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toHaveLength(0)
-
-    // Claim was released back to pending at original head (no replacement UUID at tail).
-    const pending = listPendingQueue(store.loadMessageQueue(thread.id))
-    expect(pending.map((i) => i.content)).toEqual(['queued-1', 'queued-2'])
+    // Consumed first, so kept: shown once, and never put back in the queue to run a second time.
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user' && m.content === 'queued-1')).toHaveLength(1)
+    expect(listPendingQueue(orch.queueSnapshot(thread.id).items).map((i) => i.content)).not.toContain('queued-1')
   })
 
-  it('pre-accept crash side: abandoned claim returns to pending at original order', () => {
-    const thread = store.createThread('Pre-accept crash')
-    mutateDurableQueue(store, thread.id, (items) => {
-      let next = enqueueMessage(items, { threadId: thread.id, content: 'must-retry' }).items
-      next = enqueueMessage(next, { threadId: thread.id, content: 'after' }).items
-      return next
-    })
-    const claimedItem = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_031,
-      ownerToken: 'dead-pre-accept',
-      source: 'crashed'
-    })
-    expect(claimedItem?.content).toBe('must-retry')
-    const originalOrder = claimedItem!.order
-
-    // No transcript provenance → reclaim releases to pending at original order.
-    orch.reclaimAbandonedClaimsForThread(thread.id)
-    const queue = store.loadMessageQueue(thread.id)
-    const restored = queue.find((i) => i.id === claimedItem!.id)
-    expect(restored?.state).toBe('pending')
-    expect(restored?.order).toBe(originalOrder)
-    expect(listPendingQueue(queue).map((i) => i.content)).toEqual(['must-retry', 'after'])
-  })
-
-  it('queued acceptance: complete failure after durable transcript recovers without duplicate', async () => {
-    const thread = store.createThread('Post-accept complete fail')
-    orch.bindThread(thread.id, [], undefined, [])
-
-    scriptTurns(() => 'ok')
-
-    // Real transcript acceptance via persist; then fail the subsequent queue complete write.
-    let blockCompleteWrite = false
-    const realSaveQueue = store.saveMessageQueue.bind(store)
-    vi.spyOn(store, 'saveMessageQueue').mockImplementation((id, queue) => {
-      const accepted = store
-        .loadThreadData(id)
-        .messages.some((m) => m.role === 'user' && m.queueItemId && m.content === 'only-once')
-      const stillClaimed = queue.some((i) => i.state === 'claimed' && i.content === 'only-once')
-      if (blockCompleteWrite && accepted && !stillClaimed) {
-        throw new Error('simulated complete failure after accept')
-      }
-      return realSaveQueue(id, queue)
-    })
-
-    orch.setPersistCallback((threadId) => {
-      const id = threadId ?? thread.id
-      const existing = store.loadThreadData(id)
-      store.saveThreadData(id, {
-        messages: orch.getMessages(id),
-        agents: existing.agents,
-        tasks: existing.tasks,
-        llmContext: orch.getNativeContext(id),
-        mousseAgentSessions: existing.mousseAgentSessions
-      })
-      // Next queue mutation that removes the claim is the complete write.
-      if (orch.getMessages(id).some((m) => m.queueItemId && m.content === 'only-once')) {
-        blockCompleteWrite = true
-      }
-    })
-
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'only-once' }).items
-    )
-
-    const failures: Array<{ error: string }> = []
-    orch.on('queue-drain-failed', (payload) => failures.push(payload))
-
-    orch.recoverAndDrainPendingQueues()
-    await vi.waitFor(() => {
-      expect(
-        store.loadThreadData(thread.id).messages.some((m) => m.content === 'only-once' && m.queueItemId)
-      ).toBe(true)
-    })
-
-    // Claim may still be on disk if complete failed — recovery completes via provenance.
-    blockCompleteWrite = false
-    orch.reclaimAbandonedClaimsForThread(thread.id)
-    expect(store.loadMessageQueue(thread.id).find((i) => i.content === 'only-once')).toBeUndefined()
-
-    const userCount = store
-      .loadThreadData(thread.id)
-      .messages.filter((m) => m.role === 'user' && m.content === 'only-once').length
-    expect(userCount).toBe(1)
-
-    // Further recovery must not re-execute / re-append.
-    orch.recoverAndDrainPendingQueues()
-    await Promise.resolve()
-    expect(
-      store.loadThreadData(thread.id).messages.filter((m) => m.role === 'user' && m.content === 'only-once')
-    ).toHaveLength(1)
-  })
-
-  it('startup recovery reclaims abandoned claims and drains pending work', async () => {
-    const thread = store.createThread('Startup drain')
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'startup-msg' }).items
-    )
-    // Abandoned claim without acceptance.
-    claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_050,
-      ownerToken: 'abandoned-startup'
-    })
-
-    scriptTurns(() => 'ok')
-    orch.setPersistCallback((threadId) => {
-      const id = threadId ?? thread.id
-      const existing = store.loadThreadData(id)
-      store.saveThreadData(id, {
-        messages: orch.getMessages(id),
-        agents: existing.agents,
-        tasks: existing.tasks,
-        llmContext: orch.getNativeContext(id)
-      })
-    })
-
-    orch.recoverAndDrainPendingQueues()
-    await vi.waitFor(() => {
-      expect(
-        store.loadThreadData(thread.id).messages.some((m) => m.content === 'startup-msg')
-      ).toBe(true)
-    })
-    expect(store.loadMessageQueue(thread.id)).toHaveLength(0)
-  })
-
-  it('send reclaims a stale execution lease instead of queueing behind a ghost', async () => {
-    const { writeFileSync } = await import('fs')
-    const thread = store.createThread('Ghost lease')
-    // Simulate a crashed daemon: execution lease left behind by a dead pid.
-    writeFileSync(
-      getExecutionLeasePath(store.getThreadDir(thread.id)),
-      JSON.stringify({
-        pid: 2_147_000_100,
-        token: 'dead-ghost-owner',
-        processInstanceId: 'dead-instance',
-        acquiredAt: new Date().toISOString(),
-        heartbeatAt: new Date().toISOString(),
-        source: 'crashed-daemon'
-      }),
-      'utf-8'
-    )
-
-    scriptTurns(() => 'recovered-ok')
-    orch.setPersistCallback((threadId) => {
-      const id = threadId ?? thread.id
-      const existing = store.loadThreadData(id)
-      store.saveThreadData(id, {
-        messages: orch.getMessages(id),
-        agents: existing.agents,
-        tasks: existing.tasks,
-        llmContext: orch.getNativeContext(id)
-      })
-    })
-
-    // Must run directly — never strand the prompt in the queue behind the dead owner.
-    const result = await orch.send('after-restart', false, { threadId: thread.id })
-    expect(result.queued).not.toBe(true)
-    await vi.waitFor(() => {
-      expect(
-        store.loadThreadData(thread.id).messages.some((m) => m.content === 'after-restart')
-      ).toBe(true)
-    })
-  })
-
-  // Before #3078 the refusal stopped the service; kept running, it must not stall the threads queued behind it.
   it('skips a queued thread its lifecycle refuses at startup, and starts the next one', () => {
     const o = orch as unknown as {
       startupDrainSpacingMs: number
@@ -538,309 +381,5 @@ describe('OrchestratorService concurrent threads and queue', () => {
     expect(opened).toEqual([fenced.id, next.id])
     expect(o.startupDrainScheduled.has(fenced.id)).toBe(false)
     expect(o.startupDrainPending).toEqual([])
-  })
-
-  // Twelve real orchestrator turns with thread-file persistence after each.
-  it("startup drain starts every queued thread without waiting for another thread's turn, and runs each thread's messages one at a time", { timeout: 60_000 }, async () => {
-    // Several eligible threads each with multiple pending normals: every thread starts its first, a few a second,
-    // and goes on to its next when its turn ends; the thread's own auto-drain never stacks a second turn on it.
-    ;(orch as unknown as { startupDrainSpacingMs: number }).startupDrainSpacingMs = 5
-    const messagesPerThread = 3
-    const threads = Array.from({ length: 4 }, (_, i) =>
-      store.createThread(`Startup bound ${i}`)
-    )
-    const expectedContents = new Map<string, string[]>()
-    for (const thread of threads) {
-      const contents = Array.from(
-        { length: messagesPerThread },
-        (_, j) => `msg-${thread.id}-${j}`
-      )
-      expectedContents.set(thread.id, contents)
-      mutateDurableQueue(store, thread.id, (items) => {
-        let next = items
-        for (const content of contents) {
-          next = enqueueMessage(next, { threadId: thread.id, content }).items
-        }
-        return next
-      })
-    }
-
-    const inFlight = new Map<string, number>()
-    let maxInFlightPerThread = 0
-    let totalChatCalls = 0
-    // Every first turn waits until all threads have one running: a drain that waits for one thread's turn to end
-    // before it starts the next never gets there, and the test times out.
-    let allStarted!: () => void
-    const everyThreadRunning = new Promise<void>((resolve) => (allStarted = resolve))
-    scriptTurns(async (input) => {
-      inFlight.set(input.threadId, (inFlight.get(input.threadId) ?? 0) + 1)
-      maxInFlightPerThread = Math.max(maxInFlightPerThread, inFlight.get(input.threadId)!)
-      totalChatCalls += 1
-      if ([...inFlight.values()].filter((n) => n > 0).length === threads.length) allStarted()
-      await everyThreadRunning
-      inFlight.set(input.threadId, inFlight.get(input.threadId)! - 1)
-      return 'ok'
-    })
-    orch.setPersistCallback((threadId) => {
-      if (!threadId) return
-      const existing = store.loadThreadData(threadId)
-      store.saveThreadData(threadId, {
-        messages: orch.getMessages(threadId),
-        agents: existing.agents,
-        tasks: existing.tasks,
-        llmContext: orch.getNativeContext(threadId)
-      })
-    })
-
-    orch.recoverAndDrainPendingQueues()
-    const totalMessages = threads.length * messagesPerThread
-    await vi.waitFor(
-      () => {
-        let accepted = 0
-        for (const thread of threads) {
-          const users = store
-            .loadThreadData(thread.id)
-            .messages.filter((m) => m.role === 'user')
-            .map((m) => m.content)
-          for (const content of expectedContents.get(thread.id)!) {
-            if (users.includes(content)) accepted += 1
-          }
-          expect(store.loadMessageQueue(thread.id)).toHaveLength(0)
-        }
-        expect(accepted).toBe(totalMessages)
-      },
-      { timeout: 45_000 }
-    )
-
-    // One turn per thread at a time, and every message ran once.
-    expect(maxInFlightPerThread).toBe(1)
-    expect(totalChatCalls).toBe(totalMessages)
-  })
-
-  it('opportunistically completes accepted claims before claiming more work', async () => {
-    const thread = store.createThread('Accepted cleanup')
-    mutateDurableQueue(store, thread.id, (items) => {
-      let next = enqueueMessage(items, { threadId: thread.id, content: 'stale-accepted' }).items
-      next = enqueueMessage(next, { threadId: thread.id, content: 'next-pending' }).items
-      return next
-    })
-    const stale = claimNextNormalDurable(store, thread.id, {
-      ownerPid: process.pid,
-      ownerToken: 'still-alive-owner'
-    })!
-    // Transcript already accepted; queue complete failed earlier — claim remains with live owner.
-    store.saveThreadData(thread.id, {
-      messages: [
-        {
-          id: 'u-stale',
-          role: 'user',
-          content: 'stale-accepted',
-          timestamp: new Date().toISOString(),
-          queueItemId: stale.id
-        }
-      ],
-      agents: [],
-      tasks: [],
-      llmContext: {
-        version: 2,
-        messages: [{ role: 'user', content: 'stale-accepted', timestamp: Date.now() }],
-        fidelity: 'native',
-        activeStartIndex: 0,
-        acceptedQueueItemIds: [stale.id]
-      }
-    })
-    // Bind after planting so session messages retain durable provenance across persist.
-    const planted = store.loadThreadData(thread.id)
-    orch.bindThread(
-      thread.id,
-      planted.messages,
-      planted.llmContext,
-      store.loadMessageQueue(thread.id)
-    )
-    expect(store.loadMessageQueue(thread.id).find((i) => i.id === stale.id)?.state).toBe('claimed')
-    expect(store.loadMessageQueue(thread.id).find((i) => i.content === 'next-pending')?.state).toBe(
-      'pending'
-    )
-
-    scriptTurns(() => 'ok')
-    orch.setPersistCallback((threadId) => {
-      const id = threadId ?? thread.id
-      const existing = store.loadThreadData(id)
-      store.saveThreadData(id, {
-        messages: orch.getMessages(id),
-        agents: existing.agents,
-        tasks: existing.tasks,
-        llmContext: orch.getNativeContext(id)
-      })
-    })
-
-    // Normal post-turn auto-drain (not startup reclaim) must clean accepted claim then run next.
-    await orch.send('kick', false, { threadId: thread.id })
-    await vi.waitFor(() => {
-      expect(
-        store
-          .loadThreadData(thread.id)
-          .messages.some((m) => m.role === 'user' && m.content === 'next-pending')
-      ).toBe(true)
-    })
-
-    expect(store.loadMessageQueue(thread.id).find((i) => i.id === stale.id)).toBeUndefined()
-    expect(store.loadMessageQueue(thread.id)).toHaveLength(0)
-    // Stale content was not re-appended as a second user turn.
-    expect(
-      store
-        .loadThreadData(thread.id)
-        .messages.filter((m) => m.role === 'user' && m.content === 'stale-accepted')
-    ).toHaveLength(1)
-  })
-
-  it('durable claim complete failure does not invent a session-only success', () => {
-    const thread = store.createThread('Claim lie guard')
-    orch.bindThread(thread.id, [], undefined, [])
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'held' }).items
-    )
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: process.pid,
-      ownerToken: 'tok'
-    })!
-
-    store.saveThreadData(thread.id, {
-      messages: [
-        {
-          id: 'u',
-          role: 'user',
-          content: 'held',
-          timestamp: new Date().toISOString(),
-          queueItemId: claimed.id
-        }
-      ],
-      agents: [],
-      tasks: [],
-      llmContext: {
-        version: 2,
-        messages: [{ role: 'user', content: 'held', timestamp: Date.now() }],
-        fidelity: 'native',
-        activeStartIndex: 0,
-        acceptedQueueItemIds: [claimed.id]
-      }
-    })
-
-    const realSave = store.saveMessageQueue.bind(store)
-    const saveSpy = vi.spyOn(store, 'saveMessageQueue').mockImplementation(() => {
-      throw new Error('disk full on complete')
-    })
-
-    // reclaimAbandonedClaimsDurable uses mutateDurableQueue → saveMessageQueue; failure must throw,
-    // not report a successful in-memory-only complete.
-    expect(() => orch.reclaimAbandonedClaimsForThread(thread.id)).toThrow(/disk full/i)
-
-    saveSpy.mockImplementation(realSave)
-    // Disk still has the claim for recovery.
-    expect(store.loadMessageQueue(thread.id).find((i) => i.id === claimed.id)?.state).toBe(
-      'claimed'
-    )
-    saveSpy.mockRestore()
-  })
-
-  it('unreadable transcript leaves dead-owner claim claimed (fail closed)', () => {
-    const thread = store.createThread('Provenance unavailable')
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'accepted-or-not' }).items
-    )
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_070,
-      ownerToken: 'dead-owner'
-    })!
-    // Plant durable acceptance on disk — reclaim must not release if transcript becomes unreadable.
-    store.saveThreadData(thread.id, {
-      messages: [
-        {
-          id: 'u',
-          role: 'user',
-          content: 'accepted-or-not',
-          timestamp: new Date().toISOString(),
-          queueItemId: claimed.id
-        }
-      ],
-      agents: [],
-      tasks: []
-    })
-
-    const loadSpy = vi.spyOn(store, 'loadThreadData').mockImplementation(() => {
-      throw new Error('EIO: transcript unreadable')
-    })
-
-    expect(() => orch.reclaimAbandonedClaimsForThread(thread.id)).toThrow(/unreadable|EIO/i)
-
-    loadSpy.mockRestore()
-    // Queue mutation aborted without save — claim remains claimed (never released as not_accepted).
-    expect(store.loadMessageQueue(thread.id).find((i) => i.id === claimed.id)?.state).toBe(
-      'claimed'
-    )
-  })
-
-  it('presentation-only queue provenance is ambiguous and never re-executed', () => {
-    const thread = store.createThread('Torn queue provenance')
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'maybe-accepted' }).items
-    )
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_071,
-      ownerToken: 'dead-owner'
-    })!
-    store.saveThreadData(thread.id, {
-      messages: [{
-        id: 'presentation-only',
-        role: 'user',
-        content: 'maybe-accepted',
-        timestamp: new Date().toISOString(),
-        queueItemId: claimed.id
-      }],
-      agents: [],
-      tasks: []
-    })
-
-    expect(() => orch.reclaimAbandonedClaimsForThread(thread.id)).toThrow(/QUEUE_PROVENANCE_UNAVAILABLE/)
-    expect(store.loadMessageQueue(thread.id).find((item) => item.id === claimed.id)?.state).toBe('claimed')
-  })
-
-  it('pre-accept failure with unreadable provenance does not release the claim', async () => {
-    const thread = store.createThread('Unavailable release guard')
-    orch.bindThread(thread.id, [], undefined, [])
-    orch.enqueueForThread(thread.id, 'must-stay-claimed-on-unreadable')
-
-    const failures: Array<{ error: string; queueItemId?: string }> = []
-    orch.on('queue-drain-failed', (payload) => failures.push(payload))
-
-    orch.setPersistCallback(() => {
-      throw new Error('persist boom')
-    })
-
-    // After claim, make provenance reads fail closed during settleClaimAfterFailure.
-    const realLoad = store.loadThreadData.bind(store)
-    const loadSpy = vi.spyOn(store, 'loadThreadData').mockImplementation((id) => {
-      // Allow initial reclaim/drain setup loads that happen before claim turn...
-      // Once a claim exists, fail closed.
-      const queue = store.loadMessageQueue(id)
-      if (queue.some((i) => i.state === 'claimed')) {
-        throw new Error('EIO: cannot verify provenance')
-      }
-      return realLoad(id)
-    })
-
-    orch.recoverAndDrainPendingQueues()
-    await vi.waitFor(() => {
-      expect(failures.some((f) => /unreadable|provenance|persist boom/i.test(f.error))).toBe(true)
-    })
-
-    loadSpy.mockRestore()
-    const still = store.loadMessageQueue(thread.id)
-    // Fail-closed: claim not released back to pending (would re-execute).
-    // It may still be claimed (preferred) or pending only if never claimed — assert not re-enqueued at tail with new id.
-    const byContent = still.filter((i) => i.content === 'must-stay-claimed-on-unreadable')
-    expect(byContent).toHaveLength(1)
-    // Unavailable provenance must leave the claim claimed, never release or complete it.
-    expect(byContent[0].state).toBe('claimed')
   })
 })

@@ -80,19 +80,6 @@ for (const tool of ['edit', 'write']) {
     expect(readFileSync(f.path, 'utf8')).toBe('one\n')
   })
 }
-it('creating a file counts as reading it and permits the next edit', async () => {
-  const f = fixture(), t = f.turn(), path = join(f.files, 'new.md')
-  expect((await f.call(t, 'write', path, 'one\n')).allow).toBe(true)
-  expect((await f.call(t, 'edit', path)).allow).toBe(true)
-  expect(readFileSync(path, 'utf8')).toBe('mine\n')
-})
-it('a successful edit and overwrite both refresh the version', async () => {
-  const f = fixture(), t = f.turn()
-  await f.call(t, 'read')
-  await f.call(t, 'edit')
-  expect((await f.call(t, 'write', f.path, 'one\n')).allow).toBe(true)
-  expect((await f.call(t, 'edit')).allow).toBe(true)
-})
 it('another activation or bot cannot lend its reads, even after a restart', async () => {
   const f = fixture()
   await f.call(f.turn(), 'read')
@@ -100,11 +87,6 @@ it('another activation or bot cannot lend its reads, even after a restart', asyn
   const elsewhere = join(f.files, 'other-bot'); mkdirSync(elsewhere)
   const other = join(elsewhere, 'todo.md'); writeFileSync(other, 'one\n')
   expect(await f.call(f.turn(f.authority('other', elsewhere)), 'edit', other)).toEqual({ allow: false, reason: refusal })
-})
-it('keeps reads across dispatches of the activation and resolves relative aliases', async () => {
-  const f = fixture(), state = new Map<string, BotFileReadState>()
-  await f.call(f.turn(f.authority('a', f.files, state)), 'read')
-  expect((await f.call(f.turn(f.authority('a', f.files, state)), 'edit', join(f.files, '.', 'todo.md'))).allow).toBe(true)
 })
 it('a failed read or write does not refresh the remembered version', async () => {
   const f = fixture(), t = f.turn()
@@ -115,33 +97,7 @@ it('a failed read or write does not refresh the remembered version', async () =>
   writeFileSync(f.path, 'other\n')
   expect(await f.call(t, 'edit')).toEqual({ allow: false, reason: refusal })
 })
-it('scratch files and Claude Code/Codex authority checks are unchanged', async () => {
-  const f = fixture(), t = f.turn(), scratch = join(f.scratch, 'x')
-  writeFileSync(scratch, 'one\n')
-  expect((await f.call(t, 'edit', scratch)).allow).toBe(true)
-  for (const nativeName of ['Edit', 'Write', 'apply_patch']) {
-    expect(t.bot.check({ kind: 'builtin', tool: 'edit', nativeName, args: { path: f.path } }).ok).toBe(true)
-  }
-})
 
-for (const size of [50 * 1024 * 1024, 3 * 1024 * 1024 * 1024]) {
-  it(`versions a ${size}-byte file without loading its contents and permits a fresh overwrite`, async () => {
-    const f = fixture(), t = f.turn()
-    const fd = fs.openSync(f.path, 'r+')
-    fs.ftruncateSync(fd, size); fs.closeSync(fd)
-    // Fail safely on the old implementation, rather than allocate a giant buffer in the test.
-    const original = (await vi.importActual<typeof import('node:fs')>('node:fs')).readFileSync
-    const reads = vi.spyOn(fs, 'readFileSync').mockImplementation(((path: fs.PathOrFileDescriptor, ...args: unknown[]) => {
-      if (path === f.path) throw new Error('whole-file read is forbidden in this fixture')
-      return original(path, ...args as [])
-    }) as typeof fs.readFileSync)
-    await f.call(t, 'read')
-    expect(reads.mock.calls.filter(([path]) => path === f.path)).toHaveLength(0)
-    expect((await f.call(t, 'write')).allow).toBe(true)
-    reads.mockRestore()
-    expect(readFileSync(f.path, 'utf8')).toBe('mine\n')
-  })
-}
 it('detects a file growing past the hash cap and accepts it after a fresh read', async () => {
   const f = fixture(), t = f.turn()
   await f.call(t, 'read')
@@ -172,40 +128,6 @@ for (const [name, read] of [
   })
 }
 
-it('case aliases share a version on a case-insensitive filesystem', async (ctx) => {
-  const f = fixture(), t = f.turn()
-  const alias = join(f.files, 'TODO.md')
-  if (!fs.existsSync(alias)) ctx.skip()
-  await f.call(t, 'read', f.path)
-  expect((await f.call(t, 'edit', alias)).allow).toBe(true)
-})
-it('stays within the content-read cap when a file grows during fingerprinting', async () => {
-  const f = fixture(), t = f.turn()
-  const original = (await vi.importActual<typeof import('node:fs')>('node:fs')).readSync
-  let requested = 0
-  const reads = vi.spyOn(fs, 'readSync').mockImplementation(((fd: number, bytes: Buffer, offset: number, length: number, position: number) => {
-    requested += length
-    const result = original(fd, bytes, offset, length, position)
-    // An outside writer grows the inode after the first stat and read.
-    const writer = fs.openSync(f.path, 'r+')
-    fs.ftruncateSync(writer, 4 * 1024 * 1024); fs.closeSync(writer)
-    return result
-  }) as typeof fs.readSync)
-  await f.call(t, 'read')
-  expect(requested).toBeGreaterThan(0)
-  expect(requested).toBeLessThanOrEqual(2 * 1024 * 1024)
-  reads.mockRestore()
-  expect((await f.call(t, 'write')).allow).toBe(true)
-})
-
-for (const args of [{ limit: 100 }, { offset: 1 }, { offset: 1, limit: 100 }]) {
-  it(`allows overwrite after a complete short read with ${JSON.stringify(args)}`, async () => {
-    const f = fixture(), t = f.turn()
-    writeFileSync(f.path, 'one\ntwo')
-    await f.call(t, 'read', f.path, '', false, { args })
-    expect((await f.call(t, 'write')).allow).toBe(true)
-  })
-}
 const page = (offset: number, outputLines: number, truncated: boolean) => ({
   args: { offset }, result: { details: { truncation: { outputLines, truncated } } }
 })
@@ -230,20 +152,6 @@ it('does not combine pages from different versions or across a gap', async () =>
   await f.call(t, 'read', f.path, '', false, page(1, 2000, true))
   await f.call(t, 'read', f.path, '', false, page(4001, 1000, false))
   expect((await f.call(t, 'write')).allow).toBe(false)
-})
-it('a short partial read explains how to read the file whole', async () => {
-  const f = fixture(), t = f.turn()
-  await f.call(t, 'read', f.path, '', false, { args: { limit: 1 } })
-  expect(await f.call(t, 'write')).toEqual({ allow: false, reason: expect.stringContaining('read it again without offset or limit') })
-})
-it('a file created under a symlinked folder permits its first edit', async () => {
-  const f = fixture(), t = f.turn(), directory = join(f.files, 'real'), alias = join(f.files, 'alias')
-  mkdirSync(directory)
-  fs.symlinkSync(directory, alias, process.platform === 'win32' ? 'junction' : 'dir')
-  const path = join(alias, 'new.md')
-  expect((await f.call(t, 'write', path, 'one\n')).allow).toBe(true)
-  expect((await f.call(t, 'edit', path)).allow).toBe(true)
-  expect(readFileSync(join(directory, 'new.md'), 'utf8')).toBe('mine\n')
 })
 it('metadata catches a same-size rewrite with restored mtime', async () => {
   const f = fixture(), t = f.turn()

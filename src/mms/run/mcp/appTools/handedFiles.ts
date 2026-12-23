@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { BOT_ATTACH_TOOL as BOT_FILES_ATTACH } from '../../../../shared/bots/personal/manifest'
 import { MAX_HANDED_FILE_CAPTION_CHARS, MAX_HANDED_FILE_NAME_CHARS, MAX_HANDED_FILES } from '../../../../shared/handedFiles'
 import { HANDED_FILES_SHOWN_TEXT, HandedFilesArgumentsError } from '../../../handedFiles/attach'
@@ -10,7 +11,7 @@ import { plainSchema, type AppToolTurn, type MousseTool } from './types'
 export const FILES_ATTACH_TOOL: Tool = {
   name: 'files_attach',
   description:
-    `Give the person files you made or found: each shows as a file they can open under your reply. Use this instead of writing a file's path or a link to it. Full paths; in a thread, a path in its folder works too. At most ${MAX_HANDED_FILES} files per reply; folders are refused (attach the files in them).`,
+    `Attach only files the user requested or primary deliverables: each shows as a file they can open under your reply. Attach each once, in final form; keep workspace source references as links, and skip intermediate, incidental, or unchanged duplicate files. Full paths; in a thread, a path in its folder works too. At most ${MAX_HANDED_FILES} files per reply; folders are refused (attach the files in them).`,
   parameters: Type.Object({
     files: Type.Array(Type.Object({
       path: Type.String({ description: 'The file\'s full path (in a thread, also its path in the thread\'s folder).' }),

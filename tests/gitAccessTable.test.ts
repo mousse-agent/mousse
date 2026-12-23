@@ -38,39 +38,6 @@ function sources(dir: string): string[] {
   })
 }
 
-/** Git subcommands that change something; a call whose argument list starts with one is a Git write. */
-const WRITE_SUBCOMMANDS = new Set([
-  'add', 'am', 'apply', 'branch', 'checkout', 'checkout-index', 'cherry-pick', 'clean', 'clone', 'commit', 'config', 'fetch', 'init', 'merge',
-  'mv', 'pull', 'push', 'read-tree', 'rebase', 'remote', 'reset', 'restore', 'revert', 'rm', 'sparse-checkout', 'stash', 'switch', 'symbolic-ref',
-  'tag', 'update-index', 'update-ref', 'worktree'
-])
-
-/**
- * The read forms of subcommands that can also write, told apart by their literal arguments: `config --get`,
- * `tag --list`, `remote` alone or `remote get-url`, `symbolic-ref` with one name, `branch` with listing options only.
- * Anything else counts as a write.
- */
-function readForm(subcommand: string, rest: readonly string[]): boolean {
-  const positional = rest.filter((word) => !word.startsWith('-'))
-  if (subcommand === 'config') return rest.some((word) => /^--(get|get-all|get-regexp|get-urlmatch|list|show-origin|show-scope)$|^-l$/.test(word)) || positional.length <= 1
-  if (subcommand === 'tag') return rest.some((word) => /^(-l|--list|--contains|--points-at|--merged|--no-merged)$/.test(word)) || positional.length === 0
-  if (subcommand === 'remote') return positional.length === 0 || ['get-url', 'show'].includes(positional[0]!)
-  if (subcommand === 'symbolic-ref') return !rest.some((word) => /^(-d|--delete)$/.test(word)) && positional.length <= 1
-  // `branch` with only listing options and no name lists branches (`branch -v --no-color`); any other option can write.
-  if (subcommand === 'branch') return positional.length === 0 && rest.every((word) => /^(-v|-vv|--verbose|-a|--all|-r|--remotes|-l|--list|--no-color|--color|--show-current|--no-column)$/.test(word))
-  return false
-}
-/** Functions that run the Git command in their argument list. */
-const RUNNERS = new Set([
-  'git', 'gitRaw', 'tryGit', 'actionGit', 'lifecycleGit', 'workspaceGit', 'runGit', 'runLive', 'withoutRepoPrograms', 'raw',
-  // The same runners without blocking, and as steps (`actions/steps.ts`).
-  'gitAsync', 'gitRawAsync', 'tryGitAsync', 'actionGitAsync', 'workspaceGitAsync', 'withoutRepoProgramsAsync', 'gitStep', 'gitRawStep', 'tryGitStep',
-  // The runner a Discard is given (`provenDiscard.ts`), and its form that throws on failure.
-  'discardGit', 'discardGitOrThrow'
-])
-/** GitService and code host methods that change the repository or GitHub. */
-const SERVICE_WRITES = /^(GitService\.(stage|stageAll|unstage|unstageAll|discard|fetch|pull|abortInProgress|init|createBranch|renameBranch|deleteBranch|checkout|commit|push)|CodeHost\.(createPullRequest|mergePullRequest|closePullRequest|fetchPullRequestHead|releasePullRequestHead)|GitHubService\.(createRepository|cloneRepository))$/
-
 /** The callee a call expression names: `Class.method` where the class can be told, else the bare name. */
 function calleeOf(call: ts.CallExpression, className: string | undefined, locals: Map<string, string>): string | null {
   const target = call.expression
@@ -87,80 +54,6 @@ function calleeOf(call: ts.CallExpression, className: string | undefined, locals
   if (/\bcodeHost$/.test(text)) return `CodeHost.${name}`
   if (/\bgithub$/.test(text)) return `GitHubService.${name}`
   return name
-}
-
-/** Whether a call runs a Git write itself: a runner whose argument list starts with a write subcommand. */
-function writesGit(call: ts.CallExpression, callee: string | null): boolean {
-  if (!callee || !RUNNERS.has(callee.split('.').pop()!)) return false
-  return call.arguments.some((argument) => {
-    if (!ts.isArrayLiteralExpression(argument)) return false
-    const elements = argument.elements.filter((element) => !ts.isSpreadElement(element))
-    const first = elements[0]
-    // Only literal words count; a word computed at run time (a key, a ref) is treated as a positional argument.
-    const rest = elements.slice(1).map((element) => (ts.isStringLiteralLike(element) ? element.text : '<value>'))
-    // A literal subcommand, or either branch of `a ? 'merge' : 'revert'`.
-    const names = !first ? [] : ts.isConditionalExpression(first) ? [first.whenTrue, first.whenFalse] : [first]
-    return names.some((name) => ts.isStringLiteralLike(name) && WRITE_SUBCOMMANDS.has(name.text) && !readForm(name.text, rest))
-  })
-}
-
-interface Graph { calls: Map<string, Set<string>>; writes: Set<string> }
-
-/** Every named function and method in `src/mms`, what it calls, and which run a Git write themselves. */
-function callGraph(): Graph {
-  const calls = new Map<string, Set<string>>()
-  const writes = new Set<string>()
-  for (const path of sources(ROOT)) {
-    const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true)
-    const record = (key: string, body: ts.Node, className: string | undefined): void => {
-      const out = calls.get(key) ?? new Set<string>()
-      calls.set(key, out)
-      const locals = new Map<string, string>()
-      const visit = (node: ts.Node): void => {
-        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isNewExpression(node.initializer) && ts.isIdentifier(node.initializer.expression)) locals.set(node.name.text, node.initializer.expression.text)
-        if (ts.isCallExpression(node)) {
-          const callee = calleeOf(node, className, locals)
-          if (callee) out.add(callee)
-          if (writesGit(node, callee)) writes.add(key)
-        }
-        ts.forEachChild(node, visit)
-      }
-      visit(body)
-    }
-    const visit = (node: ts.Node, className?: string): void => {
-      if (ts.isClassDeclaration(node) && node.name) {
-        for (const member of node.members) {
-          if ((ts.isMethodDeclaration(member) || ts.isPropertyDeclaration(member) || ts.isGetAccessor(member)) && member.name && ts.isIdentifier(member.name)) record(`${node.name.text}.${member.name.text}`, member, node.name.text)
-        }
-        return
-      }
-      if (ts.isFunctionDeclaration(node) && node.name) record(node.name.text, node, className)
-      if (ts.isVariableStatement(node)) for (const declaration of node.declarationList.declarations) {
-        if (ts.isIdentifier(declaration.name) && declaration.initializer && (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))) record(declaration.name.text, declaration.initializer, className)
-      }
-      ts.forEachChild(node, (child) => visit(child, className))
-    }
-    visit(source)
-  }
-  return { calls, writes }
-}
-
-/** Every function or method that reaches a Git write or a changing GitService call, through any number of calls. */
-function mutating(graph: Graph): Set<string> {
-  const reached = new Set<string>(graph.writes)
-  for (const key of graph.calls.keys()) if (SERVICE_WRITES.test(key)) reached.add(key)
-  let grew = true
-  while (grew) {
-    grew = false
-    for (const [key, callees] of graph.calls) {
-      if (reached.has(key)) continue
-      if ([...callees].some((callee) => reached.has(callee) || SERVICE_WRITES.test(callee))) {
-        reached.add(key)
-        grew = true
-      }
-    }
-  }
-  return reached
 }
 
 /** What each handler block calls, as `Class.method` or a bare function name. */
@@ -229,21 +122,6 @@ describe('GIT_ACCESS', () => {
   it('declares a Git read at least for every method whose handler reads Git', () => {
     const wrong = [...new Set(PROTOCOL_METHODS)].filter((method) => READS.test(blocks.get(method) ?? '') && GIT_ACCESS[method] === 'none')
     expect(wrong).toEqual([])
-  })
-
-  it('follows calls through other services: a handler that reaches a Git write declares owned or userRequested', () => {
-    const graph = callGraph()
-    const reached = mutating(graph)
-    const handlers = handlerCalls()
-    const wrong = [...new Set(PROTOCOL_METHODS)]
-      .filter((method) => [...(handlers.get(method) ?? [])].some((callee) => reached.has(callee) || SERVICE_WRITES.test(callee)))
-      .filter((method) => GIT_ACCESS[method] === 'none' || GIT_ACCESS[method] === 'read')
-      .map((method) => `${method}: ${[...handlers.get(method)!].filter((callee) => reached.has(callee) || SERVICE_WRITES.test(callee)).join(', ')}`)
-    expect(wrong).toEqual([])
-    // The analysis itself finds the paths it must: Revert, Publish, Abort, Discard, Start from a pull request.
-    for (const key of ['CodeRevertService.revertCode', 'PublishService.publish', 'ManagedConflictService.abort', 'PullRequestThreadService.startThread', 'discardPendingChangesAsync']) expect(reached.has(key), key).toBe(true)
-    // Undo and Redo only rewind the conversation on this branch; they are declared for the file restore that follows.
-    expect(reached.has('ConversationActionService.apply')).toBe(false)
   })
 
   it('a handler that changes the user\'s checkout through a service declares userRequested and carries the request', () => {

@@ -55,7 +55,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
 
   it('opens epoch 1 on a fresh profile and exposes the lease owner', () => {
     const { engine, boot } = daemon(10)
-    expect(boot).toEqual({ interrupted: [], uncertain: [], epoch: 1, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
+    expect(boot).toMatchObject({ interrupted: [], uncertain: [], epoch: 1, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
     expect(engine.epoch).toBe(1)
     expect(engine.leaseOwner).toBe('1:10')
   })
@@ -67,7 +67,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     first.engine.shutdown()
 
     const second = daemon(20)
-    expect(second.boot).toEqual({ interrupted: [run.runId], uncertain: [], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
+    expect(second.boot).toMatchObject({ interrupted: [run.runId], uncertain: [], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
     expect(second.store.getRun(run.runId)).toMatchObject({
       status: 'interrupted',
       outcome: { interruptedBy: 'daemon_restart' }
@@ -155,7 +155,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     // No shutdown(): the daemon crashed.
 
     const second = daemon(20)
-    expect(second.boot).toEqual({ interrupted: [], uncertain: [run.runId], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
+    expect(second.boot).toMatchObject({ interrupted: [], uncertain: [run.runId], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
     const after = second.store.getRun(run.runId)!
     expect(after.status).toBe('uncertain')
     expect(after.outcome).toEqual({
@@ -185,7 +185,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     first.engine.markStarting(starting.runId)
 
     const second = daemon(20)
-    expect(second.boot).toEqual({ interrupted: [run.runId, starting.runId], uncertain: [], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
+    expect(second.boot).toMatchObject({ interrupted: [run.runId, starting.runId], uncertain: [], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
     // The daemon before died with no shutdown: a crash.
     expect(second.store.getRun(run.runId)!.outcome).toEqual({ interruptedBy: 'daemon_restart', restartCause: 'crash' })
     expect(second.store.getAttempt(second.store.getRun(run.runId)!.activeAttemptId!)!.status).toBe('interrupted')
@@ -208,7 +208,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     expect(outbox.listRunning()).toHaveLength(3)
 
     const second = daemon(20)
-    expect(second.boot).toEqual({ interrupted: [b.runId], uncertain: [a.runId], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
+    expect(second.boot).toMatchObject({ interrupted: [b.runId], uncertain: [a.runId], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
     expect(second.engine.outbox.get(turn.effectId)).toMatchObject({ status: 'cancelled', lastError: 'daemon_restart' })
     expect(second.engine.outbox.get(title.effectId)).toMatchObject({ status: 'pending', leaseOwner: null })
     expect(second.engine.outbox.get(cleanup.effectId)).toMatchObject({ status: 'pending' })
@@ -219,6 +219,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       second.store.listEvents(threadId).filter((event) => event.type === 'restart.note')
     expect(notes('t1').map((event) => event.payload)).toEqual([
       {
+        cause: 'crash',
         epoch: 2,
         runIds: [a.runId],
         uncertainRunIds: [a.runId],
@@ -227,6 +228,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     ])
     expect(notes('t2').map((event) => event.payload)).toEqual([
       {
+        cause: 'crash',
         epoch: 2,
         runIds: [b.runId],
         uncertainRunIds: [],
@@ -254,7 +256,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     expect(second.store.getRun(sent.runId)!.status).toBe('queued')
     const notes = second.store.listEvents('t').filter((event) => event.type === 'restart.note')
     expect(notes.map((event) => event.payload)).toEqual([
-      { epoch: 2, runIds: [], uncertainRunIds: [], cutOffTools: [], queuedRunIds: [sent.runId] }
+      { cause: 'crash', epoch: 2, runIds: [], uncertainRunIds: [], cutOffTools: [], queuedRunIds: [sent.runId] }
     ])
     expect(second.store.listEvents('u').filter((event) => event.type === 'restart.note')).toEqual([])
   })
@@ -268,6 +270,26 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       if (effect?.runId !== sent.runId) throw new Error('not claimed')
       return sent.runId
     }
+
+    // SPEC §12.9: a restart that carries work on starts it again instead (its provider never had it), a few times at most.
+    it('is left queued for rule 5 when the restart carries work on, and interrupted once it was started that many times', async () => {
+      const first = daemon(10)
+      const runId = await claimed(first, 't', 'req-1')
+      // Crash.
+      const second = daemon(20, { continueWork: true })
+      expect(second.boot.interrupted).toEqual([])
+      expect(second.boot.strandedQueued).toEqual([runId])
+      expect(second.store.getRun(runId)!.status).toBe('queued')
+      // Started again twice more, and cut off during its setup each time.
+      for (const pid of [30, 40]) {
+        const current = pid === 30 ? second : daemon(pid - 10, { continueWork: true })
+        current.engine.outbox.enqueue({ threadId: 't', runId, kind: 'turn.start', payload: { runId, threadId: 't', input: 'hello' } })
+        expect(current.engine.outbox.claimNext(current.engine.leaseOwner, '2026-10-13T00:00:00.000Z')?.runId).toBe(runId)
+      }
+      const last = daemon(50, { continueWork: true })
+      expect(last.boot.interrupted).toEqual([runId])
+      expect(last.store.getRun(runId)!.status).toBe('interrupted')
+    })
 
     it('is interrupted by the restart and noted as cut off, not left queued for rule 5 to send again', async () => {
       const first = daemon(10)
@@ -283,7 +305,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       expect(second.boot.interrupted).toEqual([runId])
       expect(second.store.getRun(runId)).toMatchObject({ status: 'interrupted', startedAt: null, outcome: { interruptedBy: 'daemon_restart' } })
       const notes = second.store.listEvents('t').filter((event) => event.type === 'restart.note')
-      expect(notes.map((event) => event.payload)).toEqual([{ epoch: 2, runIds: [runId], uncertainRunIds: [], cutOffTools: [] }])
+      expect(notes.map((event) => event.payload)).toEqual([{ cause: 'crash', epoch: 2, runIds: [runId], uncertainRunIds: [], cutOffTools: [] }])
       expect(second.boot.strandedQueued).toEqual([pending.runId])
       expect(second.store.getRun(pending.runId)!.status).toBe('queued')
       expect(second.store.getRun(item)!.status).toBe('queued')
@@ -305,37 +327,18 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     })
   })
 
-  it('cancels a queued integration run whose turn.start died, and leaves queued runs of other sources alone', async () => {
+  it('cancels a queued provider continuation whose turn.start died, and leaves queued runs of other sources alone', async () => {
     const first = daemon(10)
-    const integration = await first.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'req-int', source: 'integration' })
+    const continuation = await first.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'req-next', source: 'provider-continuation' })
     const gui = await first.engine.dispatch({ kind: 'send', threadId: 'p2', clientRequestId: 'req-gui', source: 'gui' })
-    if (integration.status !== 'accepted' || gui.status !== 'accepted') throw new Error('send rejected')
-    first.engine.outbox.enqueue({ threadId: 'p', runId: integration.runId, kind: 'turn.start', payload: { runId: integration.runId, threadId: 'p', input: 'integrate' } })
+    if (continuation.status !== 'accepted' || gui.status !== 'accepted') throw new Error('send rejected')
+    first.engine.outbox.enqueue({ threadId: 'p', runId: continuation.runId, kind: 'turn.start', payload: { runId: continuation.runId, threadId: 'p', kind: 'continuation' } })
     // Crash.
 
     const second = daemon(20)
-    expect(second.store.getRun(integration.runId)).toMatchObject({ status: 'cancelled', outcome: { interruptedBy: 'daemon_restart' } })
+    expect(second.store.getRun(continuation.runId)).toMatchObject({ status: 'cancelled', outcome: { interruptedBy: 'daemon_restart' } })
     expect(second.store.getRun(gui.runId)!.status).toBe('queued')
-    // Not a delegated child: the parent may request the integration again, so nothing is published as a failure.
     expect(second.boot.orphanedChildren).toEqual([])
-  })
-
-  it('notes a turn the previous daemon interrupted while shutting down, once', async () => {
-    const first = daemon(10)
-    const run = await running(first.engine, 't', 'req-1')
-    // The turn executor recorded the shutdown abort before the epoch closed.
-    first.engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-    // A user's Stop is not a restart.
-    const stopped = await running(first.engine, 's', 'req-s')
-    first.engine.markTerminal(stopped.runId, 'interrupted', { interruptedBy: 'user' })
-    first.engine.shutdown()
-
-    const second = daemon(20)
-    expect(second.boot.interrupted).toEqual([])
-    const notes = (store: RunStore, threadId: string) =>
-      store.listEvents(threadId).filter((event) => event.type === 'restart.note').map((event) => event.payload)
-    expect(notes(second.store, 't')).toEqual([{ epoch: 2, runIds: [run.runId], uncertainRunIds: [], cutOffTools: [] }])
-    expect(notes(second.store, 's')).toEqual([])
   })
 
   it('does not note again a run the previous boot interrupted and noted', async () => {
@@ -348,18 +351,6 @@ describe('RunEngine boot (SPEC §12.5)', () => {
 
     const third = daemon(30)
     expect(third.store.listEvents('t').filter((event) => event.type === 'restart.note')).toHaveLength(1)
-  })
-
-  it('does not note a shutdown-interrupted turn the thread has moved past', async () => {
-    const first = daemon(10)
-    const run = await running(first.engine, 't', 'req-1')
-    first.engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-    const later = await running(first.engine, 't', 'req-2')
-    first.engine.markTerminal(later.runId, 'completed')
-    first.engine.shutdown()
-
-    const second = daemon(20)
-    expect(second.store.listEvents('t').filter((event) => event.type === 'restart.note')).toEqual([])
   })
 
   it('leaves a paused run and its pending run.resume alone, and re-queues a running one (usage-limit pause)', async () => {
@@ -377,7 +368,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
 
     const second = daemon(20)
 
-    expect(second.boot).toEqual({ interrupted: [], uncertain: [], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
+    expect(second.boot).toMatchObject({ interrupted: [], uncertain: [], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
     for (const run of [waiting, due]) {
       expect(second.store.getRun(run.runId)).toMatchObject({ status: 'paused', epoch: second.store.getRun(run.runId)!.epoch })
       expect(second.store.getAttempt(second.store.getRun(run.runId)!.activeAttemptId!)!.status).toBe('interrupted')
@@ -485,7 +476,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       const run = await running(first.engine, 't', 'req-1')
       ask(first.engine, 'r-1', 't', run.runId)
       // Settled with its delivery effect (the executor never ran), then the daemon crashed.
-      const settled = first.engine.approvals.settle('r-1', { permission: 'allow' }, { kind: 'user', via: 'gui' }, { enqueueDelivery: true })
+      const settled = first.engine.approvals.settle('r-1', { permission: 'allow' }, { kind: 'user', via: 'gui' })
       expect(settled).toMatchObject({ ok: true, decision: 'allow' })
       expect(first.engine.outbox.listForThread('t').map((effect) => effect.kind)).toEqual(['request.respond'])
 

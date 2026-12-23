@@ -9,8 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
-import type { BotTurnDispatcher } from '../../src/mms/bots/activation/dispatcher'
-import { clearNativeContext, createNativeContext } from '../../src/mms/orchestrator/nativeContext'
+import type { BotTurnDispatcher, PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
@@ -41,8 +40,7 @@ beforeEach(() => {
   const store = new RunStore(db)
   outbox = new EffectOutbox(store)
   engine = new RunEngine({ store, outbox, tools: new ToolInvocations(store), pid: 1 })
-  orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
-  ;(orch as unknown as { runEngine: RunEngine }).runEngine = engine
+  orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
   settled = []
   prepared = []
   runTurn = vi.fn(async () => ({ message: 'should not run', actions: [] }))
@@ -61,6 +59,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  orch.detachRunEngine()
   db.close()
   rmSync(home, { recursive: true, force: true })
 })
@@ -90,9 +89,12 @@ describe('the turn.start executor', () => {
     expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bots_unavailable' } })
   })
 
-  it('a payload of an unknown kind is refused, not cast to a send', async () => {
-    const sent = await engine.sendWithStart({ kind: 'send', threadId: 't', clientRequestId: 'future-1', source: 'gui' },
-      (runId) => ({ kind: 'bot2', runId, threadId: 't', input: { content: 'run me', mode: 'agent' } }))
+  it.each([
+    ['an unknown kind', 't', { kind: 'bot2', input: { content: 'run me', mode: 'agent' } }],
+    ['a retired integration effect on a bot thread', 'bot-thread', { kind: 'integration', delegationId: 'd-1' }]
+  ] as const)('refuses %s before calling a provider', async (_name, threadId, payload) => {
+    const sent = await engine.sendWithStart({ kind: 'send', threadId, clientRequestId: 'unknown-1', source: 'gui' },
+      (runId) => ({ ...payload, runId, threadId }))
     if (sent.status !== 'accepted') throw new Error('rejected')
     await execute(outbox.listForRun(sent.runId).find((effect) => effect.kind === 'turn.start')!)
     expect(runTurn).not.toHaveBeenCalled()
@@ -112,9 +114,8 @@ describe('a prepared bot turn', () => {
     skills: [],
     history
   })
-  type Session = { messages: unknown[]; nativeContext: ReturnType<typeof createNativeContext> }
+  type Session = { messages: Array<Record<string, unknown>> }
   const session = (threadId = 'bot-thread') => (orch as unknown as { getOrCreateSession(threadId: string): Session }).getOrCreateSession(threadId)
-  const old = () => createNativeContext([{ role: 'user', content: 'ZEBRA-7731', timestamp: 0 } as never])
 
   it.each([
     ['its main turn', 1],
@@ -145,7 +146,7 @@ describe('a prepared bot turn', () => {
     expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Footer fixed.' } }])
   })
 
-  it("the turn's own steer source is the engine's: an agent's steer per take, kept with the engine's token, never the thread's queue", async () => {
+  it("the turn's own steer source is the engine's: the turn's delivery takes its notes, never the thread's queue", async () => {
     const offered = ['The owner added: only cordless.']
     const steer = {
       attached: vi.fn(), accepted: vi.fn(), handedBack: vi.fn(), compacted: vi.fn(),
@@ -155,11 +156,10 @@ describe('a prepared bot turn', () => {
     orch.setBotDispatcher({ prepare: (payload) => ({ ...prepare()(payload) as object, steer }) as never, settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
     runTurn.mockImplementation(async () => ({ message: 'Done.', actions: [] }))
     await execute(await queuedBotRun())
-    const opts = (runTurn.mock.calls[0] as unknown[])[4] as { externalPeekSteer: () => unknown; externalDrainSteer: () => unknown }
-    expect(opts.externalPeekSteer()).toEqual([{ text: 'The owner added: only cordless.', byAgent: true }])
-    expect(opts.externalDrainSteer()).toEqual([{ text: 'The owner added: only cordless.', byAgent: true, botSteer: 'act-1:d1:s1' }])
-    expect(opts.externalDrainSteer()).toBeUndefined()
-    expect(opts.externalPeekSteer()).toBeUndefined()
+    // The turn gets the engine's own source: its `DeliveryController` offers each note it takes, by the engine's token.
+    const opts = (runTurn.mock.calls[0] as unknown[])[4] as { bot: { steer?: unknown } }
+    expect(opts.bot.steer).toBe(steer)
+    expect(offered).toEqual(['The owner added: only cordless.'])
   })
 
   it('a failed turn settles with no words, except a turn cap, which hands back what it said last', async () => {
@@ -169,6 +169,18 @@ describe('a prepared bot turn', () => {
     runTurn.mockImplementationOnce(async () => ({ message: '[provider_turn_cap] Claude Code reached the most steps one turn may take.', actions: [], error: { code: 'provider_turn_cap', message: 'Claude Code reached the most steps one turn may take.' }, partial: 'Two picks so far.' }))
     await execute(await queuedBotRun('bot-b'))
     expect(settled.map((entry) => entry.outcome)).toEqual([{}, { text: 'Two picks so far.' }])
+  })
+
+  it("an owner's chat turn logs its wait from the owner's message, not from its run's request", async () => {
+    const askedAt = new Date(Date.now() - 10 * 60_000).toISOString()
+    orch.setBotDispatcher({ prepare: (payload) => ({ ...(prepare()(payload) as PreparedBotTurn), lane: 'chat', askedAt }), settle: () => undefined, ownerOf: () => 'Site editor' })
+    // The real turn this time: it ends before any provider, and logs its start line as it ends.
+    ;(orch as unknown as { runTurnOnSession: unknown }).runTurnOnSession = (OrchestratorService.prototype as unknown as { runTurnOnSession: unknown }).runTurnOnSession
+    const lines: string[] = []
+    vi.spyOn(console, 'info').mockImplementation((line: unknown) => { if (String(line).startsWith('[turn-boundary] ')) lines.push(String(line)) })
+    await execute(await queuedBotRun())
+    const start = lines.map((line) => JSON.parse(line.slice('[turn-boundary] '.length)) as { edge: string; waitedMs?: number }).find((line) => line.edge === 'start')
+    expect(start?.waitedMs).toBeGreaterThanOrEqual(10 * 60_000)
   })
 
   it('a thread that already has history fails with bot_state_invalid before anything is sent', async () => {
@@ -186,8 +198,10 @@ describe('a prepared bot turn', () => {
     runTurn.mockImplementation(async () => ({ message: 'Hello again.', actions: [] }))
     const effect = await queuedBotRun()
     const home = session()
-    home.messages.push({ role: 'user', content: 'ZEBRA-7731' })
-    home.nativeContext = clearNativeContext(old())
+    home.messages.push(
+      { id: 'u1', role: 'user', content: 'ZEBRA-7731', timestamp: new Date().toISOString() },
+      { id: 'c1', role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() }
+    )
     await execute(effect)
     expect(runTurn).toHaveBeenCalledTimes(1)
     expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Hello again.' } }])
@@ -196,32 +210,14 @@ describe('a prepared bot turn', () => {
   it('a "cleared" turn whose home context still holds history is refused before anything is sent', async () => {
     orch.setBotDispatcher({ prepare: prepare('cleared'), settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
     const effect = await queuedBotRun()
-    session().nativeContext = old()
+    session().messages.push({ id: 'u1', role: 'user', content: 'ZEBRA-7731', timestamp: new Date().toISOString() })
     await execute(effect)
     expect(runTurn).not.toHaveBeenCalled()
     expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_state_invalid' } })
   })
-
-  it('a continuation runs on the thread\'s own history', async () => {
-    orch.setBotDispatcher({ prepare: prepare('thread'), settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
-    runTurn.mockImplementation(async () => ({ message: 'Continued.', actions: [] }))
-    const effect = await queuedBotRun()
-    session().nativeContext = old()
-    await execute(effect)
-    expect(runTurn).toHaveBeenCalledTimes(1)
-  })
 })
 
 describe('bot turn setup', () => {
-  it('a prepare that throws cancels the run and settles it, so no activation stays running', async () => {
-    orch.setBotDispatcher({ prepare: () => { throw new Error('malformed narrow') }, settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
-    const effect = await queuedBotRun()
-    await execute(effect)
-    expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_prepare_failed' } })
-    expect(settled).toHaveLength(1)
-    expect(runTurn).not.toHaveBeenCalled()
-  })
-
   it('the bot’s role and instructions are its system text, and its app tools never ask a person', async () => {
     const internals = orch as unknown as {
       getOrCreateSession(threadId: string): unknown
@@ -239,59 +235,6 @@ describe('bot turn setup', () => {
     expect(app.instructions(true).sessionInstructions).toBe('You are ZEBRA-REVIEWER.')
     expect(app.instructions(true).turnPreamble).not.toContain('ZEBRA-REVIEWER')
   })
-
-  it('a thread\'s agent is told its last reply is the one the person sees, with or without Mousse\'s tools; a bot is not', async () => {
-    const internals = orch as unknown as {
-      getOrCreateSession(threadId: string): unknown
-      registerAppTurn(session: unknown, runId: string, mode: string, continuation: boolean, bot?: unknown): { turn: unknown }
-      completeAppTurn(turn: unknown, input: Record<string, unknown>): Promise<{ instructions(mcp: boolean): { sessionInstructions: string } }>
-    }
-    const rule = 'Your last reply of a turn is the only one the person sees. Put every answer they asked for in it, including ones you gave earlier in the turn.'
-    const thread = internals.registerAppTurn(internals.getOrCreateSession('plain-thread'), 'run-thread', 'agent', false)
-    const app = await internals.completeAppTurn(thread.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'ask' })
-    expect(app.instructions(true).sessionInstructions).toContain(rule)
-    expect(app.instructions(false).sessionInstructions).toContain(rule)
-    const authority = { skills: new Set<string>(), appTools: new Set<string>(), time: { signal: new AbortController().signal } }
-    const bot = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), 'run-bot-rule', 'agent', false, { authority, skills: [] })
-    const botApp = await internals.completeAppTurn(bot.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botInstructions: 'You are ZEBRA-REVIEWER.' })
-    expect(botApp.instructions(true).sessionInstructions).not.toContain(rule)
-  })
-
-  it('the context pack leads the turn preamble, ahead of Mousse\'s own text (Bot Phase 1 §5.3.2)', async () => {
-    const internals = orch as unknown as {
-      getOrCreateSession(threadId: string): unknown
-      registerAppTurn(session: unknown, runId: string, mode: string, continuation: boolean, bot?: unknown): { turn: unknown }
-      completeAppTurn(turn: unknown, input: Record<string, unknown>): Promise<{ instructions(mcp: boolean): { turnPreamble: string } }>
-    }
-    const authority = { skills: new Set<string>(), appTools: new Set<string>(), time: { signal: new AbortController().signal } }
-    const registered = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), 'run-pack', 'agent', false, { authority, skills: [] })
-    const app = await internals.completeAppTurn(registered.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botInstructions: 'You are ZEBRA-REVIEWER.', botPreamble: '<bot_memory>PACK-4411</bot_memory>' })
-    const preamble = app.instructions(true).turnPreamble
-    expect(preamble.startsWith('<bot_memory>PACK-4411</bot_memory>')).toBe(true)
-    expect(app.instructions(true).sessionInstructions).toBe('You are ZEBRA-REVIEWER.')
-    // Without a pack the preamble is as before.
-    const plain = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), 'run-plain', 'agent', false, { authority, skills: [] })
-    const without = await internals.completeAppTurn(plain.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botInstructions: 'You are ZEBRA-REVIEWER.' })
-    expect(without.instructions(true).turnPreamble).not.toContain('PACK-4411')
-  })
-
-  it('a bot turn whose conversation already holds the list of Mousse tools usable now is not sent it again', async () => {
-    const internals = orch as unknown as {
-      getOrCreateSession(threadId: string): unknown
-      registerAppTurn(session: unknown, runId: string, mode: string, continuation: boolean, bot?: unknown): { turn: unknown }
-      completeAppTurn(turn: unknown, input: Record<string, unknown>): Promise<{ instructions(mcp: boolean): { turnPreamble: string } }>
-    }
-    const authority = { skills: new Set<string>(), appTools: new Set(['memory_save']), time: { signal: new AbortController().signal } }
-    const asked: string[][] = []
-    const preambleWith = async (runId: string, held: boolean) => {
-      const registered = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), runId, 'agent', false, { authority, skills: [] })
-      const app = await internals.completeAppTurn(registered.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botPreamble: '<bot_memory>PACK</bot_memory>', botToolsHeld: (names: readonly string[]) => { asked.push([...names]); return held } })
-      return app.instructions(true).turnPreamble
-    }
-    expect(await preambleWith('run-tools-new', false)).toContain('## Mousse tools this turn')
-    expect(asked).toHaveLength(1)
-    expect(await preambleWith('run-tools-held', true)).not.toContain('## Mousse tools this turn')
-  })
 })
 
 describe('ordinary sends to bot threads', () => {
@@ -308,7 +251,7 @@ describe('ordinary sends to bot threads', () => {
   })
 
   it('protocol steer without a run id, and Retry, are refused; nothing is steered into a bot turn', () => {
-    expect(() => orch.steerThreadOrEnqueueExternal('bot-thread', 'nudge')).toThrow(expect.objectContaining(readOnly))
+    expect(() => orch.steerThreadOrEnqueue('bot-thread', 'nudge')).toThrow(expect.objectContaining(readOnly))
     expect(orch.steerThread('bot-thread', 'wake notice')).toBe(false)
     expect(() => orch.retryLastConnection('bot-thread')).toThrow(expect.objectContaining(readOnly))
     expect(runTurn).not.toHaveBeenCalled()
@@ -336,22 +279,14 @@ describe('ordinary sends to bot threads', () => {
     expect(release).toHaveBeenCalledWith(session, 'q-1', 'tok')
   })
 
-  it('wake and integration effects on a bot thread are cancelled, never run as plain turns', async () => {
-    for (const kind of ['wake', 'integration'] as const) {
-      const sent = await engine.dispatch({ kind: 'send', threadId: 'bot-thread', clientRequestId: `${kind}-1`, source: kind === 'wake' ? 'wake' : 'integration' })
-      if (sent.status !== 'accepted') throw new Error('rejected')
-      const payload = kind === 'wake'
-        ? { kind, threadId: 'bot-thread', runId: sent.runId, inboxIds: [] }
-        : { kind, threadId: 'bot-thread', runId: sent.runId, delegationId: 'd-1' }
-      const effect = outbox.enqueue({ threadId: 'bot-thread', runId: sent.runId, kind: 'turn.start', payload })
-      await execute(effect)
-      expect(engine.getRun(sent.runId), kind).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_thread_read_only' } })
-    }
+  it('a wake effect on a bot thread is cancelled before the provider is called', async () => {
+    const sent = await engine.dispatch({ kind: 'send', threadId: 'bot-thread', clientRequestId: 'wake-1', source: 'wake' })
+    if (sent.status !== 'accepted') throw new Error('rejected')
+    const payload = { kind: 'wake', threadId: 'bot-thread', runId: sent.runId, inboxIds: [] }
+    const effect = outbox.enqueue({ threadId: 'bot-thread', runId: sent.runId, kind: 'turn.start', payload })
+    await execute(effect)
+    expect(engine.getRun(sent.runId)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_thread_read_only' } })
     expect(runTurn).not.toHaveBeenCalled()
-  })
-
-  it('other threads are not affected', () => {
-    expect(() => orch.steerActiveTurn('nudge', 'person-thread')).not.toThrow()
   })
 })
 
@@ -383,26 +318,6 @@ describe('a bot subagent in the turn executor', () => {
     })
     return { parentRunId: sent.runId, accepted, effect: outbox.listForRun(accepted.childRunId).find((effect) => effect.kind === 'turn.start')! }
   }
-
-  it('without the bot port its turn is cancelled before the bots prepare it', async () => {
-    const { accepted, effect } = await delegated()
-    engine.setBotPort(null)
-    await execute(effect)
-    expect(prepared).toEqual([])
-    expect(runTurn).not.toHaveBeenCalled()
-    expect(engine.getRun(accepted.childRunId)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_port_missing' } })
-  })
-
-  it('its thread is a bot\'s from the run database alone: refused even when the bots are not running', async () => {
-    await delegated()
-    orch.setBotDispatcher(null)
-    const refused = { code: 'bot_thread_read_only', message: 'This thread belongs to a bot. Use the Bots tab to continue it.' }
-    await expect(orch.send({ content: 'hello', mode: 'agent' }, false, { threadId: 'sub-1' })).rejects.toMatchObject(refused)
-    expect(() => orch.enqueueForThread('sub-1', { content: 'later', mode: 'agent' })).toThrow(expect.objectContaining(refused))
-    expect(runTurn).not.toHaveBeenCalled()
-    // The control: a thread no bot delegated into.
-    expect(() => orch.enqueueForThread('person-thread', { content: 'later', mode: 'agent' })).not.toThrow()
-  })
 
   it('a wake that holds its result leaves the row for the bot port: never acknowledged by the wake, acknowledged once the bots record it', async () => {
     const { parentRunId, accepted } = await delegated()

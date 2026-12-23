@@ -1,17 +1,12 @@
 import {
   BOT_BASE_SLOT_NAMES,
   BOT_CUSTOM_SLOT_NAME,
-  BOT_DEPTHS,
   BOT_MODEL_SLOT_KEYS,
-  BOT_WORK_LEVELS,
-  DEPTH_LEVEL,
-  LEVEL_DEPTH,
   MAX_BOT_CUSTOM_SLOT_DESCRIPTION,
   MAX_BOT_CUSTOM_SLOTS,
   MAX_BOT_MODEL_CHARS,
   type BotActivationTrigger,
   type BotCustomSlot,
-  type BotDepth,
   type BotLane,
   type BotModelChoice,
   type BotModelOverride,
@@ -19,50 +14,30 @@ import {
   type BotModelSlotKey,
   type BotModelSlots,
   type BotPickCredential,
-  type BotThreadSpec,
-  type BotWorkLevel
+  type BotThreadSpec
 } from './definition'
 
 /**
- * A bot's models by situation (#673): Talk for the chat, and Light, Medium and Hard work for the run lane, each a model
- * the owner picked on one provider entry. Pure and browser-safe: the daemon resolves a turn's row here, and Runs on
- * reads the same rows.
+ * A bot's model (#673), Talk, and an optional second one for the run lane, Work, each picked by the owner on one provider
+ * entry. Pure and browser-safe: the daemon resolves a turn's row here, and Runs on reads the same rows.
  *
  * Format 2 keeps `main.model` as it was, so older builds read every bot. While a row holds a pick, `main.model` is a
  * mirror older builds run every turn on, and `main.slots` holds the rows. Once an older build rewrites `main.model`, the
  * rows are stale and dropped: `main.model` is the truth again, as for a bot made before rows existed.
  */
 
-/** Every row "Mousse chooses": a bot from before picks. */
-export const UNPICKED_SLOTS: Readonly<BotModelSlots> = Object.freeze({ talk: null, light: null, medium: null, hard: null })
-
-/** The Work rows, Light first. */
-export const WORK_SLOT_KEYS: readonly BotWorkLevel[] = BOT_WORK_LEVELS
+/** No row picked: Mousse chooses, as on a bot from before picks. */
+export const UNPICKED_SLOTS: Readonly<BotModelSlots> = Object.freeze({ talk: null, work: null })
 
 /** A row the owner picked on an entry, as opposed to "Mousse chooses" (null) or a model by name from an older bot. */
 export function isPinned(pick: BotModelPick | null | undefined): pick is BotModelPick & { instanceId: string } {
   return Boolean(pick?.instanceId)
 }
 
-/** Every row picked on an entry: a picked bot, which never goes back to Mousse choosing. */
-export function allPinned(slots: BotModelSlots): boolean {
-  return BOT_MODEL_SLOT_KEYS.every((key) => isPinned(slots[key]))
-}
-
 /** The same choice: entry, model and reasoning level (what the sign-in was is the daemon's to check). */
 export function samePick(a: BotModelPick | null | undefined, b: BotModelPick | null | undefined): boolean {
   if (!a || !b) return !a && !b
   return a.model === b.model && (a.instanceId ?? '') === (b.instanceId ?? '') && (a.effort ?? '') === (b.effort ?? '')
-}
-
-/** One pick on every row: the simple view with Talk and Work on the same model. */
-export function slotsAllOn(pick: BotModelPick | null): BotModelSlots {
-  return { talk: pick, light: pick, medium: pick, hard: pick }
-}
-
-/** Whether the Work rows differ, which shows the picker's Advanced view: Light or Hard is not Medium. */
-export function workRowsDiffer(slots: BotModelSlots): boolean {
-  return !samePick(slots.light, slots.medium) || !samePick(slots.hard, slots.medium)
 }
 
 /**
@@ -74,13 +49,13 @@ export function workRowsDiffer(slots: BotModelSlots): boolean {
 const MIRROR_MARK = ' '
 
 /**
- * What `main.model` says when the rows are `slots`, at the standing depth: with a pick on an entry, its model by name
- * and marked (Talk's, else Medium work's, else the first); without one, the Talk row as an older build wrote it.
+ * What `main.model` says when the rows are `slots`: with a pick on an entry, its model by name and marked (Talk's, else
+ * Work's); without one, the Talk row as an older build wrote it.
  */
-export function mirrorOf(slots: BotModelSlots, depth: BotDepth): BotModelChoice {
-  const pinned = (['talk', 'medium', 'light', 'hard'] as const).map((key) => slots[key]).find(isPinned)
-  if (pinned) return { mode: 'named', model: `${pinned.model.trim().slice(0, MAX_BOT_MODEL_CHARS - MIRROR_MARK.length)}${MIRROR_MARK}`, depth }
-  return slots.talk ? { mode: 'named', model: slots.talk.model, depth } : { mode: 'auto', depth }
+export function mirrorOf(slots: BotModelSlots): BotModelChoice {
+  const pinned = [slots.talk, slots.work].find(isPinned)
+  if (pinned) return { mode: 'named', model: `${pinned.model.trim().slice(0, MAX_BOT_MODEL_CHARS - MIRROR_MARK.length)}${MIRROR_MARK}` }
+  return slots.talk ? { mode: 'named', model: slots.talk.model } : { mode: 'auto' }
 }
 
 const sameChoice = (a: BotModelChoice, b: BotModelChoice) => a.mode === b.mode && (a.mode === 'auto' || (b.mode === 'named' && a.model === b.model))
@@ -88,38 +63,38 @@ const sameChoice = (a: BotModelChoice, b: BotModelChoice) => a.mode === b.mode &
 /** `spec.slots` as rows when every known row is there and readable, and `main.model` is still their mirror. */
 function liveSlots(spec: Pick<BotThreadSpec, 'model' | 'slots'>): BotModelSlots | undefined {
   const rows = readSlots(spec.slots)
-  return rows && sameChoice(mirrorOf(rows, spec.model.depth), spec.model) ? rows : undefined
+  return rows && sameChoice(mirrorOf(rows), spec.model) ? rows : undefined
 }
 
 /**
  * A thread's rows, upgraded on read: the written rows while `main.model` is still their mirror; otherwise `main.model`
- * on every row (Mousse choosing, or one model by name, matched across entries as before).
+ * for everything (Mousse choosing, or one model by name, matched across entries as before).
  */
 export function slotsOf(spec: Pick<BotThreadSpec, 'model' | 'slots'>): BotModelSlots {
-  return liveSlots(spec) ?? slotsAllOn(spec.model.mode === 'named' ? { model: spec.model.model.trim() } : null)
+  return liveSlots(spec) ?? { talk: spec.model.mode === 'named' ? { model: spec.model.model.trim() } : null, work: null }
 }
 
 /**
- * The thread with `slots` as its rows: `model` mirrors them at the same standing depth, and `slots` is left out when
- * `model` alone says the same (every row Mousse choosing, or one model by name). Rows a later build added are kept.
+ * The thread with `slots` as its rows: `model` mirrors them, and `slots` is left out when `model` alone says the same
+ * (Mousse choosing, or one model by name). Rows a later build added are kept.
  */
 export function withSlots<T extends Pick<BotThreadSpec, 'model' | 'slots'>>(spec: T, slots: BotModelSlots): T {
   return storedRows(spec, slots, laterRows(spec))
 }
 
-/** The keys of `spec.slots` beside the four model rows (the Images row, a later build's rows), while the rows are live. */
+/** The keys of `spec.slots` beside the model rows (the Images row, a later build's rows), while the rows are live. */
 function laterRows(spec: Pick<BotThreadSpec, 'model' | 'slots'>): Record<string, unknown> {
   if (!liveSlots(spec)) return {}
-  return Object.fromEntries(Object.entries(spec.slots as object).filter(([key]) => !(BOT_MODEL_SLOT_KEYS as readonly string[]).includes(key)))
+  return Object.fromEntries(Object.entries(spec.slots as object).filter(([key]) => !(BOT_MODEL_SLOT_KEYS as readonly string[]).includes(key) && !LEVEL_ROWS.includes(key)))
 }
 
 /** `spec` with `slots` and `later` written: `slots` is left out only when `model` alone says the same and nothing is beside it. */
 function storedRows<T extends Pick<BotThreadSpec, 'model' | 'slots'>>(spec: T, slots: BotModelSlots, later: Record<string, unknown>): T {
-  const model = mirrorOf(slots, spec.model.depth)
+  const model = mirrorOf(slots)
   const { slots: _old, ...rest } = spec
   const pinned = BOT_MODEL_SLOT_KEYS.some((key) => isPinned(slots[key]))
   const beside = Object.values(later).some((value) => value !== undefined && value !== null)
-  const plain = !pinned && !beside && BOT_MODEL_SLOT_KEYS.every((key) => samePick(slots[key], slots.talk)) && !slots.talk?.effort
+  const plain = !pinned && !beside && !slots.work && !slots.talk?.effort
   if (plain) return { ...rest, model } as T
   return { ...rest, model, slots: { ...later, ...copySlots(slots) } } as T
 }
@@ -213,7 +188,7 @@ export function shownPick(pick: BotModelPick | null): BotModelPick | null {
 
 function copySlots(slots: BotModelSlots): BotModelSlots {
   const copy = (pick: BotModelPick | null) => (pick ? copyPick(pick) : null)
-  return { talk: copy(slots.talk), light: copy(slots.light), medium: copy(slots.medium), hard: copy(slots.hard) }
+  return { talk: copy(slots.talk), work: copy(slots.work) }
 }
 
 const CLIENT_PICK_KEYS = new Set(['instanceId', 'model', 'effort'])
@@ -244,7 +219,7 @@ export function modelPickProblem(value: unknown, options: { client?: boolean } =
  */
 export function modelSlotsProblem(value: unknown): string | undefined {
   const slots = value as Record<string, unknown> | null
-  if (!slots || typeof slots !== 'object' || Array.isArray(slots)) return 'The models are Talk, Light, Medium and Hard work.'
+  if (!slots || typeof slots !== 'object' || Array.isArray(slots)) return 'The models are Talk and Work.'
   for (const key of BOT_MODEL_SLOT_KEYS) {
     if (slots[key] === undefined || slots[key] === null) continue
     const problem = modelPickProblem(slots[key])
@@ -253,94 +228,71 @@ export function modelSlotsProblem(value: unknown): string | undefined {
   return undefined
 }
 
-/** The known rows of `value`, when each of them is there and readable. */
+/** Work's rows while it had one for each level: light, medium and hard. */
+const LEVEL_ROWS: readonly string[] = ['light', 'medium', 'hard']
+
+/**
+ * The known rows of `value`, when they are readable. Rows saved while work had levels: Medium work's pick, which most
+ * work ran on, is Work's, and none when it is Talk's own. With no pick on Talk, everything ran on the first of Medium,
+ * Light and Hard work that had one, so that is Talk's.
+ */
 function readSlots(value: unknown): BotModelSlots | undefined {
   if (value === undefined || modelSlotsProblem(value)) return undefined
-  const slots = value as Record<string, BotModelPick | null | undefined>
-  if (BOT_MODEL_SLOT_KEYS.some((key) => slots[key] === undefined)) return undefined
-  return copySlots(slots as unknown as BotModelSlots)
+  const { talk, work, medium, light, hard } = value as Record<string, BotModelPick | null | undefined>
+  if (talk === undefined) return undefined
+  if (work !== undefined) return copySlots({ talk, work })
+  if (medium === undefined) return undefined
+  const picked = (pick: BotModelPick | null | undefined) => (pick && !modelPickProblem(pick) && isPinned(pick) ? pick : null)
+  if (!isPinned(talk)) return copySlots({ talk: picked(medium) ?? picked(light) ?? picked(hard) ?? talk, work: null })
+  return copySlots({ talk, work: sameStoredPick(talk, medium) ? null : picked(medium) })
 }
 
 /**
- * Why `value` is not rows a method may set, or undefined: some of Talk, Light, Medium and Hard work (all four with
- * `all`), each a pick on an entry. A row is never set back to Mousse choosing.
+ * Why `value` is not rows a method may set, or undefined: Talk, Work or both (`all`: Talk at least), each a pick on an
+ * entry. Work may be null, which puts it back on Talk's model; Talk is never set back to Mousse choosing.
  */
 export function modelRowsProblem(value: unknown, options: { all?: boolean } = {}): string | undefined {
   const rows = value as Record<string, unknown> | null
-  if (!rows || typeof rows !== 'object' || Array.isArray(rows)) return 'The models are Talk, Light, Medium and Hard work.'
+  if (!rows || typeof rows !== 'object' || Array.isArray(rows)) return 'The models are Talk and Work.'
   const keys = Object.keys(rows)
-  if (!keys.length || keys.some((key) => !(BOT_MODEL_SLOT_KEYS as readonly string[]).includes(key))) return 'The models are Talk, Light, Medium and Hard work.'
-  if (options.all && BOT_MODEL_SLOT_KEYS.some((key) => rows[key] === undefined)) return 'Pick a model for Talk and for Work.'
+  if (!keys.length || keys.some((key) => !(BOT_MODEL_SLOT_KEYS as readonly string[]).includes(key))) return 'The models are Talk and Work.'
+  if (rows.talk === null || (options.all && rows.talk === undefined)) return 'Pick a model for Talk.'
   for (const key of keys) {
-    if (rows[key] === null) return 'Pick a model for each row.'
+    if (rows[key] === null) continue
     const problem = modelPickProblem(rows[key], { client: true })
     if (problem) return problem
   }
   return undefined
 }
 
-/** A work level from a tool's or a method's word; undefined when it is none. */
-export function workLevelOf(value: unknown): BotWorkLevel | undefined {
-  return typeof value === 'string' && (BOT_WORK_LEVELS as readonly string[]).includes(value) ? value as BotWorkLevel : undefined
-}
-
-/** The level an activation's run starts at: the one its work names, else the bot's standing level. */
-export function startDepthOf(spec: Pick<BotThreadSpec, 'model'>, activation: { lane: BotLane; trigger: BotActivationTrigger }): BotDepth {
-  const level = activation.lane === 'run' && activation.trigger.kind === 'work' ? workLevelOf(activation.trigger.level) : undefined
-  return level ? LEVEL_DEPTH[level] : spec.model.depth
-}
-
 /** The key a turn on a custom slot is kept under (`BotTurnModel.slot`): `custom:<name>`. */
 export type BotCustomSlotKey = `custom:${string}`
 
 /**
- * What one turn runs on (#673): its row, or the custom slot its work was routed to (`custom:<name>`), the pick on it
- * (null: Mousse chooses), and the depth that picks the row.
+ * What one turn runs on (#673): its row, or the custom slot its work was routed to (`custom:<name>`), and the pick on it
+ * (null: Mousse chooses).
  */
 export interface BotTurnModel {
   slot: BotModelSlotKey | BotCustomSlotKey
   pick: BotModelPick | null
-  depth: BotDepth
-}
-
-/** Where a row with no pick of its own borrows one, first that has one: Medium work, then Talk, then the other work rows. */
-const BORROW_ORDER: readonly BotModelSlotKey[] = ['medium', 'talk', 'light', 'hard']
-
-/**
- * The row whose pick `key` runs on: its own while it has one, else the first picked row in `BORROW_ORDER` (a Work row
- * left unpicked runs on Medium work's model, else Talk's). Undefined when no row of the bot is picked: Mousse chooses,
- * as on a bot from before picks. A row never borrows a model by name from an older bot, only a pick on an entry, so an
- * unpicked row never runs on a model the owner did not pick.
- */
-export function pickSourceOf(slots: BotModelSlots, key: BotModelSlotKey): BotModelSlotKey | undefined {
-  if (isPinned(slots[key])) return key
-  return BORROW_ORDER.find((row) => row !== key && isPinned(slots[row]))
 }
 
 /**
- * The model of an activation's turn. A chat turn takes Talk; a run takes the row of its level: `set_depth now` in that
- * run, else the level its work names (`work_start`), else the bot's standing level (`set_depth always`, medium unless
- * changed). A row with no pick runs on the row it borrows from (`pickSourceOf`), and `slot` names that row, so its
- * stuck state and usage limit are the ones checked. An activation's own pick (`use_model now`, an automation's model
- * by hand) replaces the row. Work the bot routed to one of the owner's custom slots (`work_start`'s `slot`) runs on that
- * slot's pick while `spec` has the slot, else on its level's row; its own pick still comes first. A pick keeps its model
- * and reasoning level whatever the depth; only a row on which Mousse chooses follows it.
+ * The model of an activation's turn: Talk's, or for a run Work's when the owner picked one. `slot` names the row the pick
+ * is on, so work on Talk's model has Talk's stuck state and usage limit. An activation's own pick (`use_model now`, an
+ * automation's model by hand) replaces the row. Work the bot routed to one of the owner's custom slots (`work_start`'s
+ * `slot`) runs on that slot's pick while `spec` has the slot; its own pick still comes first.
  */
 export function turnModelOf(spec: Pick<BotThreadSpec, 'model' | 'slots'>, activation: { lane: BotLane; trigger: BotActivationTrigger; modelOverride?: BotModelOverride | null }): BotTurnModel {
-  const override = activation.modelOverride ?? undefined
-  const depth = override && BOT_DEPTHS.includes(override.depth) ? override.depth : startDepthOf(spec, activation)
-  const level: BotModelSlotKey = activation.lane === 'chat' ? 'talk' : DEPTH_LEVEL[depth]
-  const own: BotModelPick | null = override?.mode === 'named'
-    ? copyPick({ model: override.model, ...(override.instanceId ? { instanceId: override.instanceId } : {}), ...(override.effort ? { effort: override.effort } : {}), ...(override.credential ? { credential: override.credential } : {}), ...(override.account ? { account: override.account } : {}) })
-    : null
-  if (own) return { slot: level, pick: own, depth }
-  const routed = activation.lane === 'run' && activation.trigger.kind === 'work' && activation.trigger.slot
-    ? customSlotsOf(spec).find((slot) => slot.name === (activation.trigger as { slot?: string }).slot)
-    : undefined
-  if (routed) return { slot: `custom:${routed.name}`, pick: routed.pick, depth }
   const slots = slotsOf(spec)
-  const slot = pickSourceOf(slots, level) ?? level
-  return { slot, pick: slots[slot], depth }
+  const slot: BotModelSlotKey = activation.lane === 'run' && slots.work ? 'work' : 'talk'
+  const own = activation.modelOverride
+  if (own?.mode === 'named') return { slot, pick: copyPick(own) }
+  const routed = activation.lane === 'run' && activation.trigger.kind === 'work' && activation.trigger.slot
+    ? customSlotsOf(spec).find((entry) => entry.name === (activation.trigger as { slot?: string }).slot)
+    : undefined
+  if (routed) return { slot: `custom:${routed.name}`, pick: routed.pick }
+  return { slot, pick: slots[slot] }
 }
 
 /**
@@ -409,17 +361,14 @@ export function plainLabel(text: string, max = 48): string {
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 
-/** Which rows `use_model` with `always` sets: Talk, the three Work rows, or all of them. */
+/** What `use_model` with `always` sets: Talk alone, Work alone, or one model for everything. */
 export type BotModelRows = 'talk' | 'work' | 'all'
 
-/** `slots` with `pick` on `rows`. */
-export function slotsWith(slots: BotModelSlots, rows: BotModelRows, pick: BotModelPick | null): BotModelSlots {
-  return {
-    talk: rows === 'work' ? slots.talk : pick,
-    light: rows === 'talk' ? slots.light : pick,
-    medium: rows === 'talk' ? slots.medium : pick,
-    hard: rows === 'talk' ? slots.hard : pick
-  }
+/** `slots` with `pick` on `rows`. Talk alone leaves work on the model it runs on now. */
+export function slotsWith(slots: BotModelSlots, rows: BotModelRows, pick: BotModelPick): BotModelSlots {
+  if (rows === 'work') return { talk: slots.talk, work: pick }
+  if (rows === 'talk' && samePick(slots.talk, pick)) return { talk: pick, work: slots.work }
+  return { talk: pick, work: rows === 'all' ? null : slots.work ?? (isPinned(slots.talk) ? slots.talk : null) }
 }
 
 /** Lower-case words and numbers: "Opus 5.5" and "opus-5-5" are both opus, 5, 5. */
@@ -610,8 +559,8 @@ export function limitOnPick<T extends BotPickLimit>(limits: Record<string, T> | 
     .sort((a, b) => Date.parse(b.until) - Date.parse(a.until))[0]
 }
 
-/** A row's name for the owner and the bot: "Talk", "Light work"; a custom slot's is its own ("iosdev work"). */
+/** A row's name for the owner and the bot: "Talk", "Work"; a custom slot's is its own ("iosdev work"). */
 export function rowName(key: BotModelSlotKey | BotCustomSlotKey): string {
   if (key.startsWith('custom:')) return `${key.slice('custom:'.length)} work`
-  return key === 'talk' ? 'Talk' : `${key.charAt(0).toUpperCase()}${key.slice(1)} work`
+  return key === 'talk' ? 'Talk' : 'Work'
 }

@@ -5,17 +5,14 @@ import type { SkillsRegistrySnapshot } from '../../shared/integrations'
 import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import type { ToolCall } from '../../shared/transcript'
 import type { AgentToolAccess } from '../agents/WorkspaceAccessPolicy'
-import type { BrowserExecutionBinding } from '../orchestrator/browser'
 import type { DelegationToolHost } from '../run/mcp/appTools/delegation'
 import type { StreamingLlmTextEvent, StreamingLlmThinkingEvent, StreamingLlmToolEvent } from './turnEvents'
-import type { NativeMessageCheckpoint } from '../orchestrator/nativeContext'
 import type { ChildPreflight, ChildPreflightContext, SubagentRefusal } from '../run/policy/featureGates'
 import type { PermissionPrompter } from './acp/permissions'
 import type { TurnBudget } from './budget'
 import type { DefinitionAuthority } from '../agentDefinitions/definitionGate'
 import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { ProviderRef } from '../run/types'
-import type { SteerDelivery } from '../run/CommandPolicy'
 
 /**
  * Static capability manifest of a provider adapter (docs/run-engine/SPEC.md §13.2). Every key
@@ -23,29 +20,10 @@ import type { SteerDelivery } from '../run/CommandPolicy'
  * `capabilityReaders` test fails when a key gains no reader.
  */
 export interface ProviderCapabilities {
-  /**
-   * How steer text reaches a live turn; read by `CommandPolicy.steerStrategy`.
-   * - `native`: the text joins the live turn without cancelling in-flight work (a running tool
-   *   call finishes; the model sees the text at its next step). Only this lets reconciler rule 4
-   *   deliver a delegation notice into a live run (SPEC §14.3).
-   * - `interrupt_restart`: delivered by interrupting the turn and resuming or restarting the
-   *   session with the text as a new user message; a tool call in flight is cancelled.
-   * - `queue_only`: the text waits for the turn to end.
-   */
-  steer: 'native' | 'interrupt_restart' | 'queue_only'
-  /**
-   * `CommandPolicy.steerDelivery`: when this adapter reports a tool call. `announce`: before it runs (a person's steer
-   * waits from the announcement); `start`: when it starts; `none`: the adapter has not adopted the hold, and a steer
-   * cuts in at once as before. Setting an adapter back to `none` is the per-provider rollback.
-   */
-  steerBoundary: 'announce' | 'start' | 'none'
-  /**
-   * `CommandPolicy.steerReleaseWindow`: on a `start` provider, how long a held steer still waits after the last tool's
-   * result when the model shows nothing (spike S4: twice the largest gap seen between a result and the next start of
-   * the same response, plus 100 ms). `null` on other providers, and on a `start` provider whose gap was never
-   * measured: a held steer there waits for the provider's own turn to end (strict release), whatever the setting.
-   */
-  steerSettleMs: number | null
+  /** How a person's steer reaches a live turn (`DeliveryController`, `HarnessCaps.humanSteerMode`). */
+  humanSteerMode: 'native' | 'cut_on_announce' | 'turn_end'
+  /** How an agent's note or a subagent notice reaches a live turn (`DeliveryController`, `CommandPolicy.steerStrategy`). */
+  agentNoticeDelivery: 'native_background' | 'tool_boundary'
   /** `CommandPolicy.stopStrategy`. */
   interrupt: boolean
   /** `featureGates.canUndoNatively` (Phase 6). */
@@ -56,8 +34,6 @@ export interface ProviderCapabilities {
   events: 'rich' | 'sparse'
   /** `featureGates.restoreMode` (Phase 6): weak containment restores the worktree's files only. */
   containment: 'strong' | 'weak'
-  /** `featureGates.handoffDelivery` (Phase 6). */
-  historyInjection: 'native' | 'prompt'
   /** `featureGates.mcpAttachable` (Phase 5). */
   mcp: boolean
   /**
@@ -131,14 +107,11 @@ export interface TurnInput {
   fromAgent?: true
   /** Text of the admitted user message; prompt-based adapters send it as the turn's prompt. */
   prompt: string
-  /** Active pi-ai transcript, ending with the admitted user message. */
-  messages: Message[]
-  /** Generated compaction memory for the active transcript. */
-  contextSummary?: string
-  /**
-   * Images of the admitted user message. Transcript-native adapters (pi) already carry them in
-   * `messages`; prompt-based adapters send them with the prompt.
-   */
+  /** Ephemeral definition turn messages (absent on regular thread turns). */
+  messages?: Message[]
+  /** Number of images in prior turns of the active conversation (for provider image-sizing rules). */
+  priorImageCount?: number
+  /** Images of the admitted user message. */
   images?: ChatImageAttachment[]
   /**
    * Catalogue of this conversation's applets for the pi loop's system prompt, which already carries
@@ -147,30 +120,53 @@ export interface TurnInput {
    */
   appletInstructions?: string
   /**
-   * Prior turns serialised for prompt injection (`nativeAgentHistory`, ending before the admitted
-   * user message). Read by adapters whose `historyInjection` is `prompt`; a compaction during the
-   * turn hands back a fresh copy (`RecoveredContext.nativeHistory`).
+   * Immutable `ChatMessage.id` of the latest model-delivered entry strictly before this turn
+   * (`latestModelHeadEntryId`), or `null` when none exists (fresh chat or right after `/clear`).
+   * Runtimes match their saved native session against this cursor instead of hashing transcript text.
    */
-  nativeHistory?: string
+  headEntryId?: string | null
+  /**
+   * Bounded cold-restore prompt preamble (`sliceRecentExchanges`) used only when a runtime starts a
+   * fresh session instead of resuming an existing one. Empty when none exists or when
+   * `historyHandedOver` already prepended a transfer block to `prompt`.
+   */
+  priorHistory?: string
+  /**
+   * Latest durable attempt checkpoint for `(threadId, instanceId)` from `RunEngine.latestCheckpoint`,
+   * so a runtime adopts a compacted replacement session ID published in SQLite even after a restart.
+   */
+  priorCheckpoint?: {
+    sessionId?: string
+    headEntryId?: string
+    runtimeKey?: string
+    nativeCutId?: string
+    runStatus: 'completed' | 'interrupted' | 'uncertain'
+  }
   /**
    * The orchestrator handed history over in the prompt this turn (a provider switch's handover,
-   * which then stands in for the transcript and leaves `nativeHistory` empty, or a fork's portable
+   * which then stands in for the transcript and leaves `priorHistory` empty, or a fork's portable
    * handover of its parent): no native session the runtime kept for the thread may be resumed in
    * its place.
    */
   historyHandedOver?: boolean
   /**
-   * Planning this turn's handoffs failed, so the turn carries its raw history only: whether a native
+   * Planning this turn's transfers failed, so the turn carries its raw history only: whether a native
    * session the runtime kept for the thread is still current (a fork's branch, with turns elsewhere
    * since) is unknown, and such a session is not resumed.
    */
   handoffUnplanned?: boolean
   /**
    * `ephemeral`: the turn runs in a session of its own, made for this turn and not kept for the
-   * thread (an agent definition's turn, PR 4 §6); `messages` and `nativeHistory` carry its whole
+   * thread (an agent definition's turn, PR 4 §6); `messages` and `priorHistory` carry its whole
    * conversation. Only an `exact` runtime is given one (`TurnSpec.session`).
    */
   session?: 'thread' | 'ephemeral'
+  /**
+   * Nothing of the turn may stay on disk (a bot's turn in a chat Group): the runtime runs it in a session it does not
+   * save, and resumes none. The turn brings all it needs. Antigravity has no such session: it saves its own copy, which
+   * the owner accepted (docs/group-chats.md).
+   */
+  unwritten?: true
   /**
    * The turn's own instructions (an agent definition's system prompt): they replace the runtime's
    * default instructions or are appended to them. Only an `exact` runtime is given them.
@@ -188,8 +184,7 @@ export interface TurnSink {
   text(event: StreamingLlmTextEvent): void
   thinking(event: StreamingLlmThinkingEvent): void
   tool(event: StreamingLlmToolEvent): void
-  /** The adapter's live native transcript after each append (crash-safe checkpointing). */
-  nativeMessages(messages: Message[], checkpoint?: NativeMessageCheckpoint): void
+  nativeMessages?(messages: Message[]): void
   compaction(phase: 'start' | 'complete' | 'unchanged'): void
   /**
    * A failed provider request is tried again; `detail` says how many attempts there are and how long until this one
@@ -211,21 +206,9 @@ export interface TurnSink {
   status?(status: 'waiting' | 'reasoning'): void
   /**
    * A person is asked about the call `callId` (an approval or a question), and it waits for them; `false` once they
-   * answered or the ask ended. Such a call is not a foreground tool: a person's steer does not wait for it, it answers it.
+   * answered or the ask ended. While one waits, nothing is delivered into the turn (`DeliveryController`).
    */
   toolAwaiting?(callId: string, waiting: boolean): void
-  /**
-   * The provider's own turn ended inside the Mousse turn (Pi's `turn_end`, Codex's `turn/completed`) and no tool
-   * runs: a held steer goes in natively, as the next provider turn, with no cut. Holds until the next model output,
-   * tool event or provider turn (`providerTurn`). `false`: the provider's next request started (Pi's `turn_start`, a
-   * retry or a compaction), so the boundary is over.
-   */
-  boundary?(at?: boolean): void
-  /**
-   * The provider began another turn of its own inside the Mousse turn (a Codex `turn/start` accepted, an ACP prompt
-   * or a Cursor run sent): the boundary `boundary()` reported is over, so a steer now cuts or waits again.
-   */
-  providerTurn?(): void
   /**
    * Token usage; the orchestrator adds it to the usage statistics, attributed to the latest
    * `providerMetrics` model.
@@ -245,17 +228,6 @@ export interface TurnSink {
   }): void
   /** The provider session reference, as soon as it is known and whenever it changes (§13.1 `nativeRef`). */
   providerRef(ref: ProviderRef): void
-  /**
-   * A drained steer reached a runtime that keeps its own transcript. The orchestrator appends it
-   * to the canonical transcript and acknowledges the drained queue items. (The pi loop reports
-   * steers through `nativeMessages` instead.)
-   *
-   * `token` names the drain (`TurnControl.drainSteerEntry`): only that drain's queue items are
-   * acknowledged, after the text and their ids are saved, so another drain still outstanding stays
-   * unread. A token this turn does not know, or already accepted, changes nothing. Without a token,
-   * every drained item is acknowledged, which is right only while one drain is outstanding.
-   */
-  steerAccepted(text: string, token?: string): void
   /** Turn-level measurements from a runtime that reports them (may arrive on failure too). */
   providerMetrics(metrics: ProviderMetrics): void
   /** Live occupancy of the provider's context window. An empty report starts a new attempt. */
@@ -308,51 +280,102 @@ export interface PlanWindowUse {
   resetsAt?: number
 }
 
+/**
+ * When the orchestrator offers queued messages to a live turn (`TurnDelivery.offer`):
+ * - `mid_turn`: while the turn runs, as the provider's `humanSteerMode` / `agentNoticeDelivery` allow;
+ * - `interrupt`: Send now: stop what runs and continue with the batch now. A person pressed it, or the batch holds
+ *   a person's message and stopping what runs is cheap (the model only thinks or writes, or every running call only
+ *   reads or waits), so the orchestrator sends it the same way with no click;
+ * - `boundary`: the provider's own turn ended (`TurnDeliveryPort.atBoundary`): continue with the batch as its next turn.
+ */
+export type DeliveryTrigger = 'mid_turn' | 'interrupt' | 'boundary'
+
+/** One queued message of a batch. */
+export interface DeliveryMessage {
+  messageId: string
+  text: string
+  images?: ChatImageAttachment[]
+  /** A person's message (or one an agent sent as the person, or a person's answer to a question). */
+  person: boolean
+}
+
+/** Messages a turn already took responsibility for under an earlier token (`TurnDeliveryPort.providerOwned`). */
+export interface OwnedDelivery {
+  token: string
+  messages: readonly DeliveryMessage[]
+}
+
+/**
+ * What the orchestrator offers a live turn. Every message in it is `dispatched` under `token` (`queue_messages`):
+ * the adapter reports what became of it by that token, once (`TurnDeliveryPort`).
+ */
+export interface DeliveryBatch {
+  readonly token: string
+  readonly messages: readonly DeliveryMessage[]
+  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction, then takeaways, first). */
+  readonly text: string
+  readonly images: readonly ChatImageAttachment[]
+  /** A person's message is in it. */
+  readonly person: boolean
+  /**
+   * Messages the provider already owns in this turn and has not read (Pi's queue, a Claude `next` message): an
+   * `interrupt` (or a provider that cuts) carries them into the same continuation, and reports each by its own token.
+   */
+  readonly owned: readonly OwnedDelivery[]
+  /**
+   * An `interrupt` Mousse sent by itself (a person's steer while stopping what runs is cheap), not a person's click. It
+   * must not stop what the turn runs in the background: where only an interrupt of the whole turn would stop the calls,
+   * and background agents or tasks run, the provider takes the batch at its next step instead.
+   */
+  readonly automatic?: true
+  /**
+   * Whether the offer may still go ahead, checked synchronously right before an irreversible step (a push, an
+   * interrupt, an abort): false once the batch's rows left `dispatched`, the turn ended, or what the turn does now
+   * no longer allows this trigger (a question, a compaction, a tool that started). False: report `rejected(token)`.
+   */
+  canProceed(): boolean
+}
+
+/** What an adapter registers to be offered queued messages (`TurnDeliveryPort.register`). */
+export interface TurnDelivery {
+  /** Never throws for a refusal: it reports `rejected(token)`. A throw counts as `rejected`. */
+  offer(batch: DeliveryBatch, trigger: DeliveryTrigger): void | Promise<void>
+}
+
+/**
+ * The turn's single delivery path (`DeliveryController`). The adapter registers its `offer`, and reports each batch's
+ * fate strictly by its token. Reports for a token the turn does not hold change nothing.
+ */
+export interface TurnDeliveryPort {
+  /** Registers the adapter's offer; returns the unregister. Nothing is offered before a registration. */
+  register(delivery: TurnDelivery): () => void
+  /**
+   * The provider's own turn ended: the eligible messages are offered once more (`boundary`) through the same claim and
+   * offer path. True when the adapter accepted a batch (it continues with it as the provider's next turn).
+   */
+  atBoundary(): Promise<boolean>
+  /**
+   * The provider took responsibility for the batch (queued it on its side). `until: 'turn_end'`: it takes it only when
+   * its turn ends (a follow-up run, a prompt queued behind the running one); the message still waits, with Interrupt &
+   * send, as a queued one does.
+   */
+  providerOwned(token: string, opts?: { until?: 'turn_end' }): void
+  /** The provider read the batch: it is written to the transcript once. */
+  consumed(token: string): void
+  /**
+   * The provider refused or never received the batch: it is queued again. `until: 'turn_end'`: the provider can take
+   * nothing more mid-turn; it waits for `atBoundary` (or Send now).
+   */
+  rejected(token: string, opts?: { until?: 'turn_end' }): void
+  /** Whether the provider read the batch cannot be established (a cancel nobody confirmed). A person resends or dismisses it. */
+  uncertain(token: string): void
+  /** A Stop, and the provider confirmed it never read the batch: it waits for the person. */
+  held(token: string): void
+}
+
 export interface TurnControl {
-  /** Pending steer text for the live turn, or undefined. */
-  drainSteer(): string | undefined
-  /**
-   * Hands back text `drainSteer` returned that the turn could not take (its result had already
-   * arrived): it becomes the next turn instead of being lost. Optional for adapters that never refuse a steer.
-   */
-  returnSteer?(text: string, token?: string): void
-  /**
-   * `drainSteer` with a token naming this drain, for a provider that takes steers asynchronously and may
-   * hand back several: `returnSteer(text, token)` then restores what that drain took and nothing else.
-   * `cut`: the drain holds a person's message, which the model must read now. A provider whose own steer
-   * waits for the current reply or command to end cuts the reply instead and continues with the text.
-   * `images`: the images the drained messages carry, in order, for a provider whose steer can take them; one that
-   * cannot sends the text alone. The orchestrator keeps them with the drain, so the transcript shows them either way.
-   */
-  drainSteerEntry?(opts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut?: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-  /**
-   * The note for the model a cut of drain `token` carries (`steerCutNote`), from the turn's calls open now; undefined
-   * when none is open. `drainSteerEntry` puts the note of the drain's own moment at the end of `text` (and in `note`):
-   * an adapter that sends the drain later (after preparing images, moving subagents) swaps it for this one, so it names
-   * the calls that are open when the steer goes in.
-   */
-  steerNote?(token: string): string | undefined
-  /**
-   * What a drain now would do, without taking anything; undefined when nothing is pending
-   * (docs/design/steer-and-interruptions.md §2.2). An adapter on the hold (`steerBoundary` not `none`)
-   * calls it on its poll and drains only with `drainSteerEntry({ expect })` for the delivery it can make:
-   * with `expect`, a drain takes nothing unless the decision at that moment is one of them. `forced` on a
-   * drain: Send now asked for it, and the adapter stops the running tool. `holdGeneration` names the hold
-   * a Send now click was shown for.
-   */
-  peekSteer?(): { delivery: SteerDelivery; holdGeneration?: number } | undefined
-  /**
-   * The check at dispatch: called right before the adapter sends the cut for the drain `token`, after any
-   * await. False: a foreground tool is known or the release window is open, so the adapter hands the drain
-   * back with `returnSteer(text, token)`, and the hold resumes in the same generation. A forced drain may always cut.
-   */
-  mayCut?(token: string): boolean
-  /**
-   * The provider took the drain `token` names. Nothing is saved or acknowledged until
-   * `TurnSink.steerAccepted(text, token)`. Until then the drain can still be handed back with
-   * `returnSteer`, and it is restored whole; once accepted, a hand-back is ignored.
-   */
-  steerTaken?(token?: string): void
+  /** Queued messages for the live turn (steers, agent notes, notices). */
+  delivery: TurnDeliveryPort
   /** Liveness touch; the orchestrator throttles the store write. */
   heartbeat(): void
 }
@@ -377,11 +400,8 @@ export interface TurnResult {
   contextSignature: string
   /** Model key paired with `contextSignature`. */
   contextModelKey?: string
-  /**
-   * Complete native active transcript after the turn. Empty for prompt-injected runtimes: their
-   * reply reaches the canonical transcript through `AdapterHost.context.nativeHistoryAfterTurn`.
-   */
-  nativeMessages: Message[]
+  /** Optional legacy field left unused by prompt-injected runtimes. */
+  nativeMessages?: Message[]
   providerRef: ProviderRef
   /**
    * What the runtime announced of its Mousse MCP calls this turn, for a `drained_turn` bearer (PR 2
@@ -391,8 +411,9 @@ export interface TurnResult {
    */
   drain?: { mousseCalls?: number; toolCalls?: number; toolsSettled?: boolean }
   /**
-   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), so a turn with no
-   * text has no reply to show: the thread gets no "Done." placeholder.
+   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), or was opened for a
+   * finished background task the runtime then never answered, so a turn with no text has no reply to show: the thread
+   * gets no "Done." placeholder.
    */
   noReply?: boolean
   /**
@@ -423,8 +444,6 @@ export interface ToolHost {
     commit(id: string): void
     failed(id: string): void
   }
-  /** Per-turn trusted browser binding. */
-  browser?: BrowserExecutionBinding
   /** Whether the turn's run is still its thread's active run; an app tool call after that is refused. */
   runActive?: () => boolean
   /**
@@ -442,14 +461,6 @@ export interface ToolHost {
    * runs its own tools masks their results with it before its model sees them or its session file keeps them.
    */
   secretMasker?: () => ((text: string) => string) | undefined
-}
-
-/** One compaction of the thread's transcript: the compacted context to (re)send. */
-export interface RecoveredContext {
-  messages: Message[]
-  contextSummary?: string
-  /** `TurnInput.nativeHistory` recomputed from the compacted transcript. */
-  nativeHistory: string
 }
 
 /**
@@ -529,37 +540,15 @@ export interface AdapterHost {
   prepareImages?: (images: readonly ChatImageAttachment[]) => Promise<ChatImageAttachment[]>
   context: {
     /**
-     * Compacts the thread's transcript after a context-overflow failure. Returns the compacted
-     * active transcript to retry with, or null when it cannot (compaction disabled or a no-op, or
-     * the turn already had side effects the host knows about).
+     * Commits the turn's reply (with metrics reported through `TurnSink.providerMetrics`) and
+     * returns the immutable `ChatMessage.id` head cursor that the runtime stores for session resume.
      */
-    recoverOverflow(): RecoveredContext | null
+    headEntryIdAfterTurn(text: string, options?: { noReply?: boolean }): string | null
     /**
-     * Pre-turn compaction for a runtime that measures its own context: compacts when the last
-     * measured usage of `provider:model` (or the transcript estimate) crosses the configured
-     * threshold. Returns the compacted context, or null when nothing changed.
+     * The current immutable `ChatMessage.id` head cursor without appending a reply. A runtime that
+     * keeps its session after a stopped or failed turn records this cursor so the next turn resumes.
      */
-    prepareNativeContext(provider: string, model: string): RecoveredContext | null
-    /**
-     * The user's compaction threshold in tokens, for a runtime that compacts its own session (most
-     * of its context is tool calls and results Mousse's transcript never holds). Absent when
-     * compaction is off or set to the model's maximum: the runtime keeps its own default.
-     */
-    compactionTokens?: number
-    /** The user turned compaction off: the runtime clears nothing from its context ahead of an overflow. */
-    compactionOff?: true
-    /**
-     * Appends the turn's reply (with the metrics reported through `TurnSink.providerMetrics`) to
-     * the canonical transcript, once, persists it and returns the serialised history the runtime
-     * fingerprints for session resume (`commitConversation`).
-     */
-    nativeHistoryAfterTurn(text: string): string
-    /**
-     * The serialised canonical history as the next turn will see it, without appending a reply. A
-     * runtime that resumes a native session fingerprints it after a stopped turn, so the next turn
-     * can resume.
-     */
-    nativeHistoryNow?(): string
+    headEntryIdNow?(): string | null
   }
 }
 

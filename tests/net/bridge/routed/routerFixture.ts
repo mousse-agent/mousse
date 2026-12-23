@@ -7,10 +7,9 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, vi } from 'vitest'
+import { expect, onTestFinished, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
-import type { ThreadStreamAdapter } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
@@ -18,6 +17,9 @@ import type { DomainConnectionContext } from '../../../../src/mms/protocol/domai
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import type { NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
+import { testHarness } from '../../../../src/mms/run/testkit/harness'
+import { PI, piAdapter, type Script } from '../../../run/phase6Fixture'
+import { liveViewsOver } from '../live/liveLink'
 
 export const cleanups: Array<() => void | Promise<void>> = []
 export async function cleanupAll(): Promise<void> {
@@ -27,19 +29,45 @@ export async function cleanupAll(): Promise<void> {
 /** The home folder of each daemon a fixture made, for tests that read what a daemon keeps on disk. */
 export const homeOf = new Map<MousseMainService, string>()
 
-async function profile(): Promise<MousseMainService> {
+export function scriptTurns(mms: MousseMainService, script: Script): void {
+  mms.settings.set({ provider: PI })
+  mms.orchestrator.setHarness(
+    testHarness({ adapters: [piAdapter(script)], profileHome: mms.getProfileHomeDir() })
+  )
+}
+
+/**
+ * Holds every real turn at the scripted provider until the test releases them. `entered` is the first one held, whichever
+ * thread it is in; a test with more than one waits for the run it means with `holds`.
+ */
+export function holdTurn(mms: MousseMainService, reply: string) {
+  const entered = Promise.withResolvers<string>()
+  const held = new Set<string>()
+  const done = Promise.withResolvers<void>()
+  onTestFinished(() => done.resolve())
+  scriptTurns(mms, async ({ runId }) => {
+    held.add(runId)
+    entered.resolve(runId)
+    await done.promise
+    return reply
+  })
+  const holds = (runId: string) => vi.waitFor(() => expect(held.has(runId), `the turn of ${runId} has started`).toBe(true), { timeout: 20_000 })
+  return { entered: entered.promise, holds, release: () => done.resolve() }
+}
+
+async function profile(startDaemon: boolean): Promise<MousseMainService> {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'bridge-router-')))
   const mms = await MousseMainService.create({
     homeDir: home,
     repoRoot: home,
     headless: true,
-    requireOwnership: false
   })
   homeOf.set(mms, home)
   cleanups.push(
     () => { try { rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }) } catch { /* a database file the system still holds is left to the temp folder */ } },
     () => mms.stop()
   )
+  if (startDaemon) await mms.start()
   return mms
 }
 
@@ -51,9 +79,9 @@ export interface ProtocolEvent {
 
 export type ClientType = 'gui' | 'cli' | 'bridge' | 'test'
 
-export async function linked(options: { routing?: boolean } = {}) {
-  const owner = await profile(),
-    caller = await profile()
+export async function linked({ startDaemons = false } = {}) {
+  const owner = await profile(startDaemons),
+    caller = await profile(startDaemons)
   await owner.net.request('net.init', { listen: true })
   await owner.net.request('net.protect', { passphrase: 'bridge-router-owner' })
   const invite = (await owner.net.request('bridge.invite', {})) as { invite: string }
@@ -63,10 +91,10 @@ export async function linked(options: { routing?: boolean } = {}) {
     callerNode = caller.net.runtime().identity.self()!.node as NodeId
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 15_000 })
   await owner.net.request('bridge.workOnThreads', { enabled: true })
-  const routing = (on: boolean) => {
-    ;(caller.net as unknown as { config: { features: { netBridgeThreads: boolean } } }).config.features.netBridgeThreads = on
+  liveViewsOver({ caller, owner, node, callerNode })
+  const networking = (on: boolean) => {
+    ;(caller.net as unknown as { config: { enabled: boolean } }).config.enabled = on
   }
-  routing(options.routing !== false)
 
   // The sequence of the caller's event ring, as the protocol server numbers it.
   let sequence = 0
@@ -77,7 +105,7 @@ export async function linked(options: { routing?: boolean } = {}) {
     events.push(event)
   }) as (data: unknown) => void)
 
-  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes; threads: ThreadStreamAdapter }
+  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
   /**
@@ -115,6 +143,7 @@ export async function linked(options: { routing?: boolean } = {}) {
       becomes(next: ComputerStatusKind): void {
         current = next
         wake()
+        router.client.statusChanged(node)
       },
       /** How many calls wait for its status to change. */
       waiting: (): number => waiting.length,
@@ -122,6 +151,7 @@ export async function linked(options: { routing?: boolean } = {}) {
         status.mockRestore()
         changed.mockRestore()
         wake()
+        router.client.statusChanged(node)
       }
     }
   }
@@ -149,7 +179,7 @@ export async function linked(options: { routing?: boolean } = {}) {
     caller,
     node,
     callerNode,
-    routing,
+    networking,
     events,
     router,
     client,
@@ -159,7 +189,6 @@ export async function linked(options: { routing?: boolean } = {}) {
     thread,
     qualified,
     insideOwner,
-    ownerThreads: () => insideOwner.threads,
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {

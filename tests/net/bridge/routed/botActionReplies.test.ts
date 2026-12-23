@@ -12,7 +12,6 @@ import { validateWireMessage } from '../../../../src/shared/net/schemas'
 import type { BotChatMessage } from '../../../../src/shared/bots/personal/chat'
 import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
 import { cleanupAll, cleanups, linked } from './routerFixture'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 
 const BOT = 'bot-0123456789ab'
 const ACTION = 'ba_00000000-0000-0000-0000-000000000000'
@@ -134,20 +133,17 @@ it('refuses oversized Send before effects but allows Not now', async () => {
   expect(answer).toHaveBeenCalledTimes(1)
 }, 60_000)
 
-// Bot calls follow the device's bot level, not "Work on threads" (#2093): Off is refused before the bot is asked anything.
-it('keeps bot access Off ahead of preflight for Send and Not now', async () => {
+// Bot calls do not follow "Work on threads" (#2093), only the block: it is refused before the bot is asked anything.
+it('keeps a block ahead of preflight for Send and Not now', async () => {
   let checked = 0
   check = () => { checked++ }
   answer.mockClear()
-  const policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
-  const level = policy.get(t.callerNode).bots
-  expect(level).not.toBe('off')
-  await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'off' })
+  await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })
   try {
-    for (const choice of ['send', 'not_now']) await expect(rpcAnswer(choice)).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
+    for (const choice of ['send', 'not_now']) await expect(rpcAnswer(choice)).rejects.toMatchObject({ code: 'forbidden' })
     expect(checked).toBe(0)
     expect(answer).not.toHaveBeenCalled()
-  } finally { await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: level }) }
+  } finally { await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: false }) }
 }, 60_000)
 
 it('keeps a failure after preflight uncertain', async () => {

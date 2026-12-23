@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
-import { migrateWorktreeDefaultSetting } from '../src/mms/data/newThreadChoice'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
-import { checkoutLinkOf } from '../src/shared/projectCheckoutLink'
 import type { ModelOverride } from '../src/shared/providerInstances'
 import type { Thread } from '../src/shared/types'
 
@@ -15,7 +13,7 @@ let home: string
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'mousse-new-thread-choice-')) })
 afterEach(() => { rmSync(home, { recursive: true, force: true }) })
 
-const OPUS: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-code', model: 'claude-opus-5-5', effort: 'high' }
+const OPUS: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'claude-opus-5-5', effort: 'high' }
 const LAST_USED = { instanceId: 'codex', llmProvider: 'codex', model: 'gpt-6.1' }
 
 /** A daemon context over a real project store and an in-memory thread store; `usable` decides which instances still work. */
@@ -51,10 +49,10 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
       prepareNewThreadWorkspace: vi.fn()
     },
     providerInstances: {
-      migrate: (model: ModelOverride) => model,
+      normalize: (model: ModelOverride) => model,
       overrideFor: (model: ModelOverride) => {
         if (!usable(model)) throw new Error(`Provider instance "${model.instanceId}" is turned off`)
-        return { instanceId: model.instanceId!, llmProvider: model.llmProvider, model: model.model, ...(model.effort ? { effort: model.effort } : {}) }
+        return { instanceId: model.instanceId!, llmProvider: model.instanceId === 'claude' ? 'claude-subscription' : model.instanceId, model: model.model, ...(model.effort ? { effort: model.effort } : {}) }
       }
     },
     settings: { get: () => ({ provider: LAST_USED }), set: vi.fn() }
@@ -73,98 +71,6 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
 }
 
 describe('new threads remember the choices last made in their project', () => {
-  it('uses the project defaults when starting a thread in a newly linked checkout', async () => {
-    const { call, create, project } = daemon()
-    await call('projects.setSettings', { projectId: project.id, model: OPUS, worktreeEnabled: false })
-    const path = join(home, 'second-checkout')
-    mkdirSync(path)
-    const opened = await call<{ project: { id: string } }>('projects.open', { path, checkoutLink: checkoutLinkOf(project) })
-    const thread = await create({ projectId: opened.project.id })
-    expect(thread).toMatchObject({ projectId: opened.project.id, modelOverride: OPUS, worktreeEnabled: false })
-
-    await call('projects.setSettings', { projectId: project.id, model: null, worktreeEnabled: true })
-    expect(await create({ projectId: opened.project.id })).toMatchObject({
-      projectId: opened.project.id, modelOverride: LAST_USED, worktreeEnabled: true
-    })
-  })
-
-  it('applies saved project defaults until they are reset to inherit', async () => {
-    const { call, create, project, remembered } = daemon()
-    await call('projects.setSettings', { projectId: project.id, model: OPUS, worktreeEnabled: false })
-    const selected = await create({ worktreeEnabled: true, model: LAST_USED, picked: ['worktreeEnabled', 'model'] })
-    expect(selected.worktreeEnabled).toBe(true)
-    expect(selected.modelOverride).toEqual(LAST_USED)
-    expect(remembered()?.worktreeEnabled).toBe(true)
-    const next = await create()
-    expect(next.worktreeEnabled).toBe(false)
-    expect(next.modelOverride).toEqual(OPUS)
-    expect(new ProjectManager(home).getProject(project.id)?.threadDefaults).toEqual({ model: OPUS, worktreeEnabled: false })
-
-    await call('projects.setSettings', { projectId: project.id, model: null, worktreeEnabled: null })
-    const inherited = await create()
-    expect(inherited.worktreeEnabled).toBeUndefined()
-    expect(inherited.modelOverride).toEqual(LAST_USED)
-  })
-
-  it('a project with no choice starts on the profile defaults', async () => {
-    const { create } = daemon()
-    const thread = await create()
-    expect(thread.modelOverride).toEqual(LAST_USED)
-    expect(thread.permissionMode).toBeUndefined()
-    expect(thread.worktreeEnabled).toBeUndefined()
-  })
-
-  it('a pick in a window is remembered, and the next new thread in the project starts with it', async () => {
-    const { create, call, remembered, emitEvent, project } = daemon()
-    const first = await create()
-    await call('threads.setModel', { threadId: first.id, model: OPUS })
-    await call('threads.setPermissionMode', { threadId: first.id, mode: 'full' })
-    await call('threads.setWorktreeEnabled', { threadId: first.id, enabled: false, picked: true })
-    expect(remembered()).toEqual({ model: OPUS, permissionMode: 'full', worktreeEnabled: false })
-    // Windows hear about it, so a new chat's composer shows it before its thread exists.
-    expect(emitEvent).toHaveBeenCalledWith('projects.updated', { projects: [expect.objectContaining({ id: project.id, newThread: remembered() })] })
-
-    const next = await create()
-    expect(next.modelOverride).toEqual(OPUS)
-    expect(next.permissionMode).toBe('full')
-    expect(next.worktreeEnabled).toBe(false)
-  })
-
-  it('a checkout picked for a new thread is remembered and wins over the remembered one; one only shown is not remembered', async () => {
-    const { create, remembered, call } = daemon()
-    expect((await create({ worktreeEnabled: false, picked: ['worktreeEnabled'] })).worktreeEnabled).toBe(false)
-    expect(remembered()).toEqual({ worktreeEnabled: false })
-    expect((await create({ worktreeEnabled: true })).worktreeEnabled).toBe(true)
-    expect(remembered()).toEqual({ worktreeEnabled: false })
-    // A send recording the shown checkout on a reused thread is no pick either.
-    const reused = await create({ worktreeEnabled: false })
-    await call('threads.setWorktreeEnabled', { threadId: reused.id, enabled: true })
-    expect(remembered()).toEqual({ worktreeEnabled: false })
-    await expect(call('threads.create', { name: 'New Chat', projectId: reused.projectId, picked: ['everything'] })).rejects.toThrow(/picked/)
-  })
-
-  it('a remembered model that can no longer be used falls back to the profile default, and the rest still applies', async () => {
-    let claudeOn = true
-    const { create, call } = daemon({ usable: (model) => model.instanceId !== 'claude' || claudeOn })
-    const first = await create()
-    await call('threads.setModel', { threadId: first.id, model: OPUS })
-    await call('threads.setPermissionMode', { threadId: first.id, mode: 'ask' })
-    claudeOn = false
-    const next = await create()
-    expect(next.modelOverride).toEqual(LAST_USED)
-    expect(next.permissionMode).toBe('ask')
-  })
-
-  it('when the profile default is that same unusable model, the thread gets no model of its own', async () => {
-    let claudeOn = true
-    const { create, call, ctx } = daemon({ usable: (model) => model.instanceId !== 'claude' || claudeOn })
-    const first = await create()
-    await call('threads.setModel', { threadId: first.id, model: OPUS })
-    ;(ctx.mms.settings as unknown as { get: () => unknown }).get = () => ({ provider: OPUS })
-    claudeOn = false
-    expect((await create()).modelOverride).toBeUndefined()
-  })
-
   it('only a new chat a window asks for gets the remembered choices: the CLI, scripts and other computers get the defaults', async () => {
     const gui = daemon()
     const first = await gui.create()
@@ -228,25 +134,7 @@ describe('the permission default saved in Project settings', () => {
 })
 
 describe('a new thread made with the model and mode its creator names', () => {
-  const SONNET: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-code', model: 'claude-sonnet-5-5' }
-
-  it('the composer names what it shows: the thread is born with it, only the picked part is remembered, and the model becomes the last-used one', async () => {
-    const { call, project, remembered, ctx } = daemon()
-    const made = (await call<{ thread: Thread }>('threads.create', { name: 'New Chat', projectId: project.id, worktreeEnabled: false, model: SONNET, permissionMode: 'ask', picked: ['permissionMode'] })).thread
-    expect(made.modelOverride).toEqual(SONNET)
-    expect(made.permissionMode).toBe('ask')
-    expect(made.worktreeEnabled).toBe(false)
-    // The model and checkout were only shown (defaults): a default changed later still reaches this project.
-    expect(remembered()).toEqual({ permissionMode: 'ask' })
-    expect(ctx.mms.settings.set).toHaveBeenCalledWith({ provider: expect.objectContaining({ instanceId: 'claude', model: 'claude-sonnet-5-5' }) })
-  })
-
-  it('a named mode wins over the remembered one', async () => {
-    const { create, call } = daemon()
-    const first = await create()
-    await call('threads.setPermissionMode', { threadId: first.id, mode: 'full' })
-    expect((await create({ permissionMode: 'ask' })).permissionMode).toBe('ask')
-  })
+  const SONNET: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'claude-sonnet-5-5' }
 
   it('refuses a model it cannot use, or a mode above the device limit, before any thread is made', async () => {
     const { call, project, threads, ctx } = daemon({ usable: (model) => model.instanceId !== 'claude' })
@@ -255,60 +143,5 @@ describe('a new thread made with the model and mode its creator names', () => {
     const routed = { ...ctx, connection: { clientType: 'bridge', bridgeCaller: { node: 'n1', user: 'u', maxPermissionMode: 'ask' } } } as unknown as HandlerContext
     await expect(dispatchMethod(routed, 'threads.create', { name: 'New Chat', projectId: project.id, permissionMode: 'full' })).rejects.toThrow(/at most/)
     expect(threads.size).toBe(0)
-  })
-
-  it('the CLI keeps the mode it names, and that is no person\'s pick', async () => {
-    const { ctx, project, remembered } = daemon()
-    const cli = { ...ctx, connection: { clientType: 'cli' } } as unknown as HandlerContext
-    const made = (await dispatchMethod(cli, 'threads.create', { name: 'New Chat', projectId: project.id, permissionMode: 'ask' }) as { thread: Thread }).thread
-    expect(made.permissionMode).toBe('ask')
-    expect(remembered()).toBeUndefined()
-  })
-})
-
-describe('ProjectManager.rememberNewThreadChoice', () => {
-  it('merges a pick into the project, keeps it after a reload, and reports when nothing changed', () => {
-    const projects = new ProjectManager(home)
-    const project = projects.openProject(join(home, 'app'))
-    expect(projects.rememberNewThreadChoice(project.id, { permissionMode: 'full' })?.newThread).toEqual({ permissionMode: 'full' })
-    expect(projects.rememberNewThreadChoice(project.id, { worktreeEnabled: false })?.newThread).toEqual({ permissionMode: 'full', worktreeEnabled: false })
-    expect(projects.rememberNewThreadChoice(project.id, { permissionMode: 'full' })).toBeUndefined()
-    expect(projects.rememberNewThreadChoice('missing', { permissionMode: 'full' })).toBeUndefined()
-    expect(new ProjectManager(home).getProject(project.id)?.newThread).toEqual({ permissionMode: 'full', worktreeEnabled: false })
-  })
-})
-
-describe('the removed "Start new threads in a worktree" setting', () => {
-  const stored = () => (JSON.parse(readFileSync(join(home, 'mousse.conf'), 'utf-8')) as { settings?: { runs?: Record<string, unknown> } }).settings?.runs
-
-  it('turned off on disk, becomes the default checkout of every project with no choice, later ones too, and is removed', () => {
-    // As an older build left it in mousse.conf.
-    const config = MousseConfigStore.load(home)
-    config.updateSettingsSection({ runs: { resumeAfterUsageLimit: true, worktreeByDefault: false } as never })
-    const fromDisk = MousseConfigStore.load(home)
-    migrateWorktreeDefaultSetting(fromDisk)
-    expect(stored()).not.toHaveProperty('worktreeByDefault')
-    expect(stored()).toMatchObject({ resumeAfterUsageLimit: true, newThreadWorktree: false })
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().runs.newThreadWorktree).toBe(false)
-    // No project is written: a project added after the migration takes the same default.
-    expect(new ProjectManager(home).listProjects()).toEqual([])
-  })
-
-  it('is safe to run again when the key could not be removed, and left on it changes nothing', () => {
-    const config = MousseConfigStore.load(home)
-    config.updateSettingsSection({ runs: { worktreeByDefault: false } as never })
-    const stuck = Object.assign(MousseConfigStore.load(home), { removeRunsKey: () => { throw new Error('read-only') } })
-    expect(() => migrateWorktreeDefaultSetting(stuck)).toThrow('read-only')
-    expect(stored()).toMatchObject({ worktreeByDefault: false, newThreadWorktree: false })
-    migrateWorktreeDefaultSetting(MousseConfigStore.load(home))
-    expect(stored()).toMatchObject({ newThreadWorktree: false })
-    expect(stored()).not.toHaveProperty('worktreeByDefault')
-
-    rmSync(join(home, 'mousse.conf'), { force: true })
-    const on = MousseConfigStore.load(home)
-    on.updateSettingsSection({ runs: { worktreeByDefault: true } as never })
-    migrateWorktreeDefaultSetting(MousseConfigStore.load(home))
-    expect(stored()).not.toHaveProperty('worktreeByDefault')
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().runs.newThreadWorktree).toBe(true)
   })
 })

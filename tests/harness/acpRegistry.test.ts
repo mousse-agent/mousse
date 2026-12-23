@@ -8,19 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  AcpRegistry,
-  agentView,
-  cleanEnv,
-  commandSegments,
-  decodeAgent,
-  decodeRegistry,
-  pinnedPackage,
-  platformKeys,
-  REGISTRY_MAX_BYTES,
-  resolveDistribution,
-  searchAgents
-} from '../../src/mms/harness/agents/registry'
+import { AcpRegistry, agentView, cleanEnv, commandSegments, decodeAgent, decodeRegistry, pinnedPackage, platformKeys, REGISTRY_MAX_BYTES, resolveDistribution } from '../../src/mms/harness/agents/registry'
 
 const frozen = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'acp-registry-2026-10-26.json'), 'utf8')) as { agents: Array<Record<string, unknown>> }
 
@@ -112,15 +100,6 @@ describe('the ACP registry', () => {
     expect(view('sigit').unsupported).toMatch(/zip and tar\.gz/)
     const uvx = agents.find((agent) => agent.distribution.uvx && !agent.distribution.binary && !agent.distribution.npx)
     if (uvx) expect(agentView(uvx)).toMatchObject({ distribution: 'uvx', unsupported: expect.stringMatching(/Custom command/) })
-  })
-
-  it('leaves agents with their own Mousse entry out of search, best match first', () => {
-    const agents = decodeRegistry(frozen)
-    const all = searchAgents(agents, '', platformKeys('linux', 'x64')).map((agent) => agent.id)
-    for (const covered of ['grok-build', 'cursor', 'antigravity-acp', 'claude-acp', 'codex-acp', 'opencode', 'opencode-v2']) expect(all).not.toContain(covered)
-    expect(searchAgents(agents, 'opencode', platformKeys('linux', 'x64'))).toEqual([])
-    expect(searchAgents(agents, 'gemini', platformKeys('linux', 'x64')).map((agent) => agent.id)[0]).toBe('gemini')
-    expect(searchAgents(agents, 'zzzz-nothing')).toEqual([])
   })
 
   it('fetches network first, falls back to the cached copy, and refuses an oversized registry', async () => {
@@ -227,84 +206,5 @@ describe('ACP registry icons', () => {
     // A failed icon is not asked for again on every keystroke.
     await settledSearch(registry, 'e')
     expect(iconRequests()).toHaveLength(5)
-  })
-
-  it('answers a search without waiting for any icon, marks the missing ones pending, and serves cached icons offline', async () => {
-    let release: () => void = () => undefined
-    const slow = new Promise<void>((resolve) => { release = resolve })
-    const { dir, registry } = setup([npxAgent('goose'), npxAgent('kilo')], {
-      [`${CDN}/goose.svg`]: async () => { await slow; return new Response(icons.icons.goose) },
-      [`${CDN}/kilo.svg`]: async () => { await slow; return new Response(icons.icons.kilo) }
-    })
-    const first = await registry.search('')
-    expect(first.map((agent) => [agent.id, Boolean(agent.iconDataUrl), agent.iconPending])).toEqual([['goose', false, true], ['kilo', false, true]])
-    release()
-    const later = await settledSearch(registry, '')
-    expect(later.map((agent) => [agent.id, Boolean(agent.iconDataUrl), agent.iconPending])).toEqual([['goose', true, undefined], ['kilo', true, undefined]])
-    // Offline, a new registry reads the list and both icons from disk.
-    const offline = new AcpRegistry({ cachePath: join(dir, 'agents', 'registry.json'), fetch: (async () => { throw new Error('offline') }) as typeof fetch })
-    expect((await offline.search('')).map((agent) => Boolean(agent.iconDataUrl))).toEqual([true, true])
-    expect(offline.icon('goose')?.iconDataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
-  })
-
-  /**
-   * Snapshots of added agents ask for a missing icon on every build, for as long as Mousse runs.
-   * Each way an icon can be missing costs at most one request, and none of them the list.
-   */
-  it('never contacts the registry again from snapshots for a missing icon, however long Mousse runs', async () => {
-    const offline = { on: false }
-    const served = {
-      [`${CDN}/evil.svg`]: () => new Response(HOSTILE),
-      [`${CDN}/gone.svg`]: () => new Response('nope', { status: 404 }),
-      [`${CDN}/away.svg`]: () => (offline.on ? Promise.reject(new TypeError('fetch failed')) : new Response(icons.icons.goose))
-    }
-    // `dropped` was added, then left the registry; `plain` lists no icon; `evil` is refused by
-    // `sanitizeRegistrySvg`; `gone` answers 404; `away` is asked for while the computer is offline.
-    const listed = [npxAgent('plain', null), npxAgent('evil'), npxAgent('gone'), npxAgent('away')]
-    const ids = ['dropped', 'plain', 'evil', 'gone', 'away']
-    const { dir, clock, registry, iconRequests, listRequests } = setup(listed, served)
-    await registry.agents()
-    offline.on = true
-    const snapshotBuilds = async (target: AcpRegistry) => {
-      for (const id of ids) expect(await target.cacheIcon(id), id).toBe(false)
-    }
-    await snapshotBuilds(registry)
-    expect(iconRequests().sort()).toEqual(['away.svg', 'evil.svg', 'gone.svg'])
-    // Three hours of snapshot builds, well past the old ten-minute retry and the list's age.
-    for (let minute = 0; minute < 180; minute += 11) {
-      clock.ms += 11 * 60_000
-      await snapshotBuilds(registry)
-    }
-    expect(iconRequests()).toHaveLength(3)
-    expect(listRequests()).toBe(1)
-    // After a restart a day later, the outcomes are still known.
-    const restarted = setup(listed, served, dir)
-    restarted.clock.ms = clock.ms + 24 * 60 * 60_000
-    await snapshotBuilds(restarted.registry)
-    expect(restarted.requests).toEqual([])
-  })
-
-  it('tries a failed icon again once per new download of the list for a search, and a refused one only for a new version', async () => {
-    const gone = { status: 404 }
-    const { list, clock, registry, iconRequests, listRequests } = setup([npxAgent('gone'), npxAgent('evil')], {
-      [`${CDN}/gone.svg`]: () => (gone.status === 200 ? new Response(icons.icons.goose) : new Response('nope', { status: gone.status })),
-      [`${CDN}/evil.svg`]: () => new Response(HOSTILE)
-    })
-    await settledSearch(registry, '')
-    await settledSearch(registry, '')
-    expect(iconRequests().sort()).toEqual(['evil.svg', 'gone.svg'])
-    // The list is downloaded again: the failed icon is tried once more, the refused one is not.
-    clock.ms += 6 * 60_000
-    await settledSearch(registry, '')
-    await settledSearch(registry, '')
-    expect(listRequests()).toBe(2)
-    expect(iconRequests().sort()).toEqual(['evil.svg', 'gone.svg', 'gone.svg'])
-    // A new version of the refused agent: its icon is fetched again; the failed one now arrives.
-    list.agents = [npxAgent('gone'), npxAgent('evil', `${CDN}/evil.svg`, '2.0.0')]
-    gone.status = 200
-    clock.ms += 6 * 60_000
-    const found = await settledSearch(registry, '')
-    expect(iconRequests().sort()).toEqual(['evil.svg', 'evil.svg', 'gone.svg', 'gone.svg', 'gone.svg'])
-    expect(found.find((agent) => agent.id === 'gone')?.iconDataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
   })
 })

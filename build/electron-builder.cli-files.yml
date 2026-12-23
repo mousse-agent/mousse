@@ -1,0 +1,5 @@
+files:
+  - out/main/**/*
+  - out/net-native/**/*
+  - out/pi-runtime/**/*
+  - package.json

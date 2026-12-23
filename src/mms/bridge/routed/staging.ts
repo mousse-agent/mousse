@@ -8,7 +8,6 @@ import {
   NetError,
   type BlobId,
   type NodeId,
-  type RpcArtifactRef
 } from '../../../shared/net'
 import {
   ROUTED_SEND_ACCEPTED_TTL_MS,
@@ -25,7 +24,7 @@ import {
 import { engineLimits } from '../../netEngine/limits'
 import type { StagedWrite } from '../../netEngine/session/host'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import type { BlobStore, Clock, RpcContext, StreamStore } from '../../net/contracts'
+import type { BlobStore, Clock, StreamStore } from '../../net/contracts'
 import type { NetDatabase } from '../../net/store/database'
 
 export interface RoutedStagingOptions {
@@ -34,9 +33,8 @@ export interface RoutedStagingOptions {
   blobs: BlobStore
   /** The stream that carried an upload is emptied when its staged value is used or expires. */
   store: Pick<StreamStore, 'head' | 'truncate'>
-  clock: Pick<Clock, 'now'>
-  /** Reads the bytes of an upload that belongs to this request (the request-bound artifact). */
-  readInput(ref: RpcArtifactRef, context: RpcContext): Uint8Array
+  /** `now` stamps saved rows; `monotonic` times progress saves, so a wall-clock step can't stall them. */
+  clock: Pick<Clock, 'now' | 'monotonic'>
   /**
    * Where values sent a part at a time (`routed.stage.part`) are written, one file each. Files and their progress are
    * kept across a restart, so the caller goes on from there; files nothing holds any more are removed in the
@@ -61,15 +59,15 @@ export interface RoutedStagingOptions {
   }
 }
 
+/** Keep reporting progress on a slow link even when a full batch would take seconds. */
+const UPLOAD_PROGRESS_MS = 500
+
 /** One part of a value sent a part at a time, as `routed.stage.part` takes it after its checks. */
 export interface StagePart {
   offset: number
   data: Buffer
-  /** The first part from a caller from before `routed.stage.open`: the whole value's size and digest. */
-  size?: number
-  blob?: BlobId
-  /** The id `routed.stage.open` (or that first part) was answered with. */
-  stage?: string
+  /** The id returned when the caller opened this value. */
+  stage: string
 }
 
 /**
@@ -205,23 +203,6 @@ async function writeAll(handle: FileHandle, data: Uint8Array, position: number):
   }
 }
 
-/** Takes the first `bytes` bytes off `chunks` (which hold at least that many), leaving the rest. */
-function takeBytes(chunks: Buffer[], bytes: number): Buffer[] {
-  const taken: Buffer[] = []
-  for (let left = bytes; left > 0; ) {
-    const first = chunks[0]!
-    if (first.length <= left) {
-      taken.push(chunks.shift()!)
-      left -= first.length
-    } else {
-      taken.push(first.subarray(0, left))
-      chunks[0] = first.subarray(left)
-      left = 0
-    }
-  }
-  return taken
-}
-
 /**
  * What this run keeps in memory for a value whose bytes are arriving, beside its saved state. Never saved: after a
  * restart it is built again from the file and the saved state.
@@ -301,8 +282,7 @@ const notHeld = (stage: string): DomainRpcError =>
 /**
  * Large values a computer sends ahead of the call that uses them (a long message, images, a file's
  * content), so that no request has to carry them. The caller sends the value a part at a time
- * (`routed.stage.open`, then `routed.stage.part`, kept in a file), or uploads it whole as a request
- * artifact of `routed.stage` (kept in the blob store); the owner checks it against its limits and
+ * (`routed.stage.open`, then `routed.stage.part`, kept in a file); the owner checks it against its limits and
  * answers an id that the call names in `stagedValues`.
  *
  * Limits: one value 25 MiB at most (a bot's file of a send larger: `openSend`'s `item`), 4 GiB per computer and 8 GiB
@@ -517,7 +497,7 @@ export class RoutedStaging {
   /**
    * The bytes of one value of a send, written from `offset` through its end as the bulk lane brings them
    * (`stage.put`). `offset` must be what is held of it. The bytes are written in order, off the service's own turn, and
-   * fed into the value's running digest as they are saved (every `saveBytes`, after they are on disk, and at the end), so
+   * fed into the value's running digest as each chunk reaches disk, so
    * the last byte is checked against the digest without reading the file again. `events.held` hears each save;
    * `events.failed` hears why the write ended early (the value arrived damaged, the disk refused, a newer write took
    * over). A newer write to the same value ends this one. `allowed` is asked before each chunk, so a caller that lost
@@ -545,8 +525,10 @@ export class RoutedStaging {
     let queued = offset
     let written = offset
     let saved = offset
-    // Bytes on disk and not yet in the digest: they go in at the next save.
-    const pending: Buffer[] = []
+    let savedAt = this.options.clock.monotonic()
+    const batch = this.saveBytes
+    // Keep a digest for this writer. Only a checkpoint's copy survives an interrupted write.
+    let digest: Hash | undefined
     let handle: FileHandle | undefined
     let ended = false
     let broken: unknown
@@ -572,12 +554,10 @@ export class RoutedStaging {
       live.queue = done.catch(fail)
       return live.queue
     }
-    const save = async (received: number): Promise<void> => {
+    const save = async (received: number, hash: Hash): Promise<void> => {
       // What is saved is what this write saw last: another hand moving it means this write is no longer the one.
       const fresh = this.getParted(stage)
       if (!fresh || fresh.state.kind !== 'receiving' || heldOf(fresh) !== saved) throw writeRefused('stage_offset')
-      const hash = await this.prefix(fresh)
-      for (const chunk of takeBytes(pending, received - saved)) hash.update(chunk)
       live.hash = { at: received, hash }
       let matches: boolean | undefined
       if (received === size) {
@@ -586,6 +566,7 @@ export class RoutedStaging {
       }
       this.advance(fresh, { kind: 'held', received, ...(matches === undefined ? {} : { matches }) })
       saved = received
+      savedAt = this.options.clock.monotonic()
       if ((fresh.state as PartedState).kind === 'failed') throw writeRefused('stage_corrupt')
       events.held?.(received)
     }
@@ -606,11 +587,21 @@ export class RoutedStaging {
           } catch {
             throw writeRefused('stage_unavailable')
           }
+          digest ??= (await this.prefix(entry)).copy()
+          const start = written
           written += chunk.length
-          pending.push(chunk)
           // Saved in whole parts, so a file cut back after a restart lands where the state says.
           const received = written === size ? written : written - (written % ROUTED_STAGE_PART_BYTES)
-          if (received > saved && (received === size || received - saved >= this.saveBytes)) await save(received)
+          // Each save commits the ledger synchronously. Acknowledge the first part promptly, then combine
+          // fast writes until a batch boundary. A slow sender still hears about the bytes actually saved.
+          const checkpoint = saved === 0 || received === size || Math.floor(received / batch) > Math.floor(saved / batch)
+            || this.options.clock.monotonic() - savedAt >= UPLOAD_PROGRESS_MS
+          if (received > start && checkpoint) {
+            // A frame can straddle a part boundary. Exclude the unsaved tail from the resumable digest.
+            digest.update(chunk.subarray(0, received - start))
+            await save(received, digest.copy())
+            digest.update(chunk.subarray(received - start))
+          } else digest.update(chunk)
         })
       },
       backlog: () => queued - written,
@@ -637,32 +628,6 @@ export class RoutedStaging {
         if (this.writers.get(stage) === generation) this.writers.delete(stage)
       }
     }
-  }
-
-  /** Takes the upload `ref` names and keeps it for `caller`, or refuses it. A refusal is a result, not an unknown outcome. */
-  stage(ref: RpcArtifactRef, caller: NodeId, context: RpcContext): RoutedReply {
-    this.sweep()
-    // Reading also proves the upload belongs to this request and is what its record says.
-    const size = this.options.readInput(ref, context).length
-    const refuse = (code: string, message: string): RoutedReply => {
-      this.emptyStreams([{ stream: ref.stream }])
-      return refusal(code, message)
-    }
-    if (size === 0) return refuse('stage_empty', 'There is nothing to stage.')
-    const refused = this.admit(size, caller)
-    if (refused) {
-      this.emptyStreams([{ stream: ref.stream }])
-      return refused
-    }
-    const id = `stg_${randomUUID().replaceAll('-', '')}`
-    const now = this.options.clock.now()
-    this.options.db.transaction(() => {
-      this.options.db.charge(1)
-      this.options.db.database
-        .prepare('INSERT INTO routed_stage VALUES(?,?,?,?,?,?,?)')
-        .run(id, caller, ref.stream, ref.event, ref.blob, size, now)
-    })
-    return { ok: true, result: { stage: id, bytes: size, expiresAt: now + this.ttl } }
   }
 
   /**
@@ -700,26 +665,14 @@ export class RoutedStaging {
    * `ROUTED_STAGE_WINDOW_PARTS` ahead of the bytes held in order; a part already held (sent again after a lost answer,
    * or by a second send of the same value) is answered again, not written twice. Writes go in order, off the service's
    * own turn, and each part is fed into the value's running digest once the bytes before it are held, so the last byte
-   * is checked without reading the file again. The first part from a caller from before `routed.stage.open` names the
-   * size and digest instead of an id, and starts a new value. A refusal is a result.
+   * is checked without reading the file again.
    */
   async stagePart(part: StagePart, caller: NodeId): Promise<RoutedReply> {
     this.sweep()
-    let entry: Parted | undefined
-    if (part.stage === undefined) {
-      const size = part.size ?? 0
-      if (part.offset !== 0 || size < 1 || !part.blob)
-        return refusal('stage_bad_part', 'The first part of a value starts at its beginning.')
-      const refused = this.admit(size, caller)
-      if (refused) return refused
-      entry = this.createParted({ size, blob: part.blob }, caller, this.options.clock.now())
-      if (!entry) return this.unavailable()
-    } else {
-      const row = this.getParted(part.stage)
-      // Another computer's value is reported as missing, not as someone else's.
-      entry = row && row.caller === caller ? this.look(row) : undefined
-      if (!entry) return refusal('stage_not_found', 'That staged value is no longer held. Send it again.')
-    }
+    const row = this.getParted(part.stage)
+    // Another computer’s value is reported as missing.
+    const entry = row && row.caller === caller ? this.look(row) : undefined
+    if (!entry) return refusal('stage_not_found', 'That staged value is no longer held. Send it again.')
     const { state } = entry
     if (state.kind !== 'receiving') return this.progress(entry)
     const { offset } = part

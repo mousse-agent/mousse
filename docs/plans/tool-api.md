@@ -110,7 +110,7 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 - Scoped resources: workspace roots, the browser grant (§2.6) and reachable projects.
 
 **Provenance.**
-- Every run records who started it. Almost no Mousse tool depends on it: a run an agent, a job or a wake started holds the same tools as a person's. The one exception: a run whose task tree a webhook delivery started (following subagents, wakes, continuations and the chain of agent messages back to its top; a top that cannot be read counts as a webhook's) is refused the owner's actions `schedule_create`, `schedule_update`, `schedule_run`, `automation_enable`, `computer_use_request`, `theme_set` and `create_quick_action` (`not_granted`, `data.reason: started_by_webhook`; `WEBHOOK_ROOTED_REFUSED` in `authority.ts`), since its payload comes from outside. Otherwise provenance decides only the browser grant (§2.6) and which turns a standing "Always for this thread" rule may answer (`approvalRights.ts`: `gui`, `cli`, `resume_now`, or a remote send whose sender the remote bridge verified as the owner, `remote` with `RunOutcome.sentByOwner`).
+- Every run records who started it. Almost no Mousse tool depends on it: a run an agent, a job or a wake started holds the same tools as a person's. The one exception: a run whose task tree a webhook delivery started (following subagents, wakes and what else a run set to come back to it, a provider's own background tasks included, continuations, a bot's messages and turns, and the chain of agent messages back to its top, where another computer's agent says it; a top that cannot be read counts as a webhook's; each run keeps the answer as it starts, `RunOutcome.webhookRooted`) is refused the owner's actions, such as `schedule_create`, `automation_enable`, `computer_use_request`, `theme_set`, `settings_set` and the browser (`not_granted`, `data.reason: started_by_webhook`; the list is `WEBHOOK_ROOTED_REFUSED` in `authority.ts`), since its payload comes from outside. Otherwise provenance decides only the browser grant (§2.6) and which turns a standing "Always for this thread" rule may answer (`approvalRights.ts`: `gui`, `cli`, `resume_now`, or a remote send whose sender the remote bridge verified as the owner, `remote` with `RunOutcome.sentByOwner`).
 
 | Run started by | Map |
 |---|---|
@@ -220,11 +220,11 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 - One engine is the next step: the decisions and notice text are shared, but the bots keep their wakes in `bots.db` reminder rows ticked by `BotEngine`, and threads in their own file and timer. Extract one wake scheduler from `BotEngine` (store interface, tick, event checks and the pull request read interval, fire sink), with `bots.db` and the thread store as its two stores, so a fix to one reaches both. It lands with the background-command engine merge below, and it must not tie a thread's wakes to the bots being loaded.
 
 **monitors and background work** (threads; #1605)
-- Tools: `monitor_start`, `background_run`, `background_stop`, `keep_working`.
-- `monitor_start` runs a script (each printed line is an event) or watches a `wss://` socket (`ws://` only on loopback); events within 200 ms are one notice. `background_run` tells the agent once, when its command ends, with the exit code and the end of its output. `keep_working` keeps the thread Working while it waits on something outside Mousse; `release: true` ends its holds. `background_stop` stops any of them by id.
-- Notices are `reconcile_notice` rows with payload `monitor_event`, delivered as agent notes are; the output is quoted. Every end is told (exit, socket close, failure, timeout, thread Stop, daemon restart); a Stop's notice waits for the next turn. `background_stop` posts no notice: its result carries what was not reported yet.
+- Tools: `monitor_start`, `background_run`, `background_extend`, `background_stop`, `keep_working`.
+- `monitor_start` runs a script (each printed line is an event) or watches a `wss://` socket (`ws://` only on loopback); events within 200 ms are one notice. `background_run` tells the agent once, when its command ends, with the exit code and the end of its output. `keep_working` keeps the thread Working while it waits on something outside Mousse; `release: true` ends its holds. `background_extend` gives a running one more time. `background_stop` stops any of them by id.
+- Notices are `reconcile_notice` rows with payload `monitor_event`, delivered as agent notes are; the output is quoted. Every end is told (exit, socket close, failure, timeout, thread Stop, daemon restart); a Stop's notice waits for the next turn. One comes before too, when a monitor's or command's time is nearly up. `background_stop` posts no notice: its result carries what was not reported yet.
 - Limits are named constants in `src/mms/monitors/ThreadMonitors.ts`; nothing caps how many run at once.
-- Starting a script needs what the agent's shell needs (`editsWorkspace`, asks unless Full access, refused in Plan and read-only subagents). Bots keep `watch_start` and `wake`; these four are not offered to bots yet.
+- Starting a script needs what the agent's shell needs (`editsWorkspace`, asks unless Full access, refused in Plan and read-only subagents). Giving it more time is refused there too, and asks nothing elsewhere; a background command never gets past the longest time the user allows. Bots keep `watch_start` and `wake`; these are not offered to bots yet.
 
 **automation**
 - Names unchanged: `schedule_*`, `automation_*`, `bot_schedule_*`, `remind`, `reminder_*`, `run_report`.
@@ -256,14 +256,14 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 | `request_answer` | `thread`, `requestId`, `revision`, a typed answer, `clientRequestId` | `answered`, `stale`, `already_answered`, or refused | `canAnswerApproval`: any agent, for any thread but its own, within its own mode (`mode_forbids`), never "always" (a standing rule outlives the turn, so the user makes it), never a request the provider keeps for a person (`person_only`). A plain question's text is labelled as the answering agent's. |
 
 **Old names map as follows.**
-- `delegate_task`, bot `subagent_start`, bot `work_start` and `create_subagent(s)` → `thread_create kind: subagent`. `create_subagent` keeps its reader default, and `create_subagents` returns per-child receipts.
-- `continue_subagent`, `subagent_send` and `recall_subagent` → `thread_send intent: work`.
+- `delegate_task`, bot `subagent_start` and bot `work_start` → `thread_create kind: subagent`.
+- `continue_subagent` and `subagent_send` → `thread_send intent: work`.
 - `thread_steer` and `work_note` → `thread_send intent: note` with `runId`.
 - `task_status`, `subagent_wait` and `subagent_result` → `thread_wait`.
 - `task_cancel`, `subagent_stop`, `work_stop` and `thread_interrupt` → `thread_stop`.
 - `list_subagents` and `work_list` → `thread_list`.
 - `list_delegations` → `thread_read view: delegations`.
-- `integrate_*` reads the frozen result and reports that nothing was merged.
+- Read a subagent’s frozen workspace result with `thread_wait`. The report includes the Git commits or snapshots the parent can apply.
 
 ### 2.2 Delivery
 
@@ -376,6 +376,7 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - Each agent with `browser.act` holds a lease keyed by (root, agent thread). A lease may hold several tabs.
 - A missing lease opens a new tab. It never borrows a free tab, which `selectedTarget` does today (`MmsBrowserService.ts:316`).
 - A tab has one driver. Trying to drive another agent's tab is refused `browser_busy`, naming the owner.
+- A subagent may take a session of its direct parent (`browser_tabs` `take`) and drive it until it hands it back (`hand_back`) or its run ends, whatever the end, or pauses for a usage limit. Meanwhile the parent agent's calls on it are refused `browser_busy`, naming the subagent; the person's take-over and input hold the subagent off as they hold any agent. A reader, a subagent of another thread and a subagent of a bot's home thread cannot take one. Not for the host browser pilot's tabs.
 - A reader has no tab of its own. It observes tabs in its tree through a host-made session. If it needs its own page, it gets a `lacks` refusal and §2.4 applies.
 
 **Backend.**

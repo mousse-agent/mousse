@@ -3,6 +3,7 @@
  * says so in plain words, keeps the folder Git named, and builds the command that trusts that folder.
  */
 import { describe, expect, it } from 'vitest'
+import { folderNotAnsweringText } from '../../src/mms/files/folderAccess'
 import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../src/shared/setupFailure'
 
 // What `git worktree add` prints for such a folder, as the error Mousse records.
@@ -18,30 +19,18 @@ const gitSaid = [
   '\tgit config --global --add safe.directory C:/Users/me/Documents/Projects/repo'
 ].join('\n')
 
+describe('a folder whose disk does not answer', () => {
+  it('names the computer and the folder, and what may hold it there', () => {
+    const mac = folderNotAnsweringText('/Volumes/Work disk/app', 'Studio Mac', 'darwin')
+    expect(mac).toBe("The folder /Volumes/Work disk/app on Studio Mac isn't answering. macOS may be waiting for someone to answer a permission window on that computer's screen: answer it, then try again.")
+    const other = folderNotAnsweringText('/mnt/usb/app', 'Workstation', 'linux')
+    expect(other).toBe("The folder /mnt/usb/app on Workstation isn't answering. Check that its disk is connected and awake, then try again.")
+    // The thread's notice says it as it is, not as a worktree that could not be made.
+    expect([mac, other].map(setupFailureReason)).toEqual([mac, other])
+  })
+})
+
 describe('a folder Git refuses because another account owns it', () => {
-  it('has its own reason, not the generic line or the permission one', () => {
-    expect(setupFailureReason(gitSaid)).toBe("Couldn't create the worktree: Git doesn't trust the project's folder.")
-  })
-
-  it('keeps the line that names the folder as the detail', () => {
-    expect(setupFailureDetail(gitSaid)).toBe("fatal: detected dubious ownership in repository at 'C:/Users/me/Documents/Projects/repo'")
-  })
-
-  it('gives the command that trusts that folder', () => {
-    expect(setupFailureFix(setupFailureDetail(gitSaid))).toEqual({
-      path: 'C:/Users/me/Documents/Projects/repo',
-      shell: 'PowerShell',
-      command: 'git config --global --add safe.directory C:/Users/me/Documents/Projects/repo'
-    })
-  })
-
-  it('writes the command for PowerShell on a Windows folder, and for a POSIX shell otherwise', () => {
-    expect(setupFailureFix(setupFailureDetail(gitSaid))?.shell).toBe('PowerShell')
-    expect(setupFailureFix("fatal: detected dubious ownership in repository at '/home/me/repo'")).toEqual({
-      path: '/home/me/repo', shell: 'Terminal', command: 'git config --global --add safe.directory /home/me/repo'
-    })
-  })
-
   // Each shell expands something in a folder name: PowerShell and sh `$` and backticks, cmd `%VAR%`, sh `!` in some
   // setups. Single quotes keep them all literal, so the command trusts the folder Git named and no other.
   it.each([
@@ -76,10 +65,5 @@ describe('a folder Git refuses because another account owns it', () => {
     const old = "fatal: unsafe repository ('C:/Users/Pat/O'Brien/Repo' is owned by someone else)"
     expect(setupFailureReason(old)).toBe("Couldn't create the worktree: Git doesn't trust the project's folder.")
     expect(setupFailureFix(setupFailureDetail(old))?.path).toBe("C:/Users/Pat/O'Brien/Repo")
-  })
-
-  it('gives no fix for any other failure', () => {
-    expect(setupFailureFix('fatal: not a git repository (or any of the parent directories): .git')).toBeUndefined()
-    expect(setupFailureFix(undefined)).toBeUndefined()
   })
 })

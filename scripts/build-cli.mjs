@@ -2,8 +2,7 @@ import { context } from 'esbuild'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'fs'
 import { dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
-import { buildPackagedNativeReader } from './build-net-native-reader.mjs'
-import { buildBrowserWorker, getBrowserWorkerBuildOptions } from './build-browser-worker.mjs'
+import { buildOwnedProcess } from './build-owned-process.mjs'
 import { buildPiRuntime } from './build-pi-runtime.mjs'
 import { cachedBuild } from './cached-build.mjs'
 import { asciiSourceEsbuildPlugin } from './ascii-source.mjs'
@@ -209,14 +208,13 @@ export function getBotSupervisorBuildOptions(projectRoot = root) {
  */
 export async function buildCli(opts = {}) {
   const { watch = false, onRebuild, log = true, reuse = false } = opts
-  buildPackagedNativeReader()
+  buildOwnedProcess()
   // Pi's agent runs from out/pi-runtime (a copy of the pinned bundle plus Mousse's extension).
   await buildPiRuntime(root)
   mkdirSync(dirname(outfile), { recursive: true })
   const options = getCliBundleOptions(root)
 
   if (!watch) {
-    const worker = await buildBrowserWorker(root, { reuse })
     const cli = await cachedBuild(options, { projectRoot: root, name: 'cli', reuse })
     await cachedBuild(getCursorHostBuildOptions(root), { projectRoot: root, name: 'cursor-host', reuse })
     await cachedBuild(getPiWorkerBuildOptions(root), { projectRoot: root, name: 'pi-worker', reuse })
@@ -230,7 +228,7 @@ export async function buildCli(opts = {}) {
     await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'lan-front-worker-cli', reuse })
     await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'lan-front-worker-main', reuse })
     if (log) console.log(`${cli.reused ? 'Reused' : 'Built'} ${outfile}`)
-    return { cliReused: cli.reused, workerReused: worker.reused }
+    return { cliReused: cli.reused, workerReused: true }
   }
 
   const frontOptions = getLanFrontWorkerBuildOptions(root)
@@ -294,27 +292,10 @@ export async function buildCli(opts = {}) {
   await cachedBuild(getThreadDbWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'thread-db-worker-main' })
   await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'usage-history-worker-cli' })
   await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'usage-history-worker-main' })
-  const browserOptions = getBrowserWorkerBuildOptions(root)
-  let browserContext
   try {
     await frontContext.watch()
     await ctx.watch()
-    browserContext = await context({
-      ...browserOptions,
-      plugins: [...browserOptions.plugins, {
-        name: 'browser-worker-rebuild-notify',
-        setup(api) {
-          api.onEnd((result) => {
-            const error = result.errors.length ? new Error(result.errors.map((item) => item.text).join('\n')) : null
-            if (error && log) console.error('[browser-worker] rebuild failed:', error.message)
-            onRebuild?.(error)
-          })
-        }
-      }]
-    })
-    await browserContext.watch()
   } catch (error) {
-    await browserContext?.dispose()
     await Promise.all([ctx.dispose(), frontContext.dispose()])
     throw error
   }
@@ -322,7 +303,7 @@ export async function buildCli(opts = {}) {
   return { dispose: async () => {
     // A CLI build in flight may still be waiting for the front build.
     await ctx.dispose()
-    await Promise.all([frontContext.dispose(), browserContext.dispose()])
+    await frontContext.dispose()
   } }
 }
 

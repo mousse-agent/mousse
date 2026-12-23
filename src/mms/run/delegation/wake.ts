@@ -13,7 +13,6 @@ import {
   stoppedByPerson,
   waitsForAnswer,
   isQuietNoteRow,
-  isRetiredInboxRow,
   isWakeTurnPayload,
   type ChildResultPayload,
   type EffectRecord,
@@ -43,7 +42,7 @@ export interface WakeReport {
   wakes: string[]
   /** `turn.steer` effects that delivered notices to a live native-steer run. */
   steers: string[]
-  /** Pending wakes cancelled because every row was acknowledged before they started. */
+  /** Pending wakes cancelled because they had no rows left to deliver. */
   cancelled: string[]
   /** Delivered rows whose delivery failed or was cut off, pending again (`restoreUndeliveredRows`). */
   restored: string[]
@@ -60,8 +59,8 @@ export function pendingWakeEffects(store: RunStore, threadId?: string): EffectRe
 }
 
 /**
- * SPEC §14.3: a pending wake whose rows were all acknowledged (`task_status`) before it started is
- * cancelled and its run ends `cancelled`. Each cancellation is one transaction with its
+ * SPEC §14.3: a pending wake with no rows left to deliver is cancelled and its run ends
+ * `cancelled`. Each cancellation is one transaction with its
  * `reconcile.wake_cancelled` event. Inside a caller's transaction (a `task_status` read) the
  * cancellation joins it: the effect and run statuses are checked first, so nothing in it throws a
  * storage error the caller would have to catch (a caught error inside a nested transaction still
@@ -78,7 +77,7 @@ export function cancelAcknowledgedWakes(
   for (const effect of pendingWakeEffects(store, threadId)) {
     const payload = effect.payload as WakeTurnPayload
     const rows = inbox.getMany(payload.inboxIds)
-    if (rows.length === 0 || rows.some((row) => row.status !== 'acknowledged')) continue
+    if (rows.some((row) => row.status !== 'acknowledged')) continue
     const cancelOne = (): void => {
       if (outbox.get(effect.effectId)?.status !== 'pending') return
       outbox.cancel(effect.effectId, now, 'acknowledged_before_wake')
@@ -195,6 +194,29 @@ export function restoreUndeliveredRows(store: RunStore, outbox: EffectOutbox, no
   return restored
 }
 
+/** The wake `runId` ended before its agent ran, as the thread's folder could not be set up: its rows say so, for {@link redeliverAfterSetup}. */
+export function markSetupFailed(store: RunStore, outbox: EffectOutbox, runId: string): void {
+  const inbox = new Inbox(store)
+  for (const row of inbox.listDeliveredWithEffect())
+    if (outbox.get(row.deliveredBy!)?.runId === runId) inbox.patchPayload(row.inboxId, { setupFailed: row.deliveredBy })
+}
+
+/** Whether the row's last delivery failed because the thread's folder could not be set up; an earlier one does not count. */
+export function setupFailedLast(row: InboxRecord): boolean {
+  return row.deliveredBy !== null && (row.payload as { setupFailed?: unknown } | null)?.setupFailed === row.deliveredBy
+}
+
+/** The thread's folder can be set up again: the rows that did not arrive because it could not, given up on or not, are delivered again. */
+export function redeliverAfterSetup(store: RunStore, threadId: string): void {
+  const inbox = new Inbox(store)
+  const rows = inbox.listDeliveredWithEffect().filter((row) => row.threadId === threadId && setupFailedLast(row))
+  if (rows.length === 0) return
+  store.db.transaction(() => {
+    for (const row of rows) inbox.patchPayload(row.inboxId, { deliveryFailed: null, setupFailed: null })
+    inbox.markPendingAgain(rows.map((row) => row.inboxId))
+  })
+}
+
 /** Why and when the delivery an effect carried did not happen, or null when it did (or may still). */
 function deliveryFailure(store: RunStore, effect: EffectRecord, row: InboxRecord): { at: string; error: string } | null {
   const run = store.getRun(effect.runId ?? '')
@@ -218,11 +240,14 @@ function deliveryFailure(store: RunStore, effect: EffectRecord, row: InboxRecord
   return { at: run.completedAt ?? effect.updatedAt, error: run.outcome?.error ?? `the delivering run ${run.status}` }
 }
 
-/** The chain of the first row a run on this computer sent: an agent's note (its sender's run) or a subagent's result. */
+/**
+ * The chain of the first row a run on this computer is behind: an agent's note (its sender's run), what a run left to
+ * wake the thread (`setByRun`), or a subagent's result.
+ */
 function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): string | undefined {
   for (const row of rows) {
-    const payload = row.payload as { senderRunId?: unknown; childRunId?: unknown } | null
-    const runId = typeof payload?.senderRunId === 'string' ? payload.senderRunId : typeof payload?.childRunId === 'string' ? payload.childRunId : undefined
+    const payload = row.payload as { senderRunId?: unknown; setByRun?: unknown; childRunId?: unknown } | null
+    const runId = [payload?.senderRunId, payload?.setByRun, payload?.childRunId].find((id): id is string => typeof id === 'string')
     if (runId && store.getRun(runId)) return chainIdOf(store, runId)
   }
   return undefined
@@ -274,7 +299,6 @@ function hasWakeWork(
   awaitsAnswer?: AwaitsAnswer
 ): boolean {
   const pending = withoutBotParentRows(store, inbox.listPending(threadId))
-  if (pending.some(isRetiredInboxRow)) return true
   const rows = deliverableRows(pending, awaitsAnswer?.(threadId) ?? false)
   if (rows.length === 0) return false
   if (store.getPausedRun(threadId)) return false
@@ -308,10 +332,7 @@ export function wakeThreads(
       store.db.transaction(() => {
         // A bot subagent's result is the bot port's to deliver (`deliverBotResults`): never a wake or a steer here.
         const pending = withoutBotParentRows(store, inbox.listPending(threadId))
-        // A row of a kind no longer written never wakes or steers: it is settled here instead.
-        const retired = pending.filter(isRetiredInboxRow)
-        if (retired.length) inbox.markAcknowledged(retired.map((row) => row.inboxId))
-        const rows = deliverableRows(pending.filter((row) => !isRetiredInboxRow(row)), awaitsAnswer?.(threadId) ?? false)
+        const rows = deliverableRows(pending, awaitsAnswer?.(threadId) ?? false)
         if (rows.length === 0) return
         // A paused thread is busy for wakes: the rows wait, and the resume item carries them (SPEC §14.3).
         if (store.getPausedRun(threadId)) return
@@ -426,7 +447,7 @@ export function deliverAtToolBoundary(
     if (!active || active.runId !== runId || active.outcome?.stopRequested) return null
     if (steerStrategy(caps, active) !== 'interrupt_restart') return null
     const inbox = new Inbox(store)
-    const pending = deliverableRows(withoutBotParentRows(store, inbox.listPending(threadId)).filter((row) => !isRetiredInboxRow(row)), input.awaitsAnswer ?? false)
+    const pending = deliverableRows(withoutBotParentRows(store, inbox.listPending(threadId)), input.awaitsAnswer ?? false)
     const rows = input.prepare ? input.prepare(pending) : pending
     if (rows.length === 0) return null
     const delegations = new Delegations(store, inbox)

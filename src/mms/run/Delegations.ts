@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { BOT_WORK_ROW_SQL } from './delegation/botWork'
+import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation } from './delegation/forkedSubagent'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { isAgentAccessLevel, type AgentAccessLevel } from '../../shared/settings'
 import { json, str, type Row } from './db/rows'
@@ -101,6 +102,7 @@ export class Delegations {
     childRunId: string
     provider?: string | null
     model?: string | null
+    effort?: string
     prompt: string
     wake: DelegationWake
     accessLevel?: AgentAccessLevel | null
@@ -118,6 +120,7 @@ export class Delegations {
         childRunId: input.childRunId,
         provider: input.provider ?? null,
         model: input.model ?? null,
+        ...(input.effort ? { effort: input.effort } : {}),
         promptDigest: promptDigest(input.prompt),
         wake: input.wake,
         status: 'running',
@@ -132,9 +135,9 @@ export class Delegations {
       this.db
         .statement(
           `INSERT INTO delegations(delegation_id, parent_run_id, parent_thread_id, child_thread_id,
-             child_run_id, provider, model, prompt_digest, wake, status, result, created_at, completed_at,
+             child_run_id, provider, model, effort, prompt_digest, wake, status, result, created_at, completed_at,
              mode_ceiling, workspace, role, access_level, bot_id, root_activation_id, bot_access, bot_read_only)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           record.delegationId,
@@ -144,6 +147,7 @@ export class Delegations {
           record.childRunId,
           record.provider,
           record.model,
+          record.effort ?? null,
           record.promptDigest,
           record.wake,
           record.status,
@@ -182,6 +186,14 @@ export class Delegations {
   /** Oldest first. */
   listForParentThread(parentThreadId: string): DelegationRecord[] {
     return this.list('parent_thread_id', parentThreadId)
+  }
+
+  /** The threads a running task wakes when it finishes: not a bot's chat for its work, nor a thread for a review a person started from it. */
+  listWaitingParents(): string[] {
+    return this.db
+      .statement(`SELECT DISTINCT parent_thread_id FROM delegations WHERE status = 'running' AND NOT ${BOT_WORK_ROW_SQL} AND NOT ${DIRECT_FORK_ROW_SQL}`)
+      .all()
+      .map((row) => String(row.parent_thread_id))
   }
 
   /** Oldest first. */
@@ -278,6 +290,12 @@ export class Delegations {
         fail('stale_write', `Delegation ${delegation.delegationId} is not running.`)
       // The row first: leaving `running` re-evaluates the parent thread's own waiting tasks, and
       // the row is what keeps that thread busy until it has read this result.
+      const status = result.runStatus === 'completed' ? 'result_available' : 'failed'
+      // A review a person started from the app: no notice wakes its parent. Its reply waits for the parent's next message (`shareReviewReply`).
+      if (isDirectForkDelegation(delegation.delegationId)) {
+        this.setStatus({ delegationId: delegation.delegationId, from: 'running', to: status, result, completedAt: this.now() })
+        return this.setStatus({ delegationId: delegation.delegationId, from: status, to: 'acknowledged' })
+      }
       const payload: ChildResultPayload = {
         delegationId: delegation.delegationId,
         childThreadId: delegation.childThreadId,
@@ -293,7 +311,7 @@ export class Delegations {
       return this.setStatus({
         delegationId: delegation.delegationId,
         from: 'running',
-        to: result.runStatus === 'completed' ? 'result_available' : 'failed',
+        to: status,
         result,
         completedAt: this.now()
       })
@@ -356,6 +374,7 @@ function toDelegation(row: Row): DelegationRecord {
     childRunId: String(row.child_run_id),
     provider: str(row.provider),
     model: str(row.model),
+    ...(typeof row.effort === 'string' ? { effort: row.effort } : {}),
     promptDigest: String(row.prompt_digest),
     wake: row.wake as DelegationWake,
     status: row.status as DelegationStatus,

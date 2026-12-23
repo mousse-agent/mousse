@@ -1,0 +1,63 @@
+import { onlineVoiceAbility } from '../../../shared/voiceModels'
+import type { VoiceConnection, VoicePlug } from './voicePlug'
+
+const ERROR_SNIPPET_CHARS = 200
+
+const EXTENSIONS: Record<string, string> = {
+  'audio/webm': 'webm',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav'
+}
+
+const mediaType = (value: string): string => value.split(';')[0]!.trim()
+
+/** The upload needs a filename whose extension matches the container, since providers sniff it. */
+function recordingName(mimeType: string): string {
+  return `recording.${EXTENSIONS[mediaType(mimeType).toLowerCase()] ?? 'webm'}`
+}
+
+/** `POST {baseUrl}{path}`; an error answer throws with its status and the start of its text. */
+async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
+  const response = await connection.fetch(`${connection.baseUrl.replace(/\/+$/, '')}${path}`, {
+    method: 'POST',
+    headers: { ...headers, ...connection.headers },
+    body
+  })
+  if (response.ok) return response
+  const text = await response.text().catch(() => '')
+  const snippet = text.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
+  throw new Error(`${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}`)
+}
+
+/** Voice models behind OpenAI's audio API: `/audio/transcriptions` and `/audio/speech`. */
+export function openAiVoicePlug(providerId: string): VoicePlug {
+  const can: VoicePlug['can'] = (modelId) => onlineVoiceAbility(providerId, modelId)
+  return {
+    can,
+    list: (provider) =>
+      provider.models
+        .map((model) => ({ providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, can: can(model.id) }))
+        .filter((model) => model.can.listen || model.can.speak),
+    listen: async (connection, { modelId, audio, mimeType }) => {
+      const form = new FormData()
+      form.append('model', modelId)
+      form.append('response_format', 'json')
+      form.append('file', new Blob([audio as BlobPart], { type: mimeType }), recordingName(mimeType))
+      // No Content-Type header: fetch adds the multipart boundary itself.
+      const response = await post(connection, '/audio/transcriptions', 'transcription', form)
+      const payload = (await response.json().catch(() => undefined)) as { text?: unknown } | undefined
+      if (typeof payload?.text !== 'string') throw new Error(`${connection.label} returned no transcript`)
+      return { text: payload.text.trim() }
+    },
+    speak: async (connection, { modelId, text, voice }) => {
+      const format = can(modelId).speak?.format ?? 'mp3'
+      const body = JSON.stringify({ model: modelId, input: text, voice, response_format: format })
+      const response = await post(connection, '/audio/speech', 'text-to-speech', body, { 'Content-Type': 'application/json' })
+      const audio = new Uint8Array(await response.arrayBuffer())
+      if (audio.byteLength === 0) throw new Error(`${connection.label} returned no audio`)
+      return { audio, mimeType: mediaType(response.headers.get('content-type') ?? '') || (format === 'wav' ? 'audio/wav' : 'audio/mpeg') }
+    }
+  }
+}

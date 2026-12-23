@@ -2,13 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PROJECT_SHELL_AGENT_ID, isProjectShellAgentId } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useFilesRoot } from '../hooks/useActiveProjectPath'
-import { createTerminalView, offScreen, routePty, type TerminalView } from '../lib/terminalView'
+import { createTerminalView, offScreen, type TerminalSize, type TerminalView } from '../lib/terminalView'
 import { threadForSend } from '../lib/executeQuickAction'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import {
-  clearStalePtyBinding,
-  resolveTerminalShellAction,
   terminalListNoticeFor,
   terminalNoticeFor,
   type TerminalNotice
@@ -30,11 +28,7 @@ function opensWithComposerPick(threadId: string): boolean {
 }
 
 interface TerminalInstance {
-  tabId: string
-  ptyId: string
   view: TerminalView
-  /** Stops this terminal's output and end reaching it. */
-  unroute(): void
   /** The terminal's thread, which a terminal on another computer is reached by; none for a shell on this computer. */
   threadId?: string
   /** Found running on the thread's computer (`ProjectTerminalTab.attached`): its tab closing does not stop it. */
@@ -197,13 +191,9 @@ export function ProjectTerminalPanel() {
     const inst = instancesRef.current.get(ptyId)
     if (!inst) return
 
-    inst.unroute()
     inst.view.dispose()
     instancesRef.current.delete(ptyId)
   }, [])
-
-  const unmountRef = useRef(unmountTerminal)
-  unmountRef.current = unmountTerminal
 
   const fitTerminal = useCallback((ptyId: string, focus = true) => {
     if (!instancesRef.current.has(ptyId)) return
@@ -226,50 +216,49 @@ export function ProjectTerminalPanel() {
     fitTerminal(ptyId, true)
   }, [fitTerminal])
 
-  const mountTerminal = useCallback(
-    (tabId: string, ptyId: string) => {
-      if (!containerRef.current || instancesRef.current.has(ptyId)) return
+  /** The view of a tab's terminal, before it has a shell: shown when its tab is. */
+  const openView = useCallback((tabId: string, shown: boolean): TerminalView | undefined => {
+    if (!containerRef.current) return undefined
+    const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+    const view = createTerminalView({
+      // Only the shown terminal refits; a hidden one has no size and refits when it is shown.
+      refitOnAppearance: () => view.wrapper.style.display !== 'none',
+      takesFiles: () => !tab || !terminalRunsElsewhere(tab)
+    })
+    view.wrapper.style.display = shown ? 'block' : 'none'
+    view.wrapper.dataset.tabId = tabId
+    view.mount(containerRef.current)
+    return view
+  }, [])
 
-      const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
-      const threadId = tab ? terminalRoute(tab) : undefined
-      const view = createTerminalView({
-        // Typing into a terminal that has exited fails on every key; that is expected, not an error.
-        onInput: (data) => void window.mousse.pty.write(ptyId, data, threadId).catch(() => {}),
-        // The terminal may already have exited; a failed resize needs no report.
-        onResize: (cols, rows) => void window.mousse.pty.resize(ptyId, cols, rows, threadId).catch(() => {}),
-        // Only the shown terminal refits; a hidden one has no size and refits when it is shown.
-        refitOnAppearance: () => view.wrapper.style.display !== 'none'
-      })
+  /** Shows shell `ptyId` in the tab: in `started`, the view it was just started for, else in a new one. */
+  const mountTerminal = useCallback(
+    (tabId: string, ptyId: string, started?: { view: TerminalView; size: TerminalSize }) => {
       // A terminal reattached after the panel remounts (a reload, a profile switch) may already be the active one:
       // the effect that shows the active terminal has run by then, so it is shown here or it stays blank.
       const shown = activePtyRef.current === ptyId
-      view.wrapper.style.display = shown ? 'block' : 'none'
+      const view = instancesRef.current.has(ptyId) || !containerRef.current ? undefined : started?.view ?? openView(tabId, shown)
+      if (!view) return started?.view.dispose()
+
+      const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+      const threadId = tab ? terminalRoute(tab) : undefined
       view.wrapper.dataset.ptyId = ptyId
-      view.wrapper.dataset.tabId = tabId
-      // Sized only once shown (`fitTerminal` below, or when its tab is picked or its pane revealed): a hidden one has
-      // no size to give its shell.
-      view.mount(containerRef.current)
-
-      const unroute = routePty(ptyId, {
-        data: (data) => view.write(data),
-        exit: (agentId) => {
-          if (!agentId.startsWith(PROJECT_SHELL_AGENT_ID)) return
-          useAppStore.getState().updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
-          unmountRef.current(ptyId)
-        }
-      })
-
-      instancesRef.current.set(ptyId, {
-        tabId,
+      instancesRef.current.set(ptyId, { view, threadId, attached: tab?.attached === true })
+      view.connect({
         ptyId,
-        view,
-        unroute,
-        threadId,
-        attached: tab?.attached === true
+        ...(started ? { size: started.size } : {}),
+        write: (data) => window.mousse.pty.write(ptyId, data, threadId),
+        resize: (cols, rows) => window.mousse.pty.resize(ptyId, cols, rows, threadId),
+        outputSince: (afterSequence) => window.mousse.pty.outputSince(ptyId, afterSequence, threadId),
+        onExit: () => {
+          // What it printed stays on screen until the tab closes or starts another shell.
+          view.disconnect()
+          useAppStore.getState().updateProjectTerminalTab(tabId, { exited: true })
+        }
       })
       if (shown) fitTerminal(ptyId, false)
     },
-    [fitTerminal]
+    [fitTerminal, openView]
   )
   mountRef.current = mountTerminal
 
@@ -285,15 +274,16 @@ export function ProjectTerminalPanel() {
         : localInRemote ? tab!.cwd || localShellFolder(tab!.ownerThreadId) : tab?.cwd || terminalCwd || undefined
       if (!tab || (!cwd && !remoteTab && !localInRemote)) return
       spawningRef.current.add(tabId)
+      let view: TerminalView | undefined
 
       try {
         if (tab.ptyId) {
           // A terminal found running there is let go of here, never stopped: its Restart opens a new one of this window,
           // and this computer stops reading the old one.
-          if (!tab.attached) await window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
-          else void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
+          if (tab.attached) void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
+          else if (!tab.exited) await window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
           unmountTerminal(tab.ptyId)
-          updateProjectTerminalTab(tabId, clearStalePtyBinding(tab))
+          updateProjectTerminalTab(tabId, { ptyId: null, exited: false })
         }
 
         // A new chat runs where the composer says (a project, a worktree) only once that pick is applied, as the first
@@ -315,8 +305,14 @@ export function ProjectTerminalPanel() {
           cwd = undefined
         }
 
+        // Laid out before its shell starts, so the shell and what runs in it start at the size they are shown at.
+        const owner = useAppStore.getState().activeProjectTerminalTabByThread[useAppStore.getState().activeThreadId ?? '__standalone__']
+        view = openView(tabId, owner === tabId)
+        if (!view) return
+        const size = view.size()
         const { ptyId } = await window.mousse.pty.create({
           agentId: `${PROJECT_SHELL_AGENT_ID}:${tabId}`,
+          ...size,
           ...(cwd ? { cwd } : {}),
           // The tab's own thread, not whichever thread the window shows now; a tab kept in every thread has none, and
           // neither has a shell on this computer, which is no thread's, here or there.
@@ -324,9 +320,13 @@ export function ProjectTerminalPanel() {
           // A quick action's terminal: agents are told what runs in it by the action's name.
           ...(tab.quickAction ? { label: tab.quickAction } : {})
         })
+        // The tab closed while its shell started: nothing would show it.
+        if (!useAppStore.getState().projectTerminalTabs.some((entry) => entry.id === tabId))
+          return void window.mousse.pty.kill(ptyId, terminalRoute(tab)).catch(() => {})
         setTabNotice(tabId, null)
         updateProjectTerminalTab(tabId, { ptyId, ...(cwd ? { cwd } : {}), exited: false, ...(tab.attached ? { attached: undefined } : {}) })
-        mountTerminal(tabId, ptyId)
+        mountTerminal(tabId, ptyId, { view, size })
+        view = undefined
         const state = useAppStore.getState()
         const key = state.activeThreadId ?? '__standalone__'
         if (state.activeProjectTerminalTabByThread[key] === tabId) {
@@ -336,16 +336,17 @@ export function ProjectTerminalPanel() {
         // The tab says why it has no shell (the thread is busy, the computer is offline) and waits for Retry.
         setTabNotice(tabId, terminalNoticeFor(error))
       } finally {
+        view?.dispose()
         spawningRef.current.delete(tabId)
       }
     },
-    [terminalCwd, unmountTerminal, updateProjectTerminalTab, mountTerminal, focusTerminal, setTabNotice]
+    [terminalCwd, unmountTerminal, updateProjectTerminalTab, openView, mountTerminal, focusTerminal, setTabNotice]
   )
 
   /**
    * When opening/switching to a tab, detect stale PTY ids (main process restarted or
    * session died without an exit event reaching this renderer) and recreate safely.
-   * Genuine exits keep the overlay — no infinite auto-respawn.
+   * A tab whose shell ended keeps what it shows: only Restart shell starts another.
    */
   const reconcileTabSession = useCallback(
     async (tabId: string) => {
@@ -353,7 +354,7 @@ export function ProjectTerminalPanel() {
       if (spawningRef.current.has(tabId) || failedRef.current.has(tabId)) return
 
       const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
-      if (!tab || (!tab.cwd && !terminalCwd && !(tab.ownerThreadId && isQualifiedId(tab.ownerThreadId)))) return
+      if (!tab || tab.exited || (!tab.cwd && !terminalCwd && !(tab.ownerThreadId && isQualifiedId(tab.ownerThreadId)))) return
       if (tab.ownerThreadId !== activeThreadId && tab.ownerThreadId !== null) return
 
       let isAlive = false
@@ -365,8 +366,9 @@ export function ProjectTerminalPanel() {
           isAlive = false
           unanswered = true
         }
-        // The tab changed while the check ran (its terminal exited and was replaced): this reply is about a gone terminal.
-        if (useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)?.ptyId !== tab.ptyId) return
+        // The tab changed while the check ran (its terminal ended, or was replaced): this reply is about a gone terminal.
+        const now = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+        if (!now || now.exited || now.ptyId !== tab.ptyId) return
       }
       // A terminal on another computer that did not answer (offline, a timeout), whether this window opened it or found
       // it there, keeps its tab and terminal: its stream is read again when the computer is back (`AttachedTerminals`),
@@ -377,29 +379,14 @@ export function ProjectTerminalPanel() {
       }
       // A terminal found running there that its computer says is gone ended there: it is not started again from here.
       if (tab.attached && tab.ptyId && !isAlive) {
-        unmountTerminal(tab.ptyId)
-        updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
+        instancesRef.current.get(tab.ptyId)?.view.disconnect()
+        updateProjectTerminalTab(tabId, { exited: true })
         return
       }
-
-      const action = resolveTerminalShellAction({
-        ptyId: tab.ptyId,
-        exited: tab.exited,
-        isAlive
-      })
-
-      if (action === 'none' || action === 'show_exited') {
-        if (action === 'none' && tab.ptyId && !instancesRef.current.has(tab.ptyId)) {
-          mountTerminal(tab.id, tab.ptyId)
-        }
+      if (tab.ptyId && isAlive) {
+        if (!instancesRef.current.has(tab.ptyId)) mountTerminal(tab.id, tab.ptyId)
         return
       }
-
-      if (action === 'recreate' && tab.ptyId) {
-        unmountTerminal(tab.ptyId)
-        updateProjectTerminalTab(tabId, clearStalePtyBinding(tab))
-      }
-
       await spawnShellForTab(tabId)
     },
     [
@@ -407,7 +394,6 @@ export function ProjectTerminalPanel() {
       mainView,
       activeThreadId,
       mountTerminal,
-      unmountTerminal,
       updateProjectTerminalTab,
       spawnShellForTab
     ]
@@ -513,11 +499,8 @@ export function ProjectTerminalPanel() {
         cancelAnimationFrame(fitFrameRef.current)
       }
       // The panel going away (a profile switch, a reload of the view) ends only what shows the terminals: their shells go
-      // on, and a remount shows them again from their next output.
-      for (const inst of instancesRef.current.values()) {
-        inst.unroute()
-        inst.view.dispose()
-      }
+      // on, and a remount shows them again with their recent output.
+      for (const inst of instancesRef.current.values()) inst.view.dispose()
       instancesRef.current.clear()
     }
   }, [])
@@ -558,18 +541,6 @@ export function ProjectTerminalPanel() {
             <DelayedLoader label="Loading terminal" />
           </div>
         )}
-        {activeTab?.exited && ready && (
-          <div className="terminal-exited-overlay">
-            <span>Shell exited</span>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void spawnShellForTab(activeTab.id)}
-            >
-              Restart shell
-            </button>
-          </div>
-        )}
         {notice && activeTab && (
           <div className="terminal-empty" role="status">
             <p>{notice.message}</p>
@@ -595,6 +566,18 @@ export function ProjectTerminalPanel() {
           </div>
         )}
       </div>
+      {activeTab?.exited && ready && (
+        <div className="terminal-ended">
+          <span>Shell exited</span>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void spawnShellForTab(activeTab.id)}
+          >
+            Restart shell
+          </button>
+        </div>
+      )}
     </div>
   )
 }

@@ -62,10 +62,7 @@ export interface AgentInstructionsSettings {
 export interface AgentModelRef {
   providerId: string
   modelId: string
-  /**
-   * Provider instance serving the model (two accounts of one provider share `providerId`). Absent on
-   * definitions saved before instances; `providerId` then maps to its built-in instance.
-   */
+  /** Provider instance of the configured model. May be absent in an unfinished draft. */
   instanceId?: string
   familyId?: string
   variantId?: string
@@ -284,6 +281,8 @@ export interface AgentDefinitionSummary {
   semanticHash: string
   visualHash: string
   publishedRevision?: string
+  /** The name in the published revision; `name` is the draft's. Only in `agentDefinitions.list`, and absent when that revision cannot be read. */
+  publishedName?: string
   updatedAt: string
 }
 

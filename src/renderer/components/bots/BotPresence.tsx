@@ -13,8 +13,10 @@ import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
 import { launchedThreadBlock, useComputersStore, useSelfNode } from '../../lib/computers'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
-import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
+import { launchedGroups, launchedLook, orderedWork, presenceHeader, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
+import type { BotPresence } from '../../../shared/bots/personal/presence'
 import { useThreadRefMenu } from '../ThreadRefMenu'
+import { FloatingPortal, usePinnedPopover } from '../../lib/floatingLayer'
 
 /** How long work has run, in plain words: "just now", "4 min", "1 h 20 min". */
 export function workElapsed(startedAt: string, now = Date.now()): string {
@@ -52,7 +54,10 @@ export function subagentsTitle(subagents: ReadonlyArray<{ title: string; model: 
   return subagents.map((subagent) => `${subagent.title} · ${subagent.model}${subagent.lacks?.length ? ` · can't ${subagent.lacks.join(' or ')} there` : ''}`).join('\n')
 }
 
-/** One piece of work in the header's list: its title, what it is doing, for how long, and Stop. The time moves twice a minute. */
+/**
+ * One piece of work in the header's list: its title, under it what it is doing and for how long, and Stop. The time
+ * moves twice a minute.
+ */
 const WorkLine = memo(function WorkLine({ botId, item }: { botId: string; item: BotWorkItem }) {
   const chip = useBotsStore((s) => s.activity[item.id])
   const [now, setNow] = useState(() => Date.now())
@@ -141,6 +146,32 @@ function moveFocus(event: ReactKeyboardEvent<HTMLElement>): void {
   items[next]!.focus()
 }
 
+/** What Tab can reach: enabled controls, links and tabindexed elements, not hidden and not inside something inert. */
+const TABBABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+function tabbables(scope: ParentNode): HTMLElement[] {
+  return [...scope.querySelectorAll<HTMLElement>(TABBABLE)].filter((item) => !item.closest('[inert], [hidden]') && (typeof item.checkVisibility !== 'function' || item.checkVisibility()))
+}
+
+/**
+ * The list sits in the floating layer at the end of the page, so Tab is kept in the order it would have beside its
+ * button: Tab from the button enters the list, Shift+Tab from the list's first control goes back to the button, and Tab
+ * from its last control closes it and goes on to whatever follows the button.
+ */
+function tabAround(event: ReactKeyboardEvent<HTMLElement>, trigger: HTMLElement | null, root: HTMLElement | null, close: () => void): void {
+  if (event.key !== 'Tab' || !trigger) return
+  // A thread's right-click menu sits in its own floating layer, yet its keys reach here through React: Tab there is the menu's.
+  if (!event.currentTarget.contains(event.target as Node)) return
+  const items = tabbables(event.currentTarget)
+  const at = items.indexOf(document.activeElement as HTMLElement)
+  if (event.shiftKey ? at > 0 : at < items.length - 1) return
+  event.preventDefault()
+  if (event.shiftKey) { trigger.focus(); return }
+  const after = tabbables(document).find((item) => !root?.contains(item) && !event.currentTarget.contains(item)
+    && Boolean(trigger.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING))
+  close()
+  ;(after ?? trigger).focus()
+}
+
 const STICKER_ICONS: Record<BotStickerKind, { icon: typeof Pencil; label: string }> = {
   typing: { icon: Pencil, label: 'Typing' },
   browser: { icon: AppWindow, label: 'Using the browser' },
@@ -155,12 +186,12 @@ const STICKER_ICONS: Record<BotStickerKind, { icon: typeof Pencil; label: string
 }
 
 /**
- * The small round sticker on the header's face: what the bot does now (a pen while it types, the lead work's live
- * activity, a pause when paused). None while it is free. It never moves.
+ * The small round sticker on the header's face: what the bot's presence says it does now (a pen while it types, its
+ * lead job's live activity, a pause when paused). None while it is free. It never moves.
  */
-export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; typing: boolean; offline: boolean }) {
-  const presence = presenceOf(bot, { typing, offline })
-  const chip = useBotsStore((s) => (presence.lead ? s.activity[presence.lead.id] : undefined))
+export function BotActivitySticker({ presence }: { presence: BotPresence }) {
+  const lead = presence.lead?.kind === 'work' ? presence.lead.activationId : undefined
+  const chip = useBotsStore((s) => (lead ? s.activity[lead] : undefined))
   const kind = stickerOf(presence, chip)
   if (!kind) return null
   const { icon: Icon, label } = STICKER_ICONS[kind]
@@ -168,25 +199,28 @@ export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; 
 }
 
 /**
- * Under the bot's name in the header: "typing…", "System check +1", "Managing 2 threads", "paused", "free". While it has
- * work, or has started threads, the line opens their list: work with Stop (queued pieces last), then the threads it
- * started that still go (working, then waiting on you), then under "Recent" those that finished in the last six hours,
- * and "See all" at the bottom: the sidebar's Threads tab, filtered to this bot. While something runs, Recent opens
- * folded: Show more unfolds it and Show less folds it again, and each opening of the list starts folded. A row opens
- * its thread. Arrow keys move along the list; Escape or a click away closes it.
+ * Under the bot's name in the header: what its presence says it does now ("Working on Price check +1", "Typing…",
+ * "Asked: Which flat?", "free"), the whole line on hover when it is cut short. While the bot has work, or has started
+ * threads, the line opens their list: work with Stop (running first, then held, queued last), then
+ * the threads it started that keep it busy (working, then waiting on your answer), under "On hold" those waiting for you
+ * to continue them, under "Recent" those that finished in the last six hours, and "See all" at the bottom with every
+ * thread it started that is not archived: the sidebar's Threads tab, filtered to this bot. While something keeps it busy,
+ * Recent opens folded: Show more unfolds it and Show less folds it again, and each opening of the list starts folded. A
+ * row opens its thread. Arrow keys move along the list; Escape or a click away closes it. While it is paused or waits for
+ * the internet, which the chat says (`presenceHeader`), the line only counts its jobs, or shows nothing without a list.
  */
-export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typing: boolean; offline: boolean }) {
-  const presence = presenceOf({ ...bot, watchers: undefined }, { typing, offline })
+export function BotPresenceLine({ bot, presence }: { bot: BotSummary; presence: BotPresence }) {
+  const shown = presenceHeader(presence)
   const work = bot.work ?? []
   const [now, setNow] = useState(() => Date.now())
-  const { going, ended } = launchedGroups(bot.threads ?? [], now)
-  // Its threads not archived, listed in the sidebar by "See all". A bot of another computer (`lives`), and a bot here
-  // with threads on another computer, are matched to those rows by this computer's node; the computers read also tell
-  // which of its threads run on a computer this one can't reach.
+  const { active, held, ended } = launchedGroups(bot.threads ?? [], now)
+  // Its threads not archived, listed in the sidebar by "See all": the count is of the rows that button opens. A bot of
+  // another computer (`lives`), and a bot here with threads on another computer, are matched to those rows by this
+  // computer's node; the computers read also tell which of its threads run on a computer this one can't reach.
   const otherComputers = useAppStore((s) => s.threads.some((thread) => thread.node !== undefined))
   const self = useSelfNode(Boolean(bot.lives) || otherComputers || Boolean(bot.threads?.some((thread) => isQualifiedId(thread.threadId))))
   const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self))
-  const listed = work.length + going.length + ended.length + allThreads
+  const listed = work.length + active.length + held.length + ended.length + allThreads
   const [open, setOpen] = useState(false)
   // Recent unfolded by Show more; every opening starts folded.
   const [more, setMore] = useState(false)
@@ -195,39 +229,64 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const list = useRef<HTMLDivElement>(null)
   // Opened from the keyboard, focus goes to the first row.
   const focusFirst = useRef(false)
-  useEffect(() => { if (!listed) setOpen(false) }, [listed])
+  // In the floating layer, pinned under the line: a pane or panel around the header never crops it. The header
+  // changes size when the sidebar or a panel opens beside it, which moves the line.
+  const placed = usePinnedPopover({ open, anchorRef: trigger, contentRef: list, side: 'below', maxHeight: 720, watch: '.chat-conversation-header' })
+  // Settings covers the app and makes it inert; the list sits outside it, so it closes rather than stay over Settings.
+  const covered = useAppStore((s) => s.settingsOpen)
+  useEffect(() => { if (!listed || covered) setOpen(false) }, [listed, covered])
+  // Placed before it is shown: a hidden list cannot take focus, so the first row is focused once it is visible.
+  useEffect(() => {
+    if (!open || !focusFirst.current || placed.visibility === 'hidden') return
+    focusFirst.current = false
+    list.current?.querySelector<HTMLElement>('[data-nav]')?.focus()
+  }, [open, placed])
   useEffect(() => {
     if (!open) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-    if (focusFirst.current) list.current?.querySelector<HTMLElement>('[data-nav]')?.focus()
-    focusFirst.current = false
-    const away = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false) }
+    // The list sits in the floating layer, outside `root`, so a press or focus there counts as inside.
+    const inside = (node: Node | null) => Boolean(node && (root.current?.contains(node) || list.current?.contains(node)))
+    const away = (event: PointerEvent) => { if (!inside(event.target as Node)) setOpen(false) }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setOpen(false)
-      if (root.current?.contains(document.activeElement)) trigger.current?.focus()
+      if (inside(document.activeElement)) trigger.current?.focus()
     }
     document.addEventListener('pointerdown', away)
     document.addEventListener('keydown', escape)
     return () => { window.clearInterval(timer); document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', escape) }
   }, [open])
-  if (!listed) return <span className="bot-presence" data-kind={presence.kind} role="status">{presence.text}</span>
-  // Running work first, then what waits, each in the order it came.
-  const ordered = [...work.filter((item) => item.status !== 'queued'), ...work.filter((item) => item.status === 'queued')]
+  if (!listed) return shown ? <span className="bot-presence" data-tone={shown.tone} role="status" title={shown.text}>{shown.text}</span> : null
+  // What keeps it busy now: its work and the threads it started that still go.
+  const busy = work.length + active.length
+  const { tone, text } = shown ?? { tone: 'idle', text: busy ? `${busy} ${busy === 1 ? 'job' : 'jobs'}` : 'Jobs' }
+  // Running work first, then what waits, then what waits its turn, each in the order it came.
+  const ordered = orderedWork(work)
   const close = () => setOpen(false)
-  // With nothing running, Recent is all there is, so it shows unfolded and has no Show more.
-  const folds = ordered.length + going.length > 0 && ended.length > 0
+  // Recent folds only while something keeps the bot busy (the line says so); otherwise it shows unfolded with no Show more.
+  const folds = ordered.length + active.length > 0 && ended.length > 0
   const recentShown = !folds || more
   return <div className="bot-presence-root" ref={root}>
-    <button type="button" ref={trigger} className="bot-presence is-button" data-kind={presence.kind} aria-expanded={open} aria-haspopup="dialog"
+    <button type="button" ref={trigger} className="bot-presence is-button" data-tone={tone} title={text} aria-expanded={open} aria-haspopup="dialog"
       onClick={(event) => { focusFirst.current = event.detail === 0; setMore(false); setOpen((was) => !was) }}
-      onKeyDown={(event) => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); focusFirst.current = true; setMore(false); setOpen(true) } }}>
-      <span role="status">{presence.text}</span><ChevronDown size={12} aria-hidden />
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowDown' && !open) { event.preventDefault(); focusFirst.current = true; setMore(false); setOpen(true) }
+        if (event.key === 'Tab' && !event.shiftKey && open) {
+          const first = list.current && tabbables(list.current)[0]
+          if (first) { event.preventDefault(); first.focus() }
+        }
+      }}>
+      <span role="status">{text}</span><ChevronDown size={12} aria-hidden />
     </button>
-    {open && <div className="bot-work" ref={list} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={moveFocus}>
+    {/* Its tooltips ("Open …", Stop, a model's details) show beside the list, never over the row above. */}
+    {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} data-tooltip-placement="outside" onKeyDown={(event) => { moveFocus(event); tabAround(event, trigger.current, root.current, close) }}>
       {ordered.length > 0 && <ul className="bot-work-list" aria-label="Work">{ordered.map((item) => <WorkLine key={item.id} botId={bot.id} item={item} />)}</ul>}
-      {going.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{going.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
+      {active.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{active.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
+      {held.length > 0 && <>
+        <p className="bot-work-heading bot-thread-held">On hold<span className="bot-thread-count">{held.length}</span></p>
+        <ul className="bot-work-list" aria-label="On hold">{held.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>
+      </>}
       {ended.length > 0 && <div className="bot-work-fold" id={`bot-recent-${bot.id}`} data-open={recentShown || undefined} inert={!recentShown}><div>
         <p className="bot-work-heading bot-thread-recent">Recent<span className="bot-thread-count">{ended.length}</span></p>
         <ul className="bot-work-list" aria-label="Recent">{ended.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>
@@ -242,6 +301,6 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
           See all {allThreads === 1 ? '1 thread' : `${allThreads} threads`}<ArrowRight size={13} aria-hidden />
         </button>}
       </div>}
-    </div>}
+    </div></FloatingPortal>}
   </div>
 }

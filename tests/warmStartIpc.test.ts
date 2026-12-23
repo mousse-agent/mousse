@@ -6,7 +6,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>())
@@ -64,17 +64,9 @@ let file: string
 let cache: WarmStartCache
 const sent: Array<[string, unknown]> = []
 const event = { sender: { id: 1, mainFrame: { parent: null }, isDestroyed: () => false, send: (channel: string, data: unknown) => { sent.push([channel, data]) } } }
-const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => Promise.resolve(handlers.get(channel)!(event, ...args))
 /** The window's own page; another sender (another window, a frame inside it) is answered nothing. */
 const mainFrame = event.sender.mainFrame
 const window = { isDestroyed: () => false, webContents: event.sender }
-/** What the preload's synchronous read returns: the listener sets `returnValue`, once the file has been read. */
-async function readSync(sender: unknown = event.sender, senderFrame: unknown = mainFrame): Promise<unknown> {
-  return new Promise((resolve) => {
-    const syncEvent = { sender, senderFrame, set returnValue(value: unknown) { resolve(value) } }
-    listeners.get('app:warmStartView')!(syncEvent)
-  })
-}
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'warm-start-ipc-'))
@@ -93,39 +85,4 @@ it('opens Git setup from the workspace page before it has a profile binding', as
   expect(guiMms.installGit).not.toHaveBeenCalled()
   await expect(install({ ...event, senderFrame: mainFrame })).resolves.toBe(true)
   expect(guiMms.installGit).toHaveBeenCalledOnce()
-})
-
-describe('the warm start through the window handlers', () => {
-  it('opens a new window on the thread shown last, and keeps what it was sent for the next launch', async () => {
-    await invoke('threads:initialize')
-    expect(sent.find(([channel]) => channel === 'thread:selected')?.[1]).toEqual({ id: 'last-shown' })
-    await invoke('profiles:list')
-    await invoke('threads:activity')
-    await invoke('projects:icon', 'p1')
-    await invoke('app:getInfo')
-    await cache.flush()
-
-    const next = new WarmStartCache(file)
-    await next.load()
-    handlers.clear()
-    registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert({ get: () => ({}) }), browserView: inert(), repoRoot: '', warmStart: next } as unknown as GuiIpcServices, new WindowRoles(window as never))
-    requests.length = 0
-    expect(await readSync()).toEqual({
-      profileId: 'prf_a',
-      profile: { id: 'prf_a', displayName: 'Work', color: '#336699' },
-      threads: [thread('newest'), thread('last-shown')],
-      projects: [{ id: 'p1', name: 'Mousse' }],
-      activeThreadId: 'last-shown',
-      messages: [{ id: 'last-shown-1', role: 'user', content: 'Ship it', timestamp: T }],
-      // Only a finished or waiting thread's state is kept: a thread that was working shows none at the next launch.
-      activity: { newest: 'completed' },
-      projectIcons: { p1: { dataUrl: ICON } },
-      appInfo: expect.objectContaining({ platform: process.platform, repoRoot: '', llmProvider: 'claude-subscription' })
-    })
-    // Reading it asks the service nothing.
-    expect(requests).toEqual([])
-    // Only the window's own page is answered.
-    expect(await readSync({ id: 2 })).toBeNull()
-    expect(await readSync(event.sender, { parent: mainFrame })).toBeNull()
-  })
 })

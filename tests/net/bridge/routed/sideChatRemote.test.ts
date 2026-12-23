@@ -6,9 +6,6 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { MousseMainService } from '../../../../src/mms/MousseMainService'
-import { sideChatsOf } from '../../../../src/shared/threadLineage'
-import { parseQualifiedId } from '../../../../src/shared/threadRef'
-import type { Thread } from '../../../../src/shared/types'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -30,25 +27,9 @@ async function threadWithRun(owner: MousseMainService, name: string) {
 }
 
 const sideChatParams = (sourceThreadId: string, clientRequestId: string) =>
-  ({ sourceThreadId, atRunOrdinal: 'latest_stable', seedFrom: 'current_head', sideChat: true, clientRequestId })
+  ({ sourceThreadId, atRunOrdinal: 'latest_stable', sideChat: true, clientRequestId })
 
 describe('a side chat of a thread on another computer', () => {
-  it('is made there as the thread\'s side chat, and this computer lists it in that thread\'s panel only', async () => {
-    const parent = await threadWithRun(t.owner, 'Parent there')
-    const made = (await t.dispatch('thread.fork', sideChatParams(t.qualified(parent.id), 'side-there'))) as { threadId: string }
-
-    const ref = parseQualifiedId(made.threadId)
-    expect(ref?.node).toBe(t.node)
-    expect(t.owner.threads.getThread(ref!.id)?.lineage).toMatchObject({ parentThreadId: parent.id, relationship: 'side' })
-
-    // This computer's lists carry it with its lineage named for this computer: the panel of the thread finds it there.
-    await t.caller.bridge.lists?.reconcile()
-    await vi.waitFor(async () => {
-      const rows = (await t.dispatch('threads.list', {})).threads as Thread[]
-      expect(sideChatsOf(t.qualified(parent.id), rows).map((row) => row.id)).toEqual([made.threadId])
-    }, { timeout: 20_000 })
-  }, 60_000)
-
   it('is refused by a computer from before it as needing an update, and nothing is forked there', async () => {
     const parent = await threadWithRun(t.owner, 'Parent on an older computer')
     const client = t.client()

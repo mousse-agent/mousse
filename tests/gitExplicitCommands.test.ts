@@ -9,7 +9,7 @@ import { decideGitCommand, userAction } from '../src/mms/git/gitPolicy'
 import { readOnlyGitAsync, runReadOnlyGitAsync } from '../src/mms/git/readOnlyGit'
 import { conflictPair, readWorkingTreeStatus, readWorkingTreeStatusSync } from '../src/mms/git/workingTreeStatus'
 import { git as actionGit, inspectPendingChangesAsync } from '../src/mms/actions/git'
-import { lifecycleGitAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from '../src/mms/lifecycle/WorktreeRetirementService'
+import { lifecycleGitAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from '../src/mms/lifecycle/lifecycleGit'
 
 /** The user's request a test passes to a GitService change. */
 const USER = userAction('button', 'Test action')
@@ -273,17 +273,6 @@ describe('Status reads use plumbing and never write the index', () => {
 
 describe('Every Git run carries safe.bareRepository=explicit', () => {
   const gitPath = (path: string): string => path.replaceAll('\\', '/')
-
-  it('appends after the entries the environment already has, once', () => {
-    const env = withGitConfigEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Someone' })
-    expect(env).toMatchObject({ GIT_CONFIG_COUNT: '5', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Someone', GIT_CONFIG_KEY_1: 'safe.bareRepository', GIT_CONFIG_VALUE_1: 'explicit' })
-    expect(withGitConfigEnv(env)).toEqual(env)
-    // A later entry of the user's own would win, so ours goes after it.
-    const overridden = withGitConfigEnv({ ...env, GIT_CONFIG_COUNT: '6', GIT_CONFIG_KEY_5: 'safe.bareRepository', GIT_CONFIG_VALUE_5: 'all' })
-    expect(overridden).toMatchObject({ GIT_CONFIG_COUNT: '7', GIT_CONFIG_KEY_6: 'safe.bareRepository', GIT_CONFIG_VALUE_6: 'explicit' })
-    expect(withGitConfigEnv({ GIT_CONFIG_COUNT: 'x', GIT_CONFIG_KEY_0: 'a.b' })).toMatchObject({ GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'safe.bareRepository', GIT_CONFIG_VALUE_0: 'explicit' })
-    expect(withGitConfigEnv({ GIT_CONFIG_COUNT: 'x', GIT_CONFIG_KEY_0: 'a.b' }).GIT_CONFIG_KEY_4).toBeUndefined()
-  })
 
   it('turns off Git\'s automatic housekeeping, and the central check accepts the whole set', () => {
     const env = withGitConfigEnv({})

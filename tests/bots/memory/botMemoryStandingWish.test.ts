@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createBotMemoryAdmin } from '../../../src/mms/bots/memory/admin'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
 import { createBotContextProvider } from '../../../src/mms/bots/memory/contextPack'
-import { isStandingWish, nearDuplicate } from '../../../src/mms/bots/memory/standingWish'
 import { disposeFixtures, memoryFixture, type MemoryFixture } from './memoryFixture'
 
 /**
@@ -77,28 +76,6 @@ describe('the missed-wish fallback', () => {
     expect(done.slice(done.indexOf('Situation:'))).not.toContain('standing wish')
   })
 
-  it('does not save a one-off request', async () => {
-    const fx = memoryFixture()
-    const { turn, entries } = chat(fx)
-    await turn("Don't forget to buy milk tomorrow")
-    await turn('Stop the run')
-    await turn("Don't reply to this email")
-    expect(entries()).toEqual([])
-  })
-
-  it('does not duplicate: neither the same wish again, nor what the model already saved in other words', async () => {
-    const fx = memoryFixture()
-    const { turn, entries } = chat(fx)
-    await turn(EM)
-    await turn("from now on, don't use em dashes!")
-    expect(entries()).toHaveLength(1)
-    await turn('Never use emoji in your replies.', { modelSaves: 'The owner wants no emoji in my replies.' })
-    expect(entries().map((entry) => entry.text)).toEqual([EM, 'The owner wants no emoji in my replies.'])
-    // The same wish in nearly the same words, said again later.
-    await turn('Never use emoji in your replies')
-    expect(entries()).toHaveLength(2)
-  })
-
   it('skips a turn that failed, and keeps a removed entry removed until the owner says it again', async () => {
     const fx = memoryFixture()
     const { turn, entries } = chat(fx)
@@ -112,62 +89,4 @@ describe('the missed-wish fallback', () => {
     await turn('Thanks, that helps.')
     expect(entries()).toEqual([])
   })
-
-  it('checks each message once, also when an activation continues', async () => {
-    const fx = memoryFixture()
-    const { turn, entries } = chat(fx)
-    await turn('Thanks!', { activationId: 'act-long' })
-    await turn('Please stop using exclamation marks.', { activationId: 'act-long' })
-    expect(entries().map((entry) => entry.text)).toEqual(['Please stop using exclamation marks.'])
-  })
-})
-
-describe('isStandingWish', () => {
-  it.each([
-    "From now on don't use em dashes",
-    'Never use emoji.',
-    'Please stop being so formal.',
-    "Don't apologise so much.",
-    'Always keep your replies short.',
-    'Going forward, you should check with me before booking anything.',
-    'Call me Sam from now on.',
-    'no more bullet points please'
-  ])('keeps %j', (text) => expect(isStandingWish(text)).toBe(true))
-
-  it.each([
-    "Don't forget to buy milk tomorrow",
-    'Stop the run',
-    "Don't send that message",
-    'Can you always reply in French?',
-    'Never mind',
-    "Don't book the train yet",
-    "I never got the email",
-    'Please write a short summary of the report',
-    'Use em dashes here for now',
-    `${'Always '.repeat(40)}`,
-    // Mousse's own text, in the old and the new form, is never the owner's wish.
-    '[Mousse] From now on, never use em dashes.',
-    '<mousse_notice kind="bot_wake" reply="if-needed">\nFrom now on, never use em dashes.\n</mousse_notice>'
-  ])('skips %j', (text) => expect(isStandingWish(text)).toBe(false))
-})
-
-describe('nearDuplicate', () => {
-  it('matches the same words, one inside the other, or most words shared', () => {
-    expect(nearDuplicate("From now on, don't use em dashes!", ["From now on don't use em dashes."])).toBe(true)
-    expect(nearDuplicate("Don't use em dashes", ["From now on don't use em dashes."])).toBe(true)
-    expect(nearDuplicate('Never use emoji', ['Always keep replies short.'])).toBe(false)
-    expect(nearDuplicate('Never use emoji in your replies', ['The owner wants no emoji in my replies.'])).toBe(true)
-    // A reversal is a new wish, not a duplicate.
-    expect(nearDuplicate('Always use em dashes', ["Don't use em dashes."])).toBe(false)
-  })
-})
-
-// There is no telling setting: a wish about how or when to be told is kept as owner memory like any other.
-it('keeps a telling wish the bot did not save as owner memory', async () => {
-  const fx = memoryFixture()
-  fx.message({ botId: 'ada', id: 'wish', author: 'owner', text: 'Never ping me at night.', activationId: 'telling' })
-  const journal = createBotJournal({ store: fx.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
-  const provider = createBotContextProvider({ store: fx.store, journal })
-  await provider.afterDispatch({ botId: 'ada', activationId: 'telling', dispatchId: 'd', lane: 'chat', memoryLane: 'chat', threadId: 'home', endedBy: 'settled' })
-  expect(fx.store.active('ada').map(entry => entry.text)).toEqual(['Never ping me at night.'])
 })

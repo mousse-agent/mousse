@@ -80,7 +80,7 @@ async function personThread() {
   return { thread, id: t.qualified(thread.id) }
 }
 
-const forkArgs = (sourceThreadId: string, clientRequestId: string) => ({ sourceThreadId, seedFrom: 'current_head', title: 'Try another way', clientRequestId })
+const forkArgs = (sourceThreadId: string, clientRequestId: string) => ({ sourceThreadId, title: 'Try another way', clientRequestId })
 
 describe('thread_fork of a thread on another computer (#2202)', () => {
   it('forks it there as the caller\'s own: started by that agent, held to that computer\'s limit, and its to change', async () => {
@@ -112,60 +112,6 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
     expect(t.owner.threads.getThread(ref.id)?.archivedAt).toBeTruthy()
   }, 120_000)
 
-  it('writes the fork with its starter and narrowed mode as the thread is made, and keeps a stricter limit of the source\'s lineage', async () => {
-    const { thread: me, tool } = await caller()
-    // The source is a subagent of a thread held to Ask there: its forks inherit that ceiling, whatever its own mode says.
-    const parent = await personThread()
-    t.owner.threads.updateThreadMeta(parent.thread.id, { permissionMode: 'ask' }, { touch: false })
-    const source = await personThread()
-    const parentRun = t.owner.runEngine.listRuns(parent.thread.id, { limit: 1 })[0]!
-    t.owner.runEngine.delegations.createLineage({ threadId: source.thread.id, parentThreadId: parent.thread.id, parentRunId: parentRun.runId, relationship: 'subagent' })
-    const created = vi.spyOn(t.owner.threads, 'createThread')
-    const patched = vi.spyOn(t.owner.threads, 'updateThreadMeta')
-    const out = await tool('thread_fork', forkArgs(source.id, 'fork-lineage'))
-    expect(out.isError, out.text).toBeUndefined()
-    const forkId = parseQualifiedId(out.body.threadId)!.id
-    // The thread's first write carries the agent and the mode; nothing patches them on afterwards.
-    const first = created.mock.calls.find(([, , , opts]) => (opts as { id?: string } | undefined)?.id === forkId)
-    expect(first?.[3]).toMatchObject({ permissionMode: 'ask', startedFrom: { node: t.callerNode, agent: { thread: me.id, mode: 'ask' } } })
-    expect(patched.mock.calls.filter(([id, partial]) => id === forkId && 'startedFrom' in (partial as object))).toHaveLength(0)
-    expect(t.owner.orchestrator.threadPermissionMode(forkId)).toBe('ask')
-  }, 120_000)
-
-  it('answers a lost fork on a retry from a later run with the same request, and refuses the same key for another thread', async () => {
-    const first = await caller()
-    const source = await personThread()
-    const other = await personThread()
-    const port = portOf()
-    const real = port.call.bind(port)
-    const sent: Array<Record<string, unknown>> = []
-    // The fork is made there, and its answer is lost on the way back.
-    const lost = vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'thread.fork') sent.push(structuredClone(params))
-      const result = await real(node, method, params, options)
-      if (method === 'thread.fork' && sent.length === 1) throw Object.assign(new Error('The other computer did not confirm this.'), { code: 'outcome_uncertain' })
-      return result
-    })
-    expect((await first.tool('thread_fork', forkArgs(source.id, 'fork-lost'))).body).toMatchObject({ ok: false, status: 'uncertain' })
-    const before = ownerThreads()
-    t.caller.runEngine.markTerminal(first.runId, 'completed')
-    // A later run of the same thread retries with the same clientRequestId: the same request goes, and the same fork comes back.
-    const later = await caller({ thread: first.thread })
-    const again = await later.tool('thread_fork', forkArgs(source.id, 'fork-lost'))
-    expect(again.isError, again.text).toBeUndefined()
-    expect(sent).toHaveLength(2)
-    expect(sent[1]).toEqual(sent[0])
-    expect((sent[0]!.agent as { run: string }).run).toBe(first.runId)
-    expect(ownerThreads()).toBe(before)
-    lost.mockRestore()
-    // The same key for another thread is refused here, and nothing is sent.
-    const calls = vi.spyOn(port, 'call')
-    const reused = await later.tool('thread_fork', forkArgs(other.id, 'fork-lost'))
-    expect(reused.isError).toBe(true)
-    expect(reused.text).toMatch(/already used for a different thread_fork/)
-    expect(calls.mock.calls.filter(([, method]) => method === 'thread.fork')).toHaveLength(0)
-  }, 120_000)
-
   it('is refused there, with nothing made, when that computer lets no agent of this one work there', async () => {
     policy.set(t.callerNode, { agentReach: 'none' })
     const { tool } = await caller()
@@ -182,21 +128,6 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
     const { tool } = await caller({ localOnly: true })
     expect((await tool('thread_fork', forkArgs(source.id, 'fork-private'))).body).toMatchObject({ code: 'private_thread' })
     expect(calls).not.toHaveBeenCalled()
-  }, 120_000)
-
-  it('a computer from before the agent\'s fork is asked to update, and never sent a person\'s fork', async () => {
-    const { tool } = await caller()
-    const source = await personThread()
-    const client = t.client()
-    const real = client.versions.bind(client)
-    vi.spyOn(client, 'versions').mockImplementation(async (...args: Parameters<typeof real>) => ({ ...(await real(...args)), 'thread.fork': 2 }))
-    const calls = vi.spyOn(portOf(), 'call')
-    const before = ownerThreads()
-    const out = await tool('thread_fork', forkArgs(source.id, 'fork-old'))
-    expect(out).toMatchObject({ isError: true, body: { code: 'computer_outdated', computer: nameOf() } })
-    expect(out.text).toMatch(/^Update Mousse on /)
-    expect(calls.mock.calls.filter(([, method]) => method === 'thread.fork')).toHaveLength(0)
-    expect(ownerThreads()).toBe(before)
   }, 120_000)
 
   it('never sends an agent\'s fork to a computer whose version cannot be read', async () => {

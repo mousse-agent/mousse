@@ -4,11 +4,14 @@ import { readSelfNickname } from '../../lib/deviceNicknames'
 import { useAppStore } from '../../stores/appStore'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { refreshComputers } from '../../lib/computers'
+import { openAddDevice } from '../../lib/settingsNavigation'
+import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { WorkHereRow } from '../devices/WorkHereRow'
 import { errorText } from '../devices/useDaemonCall'
-import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { Modal } from '../ui/Modal'
+import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { DeviceNickname, saveDeviceNickname } from './DeviceNickname'
-import { LetDeviceInDialog, type LetDeviceInStart } from './LetDeviceInDialog'
+import { CloudflareSetup } from './CloudflareSetup'
 import { legacyOn, useLegacyNet } from './legacyRows'
 import { LegacyAddonRows, legacyAddonsOn, LegacyRelayRows, legacyRelaysSet, LegacyServeRow } from './LegacyRelayRows'
 import { ReachSection } from './ReachSection'
@@ -16,28 +19,19 @@ import { useEngineStatus } from './useEngineStatus'
 import '../../styles/devices.css'
 import './engine.css'
 
-/** Brings Reach this computer into view, where a way that needs setting up is set up. */
-export function showReach(): void {
-  window.setTimeout(
-    () => document.querySelector('[data-settings-anchor="devices-engine-reach"]')?.scrollIntoView?.({ block: 'center' }),
-    0
-  )
-}
-
 /**
  * Settings → This computer: how the user's other devices reach the computer running this window and what they may do
- * here. Always this computer, whichever computer Devices last showed. Who can connect holds the computer-wide
- * permission; Reach this computer the ways in. Pairing and each device's own access stay on Devices.
+ * here. Always this computer, whichever computer Devices last showed. Networking is the switch for all of it, Who can
+ * connect the computer-wide permission, Reach this computer the ways in. Pairing and each device's own access stay on
+ * Devices.
  */
 export function ThisComputerSection() {
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1 = legacy.status
-  const v1Ready = legacyOn(v1) && !!v1?.self && v1?.keystore === 'unlocked'
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  // Let a device in, opened from a way in here: the tunnel's setup, or a link over it.
-  const [letInFrom, setLetInFrom] = useState<LetDeviceInStart>()
+  const [tunnelSetup, setTunnelSetup] = useState(false)
   // Its name in this computer's windows and CLI only (the name it gives other computers stays its own).
   const selfName = useAppStore((state) => state.appInfo?.deviceName)
   const realSelfName = useAppStore((state) => state.appInfo?.realDeviceName)
@@ -80,31 +74,39 @@ export function ThisComputerSection() {
   }
 
   if (!status && !v1) return nameGroup
-  // Saved by the new networking while v1 is off, and by v1 while it is on.
-  const engineWorkHere = status?.workOnThreads !== undefined
-  const workHere = engineWorkHere ? status?.workOnThreads : v1Ready ? v1?.workOnThreads : undefined
+  const workHere = status?.workOnThreads
   // The old networking's ways in and relays, only where they are on or set today.
   const oldWays = legacyAddonsOn(legacy) || legacy.records.tailscale?.action === 'serve'
   const relays = legacyRelaysSet(legacy)
   const run = (method: PlatformRequestMethod, params: unknown) => action(method, params)
-  // ReachSection shows nothing without one of these.
-  const reaches = !!status && ((status.on && !!(status.reach || status.relays)) || oldWays || relays)
-  const networkingOff = !status?.enabled && !legacyOn(v1) && status?.helper.state !== 'not_in_build'
+  const networking = !!status?.enabled || legacyOn(v1)
+  const inBuild = !!status && status.helper.state !== 'not_in_build'
+  const setNetworking = async (next: boolean) => {
+    if (next) return void action('netEngine.enable', {})
+    await action('netEngine.disable', {})
+    if (legacyOn(v1)) await action('net.disable', {})
+  }
 
   return (
     <>
       {nameGroup}
 
-      {workHere !== undefined && (
+      {(inBuild || networking) && (
         <SettingsGroup title="Who can connect" icon={Users} className="devices-group">
-          <WorkHereRow
-            anchor="devices-inbound"
-            on={workHere}
-            busy={busy}
-            onChange={(next) =>
-              void action(engineWorkHere ? 'netEngine.workOnThreads' : 'bridge.workOnThreads', { enabled: next })
-            }
+          <SettingsRow
+            anchor="devices-networking"
+            title="Networking"
+            description={networking ? 'On · your devices and this computer can use each other' : 'Off · nothing can reach this computer. Your devices are kept.'}
+            control={<Switch checked={networking} label="Networking" disabled={busy} onChange={(next) => void setNetworking(next)} />}
           />
+          {networking && workHere !== undefined && (
+            <WorkHereRow
+              anchor="devices-inbound"
+              on={workHere}
+              busy={busy}
+              onChange={(next) => void action('netEngine.workOnThreads', { enabled: next })}
+            />
+          )}
         </SettingsGroup>
       )}
 
@@ -112,8 +114,8 @@ export function ThisComputerSection() {
         <ReachSection
           status={status}
           onChanged={read}
-          onSendLink={() => setLetInFrom({ kind: 'link', way: 'tunnel' })}
-          onCloudflareSetup={() => setLetInFrom({ kind: 'tunnel' })}
+          onSendLink={() => openAddDevice('tunnel')}
+          onCloudflareSetup={() => setTunnelSetup(true)}
           moreWays={
             oldWays ? (
               <>
@@ -126,9 +128,7 @@ export function ThisComputerSection() {
         />
       )}
 
-      {workHere === undefined && !reaches && networkingOff && (
-        <p className="settings-muted devices-note">Turn on Networking in Devices to let your other devices reach this computer.</p>
-      )}
+      <EditorSshSettings />
 
       {error && (
         <p role="alert" className="chat-error devices-error">
@@ -136,16 +136,18 @@ export function ThisComputerSection() {
         </p>
       )}
 
-      {letInFrom && (
-        <LetDeviceInDialog
-          status={status}
-          initial={letInFrom}
-          onSetUp={() => {
-            setLetInFrom(undefined)
-            showReach()
-          }}
-          onClose={() => setLetInFrom(undefined)}
-        />
+      {tunnelSetup && (
+        <Modal open title="Cloudflare Tunnel" onClose={() => setTunnelSetup(false)}>
+          <CloudflareSetup
+            connection={status?.cloudflare}
+            reach={status?.reach}
+            ready={status?.helper.state === 'running'}
+            onMake={() => {
+              setTunnelSetup(false)
+              openAddDevice('tunnel')
+            }}
+          />
+        </Modal>
       )}
     </>
   )

@@ -4,10 +4,10 @@
  */
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
-import { ThreadDbEngine } from './threadDbEngine'
-import { runOp, toWireError, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
+import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine, WRITE_WORKER_MAX_OPEN } from './threadDbEngine'
+import { finishRequest, REQUEST_ABANDONED, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
-const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort } | { role: 'read' | 'index' | 'import' }) & { stats?: Int32Array }
+const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort; idleCloseMs?: number } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
 
 /**
  * This worker's own stats, where the daemon reads them without asking (the memory monitor): its open connections,
@@ -23,13 +23,21 @@ if (stats) {
   noteHeap()
   Atomics.store(stats, WORKER_STAT_ALIVE, 1)
   process.on('exit', () => {
-    Atomics.store(stats, WORKER_STAT_ALIVE, 0)
+    Atomics.store(stats, WORKER_STAT_ALIVE, WORKER_ENDED)
     Atomics.store(stats, WORKER_STAT_OPEN, 0)
   })
 }
 
 if (data.role === 'write') {
-  const engine = new ThreadDbEngine({ idleCloseMs: 2_000, onOpenCount })
+  // No checkpoint of its own as a database closes (only `quiesce` and `closeAll(true)` ask for one): the maintenance
+  // worker checkpoints each database soon after its saves, so SQLite's checkpoint at the last close has (almost)
+  // nothing left to copy here, behind other threads' saves.
+  const engine = new ThreadDbEngine({
+    idleCloseMs: data.idleCloseMs ?? THREAD_DB_WRITE_IDLE_CLOSE_MS,
+    checkpointOnClose: false,
+    onOpenCount,
+    maxOpen: WRITE_WORKER_MAX_OPEN
+  })
   parentPort!.on('message', (request: { id: number; op: string; args: unknown[] }) => {
     let reply: { id: number; ok: boolean; value?: unknown; error?: ReturnType<typeof toWireError> }
     try {
@@ -44,18 +52,28 @@ if (data.role === 'write') {
     noteHeap()
   })
 } else {
-  // Reads (and index work and imports, each in a worker of its own) open a connection per thread request and close it after, so
+  // Reads and index work open a connection per thread request and close it after, so
   // these workers hold no thread database open between requests.
   const engine = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false, onOpenCount })
   process.on('exit', () => engine.closeEverything())
-  parentPort!.on('message', (request: { id: number; op: string; args: unknown[] }) => {
+  parentPort!.on('message', (request: { id: number; op: string; args: unknown[]; state?: Int32Array }) => {
+    // A cancellable request `quiesce` cancelled before this worker took it is skipped: its folder may be moving.
+    const taken = request.state === undefined || takeRequest(request.state)
     try {
-      const value = runOp(engine, request.op, request.args)
+      if (!taken) {
+        parentPort!.postMessage({ id: request.id, ok: true, value: { skipped: true } })
+        return
+      }
+      // A checkpoint also stops if `quiesce` gave up waiting for it before it reached the database.
+      const state = request.state
+      const args = request.op === 'checkpoint' && state ? [request.args[0], request.args[1], () => Atomics.load(state, 0) === REQUEST_ABANDONED] : request.args
+      const value = runOp(engine, request.op, args)
       parentPort!.postMessage({ id: request.id, ok: true, value })
     } catch (error) {
       parentPort!.postMessage({ id: request.id, ok: false, error: toWireError(error) })
     } finally {
       engine.closeAll()
+      if (taken && request.state) finishRequest(request.state)
       noteHeap()
     }
   })

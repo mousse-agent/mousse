@@ -5,21 +5,20 @@ import type { AcpRpc } from './connection'
 
 /**
  * What every ACP agent offers the run engine. `childPolicy: 'isolated_only'`: Mousse cannot hold
- * an agent's own tools to read-only, so a read-only child is refused. Any other child runs; any
- * native subagent it starts is only observed, not controlled.
+ * an agent's own tools to read-only, so a read-only child is refused (a preset whose agent asks
+ * before every tool says otherwise: Antigravity). Any other child runs; any native subagent it
+ * starts is only observed, not controlled.
  */
 export const ACP_BASE_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'interrupt_restart',
-  // An agent reports a tool when it starts. A preset whose gaps were measured may declare its window; for any
-  // other agent a held steer waits for the prompt to end, or Send now (strict release).
-  steerBoundary: 'start',
-  steerSettleMs: null,
+  // A generic agent takes nothing while a prompt runs: a person's steer waits for the prompt to end (or Interrupt &
+  // send, which cancels it). An agent that folds a concurrent prompt into the running one (Antigravity 1.5) says so.
+  humanSteerMode: 'turn_end',
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',
   events: 'sparse',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'isolated_only'
 })

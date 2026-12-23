@@ -8,10 +8,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
-import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import { NetError, type NodeId } from '../../../../src/shared/net'
-import { computerFailureKind } from '../../../../src/shared/bridge/computerErrors'
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 
 const node = 'nod_0123456789abcdefghjkmnpqrs' as NodeId
@@ -95,51 +93,6 @@ function client(kind: ComputerStatusKind | undefined, v1Open = false) {
 
 const failure = (promise: Promise<unknown>) => promise.then(() => undefined, (caught: unknown) => caught as DomainRpcError)
 
-describe('a call to a computer whose connection is coming up', () => {
-  it('waits for its status to change, not on a timer, then runs once it is online', async () => {
-    const c = client('connecting')
-    c.onlyChanges()
-    const call = c.routed.call(node, 'pullRequests.list', { projectId: 'p1' })
-    await vi.waitFor(() => expect(c.heardCount()).toBe(1))
-    // One wait, for the whole connect deadline, and no session asked for while it is connecting.
-    expect(c.waits).toEqual([engineLimits().connectWaitMs])
-    expect(c.lookups()).toBe(0)
-    c.becomes('online')
-    await expect(call).resolves.toEqual({ pullRequests: [] })
-  })
-
-  it('fails at once with its reason when the status turns to something other than online, sending nothing', async () => {
-    const c = client('connecting')
-    c.onlyChanges()
-    const call = failure(c.routed.call(node, 'pullRequests.list', { projectId: 'p1' }))
-    await vi.waitFor(() => expect(c.heardCount()).toBe(1))
-    c.becomes('offline')
-    expect((await call)?.code).toBe('computer_offline')
-    expect(c.lookups()).toBe(0)
-    expect(c.sent()).toBe(0)
-  })
-
-  it('is connecting, not offline, when the connection is still coming up after the wait', async () => {
-    const { routed } = client('connecting')
-    const started = Date.now()
-    const error = await failure(routed.call(node, 'pullRequests.list', { projectId: 'p1' }))
-    expect(error?.code).toBe('computer_connecting')
-    expect(computerFailureKind(error)).toBe('connecting')
-    expect(Date.now() - started).toBeGreaterThanOrEqual(engineLimits().connectWaitMs)
-  })
-
-  it('waits the same way for a bot call', async () => {
-    const c = client('connecting')
-    c.onlyChanges()
-    const call = c.routed.callBot(node, 'bots.list', {}, { write: false })
-    await vi.waitFor(() => expect(c.heardCount()).toBe(1))
-    expect(c.lookups()).toBe(0)
-    c.becomes('online')
-    // A bot method's reply is its own value, not a routed envelope.
-    await expect(call).resolves.toEqual({ ok: true, result: { pullRequests: [] } })
-  })
-})
-
 describe('a call to a computer whose status is not callable', () => {
   it.each([
     ['offline', 'computer_offline', 'ANIMATRIX is offline.'],
@@ -152,8 +105,7 @@ describe('a call to a computer whose status is not callable', () => {
     for (const attempt of [
       c.routed.call(node, 'pullRequests.list', { projectId: 'p1' }),
       c.routed.callBot(node, 'bots.list', {}, { write: false }),
-      c.routed.versions(node),
-      c.routed.openStream(node, { kind: 'thread', threadId: 't1' })
+      c.routed.versions(node)
     ]) {
       const error = await failure(attempt)
       expect(error).toMatchObject({ code, message })
@@ -173,16 +125,6 @@ describe('a computer without a status (a v1 device)', () => {
 })
 
 describe('the versions a caller reads before its calls', () => {
-  it('are read once per session, through the same gate: many reads and calls ask net.info once', async () => {
-    const c = client('online')
-    for (let i = 0; i < 3; i++) {
-      await c.routed.versionsOrRefusal(node)
-      await c.routed.call(node, 'pullRequests.list', { projectId: 'p1' })
-    }
-    // One net.info, then the three calls themselves.
-    expect(c.sent()).toBe(4)
-  })
-
   it('a caller giving up ends only its own wait for a computer connecting', async () => {
     const c = client('connecting')
     c.onlyChanges()

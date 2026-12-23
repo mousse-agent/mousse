@@ -1,4 +1,5 @@
 import type * as Ort from 'onnxruntime-web'
+import type { SentenceCut } from './speechText'
 
 /**
  * Supertonic 3 inference, following the upstream web example (supertone-oss-archive/supertonic,
@@ -35,23 +36,11 @@ export function parseSupertonicConfig(json: string): SupertonicConfig {
   return { sampleRate, baseChunkSize, chunkCompress, latentDim }
 }
 
-const EMOJI = /[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F700}-\u{1F77F}\u{1F780}-\u{1F7FF}\u{1F800}-\u{1F8FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]+/gu
-
-const SYMBOL_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
-  ['–', '-'], ['‑', '-'], ['—', '-'], ['_', ' '], ['“', '"'], ['”', '"'], ['‘', "'"], ['’', "'"],
-  ['´', "'"], ['`', "'"], ['[', ' '], [']', ' '], ['|', ' '], ['/', ' '], ['#', ' '], ['→', ' '], ['←', ' ']
-]
-
-/** Upstream's text cleaning, ending with the language tag the model expects around the text. */
-export function supertonicText(input: string, language = SUPERTONIC_ANY_LANGUAGE): string {
-  let text = input.normalize('NFKD').replace(EMOJI, '')
-  for (const [from, to] of SYMBOL_REPLACEMENTS) text = text.replaceAll(from, to)
-  text = text.replace(/[♥☆♡©\\]/g, '')
-  text = text.replaceAll('@', ' at ').replaceAll('e.g.,', 'for example, ').replaceAll('i.e.,', 'that is, ')
-  text = text.replace(/ ,/g, ',').replace(/ \./g, '.').replace(/ !/g, '!').replace(/ \?/g, '?').replace(/ ;/g, ';').replace(/ :/g, ':').replace(/ '/g, "'")
-  text = text.replace(/"{2,}/g, '"').replace(/'{2,}/g, "'").replace(/`{2,}/g, '`')
-  text = text.replace(/\s+/g, ' ').trim()
-  if (!/[.!?;:,'")\]}…。」』】〉》›»]$/.test(text)) text += '.'
+/** Wraps already-cleaned text in the language tag the model expects. */
+export function supertonicText(input: string, language = SUPERTONIC_ANY_LANGUAGE, cut?: SentenceCut): string {
+  // The indexer has no em dash (it would become -1); a comma keeps its pause.
+  let text = input.normalize('NFKD').replace(/\s*—\s*/g, ', ').replace(/\s+/g, ' ').trim()
+  if (text && !/[.!?;:,'")\]}…。」』】〉》›»]$/.test(text) && !cut?.endsMidSentence) text += '.'
   return `<${language}>${text}</${language}>`
 }
 
@@ -127,7 +116,7 @@ export interface SupertonicFiles {
 
 export interface SupertonicSynthesizer {
   /** Voices one piece of text with a voice from `parseSupertonicVoice`. */
-  synthesize: (text: string, voice: SupertonicVoice, speed: number, language?: string) => Promise<Float32Array>
+  synthesize: (text: string, voice: SupertonicVoice, speed: number, language?: string, cut?: SentenceCut) => Promise<Float32Array>
   sampleRate: number
 }
 
@@ -151,8 +140,8 @@ export async function createSupertonicSynthesizer(
 
   return {
     sampleRate: config.sampleRate,
-    synthesize: async (text, voice, speed, language = SUPERTONIC_ANY_LANGUAGE) => {
-      const ids = supertonicTokens(supertonicText(text, language), indexer)
+    synthesize: async (text, voice, speed, language = SUPERTONIC_ANY_LANGUAGE, cut) => {
+      const ids = supertonicTokens(supertonicText(text, language, cut), indexer)
       const textIds = new ort.Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length])
       const textMask = new ort.Tensor('float32', new Float32Array(ids.length).fill(1), [1, 1, ids.length])
       const styleTtl = tensor(voice.ttl)

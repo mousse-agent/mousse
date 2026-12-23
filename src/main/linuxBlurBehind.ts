@@ -1,25 +1,24 @@
 import { execFile } from 'node:child_process'
 import { screen } from 'electron'
 import type { BrowserWindow, Rectangle } from 'electron'
+import { linuxDisplayBackend } from './linuxRendering'
 import { currentLinuxWindowShape, LINUX_SHAPE_EVENTS } from './linuxWindowShape'
 
 /**
  * KWin's blur-behind hint. KDE Plasma blurs whatever sits behind the listed
- * window-local rectangles (physical pixels). Mousse runs on X11 or Xwayland, so
- * the hint works in Plasma's X11 and Wayland sessions. Other compositors ignore it.
+ * window-local rectangles (physical pixels). It is an X11 window property, so it
+ * works only when Mousse runs on X11 or Xwayland, in
+ * Plasma's X11 and Wayland sessions. Other compositors ignore it.
  */
 export const BLUR_BEHIND_PROPERTY = '_KDE_NET_WM_BLUR_BEHIND_REGION'
 
-/** The hint is an X11 window property; a native Wayland surface has no XID. */
+/** The hint is an X11 window property; a native Wayland surface has no XID, even when `DISPLAY` is set. */
 export function linuxUsesX11(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
   argv: readonly string[] = process.argv
 ): boolean {
-  if (platform !== 'linux' || !env.DISPLAY) return false
-  const ozoneIndex = argv.indexOf('--ozone-platform')
-  return !argv.includes('--ozone-platform=wayland') &&
-    !(ozoneIndex >= 0 && argv[ozoneIndex + 1] === 'wayland')
+  return Boolean(env.DISPLAY) && linuxDisplayBackend(platform, env, argv) === 'x11'
 }
 
 /** Flatten DIP shape rows into x,y,width,height cardinals in physical pixels. */

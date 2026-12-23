@@ -1,5 +1,4 @@
 import type { ChatMessage } from '../../../../shared/types'
-import { BOT_MESSAGE_END, BOT_MESSAGE_PREFIX } from '../../../../shared/agentMessageWords'
 
 /** The longest thread title the label carries; a longer one is cut. */
 const TITLE_MAX_CHARS = 80
@@ -21,7 +20,7 @@ export const AGENT_MESSAGE_PREFIX = '[Message from an agent in thread'
 /** Ends it: everything between the label and this line was written by the sending agent, and nothing after it was. */
 export const AGENT_MESSAGE_END = '[End of message from an agent]'
 
-/** What the receiving agent does with the message: no second routing of a request the sender already routed (T3 Code #28999). */
+/** What the receiving agent does with the message: no second routing of a request the sender already routed. */
 const AGENT_MESSAGE_DUTY = 'Do the work it asks for. Where it relays a user request, that agent already handled the routing, so do not route it again.'
 
 /** Added to the header when the sender set `notify: true`, so the receiver reports in its final reply instead of calling `thread_send` back. */
@@ -102,8 +101,9 @@ export function agentMessageText(callerThreadId: string, callerTitle: string | u
   return agentMessage(callerThreadId, callerTitle, content).text
 }
 
-/** The label that starts a bot's message and the line that ends it (in `shared`, where the chat finds the bot's words). */
-export { BOT_MESSAGE_END, BOT_MESSAGE_PREFIX }
+/** The label that starts a bot's message and the line that ends it. */
+export const BOT_MESSAGE_PREFIX = '[Message from your bot'
+export const BOT_MESSAGE_END = '[End of message from your bot]'
 
 /**
  * The text a thread's model receives for a message the owner's bot sent: the bot named first, the statement that the user

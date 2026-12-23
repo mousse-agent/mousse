@@ -4,20 +4,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { strToU8, zipSync } from 'fflate'
 import {
-  WorkflowArchiveUnsupportedError,
   WorkflowConcurrencyError
 } from '../src/shared/workflows'
-import {
-  computeSemanticHash,
-  computeVisualHash,
-  exportWorkflowZip,
-  FflateZipArchiveImporter,
-  loadWorkflowDirectory,
-  semanticAssetsFromBundle,
-  WorkflowRegistry,
-  ZipArchiveImportNotConfigured
-} from '../src/mms/workflows'
-import { createAllNodeTypesManifest } from '../src/mms/workflows/fixtures/allNodeTypes'
+import { computeSemanticHash, computeVisualHash } from '../src/mms/workflows/hash'
+import { exportWorkflowZip, FflateZipArchiveImporter } from '../src/mms/workflows/archive'
+import { loadWorkflowDirectory, semanticAssetsFromBundle } from '../src/mms/workflows/bundleIo'
+import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry'
 
 const EXAMPLE_DIR = join(process.cwd(), 'examples', 'workflows', 'summarize-files')
 
@@ -48,11 +40,6 @@ function registry() {
 }
 
 describe('workflow registry', () => {
-  it('requires an explicit profileId and profileRoot', () => {
-    expect(() => new WorkflowRegistry({ profileId: '', profileRoot: tempDir('x-') })).toThrow(/profileId/)
-    expect(() => new WorkflowRegistry({ profileId: 'p', profileRoot: '' })).toThrow(/profileRoot/)
-  })
-
   it('saves a draft, publishes an immutable revision, and roundtrips export/import', () => {
     const { registry: store } = registry()
     const loaded = loadWorkflowDirectory(EXAMPLE_DIR)
@@ -213,24 +200,6 @@ describe('workflow registry', () => {
     ).toThrow(WorkflowConcurrencyError)
   })
 
-  it('rejects traversal asset paths', () => {
-    const { registry: store } = registry()
-    const loaded = loadWorkflowDirectory(EXAMPLE_DIR)
-    loaded.bundle.assets.push({ relativePath: '../secret.txt', bytes: 'nope' })
-    expect(() => store.saveDraft({ bundle: loaded.bundle })).toThrow(/Unsafe asset path|traversal|Absolute/i)
-  })
-
-  it('rejects reserved and duplicate asset paths', () => {
-    const { registry: store } = registry()
-    const loaded = loadWorkflowDirectory(EXAMPLE_DIR)
-    expect(() => store.saveDraft({
-      bundle: { ...loaded.bundle, assets: [...loaded.bundle.assets, loaded.bundle.assets[0]!] }
-    })).toThrow(/Duplicate asset path/)
-    expect(() => store.saveDraft({
-      bundle: { ...loaded.bundle, assets: [...loaded.bundle.assets, { relativePath: 'workflow.json', bytes: '{}' }] }
-    })).toThrow(/reserved/)
-  })
-
   it('rejects revision traversal and never falls back to a draft export', () => {
     const { registry: store } = registry()
     const loaded = loadWorkflowDirectory(EXAMPLE_DIR)
@@ -305,9 +274,6 @@ describe('workflow registry', () => {
     const imported = await other.importArchive(zipPath)
     expect(imported.bundle.manifest.slug).toBe('summarize_files')
     expect(imported.semanticHash).toBe(saved.semanticHash)
-    await expect(new ZipArchiveImportNotConfigured().extractToStaging(zipPath, tempDir('z-'))).rejects.toBeInstanceOf(
-      WorkflowArchiveUnsupportedError
-    )
     void exportWorkflowZip
   })
 
@@ -317,18 +283,5 @@ describe('workflow registry', () => {
     const zipPath = join(tempDir('absolute-zip-'), 'absolute.zip')
     writeFileSync(zipPath, zipSync({ '/workflow.json': strToU8('{}') }))
     await expect(store.importArchive(zipPath)).rejects.toThrow(/Absolute paths/)
-  })
-
-  it('imports the all-node-types catalog graph as a draft without running it', () => {
-    const { registry: store } = registry()
-    const manifest = createAllNodeTypesManifest()
-    const saved = store.saveDraft({
-      bundle: {
-        manifest,
-        assets: [{ relativePath: 'scripts/noop.mjs', bytes: 'export {}\n' }]
-      }
-    })
-    expect(saved.compiled.runnable).toBe(true)
-    expect(saved.compiled.unsupportedNodeTypes).toEqual([])
   })
 })

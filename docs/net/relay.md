@@ -2,8 +2,8 @@
 
 I run a relay independently of any Mousse profile daemon. It admits allow-listed
 public user roots or node signing keys, pairs outbound WebSockets, and forwards
-opaque inner-TLS bytes. It does not host Spaces, store chat content, or grant
-Bridge/Space permissions. Nodes still authenticate and authorize each other
+opaque inner-TLS bytes. It does not store chat content or grant Bridge
+permissions. Nodes still authenticate and authorize each other
 inside the pinned TLS channel.
 
 ## Local trial

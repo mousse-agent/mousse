@@ -1,7 +1,7 @@
-import { COMPUTER_ERROR_CODES, isComputerUnreached } from '../../shared/bridge/computerErrors'
+import { COMPUTER_ERROR_CODES } from '../../shared/bridge/computerErrors'
 import { HARNESS_ERROR_CODES } from '../../shared/harness/types'
 import { PROVIDER_INSTANCE_ERROR_CODES } from '../../shared/providerInstances'
-import { SERVICE_ANSWERED_LATE, SERVICE_STOPPED_ANSWERING } from '../../shared/errors'
+import { SERVICE_ANSWERED_LATE, SERVICE_RECONNECTING, SERVICE_RECONNECTING_CODE, SERVICE_STOPPED_ANSWERING } from '../../shared/errors'
 import { SIZE_ERROR_CODES } from '../../shared/imageLimits'
 
 /**
@@ -54,18 +54,24 @@ export function isServiceBusy(error: unknown): boolean {
 
 // What the connection to the background service says when it dropped before the call was answered.
 const CONNECTION_LOST_LINES = new Set(['Connection closed', 'Connection closed before hello', 'Not connected'])
+// What main says when a call never left because the window's connection was being opened again and the service did
+// not answer its handshake (a call main passes on as it failed: a queue action, say).
+const RECONNECTING_LINES = new Set(['Hello timeout', 'Window MMS session is not connected'])
 
 /**
  * Plain words for a call that failed in transit, not because the service refused it: the connection to the
  * background service dropped (`service_connection_lost`, `Connection closed`) or no answer came in time
- * (`service_timeout`, `Request timeout: <method>`). Undefined for any other failure.
+ * (`service_timeout`, `Request timeout: <method>`), or it never left while the window reconnected
+ * (`service_reconnecting`, `Hello timeout`). Undefined for any other failure.
  */
 export function serviceFailureLine(error: unknown): string | undefined {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
   if (code === 'service_connection_lost') return SERVICE_STOPPED_ANSWERING
+  if (code === SERVICE_RECONNECTING_CODE) return SERVICE_RECONNECTING
   if (code === 'service_timeout') return SERVICE_ANSWERED_LATE
   const line = ipcErrorLine(error)
   if (CONNECTION_LOST_LINES.has(line)) return SERVICE_STOPPED_ANSWERING
+  if (RECONNECTING_LINES.has(line)) return SERVICE_RECONNECTING
   if (line.startsWith('Request timeout: ')) return SERVICE_ANSWERED_LATE
   return undefined
 }
@@ -107,14 +113,6 @@ export function compactNowFailureLine(error: unknown): string | null {
   return readableError(error, "This thread couldn't be compacted. Try again.")
 }
 
-/**
- * Whether a call failed because the computer that runs the thread cannot be reached. A poll of such a
- * thread fails every few seconds while it is away; the thread view already says so, with Retry.
- */
-export function isComputerOffline(error: unknown): boolean {
-  return isComputerUnreached(error)
-}
-
 // A thread on another computer says why in words ("<computer> is offline."), also for the owner's limits.
 const PLAIN_CODES = new Set<string>([
   ...HARNESS_ERROR_CODES,
@@ -122,7 +120,8 @@ const PLAIN_CODES = new Set<string>([
   ...COMPUTER_ERROR_CODES,
   ...SIZE_ERROR_CODES,
   'permission_mode_above_ceiling',
-  'workflow_not_available_remotely'
+  'workflow_not_available_remotely',
+  SERVICE_RECONNECTING_CODE
 ])
 
 /**
@@ -138,4 +137,14 @@ export function sendErrorLine(error: unknown): string {
   // A service from before larger images (another computer not yet updated) refuses one with its raw check.
   if (code === 'invalid_params' && OLD_IMAGE_SIZE_REFUSAL.test(error.message)) return OLD_IMAGE_SIZE_LINE
   return code && !PLAIN_CODES.has(code) ? `[${code}] ${error.message}` : error.message
+}
+
+/**
+ * Why a side chat was not made when its thread has no finished turn to fork yet, or undefined for any other failure.
+ * `turnRunning`: the thread's first turn is still going.
+ */
+export function nothingToForkLine(error: unknown, turnRunning = false): string | undefined {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+  if (code !== 'no_forkable_run') return undefined
+  return turnRunning ? 'Nothing to fork yet: wait for the first reply to finish.' : 'Nothing to fork yet: send this thread a message first.'
 }

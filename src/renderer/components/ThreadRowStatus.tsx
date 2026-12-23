@@ -1,7 +1,8 @@
 import { memo, useSyncExternalStore } from 'react'
-import { CircleAlert, CircleCheck, CircleDotDashed, Clock, Loader2, Lock, MessageQuestion, Pause, Pencil, Shield } from '../lib/icons'
+import { BellOff, CircleAlert, CircleCheck, CircleDotDashed, Clock, Loader2, Lock, MessageQuestion, Pause, Pencil, Shield } from '../lib/icons'
 import { formatPauseUntil } from '../../shared/pauseDisplay'
 import { expiresInLabel } from '../../shared/threadExpiry'
+import { hideUntilLabel, type ThreadHide } from '../../shared/threadHide'
 import { isThreadActivityActive, type Thread, type ThreadActivitySnapshot, type ThreadActivityState, type TurnPause } from '../../shared/types'
 import { threadStatus, type ThreadLinkStatus } from '../../shared/threadAttention'
 import { isSubagentThread, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
@@ -9,6 +10,7 @@ import { pausedStatusLabel } from '../lib/pausedRun'
 import { archiveBusyMessage, archiveKeptLine, type ThreadArchiveKept } from '../../shared/archiveBlockers'
 import { archiveTime } from '../lib/archiveBlockers'
 import { useAppStore } from '../stores/appStore'
+import { useThreadFilterStore } from '../stores/threadFilterStore'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 
 /**
@@ -170,6 +172,23 @@ export const ThreadExpiryIcon = memo(function ThreadExpiryIcon({ expiresAt, size
       <Clock size={size} strokeWidth={2} aria-label="Archives itself" />
     </span>
   )
+})
+
+/** Quiet muted indicator on a thread row. */
+export const ThreadMutedIcon = memo(function ThreadMutedIcon({ size }: { size: number }) {
+  return (
+    <span className="thread-muted-icon" title="Muted">
+      <BellOff size={size} strokeWidth={2} aria-label="Muted" />
+    </span>
+  )
+})
+
+/** Subtle status label shown in the Hidden filter view. */
+export const ThreadHiddenLabel = memo(function ThreadHiddenLabel({ hide, hidden }: { hide?: ThreadHide; hidden?: boolean }) {
+  const showHidden = useThreadFilterStore((s) => s.hidden)
+  useAgeClock(showHidden && hide?.mode === 'until')
+  if (!showHidden || (!hide && !hidden)) return null
+  return <span className="thread-hidden-status">{hideUntilLabel(hide)}</span>
 })
 
 /** What a paused thread's status says when its icon already says Paused: when its limit resets, else Paused. */

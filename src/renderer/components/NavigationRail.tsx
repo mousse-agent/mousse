@@ -3,7 +3,7 @@ import { Automations, CircleGauge, House, SearchEverything, Settings, type Lucid
 import { useShortcutTitle } from '../commands/commandRegistry'
 import { openPalette } from '../commands/paletteActions'
 import { activeRailPage, sidebarProfileShown, escapeLeavesRailPage, leaveRailPage, toggleRailPage, type RailPage } from '../lib/railPages'
-import { refreshStorageReview, useStorageReviewPending } from '../lib/storageReview'
+import { preloadRailPage } from '../lib/lazySurfaces'
 import { useAppStore } from '../stores/appStore'
 import { useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
@@ -36,8 +36,6 @@ export function NavigationRail({ onMouseEnter, onMouseLeave, onPointerDown }: {
   const searchTitle = useShortcutTitle('Search everything', 'threads.search')
 
   const activePage = activeRailPage({ scheduledOpen, usageOpen, settingsOpen, extensionsOpen })
-  const reviewPending = useStorageReviewPending()
-  useEffect(() => { void refreshStorageReview() }, [])
   useEffect(() => {
     if (activePage === null) return
     // Bubble phase: a menu, select or editor that handles Escape first keeps it.
@@ -51,16 +49,14 @@ export function NavigationRail({ onMouseEnter, onMouseLeave, onPointerDown }: {
   // Every item is one `rail-item` with its name in data-mousse-item; the open page's item has aria-current="page".
   const shortcut = (page: RailPage, label: string, Icon: LucideIcon) => {
     const active = activePage === page
-    const settingsNotice = page === 'settings' && reviewPending
     const extensionsNotice = page === 'extensions' && extensionUpdatePending
-    const title = settingsNotice ? 'Settings · new cleanup rules to review in Storage'
-      : extensionsNotice ? 'Extensions · an update needs your approval' : label
+    const title = extensionsNotice ? 'Extensions · an update needs your approval' : label
     return (
       <button type="button" className="navigation-rail-button" data-mousse="rail-item" data-mousse-item={page}
         aria-label={label} title={active ? 'Back to threads · Esc' : title} aria-current={active ? 'page' : undefined}
+        onPointerEnter={() => preloadRailPage(page)} onFocus={() => preloadRailPage(page)}
         onClick={() => void toggleRailPage(page)}>
         <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
-        {settingsNotice && <span className="navigation-rail-notice-dot" data-testid="settings-review-dot" aria-hidden="true" />}
         {extensionsNotice && <span className="navigation-rail-notice-dot is-warning" data-testid="extensions-update-dot" aria-hidden="true" />}
       </button>
     )

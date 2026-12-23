@@ -3,7 +3,7 @@ import { readSubagentNotice } from "../../../adapters/subagentNotice";
 import { readSettleNoticeMeta } from "../../../adapters/settleNotice";
 import { isTextPart } from "../utils/assistant-blocks";
 import { markdownToSearchBlocks, plainTextToSearchBlocks } from "./search-text";
-import { splitSentMessage } from "../../../../lib/composerQuotes";
+import { splitSentQuotes } from "../../../../lib/composerQuotes";
 import { hasLiveText, liveTextOver } from "../../../../stores/liveTextStore";
 
 /** A turn as the list groups it, with the key its row is mounted under. */
@@ -286,7 +286,7 @@ function readParts(message: UIMessage, math: boolean): SearchablePart[] {
       .map((part) => part.text)
       .join("");
     // The bubble draws the prompt as Markdown, each quote it replied to as a pill: find reads what it shows.
-    const blocks = splitSentMessage(text).flatMap((segment) =>
+    const blocks = splitSentQuotes(text).flatMap((segment) =>
       segment.kind === "quote" ? plainTextToSearchBlocks(segment.text) : markdownToSearchBlocks(segment.text, { math, person: true }));
     return blocks.length > 0 ? [{ partIndex: 0, blocks }] : [];
   }
@@ -300,20 +300,6 @@ function readParts(message: UIMessage, math: boolean): SearchablePart[] {
     if (blocks.length > 0) result.push({ partIndex, blocks });
   });
   return result;
-}
-
-/**
- * Every occurrence of `query` in the thread, in reading order. The search is
- * case-insensitive, runs inside one block at a time (never across a paragraph,
- * cell or code block) and does not overlap itself. It reads every message it
- * needs at once; the find bar reads them in slices through its own `FindIndex`.
- */
-export function buildFindIndex(
-  turns: readonly FindTurn[],
-  query: string,
-  options: { math?: boolean; cap?: number } = {},
-): FindMatch[] {
-  return (options.math ? sharedIndexes.math : sharedIndexes.plain).search(turns, query, { cap: options.cap }).matches;
 }
 
 export function identityOf(match: FindMatch): MatchIdentity {

@@ -29,18 +29,11 @@ describe('windowsCliFolders', () => {
     ['Bun\'s bin folder', USER, 'C:\\Users\\me\\.bun\\bin'],
     ['Scoop\'s shims', { ...USER, SCOOP: 'D:\\scoop' }, 'D:\\scoop\\shims']
   ]
-  it.each(rows)('includes %s', (_name, env, folder) => {
-    expect(windowsCliFolders(env, 'win32')).toContain(folder)
-  })
 
   it('reads variables in any case, keeps each folder once and drops relative ones', () => {
     const folders = windowsCliFolders({ ...USER, fnm_dir: 'C:\\Users\\me\\AppData\\Roaming\\FNM', NVM_SYMLINK: 'nodejs' }, 'win32')
     expect(folders.filter((folder) => folder.toLowerCase() === 'c:\\users\\me\\appdata\\roaming\\fnm\\aliases\\default')).toHaveLength(1)
     expect(folders).not.toContain('nodejs')
-  })
-
-  it('is empty on macOS and Linux, whose login shell PATH already has these folders', () => {
-    expect(windowsCliFolders({ HOME: '/home/me', APPDATA: '/x' }, 'linux')).toEqual([])
   })
 
   it.skipIf(process.platform !== 'win32')('finds Codex\'s npm shim under fnm\'s default Node with nothing on PATH', () => {

@@ -11,6 +11,18 @@ import { RemoteSettleFollower, type RemoteNoticeDetails, type RemoteSettleHost }
 
 /** The longest a timer waits before it looks at the watches' expiry again (setTimeout holds 2^31 - 1 ms at most). */
 const EXPIRY_CHECK_MAX_MS = 60 * 60 * 1000
+/**
+ * A notice the sender's queue refused is offered again after this long, doubling each time up to the cap, until the
+ * queue takes it, its watch no longer has it due, or the service stops.
+ */
+const DELIVERY_RETRY_FIRST_MS = 1_000
+const DELIVERY_RETRY_MAX_MS = 60_000
+
+/** How a notice the sender's queue refused is offered again (tests shorten it). */
+export interface SettleDeliveryRetry {
+  firstMs?: number
+  maxMs?: number
+}
 
 /** A notice as it goes into the sender's queue. */
 export interface PlannedSettleNotice {
@@ -21,6 +33,8 @@ export interface PlannedSettleNotice {
   hops: number
   /** The chain of the message sent with notify (its sender's run); the turn it starts stays in it (issue #1442). */
   chain?: string
+  /** The run that sent that message. */
+  runId?: string
 }
 
 export interface SettleNoticeHost {
@@ -42,6 +56,8 @@ export interface SettleNoticeHost {
   delivered(watcherThreadId: string, item: Pick<SettleNoticeItem, 'watchId' | 'event'>): boolean
   /** Threads this computer's agents launched on other computers (issue #1160); without it only threads here are watched. */
   remote?: RemoteSettleHost
+  /** How a failed delivery is tried again in this process; defaults: 1 s doubling up to 60 s. */
+  deliveryRetry?: SettleDeliveryRetry
   now?(): Date
 }
 
@@ -68,6 +84,8 @@ export class SettleNotices {
   readonly remote: RemoteSettleFollower | undefined
   /** What a remote notice says about its run, read when it was decided, by `<watchId>:<needs_input|end>`, until delivered. */
   private readonly remoteDetails = new Map<string, RemoteNoticeDetails>()
+  /** Notices whose delivery failed, waiting to be offered again, by `<watchId>:<needs_input|end>`. */
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(private readonly host: SettleNoticeHost) {
     this.watches = new ThreadWatches(host.engine.store, () => this.now())
@@ -112,6 +130,31 @@ export class SettleNotices {
     this.unsubscribe = undefined
     if (this.expiryTimer) clearTimeout(this.expiryTimer)
     this.expiryTimer = undefined
+    for (const timer of this.retries.values()) clearTimeout(timer)
+    this.retries.clear()
+    this.remoteDetails.clear()
+  }
+
+  /** Notices waiting to be offered again after a failed delivery (tests). */
+  pendingRetries(): string[] {
+    return [...this.retries.keys()]
+  }
+
+  /**
+   * The active, unexpired, unheld watch for this exact watcher thread, target thread (and node for remote) and run id.
+   * Returns null when no watch matches, it has expired, or its notice would be held (stopped sender or subagent watcher).
+   */
+  activeWatchFor(input: {
+    watcherThreadId: string
+    targetThreadId: string
+    targetNode?: string | null
+    runId: string
+  }): ThreadWatchRecord | null {
+    const watch = this.watches.findActiveForWatcherAndRun(input)
+    if (!watch) return null
+    if (Date.parse(watch.expiresAt) <= this.now().getTime()) return null
+    if (this.held(watch, 'ended')) return null
+    return watch
   }
 
   /**
@@ -204,28 +247,75 @@ export class SettleNotices {
     }
   }
 
-  /** Delivers what the watch decided and has not delivered yet. A failure leaves it due for the next start. */
+  /**
+   * Delivers what the watch decided and has not delivered yet. A failure is tried again here, backing off; a restart
+   * delivers what is still due from the watch's row.
+   */
   private deliverDue(watch: ThreadWatchRecord): void {
     if (watch.needsInput === 'due') this.deliverOne(watch, 'needs_input')
     if (watch.endNotice === 'due') this.deliverOne(watch, watch.state === 'expired' ? 'expired' : 'ended')
   }
 
-  private deliverOne(watch: ThreadWatchRecord, event: SettleNoticeItem['event']): void {
+  private deliverOne(watch: ThreadWatchRecord, event: SettleNoticeItem['event'], attempt = 1): void {
     const which = event === 'needs_input' ? 'needs_input' : 'end'
+    const key = `${watch.watchId}:${which}`
+    // This try replaces any retry still waiting for the same notice.
+    const waiting = this.retries.get(key)
+    if (waiting) clearTimeout(waiting)
+    this.retries.delete(key)
     try {
+      // The work ended and the sender was told: "still waiting for a person" would now be wrong, so it is never sent.
+      if (which === 'needs_input' && watch.endNotice === 'sent') {
+        this.watches.markSent(watch.watchId, which)
+        this.remoteDetails.delete(key)
+        return
+      }
       // A sender that is gone hears nothing; the decision is settled so it is not tried again.
       if (!this.host.threadLive(watch.watcherThreadId) || this.host.delivered(watch.watcherThreadId, { watchId: watch.watchId, event })) {
         this.watches.markSent(watch.watchId, which)
         this.remoteDetails.delete(`${watch.watchId}:${which}`)
         return
       }
-      const notice = { ...this.plan(watch, event), ...(this.host.engine.store.getRun(watch.watcherRunId) ? { chain: chainIdOf(this.host.engine.store, watch.watcherRunId) } : {}) }
+      const notice = { ...this.plan(watch, event), ...(this.host.engine.store.getRun(watch.watcherRunId) ? { chain: chainIdOf(this.host.engine.store, watch.watcherRunId), runId: watch.watcherRunId } : {}) }
       this.host.deliver(watch.watcherThreadId, notice, this.held(watch, event))
       this.watches.markSent(watch.watchId, which)
       this.remoteDetails.delete(`${watch.watchId}:${which}`)
     } catch (error) {
-      console.warn('a settle notice could not be delivered', { watchId: watch.watchId, event, error: error instanceof Error ? error.message : String(error) })
+      console.warn('a settle notice could not be delivered', { watchId: watch.watchId, event, attempt, error: error instanceof Error ? error.message : String(error) })
+      this.retryLater(watch.watchId, which, attempt)
     }
+  }
+
+  /**
+   * Offers a notice whose delivery failed again after a backoff, reading its watch afresh then: a notice sent meanwhile,
+   * or a watch gone, ends the retries. The remote details stay until the notice is delivered or no longer due.
+   */
+  private retryLater(watchId: string, which: 'needs_input' | 'end', attempt: number): void {
+    const key = `${watchId}:${which}`
+    if (this.stopped) return
+    const retry = this.host.deliveryRetry
+    const wait = Math.min(retry?.maxMs ?? DELIVERY_RETRY_MAX_MS, (retry?.firstMs ?? DELIVERY_RETRY_FIRST_MS) * 2 ** Math.min(attempt - 1, 16))
+    const timer = setTimeout(() => {
+      if (this.retries.get(key) !== timer) return
+      this.retries.delete(key)
+      if (this.stopped) return
+      let current: ThreadWatchRecord | null
+      try {
+        current = this.watches.get(watchId)
+      } catch (error) {
+        console.warn('a settle watch could not be read', { watchId, error: error instanceof Error ? error.message : String(error) })
+        this.retryLater(watchId, which, attempt + 1)
+        return
+      }
+      const due = which === 'needs_input' ? current?.needsInput === 'due' : current?.endNotice === 'due'
+      if (!current || !due) {
+        this.remoteDetails.delete(key)
+        return
+      }
+      this.deliverOne(current, which === 'needs_input' ? 'needs_input' : current.state === 'expired' ? 'expired' : 'ended', attempt + 1)
+    }, wait)
+    timer.unref?.()
+    this.retries.set(key, timer)
   }
 
   /**
@@ -295,9 +385,19 @@ export class SettleNotices {
     if (this.expiryTimer) clearTimeout(this.expiryTimer)
     this.expiryTimer = undefined
     const next = this.watches.nextExpiry()
-    if (!next) return
-    const wait = Math.min(EXPIRY_CHECK_MAX_MS, Math.max(0, Date.parse(next) - this.now().getTime()))
-    this.expiryTimer = setTimeout(() => this.expireDue(), wait)
+    if (next) this.expireAfter(Math.min(EXPIRY_CHECK_MAX_MS, Math.max(0, Date.parse(next) - this.now().getTime())))
+  }
+
+  /** Looks at the expiry in `ms`. A look that fails is tried again later: nothing catches what a timer throws. */
+  private expireAfter(ms: number): void {
+    this.expiryTimer = setTimeout(() => {
+      try {
+        this.expireDue()
+      } catch (error) {
+        console.warn('settle watches could not be expired; they are tried again', { error: error instanceof Error ? error.message : String(error) })
+        if (!this.stopped) this.expireAfter(DELIVERY_RETRY_MAX_MS)
+      }
+    }, ms)
     this.expiryTimer.unref?.()
   }
 }

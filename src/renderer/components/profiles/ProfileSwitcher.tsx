@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Archive, Check, ChevronUp, ExternalLink, Logout, MoreHorizontal, Palette, Pencil, Plus, Settings, UserCircle } from '../../lib/icons'
 import type { ProfilePublicDto } from '../../../shared/profiles/types'
+import { plusLinked } from '../../../shared/netEngine/local'
 import { confirmNavigation } from '../../services/navigationGuards'
-import { migrateLegacyProfilePreferences } from '../../lib/profilePreferences'
 import { nextProfileColor, profileColor } from '../../lib/profilePalette'
 import { beginProfileSwitch } from '../../lib/providerSnapshots'
 import { FloatingPortal, useFloatingPosition, usePinnedPopover } from '../../lib/floatingLayer'
@@ -11,11 +11,12 @@ import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sidebarProfileShown } from '../../lib/railPages'
 import { runWithToast } from '../../lib/actionToast'
 import { planLine } from '../netEngine/plusRows'
-import { openPlusDashboard, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
+import { openPlusDashboard, plusAccountEmail, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
 import { PlusAvatar } from './PlusAvatar'
 import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
+import { HiddenEmail } from '../ui/HiddenEmail'
 import './profile-switcher.css'
 import { errorText } from '../../lib/errorText'
 
@@ -56,9 +57,9 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   // With networking off on a fresh install, Sign in shows too: it turns networking on first.
   const withPlus = plusAccount.available || plusAccount.offline
   const withAccount = withPlus
-  const plusLinked = withPlus && !!plusAccount.plus?.linked
+  const signedIn = withPlus && plusLinked(plusAccount.plus)
   // A sign-in stops waiting at its code's expiry, as in Settings, without waiting for the helper to say so.
-  const linkExpiresAt = withPlus && !plusLinked && plusAccount.plus?.link ? plusAccount.plus.link.expiresAt * 1000 : undefined
+  const linkExpiresAt = withPlus && !signedIn && plusAccount.plus?.link ? plusAccount.plus.link.expiresAt * 1000 : undefined
   const [, setExpiryTick] = useState(0)
   useEffect(() => {
     if (!linkExpiresAt) return
@@ -66,7 +67,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     return () => clearTimeout(timer)
   }, [linkExpiresAt])
   const plusPending = linkExpiresAt !== undefined && (linkExpiresAt === 0 || linkExpiresAt > Date.now())
-  const signedIn = plusLinked
   const accountName = plusAccountName(plusAccount.plus)
   const accountPending = plusPending
   const sidebarMenuStyle = useFloatingPosition({
@@ -105,7 +105,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     setError(null)
     const selected = result.profiles.find((profile) => profile.id === shown)
     if (selected) {
-      migrateLegacyProfilePreferences(selected)
       onSwitched?.(selected)
     }
   }
@@ -221,7 +220,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       switched = true
       if (epoch !== requestEpoch.current) return false
       setOpen(false)
-      migrateLegacyProfilePreferences(result.profile)
       onSwitched?.(result.profile)
       return true
     } catch (cause) {
@@ -233,7 +231,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       if (moved?.id === ref) {
         switched = true
         setOpen(false)
-        migrateLegacyProfilePreferences(moved)
         onSwitched?.(moved)
         return true
       }
@@ -367,31 +364,32 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     plusAccount.read()
   }
 
-  const plusPlan = plusLinked && plusAccount.plus ? planLine(plusAccount.plus) : undefined
+  const plusPlan = signedIn && plusAccount.plus ? planLine(plusAccount.plus) : undefined
   const plusColumn = withPlus && <div className="profile-menu-col profile-menu-account" role="group" aria-label="Account">
     <div className="profile-account-identity">
       <PlusAvatar plus={plusAccount.plus} large />
-      {plusLinked && <>
+      {signedIn && <>
         <strong>{accountName}</strong>
-        <span>{plusPlan ? `Mousse ID · ${plusPlan}` : 'Mousse ID'}</span>
+        {plusPlan && <span>{plusPlan}</span>}
+        {plusAccountEmail(plusAccount.plus) && <HiddenEmail key={plusAccountEmail(plusAccount.plus)} email={plusAccountEmail(plusAccount.plus)!} className="profile-account-email" />}
         {/* Plus names the email only on a browser sign-in; an older sign-in on this computer never saved it. */}
         {!plusAccount.plus?.linkedAccount && <span id="profile-account-hint" className="profile-account-hint">Sign out and sign in again to show your email.</span>}
       </>}
     </div>
-    {!plusLinked && (
+    {!signedIn && (
       <button className="profile-menu-row" type="button" role="menuitem" onClick={() => plusPending ? openAccount() : void plusSignIn()}>
         <UserCircle size={16} /><span>{plusPending ? 'Signing in…' : 'Sign in with Mousse ID'}</span>
       </button>
     )}
-    {plusLinked && (
-      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => { setOpen(false); openPlusDashboard() }}>
+    {signedIn && (
+      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => { setOpen(false); openPlusDashboard(plusAccount.plus) }}>
         <ExternalLink size={16} /><span>Manage in dashboard</span>
       </button>
     )}
     <button className="profile-menu-row" type="button" role="menuitem" onClick={openAccount}>
       <Settings size={16} /><span>Account settings</span>
     </button>
-    {plusLinked && (
+    {signedIn && (
       <button className="profile-menu-row" type="button" role="menuitem" onClick={() => void plusSignOut()}
         aria-describedby={plusAccount.plus?.linkedAccount ? undefined : 'profile-account-hint'}>
         <Logout size={16} /><span>Sign out</span>
@@ -443,7 +441,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {avatar(selected)}
     </button>
     : <button ref={triggerRef} className="profile-sidebar-trigger"
-        type="button" aria-label={withAccount ? `${signedIn ? `Mousse ID: ${accountName}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
+        type="button" aria-label={withAccount ? `${signedIn ? accountName : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
         title={withAccount ? (signedIn ? accountName : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
         {withAccount ? <>

@@ -17,7 +17,7 @@ import type { MousseMainService } from '../MousseMainService'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { FrameDecoder, encodeFrame, FrameDecodeError, FrameTooLargeError } from './framing'
 import { EventSequenceRing } from './eventRing'
-import { cleanupStaleUnixSocket, resolveLocalEndpoint, unlinkUnixSocketIfExists } from './endpoint'
+import { resolveLocalEndpoint, unlinkUnixSocketIfExists } from './endpoint'
 import { dispatchMethod } from './handlers'
 import { isQualifiedId } from '../../shared/threadRef'
 import { projectEventFor } from './threadVisibility'
@@ -52,11 +52,11 @@ import { PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { DomainRpcError, type TrustedProfileBinding } from './domainRegistry'
 import type { ProtocolEventRequest } from '../events'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
-import { BROWSER_ATTACHED_V1_CAPABILITY } from '../../shared/browser/connectionCommands'
 import { ProfileError } from '../../shared/profiles/errors'
-import type { ConnectionCommandRouter } from './connectionCommands'
+import { isProfileRefused } from '../run/db/RunStoreError'
 import { INTEGRATION_CAPABILITY } from '../../shared/integrationPlatform'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
+import { BROWSER_HOST_CAPABILITY, BROWSER_HOST_CONNECTION_EVENT } from '../../shared/browserHostTransport'
 import { OutboundWriter } from './outboundWriter'
 import {
   MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS,
@@ -67,13 +67,12 @@ import {
 } from './replayCache'
 import { EnvelopeAssembler, envelopeBudget, envelopeFrames } from './envelopeChunks'
 import { newestByCount, withImageBudget } from './transcriptPaging'
-import { cachedUsage, onUsageKept } from './usageReads'
+import { cachedUsage, onUsageKept } from '../usage/UsageStore'
 import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
 import { APPEND_TRACKED_MESSAGES, appendBetween, appendKey, keyInThread, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type StreamedText } from './messageAppend'
-import { BOTS_BROWSER_STREAM_CAPABILITY } from '../../shared/bots/personal/browser'
-import { BROWSER_VIEW_CAPABILITY } from '../../shared/browser/threadView'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'
 import type { ThreadEvent } from '../run/types'
+import { COMPUTER_USE_DRIVER_EVENT } from '../../shared/computerUse'
 
 /** `threads.touched`: at most one per thread in this long, and touches due together wait this long to share an event. */
 export const TOUCH_INTERVAL_MS = 3_000
@@ -85,12 +84,6 @@ export interface ProtocolServerOptions {
   ownerToken: string
   version?: string
   build?: string
-  /**
-   * Optional reverse-command router. Root injects this and later composes it
-   * with the attached browser backend. Absence means browser-attached-v1 is
-   * neither advertised nor granted.
-   */
-  commandRouter?: ConnectionCommandRouter
   /**
    * What the service holds the computer awake with while runs work and no app is attached. Absent: Electron's power
    * save blocker when the service runs in Electron, none under plain Node. Null: none.
@@ -253,8 +246,8 @@ export class MmsProtocolServer {
     // Cleared before the first await so a stop from here on is seen below.
     this.stopped = false
     if (platform === 'unix') {
-      // Only remove sockets proven stale; never unlink a live peer's active socket.
-      await cleanupStaleUnixSocket(home, this.opts.ownerToken)
+      // This service holds the home: a socket there was left by one that is gone.
+      unlinkUnixSocketIfExists(home)
     }
     if (this.stopping) throw new Error('Protocol server stopped while starting')
 
@@ -271,7 +264,6 @@ export class MmsProtocolServer {
         if (services) this.wireOrchestratorEvents(services)
       }
       this.profileLifecycleUnsubscribe = this.opts.mms.domains?.onProfileDisposed((profileId) => {
-        this.opts.commandRouter?.revokeProfile(profileId)
         for (const client of this.clients.values()) {
           if (client.binding?.profileId === profileId) client.connectionEventLifetime.abort()
         }
@@ -432,9 +424,9 @@ export class MmsProtocolServer {
     else this.emitToSubscribers(this.ring.push(type, data, threadId, profileId), profileId ?? null)
     // In-daemon watchers (the phone's live lists) learn of project and thread list
     // changes made through requests, which reach no service event of their own.
-    if (profileId && type === 'projects.updated') services.events.broadcast('projects:updated', data)
-    else if (profileId && type === 'threads.updated') services.events.broadcast('threads:updated', data)
-    else if (profileId && threadId) services.events.broadcast('thread:event', { type, data, threadId })
+    if (profileId && type === 'projects.updated') services.events.emit({ channel: 'projects:updated', data })
+    else if (profileId && type === 'threads.updated') services.events.emit({ channel: 'threads:updated', data })
+    else if (profileId && threadId) services.events.emit({ channel: 'thread:event', data: { type, data, threadId } })
   }
 
   private wireOrchestratorEvents(services: MmsProfileServices): void {
@@ -590,19 +582,6 @@ export class MmsProtocolServer {
       threadListPending = undefined
       threadListTimer = undefined
     })
-    // A chat was created, sent to, answered or settled. Windows read the chats again when told, instead of
-    // listing them every second; several changes in one turn of the event loop are one event.
-    const chats = services.platform?.chats
-    if (chats) {
-      let chatsTimer: ReturnType<typeof setImmediate> | undefined
-      disposers.push(chats.onChange(() => {
-        chatsTimer ??= setImmediate(() => {
-          chatsTimer = undefined
-          emitToSubscribers(this.ring.push('chats.changed', {}, undefined))
-        })
-      }))
-      disposers.push(() => { if (chatsTimer) clearImmediate(chatsTimer) })
-    }
     onEmitter(services.events, 'net:updated', (status: import('../../shared/net').NetStatus) => {
       emitToSubscribers(this.ring.push('net.updated', status))
     })
@@ -757,6 +736,13 @@ export class MmsProtocolServer {
       emitToSubscribers(this.ring.push('turn.aborted', payload, payload.threadId))
     })
 
+    // A window shows the turn finished when its answer is complete, before the turn's files are recorded, and is told then
+    // that the history is busy. The turn has settled now: its prompts read their Undo and Edit state again.
+    for (const event of ['turn-completed', 'turn-interrupted', 'turn-failed', 'turn-paused'])
+      onOrch(event, (payload: { threadId?: string }) => {
+        if (payload.threadId) emitToSubscribers(this.ring.push('actions.updated', { threadId: payload.threadId }, payload.threadId))
+      })
+
     onOrch('turn-state', (state: TurnState) => {
       emitToSubscribers(this.ring.push('turn.state', state, state.threadId))
     })
@@ -814,11 +800,6 @@ export class MmsProtocolServer {
       emitToSubscribers(this.ring.push('run.interrupted-on-boot', payload, payload.threadId))
     })
 
-    // A Send now request's outcome: the held steer went in (`applied`), or the click matched nothing (`stale`).
-    onOrch('steer-now', (payload: { threadId: string; requestId: string; outcome: 'applied' | 'stale' }) => {
-      emitToSubscribers(this.ring.push('steer.now', { requestId: payload.requestId, outcome: payload.outcome }, payload.threadId))
-    })
-
     onOrch('turn-steered', (payload: { threadId: string; text: string }) => {
       emitToSubscribers(
         this.ring.push('turn.steered', { text: payload.text }, payload.threadId)
@@ -832,10 +813,6 @@ export class MmsProtocolServer {
       )
     })
 
-    // UI capability intents (Electron decides focus/open/notify)
-    onOrch('quick-action-created', (payload: unknown) => {
-      emitToSubscribers(this.ring.push('ui.quick-action-created', payload, undefined))
-    })
     // An agent added one of the profile's actions for every project: every window reads them again.
     onOrch('quick-actions-changed', (payload: unknown) => {
       this.pushRequestEvent(services, false, 'quickActions.updated', payload)
@@ -906,6 +883,13 @@ export class MmsProtocolServer {
         emitToSubscribers(this.ring.push('computerUse.setupRequest.changed', { threadId: payload.threadId }, payload.threadId))
       })
     }
+    // Cua Driver's install or update started, ended or failed: nothing travels; a window reads `computerUse.status`.
+    const computerDriver = typeof services.orchestrator.computerUse === 'function' ? services.orchestrator.computerUse() : undefined
+    if (computerDriver) {
+      onEmitter(computerDriver, 'changed', () => {
+        emitToSubscribers(this.ring.push(COMPUTER_USE_DRIVER_EVENT, {}, undefined))
+      })
+    }
     if (services.secretsChanged) {
       onEmitter(services.secretsChanged, 'changed', () => {
         emitToSubscribers(this.ring.push('secrets.changed', {}, undefined))
@@ -943,9 +927,6 @@ export class MmsProtocolServer {
         emitToSubscribers(this.ring.push('pty.created', payload, payload.threadId))
       }
     )
-    onEmitter(pty, 'focus-intent', () => {
-      emitToSubscribers(this.ring.push('ui.focus-intent', {}, undefined))
-    })
 
     // Activity + agent/task registry fan-out from multi-tenant runtimes
     const runtimes = services.threadRuntimes
@@ -1013,16 +994,6 @@ export class MmsProtocolServer {
         )
       }
     )
-    onOrch(
-      'terminal-activated',
-      (payload: { ptyId: string; threadId?: string }) => {
-        const threadId =
-          payload.threadId ?? services.orchestrator.getBoundThreadId() ?? undefined
-        emitToSubscribers(
-          this.ring.push('terminal.activated', payload, threadId)
-        )
-      }
-    )
 
     // Scheduler (daemon-owned)
     onEmitter(services.lineEditStats, 'updated', (snapshot: unknown) => {
@@ -1045,8 +1016,7 @@ export class MmsProtocolServer {
     if (services.personalBots) onEmitter(services.personalBots.events, 'changed', (event: unknown) => {
       emitToSubscribers(this.ring.push('bots.changed', event, undefined))
     })
-    // A new or changed chat row (run reports, asks and errors notify), and a working bot's live chip.
-    // Each goes once the pictures it shows are described (their sizes, for the window to give them their place), in order.
+    // Chat rows go in order once their pictures have dimensions for the window.
     if (services.personalBots) {
       const described = services.personalBots.service?.describedMessages?.()
       onEmitter(services.personalBots.events, 'message', (event: { botId: string; message: BotChatMessage }) => {
@@ -1161,15 +1131,7 @@ export class MmsProtocolServer {
       }
       session.authenticated = true
       session.clientType = v.hello.clientType
-      const advertised = [...PROTOCOL_CAPABILITIES, ...(this.opts.mms.domains?.capabilities() ?? [])].filter(
-        (capability) => capability !== BROWSER_ATTACHED_V1_CAPABILITY || Boolean(this.opts.commandRouter)
-      )
-      if (
-        this.opts.commandRouter &&
-        !advertised.includes(BROWSER_ATTACHED_V1_CAPABILITY)
-      ) {
-        advertised.push(BROWSER_ATTACHED_V1_CAPABILITY)
-      }
+      const advertised = [...PROTOCOL_CAPABILITIES, ...(this.opts.mms.domains?.capabilities() ?? [])]
       const requested = new Set(v.hello.requestedCapabilities ?? [])
       session.capabilities = new Set(
         advertised.filter(
@@ -1180,7 +1142,7 @@ export class MmsProtocolServer {
             capability !== ERROR_INFO_CAPABILITY &&
             capability !== BOT_TELLING_CAPABILITY &&
             capability !== KEEP_AWAKE_CAPABILITY &&
-            capability !== BROWSER_ATTACHED_V1_CAPABILITY
+            capability !== BROWSER_HOST_CAPABILITY
         )
       )
       if (requested.has(MMS_PROTOCOL_CHUNK_CAPABILITY) && advertised.includes(MMS_PROTOCOL_CHUNK_CAPABILITY)) session.capabilities.add(MMS_PROTOCOL_CHUNK_CAPABILITY)
@@ -1188,6 +1150,10 @@ export class MmsProtocolServer {
       if (v.hello.clientType === 'gui' && requested.has(BOT_TELLING_CAPABILITY)) session.capabilities.add(BOT_TELLING_CAPABILITY)
       // The app holds the sleep blocker while it is attached (`refreshKeepAwakeHolders`).
       if (v.hello.clientType === 'gui' && requested.has(KEEP_AWAKE_CAPABILITY)) session.capabilities.add(KEEP_AWAKE_CAPABILITY)
+      // Only a local GUI main browser host connection that opts in receives browser host authority.
+      if (v.hello.clientType === 'gui' && requested.has(BROWSER_HOST_CAPABILITY) && advertised.includes(BROWSER_HOST_CAPABILITY)) {
+        session.capabilities.add(BROWSER_HOST_CAPABILITY)
+      }
       if (requested.has(ERROR_INFO_CAPABILITY)) session.capabilities.add(ERROR_INFO_CAPABILITY)
       // A window says it binds a chat's first message; nothing else may claim it.
       if (v.hello.clientType === 'gui' && requested.has(FIRST_SEND_BINDING_CAPABILITY)) session.capabilities.add(FIRST_SEND_BINDING_CAPABILITY)
@@ -1199,14 +1165,6 @@ export class MmsProtocolServer {
       if (requested.has(PARTIAL_MESSAGES_CAPABILITY)) session.capabilities.add(PARTIAL_MESSAGES_CAPABILITY)
       if (requested.has(PROFILES_V1_CAPABILITY) && advertised.includes(PROFILES_V1_CAPABILITY)) {
         session.capabilities.add(PROFILES_V1_CAPABILITY)
-      }
-      if (
-        this.opts.commandRouter &&
-        v.hello.clientType === 'gui' &&
-        requested.has(BROWSER_ATTACHED_V1_CAPABILITY) &&
-        advertised.includes(BROWSER_ATTACHED_V1_CAPABILITY)
-      ) {
-        session.capabilities.add(BROWSER_ATTACHED_V1_CAPABILITY)
       }
       const ok: ProtocolHelloOk = {
         kind: 'hello_ok',
@@ -1220,7 +1178,6 @@ export class MmsProtocolServer {
         // this client is sent and made them look stale (#1042).
         globalSequence: this.globalSequence
       }
-      this.attachCommandConnection(session)
       this.sendRaw(session, ok)
       return
     }
@@ -1246,19 +1203,6 @@ export class MmsProtocolServer {
         code: 'invalid_envelope',
         message: 'Invalid envelope'
       })
-      return
-    }
-
-    if (env.kind === 'client_res') {
-      if (!this.opts.commandRouter) {
-        this.sendRaw(session, {
-          kind: 'error',
-          code: 'unexpected',
-          message: 'Unexpected kind after auth: client_res'
-        })
-        return
-      }
-      this.opts.commandRouter.acceptClientResponse(session.id, env)
       return
     }
 
@@ -1430,9 +1374,6 @@ export class MmsProtocolServer {
             session.binding &&
             (session.binding.profileId !== value.profileId || session.binding.epoch !== value.epoch)
           ) {
-            // Cancel in-flight reverse commands for the old binding before
-            // domain listeners observe the close, then before new work.
-            this.opts.commandRouter?.revoke(session.id, 'rebind')
             session.connectionEventLifetime.abort()
             session.connectionEventLifetime = new AbortController()
             // Give profile-owned integrations a chance to close the old
@@ -1479,7 +1420,9 @@ export class MmsProtocolServer {
             ? knownAppError({ code: err.code, message, details: { ...err.details, ...(err.pointer ? { pointer: err.pointer } : {}) } }, { category: err.code === 'SETTINGS_UNSUPPORTED' ? 'unsupported' : 'invalid', retryable: err.retryable })
           : err instanceof ProfileError
             ? knownAppError({ code: err.code.toLowerCase(), message, details: err.details }, { category: 'invalid', retryable: false })
-            : normalizeAppError(err, 'handler_error', method))
+            : isProfileRefused(err)
+              ? knownAppError({ code: err.code, message }, { category: 'unavailable', retryable: false })
+              : normalizeAppError(err, 'handler_error', method))
       }
       if (response.error) console.error('MMS request failed', errorDiagnostic(response.error, method))
       this.sendRaw(session, response)
@@ -1551,7 +1494,7 @@ export class MmsProtocolServer {
     for (const [index, stored] of replay.events.entries()) {
       if (!windowsOnlyAllowed(session, stored, inView)) continue
       // Project for this client first, so the budget counts what is actually sent.
-      if (stored.type === 'bots.tell') continue // A telling is shown live once; durable rows supply catch-up.
+      if (stored.type === 'bots.tell' || stored.type === 'voice.end') continue // Live-only events; never replayed to a later window.
       if (stored.type === 'threads.row' && lastRow >= 0 && index !== lastRow) continue
       const event = projectEventFor(session.clientType, this.eventForSession(session, stored), this.remoteListsFor(session))
       replayBytes += Buffer.byteLength(JSON.stringify(event), 'utf8') + (result.replay.length ? 1 : 0)
@@ -1696,6 +1639,8 @@ export class MmsProtocolServer {
         if (boundId !== audienceProfileId) continue
       }
       if (!this.clientAcceptsEvent(client, event)) continue
+      // A connection that asked for no events (the browser's) gets none made for it.
+      if (client.subscribeState === 'none') continue
       // The ring holds the complete thread list; each client gets its own projection of it,
       // whether the event is sent now or held for the end of a subscribe handshake.
       const projected = projectEventFor(client.clientType, this.eventForSession(client, event), this.remoteListsFor(client))
@@ -1703,7 +1648,6 @@ export class MmsProtocolServer {
         client.eventBuffer.push(projected)
         continue
       }
-      if (client.subscribeState !== 'active') continue
       this.deliverEventToClient(client, projected)
     }
   }
@@ -1714,10 +1658,12 @@ export class MmsProtocolServer {
   /**
    * A turn's changed rows (`partial`) as this session can take them. One that did not ask for them (an older app) reads
    * every list as the whole transcript, and would keep only those rows (its warm start file did): it is sent the
-   * thread's newest page as it is now instead, as a plain list, with the same sequence.
+   * thread's newest page as it is now instead, as a plain list, with the same sequence. A thread of another computer has
+   * no page here to read: its changed rows go as they came, and the command line, the only such reader, takes rows by id.
    */
   private messagesFormFor(session: ClientSession, event: DaemonProtocolEvent): DaemonProtocolEvent {
     if ((event.data as { partial?: unknown } | null)?.partial !== true || session.capabilities.has(PARTIAL_MESSAGES_CAPABILITY)) return event
+    if (isQualifiedId(event.threadId)) return event
     let whole = this.wholePageForms.get(event)
     if (!whole) {
       const services = this.servicesByProfile.get(event.profileId ?? this.opts.mms.profileId)
@@ -1773,10 +1719,6 @@ export class MmsProtocolServer {
   private deliverEventToClient(session: ClientSession, event: DaemonProtocolEvent): void {
     if (event.type === 'bots.tell' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) return
     if (!this.sendRaw(session, this.messageFormFor(session, event))) return
-    if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY) && !isQualifiedId((event.data as { botId?: unknown } | null)?.botId)) {
-      const services = this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)
-      try { services?.personalBots?.noteLegacyTelling(event.data) } catch { /* A best-effort receipt cannot undo a sent frame. */ }
-    }
     session.lastSeq = event.sequence
   }
 
@@ -1843,7 +1785,15 @@ export class MmsProtocolServer {
     const valid = (): boolean =>
       !session.closed &&
       session.authenticated &&
-      session.capabilities.has(type === 'mcp.auth-url' ? INTEGRATION_CAPABILITY : type === 'git.operation' ? GIT_OPERATIONS_CAPABILITY : type === 'bots.browser.frame' ? BOTS_BROWSER_STREAM_CAPABILITY : type === 'browser.view.frame' ? BROWSER_VIEW_CAPABILITY : NET_LOCAL_CAPABILITY) &&
+      session.capabilities.has(
+        type === 'mcp.auth-url'
+          ? INTEGRATION_CAPABILITY
+          : type === 'git.operation'
+            ? GIT_OPERATIONS_CAPABILITY
+            : type === BROWSER_HOST_CONNECTION_EVENT
+              ? BROWSER_HOST_CAPABILITY
+              : NET_LOCAL_CAPABILITY
+      ) &&
       !!binding &&
       session.binding?.profileId === binding.profileId &&
       session.binding.epoch === binding.epoch &&
@@ -1941,25 +1891,6 @@ export class MmsProtocolServer {
     }
   }
 
-  private attachCommandConnection(session: ClientSession): void {
-    const router = this.opts.commandRouter
-    if (!router) return
-    const connectionId = session.id
-    router.attach({
-      connectionId,
-      clientType: session.clientType ?? 'unknown',
-      capabilities: new Set(session.capabilities),
-      currentBinding: () =>
-        session.binding
-          ? Object.freeze({ profileId: session.binding.profileId, epoch: session.binding.epoch })
-          : undefined,
-      send: (envelope) => {
-        if (session.closed || session.id !== connectionId) return false
-        return this.sendRaw(session, envelope)
-      }
-    })
-  }
-
   /** How many attached app connections hold the sleep blocker; while none does, the service holds its own. */
   private refreshKeepAwakeHolders(): void {
     const count = [...this.clients.values()].filter(c => !c.closed && c.authenticated && c.clientType === 'gui' &&
@@ -1992,7 +1923,6 @@ export class MmsProtocolServer {
     this.clients.delete(session.id)
     this.refreshTellingWindows()
     this.refreshKeepAwakeHolders()
-    this.opts.commandRouter?.revoke(session.id, 'close')
     this.opts.mms.domains?.notifyConnectionClosed(session.id)
     try {
       session.socket.removeAllListeners('data')

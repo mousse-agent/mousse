@@ -38,9 +38,9 @@ Three outcomes short-circuit the graph:
 
 ## Shared fixtures
 
-- `tests/support/build.ts`: the CLI, browser worker and crash children are bundled once per source state into a cache under the temp directory and shared by every worker and every run. Use `productBuild()`, `crashChild()`, `cliChild()` or `sharedBuild()`; never read the checkout's `out/` directory from a test.
+- `tests/support/build.ts`: the CLI, browser worker and crash children are bundled once per source state into this checkout's `node_modules/.cache/mousse-test-builds` and shared by every worker and every run. Use `productBuild()`, `crashChild()`, `cliChild()` or `sharedBuild()`; never read the checkout's `out/` directory from a test.
 - `tests/support/gitBase.ts`: build a private committed base once per file and copy it into each fresh fixture root. Only the copies may gain worktrees, refs or mutable state; linked-worktree bases are rejected.
-- `tests/support/daemon.ts`: `startDaemon()` launches the bundled CLI as a daemon and waits for its owner and runtime records; `runCli()` and `cliJson()` run commands with a timeout and an output bound.
+- `tests/support/daemon.ts`: `startDaemon()` launches the bundled CLI as a daemon and waits until its owner record says where it listens; `runCli()` and `cliJson()` run commands with a timeout and an output bound.
 - `tests/support/phaseTiming.ts`: set `MOUSSE_TEST_PHASE_TIMING=1` to print fixture phase durations as JSON records on stderr. Daemon startup, CLI operations and drain, plus lifecycle host/profile/socket setup and teardown are measured. Arguments, paths and credentials are not logged; observations are silent by default.
 - `tests/support/tmp.ts`: `ownedTemp()` is a canonical temp directory with deferred disposers.
 - `tests/fixtures/electronWithoutGpu.mjs`: every Electron app a test starts calls `runWithoutGpu({ app, BrowserWindow })` before the app is ready. It turns the GPU off (`disableHardwareAcceleration`, `--disable-gpu`, `--disable-gpu-compositing`), turns reduced motion on so the renderer's own rules cut animations short, and fails a passing exit while a window is still open. `tests/electronFixturesWithoutGpu.test.ts` lists every Electron entry point, fails when `tests/` holds one it does not list (an app written into a string in a test included), and parses each to check the call runs at top level before any ready handler. Put a new Electron app in a file under `tests/fixtures/` and add it to that list. Windows stay hidden (`show: false`, offscreen where the page allows it).
@@ -57,11 +57,11 @@ Tests check behaviour. They do not measure frame rates, frame timing, motion, th
 
 Some tests are the only place a real boundary is exercised. Shrink their fixtures, do not delete them, and do not replace the boundary with a fake:
 
-- **Process death and recovery:** `net/chats/{crash,tasks,device}`, `net/store/crash`, `net/bots/local/registration-crash`, `net/spaces/host/process`, `net/spaces/private/tls`, `net/spaces/archive/private-rotation`, `net/identity/keyStore`, `net/enrollment/enrollment`, `net/bridge/dispatch/service`, `net/bridge/remote/remote`, `platformWorkflowDaemonCrash`, `platformWorkflowDurabilityMatrix` and `platformWorkflowSubworkflowRecovery` (the real-kill rows), `platformProfileMigrationCrash`, `platformUnixSocketRecovery`, `platformProcessLifecycle`, `platformManagedBrowserDrain`, `run/daemonEpoch`, `run/runEngineBoot`, `resourceLifecycleAcceptanceDaemon`, `resourceLifecycleQualificationPurgeDaemon`.
-- **The bundled CLI against a real daemon, one per feature:** `net/daemon`, `net/spaces/daemon`, `net/spaces/archive/daemon`, `net/bridge/daemon`, `net/bots/local/daemon`, `net/bots/daemon/reader`, `net/cli/authority-daemon`, `net/cli/relay`, `net/rollback/daemon`, `net/cutover/control`, `platformWorkflowCli`.
-- **Real Electron:** `net/chats/gui-electron` (the only preload isolation test), `net/chats/gui-renderer-lifecycle`, `renderer/*-electron`, `chatUndoFullShell`, `gitFoundationFullShell`, `resourceLifecycleFullShell`, `platformMainBundleImports`.
+- **Process death and recovery:** `net/store/crash`, `net/identity/keyStore`, `net/enrollment/enrollment`, `net/bridge/dispatch/service`, `net/bridge/remote/remote`, `platformWorkflowDaemonCrash`, `platformWorkflowDurabilityMatrix` and `platformWorkflowSubworkflowRecovery` (the real-kill rows), `platformProfileMigrationCrash`, `platformUnixSocketRecovery`, `platformProcessLifecycle`, `platformManagedBrowserDrain`, `run/daemonEpoch`, `run/runEngineBoot`, `resourceLifecycleAcceptanceDaemon`.
+- **The bundled CLI against a real daemon, one per feature:** `net/daemon`, `net/bridge/daemon`, `net/cli/authority-daemon`, `net/cli/relay`, `net/rollback/daemon`, `net/cutover/control`, `platformWorkflowCli`.
+- **Real Electron:** `preloadIsolation-electron` (the only preload isolation test), `renderer/*-electron`, `chatUndoFullShell`, `gitFoundationFullShell`, `resourceLifecycleFullShell`, `platformMainBundleImports`.
 - **Real TLS and sockets:** `net/link/{secureChannel,mux}`, `net/transports/*`, `net/relay/accounting`, `net/sync/integration`, `net/plus/hosted-tls`, `mmsProtocolServer`, `platformMcpLifecycleDrain`.
-- **Real SQLite and the native reader:** `net/store/{store,crash}`, `net/bots/runtime/nativeReader`, `net/bots/permissions/foreign-reader`, `net/chats/approvals`.
+- **Real SQLite:** `net/store/{store,crash}`.
 - **Real Chrome, where the platform allows it:** `platformBrowserWorker.*`, `platformManagedBrowserDrain`, `platformMainBrowserE2E`, `platformScheduledBrowserE2E`.
 - **Named in the Windows CI job** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job.
 
@@ -85,6 +85,29 @@ Some tests are the only place a real boundary is exercised. Shrink their fixture
 
 The list is for the wait between finding a failure and fixing it. It is not a place to park a test: a flaky test still gets its cause found (`moostack/skills/debug/SKILL.md`).
 
+## What the suite keeps
+
+Mousse is used all day to build Mousse, so a broken screen or a wrong label is seen within minutes. A leaked secret, a lost file or a dropped message is not. The suite keeps tests for failures of the second kind:
+
+- **Security and privacy:** secrets, keys and tokens never leak; permission, grant and trust refusals; path containment; quoting and injection; signatures.
+- **A person's work or data:** git state, worktrees, undo and restore, delete and purge, storage, migrations, crash and restart recovery, sync between devices, no lost or doubled messages, turns or queue items.
+- **Ordering and races** in the run engine, queue, steer, cancel and leases.
+- **Compatibility** between processes, devices and app versions.
+- **Real external programs and platforms:** what git, gh and the agent CLIs really produce, Windows, macOS and Linux differences, input methods.
+- **Repository rules** with nothing to observe at runtime: import boundaries, privacy bans, the no-GPU audit, the test-selection table.
+
+Do not add tests that only check what a component renders or a simple interaction with it, wording, stylesheets or source text, small pure helpers, shapes and constants TypeScript already checks, which mocks were called, timers and fixed waits, or something another test already covers. Check those in the real app. A list where each row is its own policy, such as dangerous commands, secret patterns or refused paths, is not repetition. Keep every row, with each expected verdict written from the policy.
+
+## Cutting or speeding up tests
+
+A PR that deletes, merges or speeds up tests shows the suite still catches what it caught before.
+
+- When removing or merging tests, find the bugs those tests caught from the fixes that added them or their rows (`git log --follow` on the file). Where practical, put a representative bug back in the code and see a remaining test fail. Name in the PR any caught bug that no remaining test is shown to catch.
+- A speedup that changes only fixtures or setup, with the same cases and assertions, needs no bug replay. Show the same tests still run and pass.
+- Keep the files in "What must stay" and every row of a policy list.
+- Report time and count separately in the PR, for the files touched. Time is wall time from the same command on the same machine, before and after. Repeat the runs when they vary, and give the spread or say the gain is within noise. Count is files and cases. A drop in one is not a claim about the other.
+- Folding many cases into one looping test, or moving cost where the measurement does not see it, is not a reduction. A skip, a raised timeout or a looser assertion is not a speedup.
+
 ## Adding tests for a feature
 
 Follow the [test-the-claim skill](../moostack/skills/test-the-claim/SKILL.md) first: it picks the level from what the PR claims. The rules below are about where the tests then go.
@@ -94,3 +117,5 @@ Follow the [test-the-claim skill](../moostack/skills/test-the-claim/SKILL.md) fi
 - For a test above the deciding module, answer: which incorrect change would fail this test while every lower test still passed? If there is no specific answer, the test belongs lower or not at all.
 - If the test spawns built output or reads a data file, add a rule to `tests/test-dependencies.json` and run `npm run test:plan` to see it selected. A test that reads a renderer source or stylesheet from disk counts: list it in the renderer rule, and `tests/testSelect.test.ts` fails until you do.
 - Keep gates visible: `it.skipIf` or `it.runIf` with the reason, never an early `return` inside the test.
+- No real time: wait for the event, the file or a deferred promise, never a sleep, a fixed wait or a poll that ends at a timeout. A rule about expiry, retry or presence takes the time as an argument and is tested with timestamps. One short real test shows the service uses it. A test that has to prove nothing happens checks the state the rule decides from, not a quiet period.
+- A new test file is for a behaviour no file covers yet. Otherwise add rows or a case to the file that does.

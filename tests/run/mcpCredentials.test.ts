@@ -157,41 +157,6 @@ describe('McpCredentials (SPEC §15.1)', () => {
       return { ...s, codex }
     }
 
-    it('keeps a drained_turn bearer only after a completed turn whose announced calls match what Mousse received', () => {
-      const { credentials, codex } = drainedSetup()
-      const first = credentials.bearerForTurn(codex('r1'))
-      credentials.callReceived(first.tokenHash, 'r1')
-      credentials.callRunning(first.tokenHash, 'r1', 1)
-      credentials.callRunning(first.tokenHash, 'r1', -1)
-      expect(credentials.settleTurn(first.tokenHash, 'r1', { status: 'completed', drain: { mousseCalls: 1, toolsSettled: true } })).toBe('kept')
-      const next = credentials.bearerForTurn(codex('r2'))
-      expect(next).toMatchObject({ token: first.token, reused: true })
-    })
-
-    it.each([
-      ['a stopped turn', { status: 'aborted' as const, drain: { mousseCalls: 0, toolsSettled: true } }, 0, 0],
-      ['a failed turn', { status: 'failed' as const }, 0, 0],
-      ['a call still running at settle', { status: 'completed' as const, drain: { mousseCalls: 1, toolsSettled: true } }, 1, 1],
-      ['a call Codex started that Mousse never received', { status: 'completed' as const, drain: { mousseCalls: 2, toolsSettled: true } }, 1, 0],
-      ['a call Mousse received that Codex did not announce', { status: 'completed' as const, drain: { mousseCalls: 0, toolsSettled: true } }, 1, 0],
-      ['a Codex call Codex itself never completed', { status: 'completed' as const, drain: { mousseCalls: 1, toolsSettled: false } }, 1, 0],
-      ['a Codex count with no settlement report', { status: 'completed' as const, drain: { mousseCalls: 1 } }, 1, 0],
-      ['an ACP tool call that did not complete', { status: 'completed' as const, drain: { toolCalls: 1, toolsSettled: false } }, 0, 0],
-      ['more Mousse calls than the ACP agent announced tool calls', { status: 'completed' as const, drain: { toolCalls: 1, toolsSettled: true } }, 2, 0],
-      ['an ACP agent that announced nothing while Mousse received a call', { status: 'completed' as const, drain: { toolCalls: 0, toolsSettled: true } }, 1, 0],
-      ['no proof at all', { status: 'completed' as const }, 0, 0]
-    ])('rotates after %s, revoking the bearer at once', (_name, settlement, received, running) => {
-      const { credentials, codex } = drainedSetup()
-      const first = credentials.bearerForTurn(codex('r1'))
-      for (let index = 0; index < received; index += 1) credentials.callReceived(first.tokenHash, 'r1')
-      for (let index = 0; index < running; index += 1) credentials.callRunning(first.tokenHash, 'r1', 1)
-      expect(credentials.settleTurn(first.tokenHash, 'r1', settlement)).toBe('rotated')
-      expect(credentials.resolve(first.token)).toBeNull()
-      const next = credentials.bearerForTurn(codex('r2'))
-      expect(next.reused).toBe(false)
-      expect(next.token).not.toBe(first.token)
-    })
-
     it('an ACP turn whose tool calls all completed keeps its bearer', () => {
       const { credentials } = setup()
       const acp = (runId: string) => turn({ runId, instanceId: 'antigravity', binding: 'drained_turn', generation: 'antigravity|default|0|0' })

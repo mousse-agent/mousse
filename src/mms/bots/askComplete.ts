@@ -1,10 +1,13 @@
 /**
- * The ask-complete marker: a line a bot's reply to work's report ends with when it fully resolves the owner's ask.
- * Mousse reads it as that signal and never shows or keeps it.
+ * The ask-complete marker: a line the report of work on a saved owner request ends with when it fully resolves that
+ * request. Mousse reads it as that signal and never shows or keeps it.
  */
 
-/** The line a reply that carries work's report ends with when it fully resolves the owner's ask. */
+/** The line the report of work on a saved owner request ends with when it fully resolves that request. */
 export const ASK_COMPLETE_MARKER = '[ASK_COMPLETE]'
+
+/** What work on a saved owner request is told about the marker, with its request. */
+export const ASK_COMPLETE_REPORT_LINE = `This job works on a request your owner saved. If your report fully resolves it, end the report with ${ASK_COMPLETE_MARKER} on its own line. Leave that line out if work remains or you need anything more from your owner.`
 
 /** A line that is the marker alone, in any case, with surrounding spaces. */
 const ASK_COMPLETE_LINE = /^[ \t]*\[ask_complete\][ \t]*$/i

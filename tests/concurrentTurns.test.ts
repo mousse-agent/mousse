@@ -3,14 +3,16 @@
  * and both complete: no cross-thread serialization or deadlock in the
  * orchestrator, and both execution leases must be released.
  */
-import { mkdtempSync, rmSync, existsSync } from 'fs'
+import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, expect, it, afterEach, beforeEach } from 'vitest'
+import { isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
 
 describe('concurrent same-project turns', () => {
@@ -61,8 +63,8 @@ describe('concurrent same-project turns', () => {
       expect(maxInFlight).toBe(2)
       expect(orch.getMessages(t1.id).map((m) => m.content)).toContain('msg-a')
       expect(orch.getMessages(t2.id).map((m) => m.content)).toContain('msg-b')
-      expect(existsSync(join(store.getThreadDir(t1.id), 'execution.lease'))).toBe(false)
-      expect(existsSync(join(store.getThreadDir(t2.id), 'execution.lease'))).toBe(false)
+      expect(isExecutionLeaseHeld(store.getThreadDir(t1.id))).toBe(false)
+      expect(isExecutionLeaseHeld(store.getThreadDir(t2.id))).toBe(false)
     } finally {
       rmSync(projectRepo, { recursive: true, force: true })
     }

@@ -55,10 +55,3 @@ it('uses the system installer and never elevates a package manager from the user
     '--disable-internal-agent', '/usr/bin/apt-get', '-y', 'install', 'git'
   ], expect.objectContaining({ cwd: '/', signal }))
 })
-
-it('opens the macOS installer and reports that the system install is still pending', async () => {
-  const installer = await nativeGitInstaller('darwin')
-  host.launch.mockReturnValue(Object.assign(Promise.resolve({ stdout: '' }), { child: {} }))
-  await expect(installNativeGit(installer!, signal)).resolves.toBe(false)
-  expect(host.launch).toHaveBeenCalledWith('/usr/bin/xcode-select', ['--install'], expect.objectContaining({ signal }))
-})

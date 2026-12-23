@@ -23,36 +23,11 @@ export interface MarkdownVariableSuggestion {
   detail?: string
 }
 
-export interface MarkdownViewSwitchState {
-  value: string
-  viewMode: MarkdownEditorViewMode
-  selection: MarkdownEditorSelection | null
-}
-
 export const DEFAULT_MARKDOWN_SELECTION: MarkdownEditorSelection = {
   startLineNumber: 1,
   startColumn: 1,
   endLineNumber: 1,
   endColumn: 1
-}
-
-export function isMarkdownEditorViewMode(value: unknown): value is MarkdownEditorViewMode {
-  return value === 'source' || value === 'preview'
-}
-
-/**
- * Switching Source/Preview must keep document bytes and the last Monaco selection.
- * The editor remains mounted; this snapshot is the testable contract for restore.
- */
-export function switchMarkdownViewMode(
-  state: MarkdownViewSwitchState,
-  nextViewMode: MarkdownEditorViewMode
-): MarkdownViewSwitchState {
-  return {
-    value: state.value,
-    viewMode: nextViewMode,
-    selection: state.selection
-  }
 }
 
 export function restoreMarkdownSelection(

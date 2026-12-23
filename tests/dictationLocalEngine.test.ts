@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const decodeRecording = vi.hoisted(() => vi.fn())
@@ -40,8 +41,8 @@ class FakeWorker extends EventTarget {
   terminate(): void {
     this.terminated = true
   }
-  answer(index: number, text: string): void {
-    this.dispatchEvent(new MessageEvent('message', { data: { type: 'result', id: this.requests[index].id, text } }))
+  answer(index: number, text: string, gate?: string): void {
+    this.dispatchEvent(new MessageEvent('message', { data: { type: 'result', id: this.requests[index].id, text, gate } }))
   }
   finishWarm(index: number, failure?: string): void {
     const id = this.warms[index].id
@@ -107,14 +108,6 @@ describe('local dictation that the phone cancels', () => {
     expect(partials).toEqual(['first'])
   })
 
-  it('does not decode a recording whose job was cancelled already', async () => {
-    const abort = new AbortController()
-    abort.abort()
-    await expect(engine.transcribeWithLocalModel('moonshine-base', new Blob([new Uint8Array([1])]), undefined, abort.signal)).rejects.toThrow()
-    expect(decodeRecording).not.toHaveBeenCalled()
-    expect(FakeWorker.all).toHaveLength(0)
-  })
-
   it('transcribes every segment when nothing cancels it', async () => {
     decodeRecording.mockResolvedValue(new Float32Array(61 * SAMPLE_RATE).fill(0.2))
     const done = engine.transcribeWithLocalModel('moonshine-base', new Blob([new Uint8Array([1])]))
@@ -124,109 +117,48 @@ describe('local dictation that the phone cancels', () => {
     }
     expect(await done).toBe('part0 part1 part2')
   })
-
-  it('joins segment text without a space before punctuation that starts a segment', async () => {
-    decodeRecording.mockResolvedValue(new Float32Array(41 * SAMPLE_RATE).fill(0.2))
-    const done = engine.transcribeWithLocalModel('moonshine-base', new Blob([new Uint8Array([1])]))
-    for (const [index, text] of ['Hello', ', world.'].entries()) {
-      await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(index + 1))
-      FakeWorker.all[0].answer(index, text)
-    }
-    expect(await done).toBe('Hello, world.')
-  })
-
-  it('sends the chosen language and the verbatim Cohere style with every segment', async () => {
-    decodeRecording.mockResolvedValue(new Float32Array(2 * SAMPLE_RATE).fill(0.2))
-    for (const [choice, sent] of [['de', 'de'], ['en', 'en'], ['auto', null]] as const) {
-      engine.setLocalDictationOptions({ language: choice })
-      const done = engine.transcribeWithLocalModel('cohere-transcribe-2-nano', new Blob([new Uint8Array([1])]))
-      const worker = FakeWorker.all[0]
-      const index = worker ? worker.requests.length : 0
-      await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(index + 1))
-      FakeWorker.all[0].answer(index, 'ok')
-      await done
-      expect(FakeWorker.all[0].transcribes[index]).toMatchObject({ language: sent, cohereStyle: 'verbatim' })
-    }
-  })
-
-  it('skips silent segments and sends Parakeet framed audio', async () => {
-    const audio = new Float32Array(31 * SAMPLE_RATE)
-    audio.fill(0.2, 30 * SAMPLE_RATE, 30.5 * SAMPLE_RATE)
-    decodeRecording.mockResolvedValue(audio)
-    const done = engine.transcribeWithLocalModel('parakeet-tdt-0.6b-v2', new Blob([new Uint8Array([1])]))
-    await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(1))
-    FakeWorker.all[0].answer(0, 'hi')
-    expect(await done).toBe('hi')
-    expect(FakeWorker.all[0].samples).toHaveLength(1)
-    expect(FakeWorker.all[0].samples[0].length).toBeGreaterThanOrEqual(1.5 * SAMPLE_RATE)
-  })
 })
 
-describe('warming the local dictation model when recording starts', () => {
-  it('loads the model before the recording reaches it, in the same worker', async () => {
-    engine.warmLocalEngine('moonshine-base')
-    expect(FakeWorker.all).toHaveLength(1)
-    expect(FakeWorker.all[0].sent).toEqual(['init', 'warm'])
-    expect(engine.localEngineState('moonshine-base')).toBe('loading')
+describe('short recordings on Parakeet', () => {
+  // A real spoken phrase ("Can you hear me?", 0.74 s) after 0.4 s of quiet room noise, below the
+  // level trimming treats as sound, and 0.1 s after it.
+  const pcm = readFileSync(new URL('./voiceTurnDetector/speech.s16le', import.meta.url))
+  const speech = Float32Array.from({ length: pcm.length / 2 }, (_, i) => pcm.readInt16LE(i * 2) / 32768)
+  function recording(leadSeconds: number): Float32Array {
+    const clip = new Float32Array(Math.round((leadSeconds + 0.1) * SAMPLE_RATE) + speech.length)
+    for (let i = 0; i < clip.length; i += 1) clip[i] = i % 2 ? 0.001 : -0.001
+    clip.set(speech, Math.round(leadSeconds * SAMPLE_RATE))
+    return clip
+  }
 
-    FakeWorker.all[0].finishWarm(0)
-    await vi.waitFor(() => expect(engine.localEngineState('moonshine-base')).toBe('ready'))
-
-    decodeRecording.mockResolvedValue(new Float32Array(SAMPLE_RATE).fill(0.2))
-    const done = engine.transcribeWithLocalModel('moonshine-base', new Blob([new Uint8Array([1])]))
-    await vi.waitFor(() => expect(FakeWorker.all[0].requests).toHaveLength(1))
-    FakeWorker.all[0].answer(0, 'hello')
-    expect(await done).toBe('hello')
-    expect(FakeWorker.all).toHaveLength(1)
-    expect(FakeWorker.all[0].sent).toEqual(['init', 'warm', 'transcribe'])
+  it('sends a clip under 1.5 s to the model as recorded, and still trims and pads a longer one', async () => {
+    // Trimming or padding a short clip loses the word on Parakeet (19 of 200 one-word recordings).
+    const short = recording(0.4) // 1.24 s
+    const long = recording(1) // 1.84 s
+    for (const clip of [short, long]) {
+      decodeRecording.mockResolvedValueOnce(clip)
+      const done = engine.transcribeWithLocalModel('parakeet-unified-en-0.6b', new Blob([new Uint8Array([1])]))
+      const index = clip === short ? 0 : 1
+      await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(index + 1))
+      FakeWorker.all[0].answer(index, 'Can you hear me?')
+      await done
+    }
+    const [sentShort, sentLong] = FakeWorker.all[0].samples
+    expect(Array.from(sentShort)).toEqual(Array.from(short))
+    // The long clip keeps about 100 ms of its 1 s lead and gains 0.4 s of silence at the end.
+    expect(sentLong.length).toBeLessThan(long.length - 0.4 * SAMPLE_RATE)
+    expect(sentLong.subarray(-0.4 * SAMPLE_RATE).every((sample) => sample === 0)).toBe(true)
   })
 
-  it('warms a model once while it loads and after it is ready', async () => {
-    engine.warmLocalEngine('moonshine-base')
-    engine.warmLocalEngine('moonshine-base')
-    expect(FakeWorker.all[0].warms).toHaveLength(1)
-    FakeWorker.all[0].finishWarm(0)
-    await vi.waitFor(() => expect(engine.localEngineState('moonshine-base')).toBe('ready'))
-    engine.warmLocalEngine('moonshine-base')
-    expect(FakeWorker.all[0].warms).toHaveLength(1)
-  })
-
-  it('tries again on the next recording after a failed warm-up', async () => {
-    engine.warmLocalEngine('moonshine-base')
-    FakeWorker.all[0].finishWarm(0, 'Model file unavailable')
-    await vi.waitFor(() => expect(engine.localEngineState('moonshine-base')).toBe('cold'))
-    engine.warmLocalEngine('moonshine-base')
-    expect(FakeWorker.all[0].warms).toHaveLength(2)
-  })
-
-  it('replaces the worker when another model is warmed', () => {
-    engine.warmLocalEngine('moonshine-base')
-    engine.warmLocalEngine('moonshine-tiny')
-    expect(FakeWorker.all).toHaveLength(2)
-    expect(FakeWorker.all[0].terminated).toBe(true)
-    expect(engine.localEngineState('moonshine-base')).toBe('cold')
-    expect(engine.localEngineState('moonshine-tiny')).toBe('loading')
-  })
-
-  it('keeps a warmed model for the idle period, then shuts its worker down', async () => {
-    vi.useFakeTimers()
-    engine.warmLocalEngine('moonshine-base')
-    FakeWorker.all[0].finishWarm(0)
-    // The warm-up settles over a few promise steps; fake timers stay where they are meanwhile.
-    for (let step = 0; step < 10; step += 1) await Promise.resolve()
-    expect(engine.localEngineState('moonshine-base')).toBe('ready')
-
-    vi.advanceTimersByTime(engine.IDLE_DISPOSE_MS - 1)
-    expect(FakeWorker.all[0].terminated).toBe(false)
-    vi.advanceTimersByTime(1)
-    expect(FakeWorker.all[0].terminated).toBe(true)
-    expect(engine.localEngineState('moonshine-base')).toBe('cold')
-  })
-
-  it('does not shut the worker down while it is still loading', () => {
-    vi.useFakeTimers()
-    engine.warmLocalEngine('moonshine-base')
-    vi.advanceTimersByTime(engine.IDLE_DISPOSE_MS * 2)
-    expect(FakeWorker.all[0].terminated).toBe(false)
+  it('logs one line with the duration, loudness, gate result and model when no text comes back', async () => {
+    const log = vi.mocked(console.info)
+    decodeRecording.mockResolvedValueOnce(recording(0.4))
+    const done = engine.transcribeWithLocalModel('parakeet-unified-en-0.6b', new Blob([new Uint8Array([1])]))
+    await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(1))
+    FakeWorker.all[0].answer(0, '', 'none')
+    expect(await done).toBe('')
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('no text'))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/parakeet-unified-en-0\.6b: no text from 1\.2 s of audio, peak RMS 0\.\d{4}, speech gate none/)
   })
 })

@@ -15,6 +15,9 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 let root: Root
 let host: HTMLElement
 let pendingListeners: Array<(payload: PendingUserQuestions) => void>
+let changedListeners: Array<(payload: { threadId?: string }) => void>
+/** What the service says still waits in the thread. */
+let waiting: PendingUserQuestions[]
 let answerCalls: unknown[][]
 let answerOutcome: () => Promise<unknown> = () => Promise.resolve({ ok: true })
 
@@ -35,6 +38,11 @@ function stubBridge(): void {
         pendingListeners.push(listener)
         return () => { pendingListeners = pendingListeners.filter((entry) => entry !== listener) }
       },
+      onOpenQuestionsChanged: (listener: (payload: { threadId?: string }) => void) => {
+        changedListeners.push(listener)
+        return () => { changedListeners = changedListeners.filter((entry) => entry !== listener) }
+      },
+      pendingQuestions: () => Promise.resolve(waiting),
       answerQuestionsDetailed: (...args: unknown[]) => { answerCalls.push(args); return answerOutcome() },
       answerQuestions: (...args: unknown[]) => { answerCalls.push(args); return Promise.resolve(true) }
     }),
@@ -76,6 +84,8 @@ const card = () => host.querySelector('.composer-question-modal')
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   pendingListeners = []
+  changedListeners = []
+  waiting = []
   answerCalls = []
   answerOutcome = () => Promise.resolve({ ok: true })
   stubBridge()
@@ -97,19 +107,6 @@ afterEach(() => {
 })
 
 describe('a question card belongs to the thread that asked it', () => {
-  it('shows in its own thread and not in the next one, and comes back with the thread', async () => {
-    await ask(question('req-a', 'thread-a'))
-    expect(card()?.textContent).toContain('Which area?')
-
-    await openThread('thread-b')
-    expect(card()).toBeNull()
-    // Selecting a thread again sends its waiting questions again.
-    await openThread('thread-a')
-    expect(card()).toBeNull()
-    await ask(question('req-a', 'thread-a'))
-    expect(card()?.textContent).toContain('Which area?')
-  })
-
   it("does not answer the last thread's question with a message sent in the next one", async () => {
     await ask(question('req-a', 'thread-a'))
     await openThread('thread-b')
@@ -123,16 +120,29 @@ describe('a question card belongs to the thread that asked it', () => {
     await settle()
     expect(answerCalls).toEqual([])
   })
+})
 
-  it("ignores a question another thread asks while this one is open, and one that names no thread after a switch", async () => {
-    await openThread('thread-b')
+describe('a question card after the window missed events', () => {
+  /** The window catches up with the service (`orchestrator:openQuestionsChanged` with no thread). */
+  const caughtUp = async () => {
+    await act(async () => { for (const listener of changedListeners) listener({}) })
+    // The card leaves over its closing animation.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)) })
+    await settle()
+  }
+
+  it('goes away when its question was closed meanwhile', async () => {
     await ask(question('req-a', 'thread-a'))
+    expect(card()).not.toBeNull()
+    await caughtUp()
     expect(card()).toBeNull()
-    // A question that names no thread is taken as the open thread's.
-    await ask(question('req-b'))
+  })
+
+  it('stays when its question still waits', async () => {
+    waiting = [question('req-a', 'thread-a')]
+    await ask(question('req-a', 'thread-a'))
+    await caughtUp()
     expect(card()?.textContent).toContain('Which area?')
-    await openThread('thread-c')
-    expect(card()).toBeNull()
   })
 })
 

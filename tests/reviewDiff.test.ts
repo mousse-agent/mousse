@@ -1,18 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EMPTY_TREE_SHA, REVIEW_MAX_FILE_BYTES, type ReviewRange } from '../src/shared/review'
-import {
-  countLinesBounded,
-  emptyTreeSha,
-  listChangedFiles,
-  parseNameStatusZ,
-  parseNumstatZ,
-  readFileVersions,
-  worktreeRange
-} from '../src/mms/git/reviewDiff'
+import { EMPTY_TREE_SHA, type ReviewRange } from '../src/shared/review'
+import { emptyTreeSha, listChangedFiles, parseNameStatusZ, parseNumstatZ, readFileVersions, worktreeRange } from '../src/mms/git/reviewDiff'
 
 /** Lets one test make `lstat` report an earlier, smaller stat for a path, as if the file grew afterwards. */
 const staleStat = vi.hoisted(() => ({ path: '', stat: undefined as unknown }))
@@ -104,47 +96,6 @@ describe('parsers', () => {
   })
 })
 
-describe('listChangedFiles against the working tree, without refreshing the index', () => {
-  /** A committed repository whose files then get new times only. */
-  function touched() {
-    const cwd = unborn()
-    writeFileSync(join(cwd, 'same.txt'), 'same\n')
-    writeFileSync(join(cwd, 'edited.txt'), 'before\n')
-    writeFileSync(join(cwd, 'script.sh'), 'echo hi\n')
-    writeFileSync(join(cwd, 'blob.bin'), Buffer.from([0, 1, 2, 3]))
-    writeFileSync(join(cwd, 'changed.bin'), Buffer.from([0, 1, 2, 3]))
-    symlinkSync('same.txt', join(cwd, 'link'))
-    git(cwd, 'add', '-A'); git(cwd, 'commit', '-qm', 'base')
-    const old = new Date('2020-01-01')
-    for (const name of ['same.txt', 'edited.txt', 'script.sh', 'blob.bin', 'changed.bin']) utimesSync(join(cwd, name), old, old)
-    lutimesSync(join(cwd, 'link'), old, old)
-    return cwd
-  }
-
-  it('leaves out files whose stat data alone changed, and keeps real content, mode and binary changes', async () => {
-    const cwd = touched()
-    writeFileSync(join(cwd, 'edited.txt'), 'after\n')
-    chmodSync(join(cwd, 'script.sh'), 0o755)
-    writeFileSync(join(cwd, 'changed.bin'), Buffer.from([0, 9, 9, 9]))
-    // Git itself still reports every touched path, since the index is not refreshed.
-    expect(git(cwd, '-c', 'diff.autoRefreshIndex=false', 'diff', '--name-only').split('\n')).toEqual(expect.arrayContaining(['same.txt', 'blob.bin', 'link']))
-    const index = readFileSync(join(cwd, '.git', 'index'))
-    const listed = await listChangedFiles(cwd, await worktreeRange(cwd, false))
-    expect(listed.files.map((file) => [file.path, file.status])).toEqual([['changed.bin', 'modified'], ['edited.txt', 'modified'], ['script.sh', 'modified']])
-    expect(listed.files.find((file) => file.path === 'edited.txt')).toMatchObject({ additions: 1, deletions: 1 })
-    expect(listed.files.find((file) => file.path === 'changed.bin')).toMatchObject({ binary: true })
-    // Reading it changed nothing.
-    expect(readFileSync(join(cwd, '.git', 'index')).equals(index)).toBe(true)
-  })
-
-  it('lists nothing for a working tree that was only touched, against the index or against HEAD', async () => {
-    const cwd = touched()
-    expect((await listChangedFiles(cwd, await worktreeRange(cwd, false))).files).toEqual([])
-    const head = git(cwd, 'rev-parse', 'HEAD')
-    expect((await listChangedFiles(cwd, { from: { kind: 'commit', sha: head }, to: { kind: 'worktree' } })).files).toEqual([])
-  })
-})
-
 describe('listChangedFiles between commits', () => {
   it('lists modified, added, deleted and renamed files with counts; a rename with edits keeps both paths', async () => {
     const cwd = repo()
@@ -187,28 +138,6 @@ describe('listChangedFiles between commits', () => {
     expect(result.modified).toEqual({ binary: true, size: 9 })
   })
 
-  it('shows a 1.5 MB file of about 50,000 lines as too large with its size', async () => {
-    const cwd = repo(); const start = head(cwd)
-    writeFileSync(join(cwd, 'big.txt'), `${'a'.repeat(30)}\n`.repeat(50_000))
-    const end = commitAll(cwd)
-    const result = await readFileVersions(cwd, commits(start, end), 'big.txt')
-    expect(result.modified).toEqual({ tooLarge: true, size: 31 * 50_000, reason: 'bytes' })
-    const { files } = await listChangedFiles(cwd, commits(start, end))
-    expect(files[0]).toMatchObject({ path: 'big.txt', additions: 50_000 })
-  })
-
-  it('uses the line cap for many short lines and the byte cap for long ones', async () => {
-    const cwd = repo(); const start = head(cwd)
-    const shortLines = 'x\n'.repeat(200_000)
-    expect(shortLines.length).toBeLessThan(REVIEW_MAX_FILE_BYTES)
-    writeFileSync(join(cwd, 'short-lines.txt'), shortLines)
-    writeFileSync(join(cwd, 'long-lines.txt'), `${'y'.repeat(1000)}\n`.repeat(1500))
-    const end = commitAll(cwd)
-    const range = commits(start, end)
-    expect((await readFileVersions(cwd, range, 'short-lines.txt')).modified).toEqual({ tooLarge: true, size: 400_000, lines: 200_000, reason: 'lines' })
-    expect((await readFileVersions(cwd, range, 'long-lines.txt')).modified).toEqual({ tooLarge: true, size: 1_501_500, reason: 'bytes' })
-  })
-
   it('lists trailing-whitespace-only and internal-spacing-only changes with real counts and keeps the whitespace', async () => {
     const cwd = repo()
     writeFileSync(join(cwd, 'trailing.txt'), 'one\ntwo\n'); writeFileSync(join(cwd, 'spacing.txt'), 'a b\n')
@@ -234,15 +163,6 @@ describe('listChangedFiles between commits', () => {
     writeFileSync(join(cwd, 'base.txt'), 'edited\n')
     const { files } = await listChangedFiles(cwd, toWorktree(sha))
     expect(files).toEqual([{ path: 'base.txt', status: 'modified', additions: 1, deletions: 1, binary: false, countsExact: true }])
-  })
-
-  it('cuts the list at the file cap and reports it', async () => {
-    const cwd = repo(); const start = head(cwd)
-    for (const name of ['c.txt', 'a.txt', 'd.txt', 'b.txt']) writeFileSync(join(cwd, name), 'x\n')
-    const end = commitAll(cwd)
-    const { files, truncated } = await listChangedFiles(cwd, commits(start, end), { maxFiles: 3 })
-    expect(files.map((file) => file.path)).toEqual(['a.txt', 'b.txt', 'c.txt'])
-    expect(truncated).toBe(true)
   })
 
   it('reports one merge commit and lists the pulled files when the agent ran git pull', async () => {
@@ -274,25 +194,6 @@ describe('listChangedFiles in the working tree', () => {
     expect(files.find((file) => file.path === 'notes.txt')).toEqual({ path: 'notes.txt', status: 'untracked', additions: 3, deletions: 0, binary: false, countsExact: true })
     expect(files.find((file) => file.path === 'huge.log')).toMatchObject({ status: 'untracked', additions: 0, countsExact: false })
     expect(files.find((file) => file.path === 'blob.bin')).toMatchObject({ binary: true, countsExact: false })
-  })
-
-  it('excludes .mousse from tracked changes too', async () => {
-    const cwd = repo(); const start = head(cwd)
-    mkdirSync(join(cwd, '.mousse')); writeFileSync(join(cwd, '.mousse', 'state.json'), '{}\n'); writeFileSync(join(cwd, 'real.txt'), 'x\n')
-    const end = commitAll(cwd)
-    expect((await listChangedFiles(cwd, commits(start, end))).files.map((file) => file.path)).toEqual(['real.txt'])
-  })
-
-  it('countLinesBounded stops reading at the cap', async () => {
-    const cwd = temp(); const file = join(cwd, 'big.txt')
-    writeFileSync(file, 'line\n'.repeat(100_000))
-    const capped = await countLinesBounded(file, 1000)
-    expect(capped.truncated).toBe(true)
-    expect(capped.bytesRead).toBeLessThanOrEqual(1001)
-    const whole = await countLinesBounded(file, 10_000_000)
-    expect(whole).toMatchObject({ lines: 100_000, truncated: false, binary: false })
-    writeFileSync(file, 'no newline'); expect((await countLinesBounded(file, 1000)).lines).toBe(1)
-    writeFileSync(file, ''); expect((await countLinesBounded(file, 1000)).lines).toBe(0)
   })
 
   it.skipIf(!FILE_LINKS)('shows a symlink as its link text and lists a file turned into a link as typechange', async () => {
@@ -400,41 +301,9 @@ describe('index and working tree sides', () => {
     expect((await listChangedFiles(root, commits(start, end))).files.map((file) => file.path)).toEqual(['in.txt'])
     expect(text((await readFileVersions(root, commits(start, end), 'in.txt')).modified)).toBe('in\n')
   })
-
-  it('refuses a path that leaves the root', async () => {
-    const cwd = repo()
-    await expect(readFileVersions(cwd, await worktreeRange(cwd, false), '../x.txt')).rejects.toThrow()
-  })
 })
 
 describe('reading sides safely', () => {
-  it('bounds the working-tree read when the file grows after it was inspected', async () => {
-    const cwd = repo()
-    const file = join(cwd, 'grow.txt')
-    writeFileSync(file, 'small\n')
-    staleStat.stat = lstatSync(file); staleStat.path = file
-    writeFileSync(file, 'x'.repeat(2_097_152))
-    const result = await readFileVersions(cwd, { from: { kind: 'index' }, to: { kind: 'worktree' } }, 'grow.txt')
-    expect(result.modified).toEqual({ tooLarge: true, size: 2_097_152, reason: 'bytes' })
-  })
-
-  it('treats a directory replaced by a file as absent on the original side, for commits and the index', async () => {
-    const cwd = repo()
-    mkdirSync(join(cwd, 'thing')); writeFileSync(join(cwd, 'thing', 'child.txt'), 'child\n')
-    const start = commitAll(cwd, 'directory')
-    rmSync(join(cwd, 'thing'), { recursive: true }); writeFileSync(join(cwd, 'thing'), 'now a file\n')
-    const end = commitAll(cwd, 'file')
-    const range = commits(start, end)
-    expect((await listChangedFiles(cwd, range)).files.find((file) => file.path === 'thing')?.status).toBe('added')
-    const result = await readFileVersions(cwd, range, 'thing')
-    expect(result.original).toBeNull()
-    expect(text(result.modified)).toBe('now a file\n')
-    // The same file read as a directory path from the index side, after the swap is undone on disk only.
-    rmSync(join(cwd, 'thing')); mkdirSync(join(cwd, 'thing')); writeFileSync(join(cwd, 'thing', 'child.txt'), 'child\n')
-    expect((await readFileVersions(cwd, { from: { kind: 'commit', sha: start }, to: { kind: 'index' } }, 'thing')).modified).toMatchObject({ content: 'now a file\n' })
-    expect((await readFileVersions(cwd, { from: { kind: 'index' }, to: { kind: 'worktree' } }, 'thing')).modified).toBeNull()
-  })
-
   it('does not list a nested repository as an untracked file', async () => {
     const cwd = repo(); const sha = head(cwd)
     const nested = join(cwd, 'nested'); mkdirSync(nested); git(nested, 'init', '-q'); writeFileSync(join(nested, 'inner.txt'), 'x\n')

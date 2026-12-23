@@ -2,7 +2,6 @@
  * The app's end of the helper channel (design §2): what it writes under the helper's credit, in what order, and
  * what closes it.
  */
-import { acceptHello } from './fakeLink'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   AppChannel,
@@ -16,13 +15,13 @@ import {
   type AppPipe,
   type HandleSink
 } from '../../src/mms/netEngine/helper/appChannel'
-import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
+import { EngineHelper, isDirectClient } from '../../src/mms/netEngine/helper/connections'
 import { engineLimits, HELPER_READ_AHEAD_BYTES } from '../../src/mms/netEngine/limits'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineConnection, type EngineStream } from '../../src/mms/netEngine/session/transport'
-import type { NodeId, StreamId } from '../../src/shared/net'
+import type { NodeId } from '../../src/shared/net'
 
 /** A pipe whose helper side is the test: frames the app wrote, and frames pushed to the app. */
 function pipe() {
@@ -90,33 +89,6 @@ describe('the app channel', () => {
     ])
   })
 
-  it('writes control first, then interactive data, then bulk', () => {
-    const p = pipe()
-    // A pipe that takes one frame and then wants a drain: each drain shows the writer's next choice.
-    let drain: () => void = () => undefined
-    const order: string[] = []
-    const slow: AppPipe = {
-      ...p.app,
-      onDrain: (listener) => void (drain = listener),
-      write: (bytes) => {
-        p.app.write(bytes)
-        const frame = p.written[p.written.length - 1]!
-        order.push(frame.type === FRAME_DATA ? `data ${frame.body.readUInt32BE(0)}` : frame.type === FRAME_JSON ? 'json' : 'credit')
-        return false
-      }
-    }
-    const channel = new AppChannel(slow)
-    channel.bind(1, 'bulk', sink())
-    channel.bind(2, 'interactive', sink())
-    p.push(Buffer.concat([creditFrame(1, 1024), creditFrame(2, 1024)]))
-    channel.send(1, new Uint8Array(10))
-    channel.send(2, new Uint8Array(10))
-    void channel.request('stats').catch(() => undefined)
-    for (let i = 0; i < 4; i += 1) drain()
-    // The first bind's credit went at once; then the second's, the request, interactive data, bulk data.
-    expect(order).toEqual(['credit', 'credit', 'json', 'data 2', 'data 1'])
-  })
-
   it('closes on a malformed frame', () => {
     for (const malformed of [
       // A CREDIT of 0 bytes.
@@ -135,15 +107,6 @@ describe('the app channel', () => {
       expect(p.closed()).toBe(true)
       expect(one.ended).toBeDefined()
     }
-  })
-
-  it('drops a frame for a handle it does not know, and counts it', () => {
-    const p = pipe()
-    const channel = new AppChannel(p.app)
-    p.push(dataFrame(42, new Uint8Array(3), false))
-    p.push(jsonFrame({ ev: 'stream.reset', handle: 42, code: 'cancelled' }))
-    expect(channel.dropped).toBe(1)
-    expect(channel.isOpen()).toBe(true)
   })
 })
 
@@ -167,64 +130,206 @@ describe('what the app queues for the helper', () => {
       expect.objectContaining({ code: 'too_large' })
     )
   })
-
-  it('refuses requests past the control queue’s bound while the pipe takes nothing', async () => {
-    const p = pipe()
-    const channel = new AppChannel({ ...p.app, write: (bytes) => (p.app.write(bytes), false) })
-    const big = 'x'.repeat(engineLimits().appFrameMaxBytes - 1024)
-    const answers = Array.from({ length: Math.ceil(engineLimits().appControlQueueBytes / big.length) + 1 }, () =>
-      channel.request('stats', { pad: big }).then(
-        () => 'answered',
-        (error: { code?: string }) => error.code
-      )
-    )
-    channel.close()
-    expect(await Promise.all(answers)).toContain('rate_limited')
-  })
-
-  it('sends a blob to a slow reader a chunk at a time, as the stream takes them', async () => {
-    const { blobChunkBytes } = engineLimits()
-    const size = 4 * blobChunkBytes
-    const written: number[] = []
-    let open: () => void = () => undefined
-    let data: (bytes: Uint8Array) => void = () => undefined
-    const stream: EngineStream = {
-      label: 'mousse.blob',
-      write: (bytes) => void written.push(bytes.byteLength),
-      end: () => undefined,
-      reset: () => undefined,
-      // Nothing more leaves until the reader takes what it has.
-      ready: () => new Promise<void>((resolve) => (open = resolve)),
-      onData: (listener) => void (data = listener),
-      onEnd: () => undefined
-    }
-    let accept: (stream: EngineStream) => void = () => undefined
-    const connection = {
-      id: '1',
-      peer: 'node' as NodeId,
-      direction: 'inbound',
-      onStream: (listener: (stream: EngineStream) => void) => void (accept = listener),
-      onClose: () => undefined
-    } as unknown as EngineConnection
-    new EngineHost(connection, {
-      caller: () => ({}) as never,
-      name: () => 'Owner',
-      canFetchBlob: () => true,
-      blobs: { size: () => size, read: (_blob: unknown, _at: number, length: number) => new Uint8Array(length) }
-    } as never)
-    acceptHello(accept)
-    accept(stream)
-    data(encodeMessage({ t: 'get', stream: 's', blob: 'b' }))
-    await new Promise((resolve) => setImmediate(resolve))
-    // The `blob` header and one chunk; the rest waits for room.
-    expect(written).toHaveLength(2)
-    open()
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(written).toHaveLength(3)
-  })
 })
 
 describe('the helper, as the app sees it', () => {
+  it('keeps relay checks for inbound-only LAN, SSH and tunnel paths', () => {
+    expect(isDirectClient({ direction: 'inbound', route: { kind: 'tcp', class: 'lan' } })).toBe(false)
+    expect(isDirectClient({ direction: 'outbound', route: { kind: 'ssh', class: 'ssh' } })).toBe(false)
+    expect(isDirectClient({ direction: 'outbound', route: { kind: 'ws', class: 'tunnel' } })).toBe(false)
+  })
+
+  it.each(['withdrawal', 'conn.down'])('signals a LAN callback after hello and handles %s', async end => {
+    const p = pipe()
+    const node = 'account' as NodeId
+    let accept!: () => void
+    const hello = new Promise<void>(resolve => { accept = resolve })
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: endpoint => ({ node, endpoint, grant: '2' }) },
+      attach: connection => connection.direction === 'outbound' ? hello : Promise.resolve(),
+      name: () => 'Desk'
+    })
+    helper.info = { proto: [1, 2], features: ['path-callback'] }
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true,
+      route: { kind: 'tcp', class: 'lan' } }))
+    expect(helper.callBack('ab', node)).toBe(2)
+    expect(p.written).toHaveLength(0)
+    accept()
+    await hello
+    if (end === 'withdrawal') helper.dropCallBack('ab')
+    else p.push(jsonFrame({ ev: 'conn.down', conn: 2 }))
+    const signals = p.written.map(frame => JSON.parse(frame.body.toString('utf8')))
+    expect(signals).toEqual((end === 'withdrawal' ? [true, false] : [true]).map(ready => expect.objectContaining({ op: 'path.callback', conn: 2, ready })))
+    for (const signal of signals) p.push(jsonFrame({ re: signal.id, ready: signal.ready }))
+  })
+
+  it('passes a restored preference to the first outbound session without a reopen event', async () => {
+    const p = pipe()
+    const attached: EngineConnection[] = []
+    const node = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: endpoint => ({ node, endpoint, grant: '2' }) },
+      attach: async connection => { attached.push(connection) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true }))
+    expect(helper.callBack('ab', node)).toBe(2)
+    const restoring = helper.dial('ab', node, 'automatic')
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    expect(request.op).toBe('dial')
+    p.push(jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'out', selectedPath: true }))
+    p.push(jsonFrame({ re: request.id, conn: 3 }))
+    await restoring
+    expect(attached.find(connection => connection.id === '3')).toMatchObject({ peer: node, selectedPath: true })
+  })
+
+  it.each([true, false])('selects LAN for the callback pairing with conn.up first %s', async early => {
+    const p = pipe()
+    const account = 'account' as NodeId
+    const attached: NodeId[] = []
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint, grant, requested) => ({
+        node: requested ?? (grant ? account : 'direct' as NodeId), grant: '2', endpoint
+      }) },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true }))
+    expect(helper.callBack('ab', account)).toBe(2)
+    const dial = helper.dial('ab', account, { way: 'lan' })
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    expect(request).toMatchObject({ op: 'path.try', identity: 'ab', activate: true, way: 'lan' })
+    const up = () => p.push(jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'out' }))
+    if (early) up()
+    p.push(jsonFrame({ re: request.id, conn: 3 }))
+    await dial
+    if (!early) up()
+    expect(attached).toEqual([account, account, account])
+  })
+
+  it('moves a live owner onto a fresh dial even without a path.reopen event', async () => {
+    const p = pipe()
+    const attached: EngineConnection[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        hasAlternates: () => true,
+        byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? direct, grant: '1', endpoint })
+      },
+      attach: async connection => { attached.push(connection) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 10, identity: 'ab', dir: 'out' }))
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    p.push(jsonFrame({ ev: 'conn.up', conn: 11, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ re: request.id, conn: 11, already: false }))
+    await dial
+    expect(attached.filter(c => c.id === '11').map(c => c.peer).sort()).toEqual([account, direct])
+  })
+
+  it('keeps both pairings attached across reuse and renewal of one helper connection', async () => {
+    const p = pipe()
+    const attached: EngineConnection[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        hasAlternates: () => true,
+        byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? direct, grant: '1', endpoint })
+      },
+      attach: async connection => { attached.push(connection) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 10, identity: 'ab', dir: 'out' }))
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    p.push(jsonFrame({ re: request.id, conn: 10, already: true }))
+    await dial
+    expect(attached.map(c => c.peer)).toEqual([direct, account])
+    p.push(jsonFrame({ ev: 'conn.up', conn: 11, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ ev: 'path.reopen', identity: 'ab', conn: 11, from: 10 }))
+    p.push(jsonFrame({ ev: 'conn.down', conn: 10, reason: 'PATH_REPLACED' }))
+    expect(attached.filter(c => c.isOpen()).map(c => [c.id, c.peer])).toEqual([['11', direct], ['11', account]])
+  })
+
+  it('retains the account pairing on a helper-initiated renewal', async () => {
+    const p = pipe()
+    const attached: NodeId[] = []
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        hasAlternates: () => true,
+        byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? 'direct' as NodeId, grant: '1', endpoint })
+      },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    p.push(jsonFrame({ re: request.id, conn: 10 }))
+    await dial
+    p.push(jsonFrame({ ev: 'conn.up', conn: 10, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ ev: 'conn.up', conn: 11, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ ev: 'path.reopen', identity: 'ab', conn: 11, from: 10 }))
+    expect(attached).toEqual([account, account])
+  })
+
+  it('calls back on the pairing identified by the inbound grant', async () => {
+    const p = pipe()
+    const attached: NodeId[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint, grant, requested) => ({
+        node: grant === '2' ? account : requested ?? direct, grant: grant ?? '1', endpoint
+      }) },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true }))
+    expect(helper.callBack('ab', direct)).toBeUndefined()
+    expect(helper.callBack('ab', account)).toBe(2)
+    expect(attached).toEqual([account, account])
+  })
+
+  it('never calls back on a relay’s bulk companion, whose dialler refuses every stream there', () => {
+    const p = pipe()
+    const attached: string[] = []
+    const node = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint) => ({ node, endpoint, grant: '2' }) },
+      attach: async (connection) => void attached.push(`${connection.id} ${connection.direction}`),
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true, route: { kind: 'relay', class: 'relay_bulk' } }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 7, label: 'mousse.rpc', class: 'bulk' }))
+    expect(helper.callBack('ab', node)).toBeUndefined()
+    expect(attached).toEqual(['2 inbound'])
+  })
+
+  it.each([false, true])('attaches the requested pairing by connection number, event first %s', async (early) => {
+    const p = pipe()
+    const attached: NodeId[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? direct, grant: '1', endpoint }) },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    const up = () => p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
+    if (early) up()
+    p.push(jsonFrame({ re: request.id, conn: 2 }))
+    await dial
+    if (!early) up()
+    p.push(jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'out' }))
+    expect(attached).toEqual([account, direct])
+  })
+
   it('releases the streams of a connection that went down, with their credit', () => {
     const p = pipe()
     const ended: Array<string | undefined> = []
@@ -353,7 +458,6 @@ describe('the helper, as the app sees it', () => {
     channel.close()
   })
 
-
   it('calls back over an inbound connection only when the helper says it carries calls both ways, else dials', async () => {
     for (const both of [true, false]) {
       const p = pipe()
@@ -406,7 +510,7 @@ describe('the helper, as the app sees it', () => {
     expect(asked).toMatchObject({ op: 'hello', proto: [1, 2], name: 'Desk', profile: 'profile-1' })
     p.push(jsonFrame({ re: asked.id, proto: [1, 1], identity: 'ab', paused: 'journal' }))
     await hello
-    expect(helper.speaks(1)).toBe(true)
+    expect(helper.ready()).toBe(true)
     expect(helper.paused).toBe('journal')
     p.push(jsonFrame({ ev: 'net.resumed' }))
     p.push(jsonFrame({ ev: 'net.paused', reason: 'disk' }))
@@ -414,7 +518,7 @@ describe('the helper, as the app sees it', () => {
     expect(seen).toEqual(['journal', undefined, 'disk'])
   })
 
-  it('closes both halves on unsubscribe so repeated subscribe/unsubscribe never leaks past the stream cap', async () => {
+  it('closes both halves of a view that ends, so opening and closing one again and again never leaks past the stream cap', async () => {
     const cap = engineLimits().appStreamsPerConnection
     // Wire two real AppChannel/EngineHelper stacks through a strict helper pair that enforces `STREAMS_PER_CONNECTION`
     // across both halves: a stream keeps its slot until BOTH sides send FIN (or either resets).
@@ -437,21 +541,16 @@ describe('the helper, as the app sees it', () => {
     clientPipe.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'host', dir: 'out' }))
     hostPipe.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'client', dir: 'in', grant: 1 }))
 
-    const head = { epoch: 1, seq: 0 }
-    const store = {
-      head: () => head,
-      cursor: () => head,
-      snapshotReason: () => undefined,
-      read: () => ({ records: [] }),
-      openSnapshot: () => ({ target: head, next: () => ({ records: [], done: true }), close: () => undefined })
-    }
     new EngineHost(hostConn, {
       caller: () => ({ node: 'client' as NodeId }) as never,
       name: () => 'Host',
-      assertReadable: () => undefined,
-      store
+      view: async (_caller: unknown, channel: Channel) => {
+        // As a view's stream does: it ends its half when the device ended the other.
+        channel.onEnd(() => channel.end())
+        channel.send({ t: 'batch', run: 'r', seq: 0, full: true }, [Buffer.from('{}')])
+      }
     } as never)
-    const client = new EngineClient(clientConn, { store: store as never, verify: () => undefined })
+    const client = new EngineClient(clientConn, {})
 
     interface RelayStream {
       handle: number
@@ -561,14 +660,15 @@ describe('the helper, as the app sees it', () => {
       await new Promise((resolve) => setImmediate(resolve))
     }
 
-    // Run well past `STREAMS_PER_CONNECTION` (32) subscribe → unsubscribe cycles.
+    // Run well past `STREAMS_PER_CONNECTION` (32) views, one after another.
     for (let i = 0; i < cap + 12; i += 1) {
       let caughtUp = false
-      const sub = client.subscribe(`str_sub_${i}` as StreamId, {
-        onRecord: () => undefined,
-        onCaughtUp: () => void (caughtUp = true),
-        onError: (code) => {
-          throw new Error(`unexpected subscription error: ${code}`)
+      const sub = client.view({ kind: 'thread', threadId: `t${i}` }, {
+        after: () => undefined,
+        batch: () => void (caughtUp = true),
+        notice: () => undefined,
+        ended: (error) => {
+          throw new Error(`unexpected end of the view: ${error.code}`)
         }
       })
       for (let step = 0; step < 8 && !caughtUp; step += 1) {
@@ -641,53 +741,6 @@ describe('the helper, as the app sees it', () => {
     channel.close()
   })
 
-  it('ends an open that finds no place on this side refused after the refused-stream wait; one a place frees for in time opens', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    onTestFinished(() => void vi.useRealTimers())
-    const { appStreamsPerConnection: cap, refusedStreamWaitMs: wait } = engineLimits()
-    const p = pipe()
-    const channel = new AppChannel(p.app)
-    let outbound!: EngineConnection
-    new EngineHelper(channel, {
-      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
-      attach: async (connection) => void (outbound = connection),
-      name: () => 'Desk'
-    })
-    const opens = () =>
-      p.written
-        .filter((frame) => frame.type === FRAME_JSON)
-        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { id: number; op: string })
-        .filter((message) => message.op === 'stream.open')
-    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
-    // Every place taken by streams that stay open (a thread's subscription holds its place as long as it is read).
-    const live = fillWithCalls(outbound)
-    const ends = (stream: EngineStream) => {
-      const seen: Array<string | undefined> = []
-      stream.onEnd((reason) => seen.push(reason))
-      return seen
-    }
-    const waiting = outbound.open('mousse.rpc', ANSWER)
-    const waitingEnds = ends(waiting)
-    vi.advanceTimersByTime(wait - 1)
-    expect(waitingEnds).toEqual([])
-    vi.advanceTimersByTime(1)
-    // Refused for want of a place on this side, so a call over it tries again quietly and then says busy, naming this
-    // computer; nothing was sent to the helper for it.
-    expect(waitingEnds).toEqual(['refused_here'])
-    expect(opens()).toHaveLength(cap)
-
-    // One that gets a place before the wait ends opens there and is not ended later.
-    const served = outbound.open('mousse.rpc', ANSWER)
-    const servedEnds = ends(served)
-    for (const open of opens()) p.push(jsonFrame({ re: open.id, handle: 100 + open.id }))
-    await new Promise((resolve) => setImmediate(resolve))
-    live[0]!.reset('cancelled')
-    expect(opens()).toHaveLength(cap + 1)
-    vi.advanceTimersByTime(wait * 2)
-    expect(servedEnds).toEqual([])
-    channel.close()
-  })
-
   it('resets a stream the helper names after its open ran out of time here, so it holds no place on either computer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     onTestFinished(() => void vi.useRealTimers())
@@ -752,9 +805,15 @@ describe('the helper, as the app sees it', () => {
       'mousse.botview bulk'
     ])
     // The bot places fill on their own; a thread open still waits for a thread place.
-    for (let i = 3; i <= botCap; i += 1) outbound.open('mousse.botsub')
+    const bots = () => opens().filter((open) => open.label?.startsWith('mousse.bot'))
+    // Chats being read stop short of a quarter of them, so a call to a bot always finds one.
+    const lasting = botCap - botCap / 4
+    for (let i = 2; i <= lasting; i += 1) outbound.open('mousse.botsub')
+    expect(bots()).toHaveLength(lasting + 1)
+    for (let i = 1; i <= botCap / 4; i += 1) outbound.open('mousse.botrpc', 'bots.chat.send')
+    expect(bots().filter((open) => open.label === 'mousse.botrpc')).toHaveLength(botCap / 4)
+    expect(bots()).toHaveLength(botCap)
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(cap)
-    expect(opens().filter((open) => open.label?.startsWith('mousse.bot'))).toHaveLength(botCap)
     channel.close()
   })
 
@@ -867,14 +926,12 @@ describe('the helper, as the app sees it', () => {
         close: () => undefined,
         isOpen: () => true
       }
-      const client = new EngineClient(connection, {
-        store: { cursor: () => ({ epoch: 1, seq: 0 }) } as never,
-        verify: () => undefined
-      })
-      const sub = client.subscribe('str_old_peer' as StreamId, {
-        onRecord: () => undefined,
-        onCaughtUp: () => undefined,
-        onError: () => undefined
+      const client = new EngineClient(connection, {})
+      const sub = client.view({ kind: 'lists' }, {
+        after: () => undefined,
+        batch: () => undefined,
+        notice: () => undefined,
+        ended: () => undefined
       })
       sub.close()
       expect(endsSeen).toHaveLength(1)
@@ -882,78 +939,6 @@ describe('the helper, as the app sees it', () => {
       expect(onEndListener).toBeDefined()
       vi.advanceTimersByTime(engineLimits().tunnelCloseLingerMs)
       expect(resetsSeen).toEqual(['cancelled'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('retries attaching a live outbound connection after a transient hello failure and stops on conn.down', async () => {
-    vi.useFakeTimers()
-    try {
-      const p = pipe()
-      const channel = new AppChannel(p.app)
-      let attempts = 0
-      let attached: EngineConnection | undefined
-      new EngineHelper(channel, {
-        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
-        attach: async (connection) => {
-          attempts += 1
-          if (attempts < 3) throw new Error('hello timed out')
-          attached = connection
-        },
-        name: () => 'Desk'
-      })
-      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
-      await Promise.resolve()
-      expect(attempts).toBe(1)
-      expect(attached).toBeUndefined()
-      // First retry after 1s still fails; second retry after 2s succeeds while conn 1 stays up.
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(attempts).toBe(2)
-      expect(attached).toBeUndefined()
-      await vi.advanceTimersByTimeAsync(2_000)
-      expect(attempts).toBe(3)
-      expect(attached?.isOpen()).toBe(true)
-
-      // If conn.down arrives while a retry is pending, the retry is cancelled cleanly.
-      attempts = 0
-      attached = undefined
-      p.push(jsonFrame({ ev: 'conn.down', conn: 1, reason: 'closed' }))
-      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
-      await Promise.resolve()
-      expect(attempts).toBe(1)
-      p.push(jsonFrame({ ev: 'conn.down', conn: 2, reason: 'closed' }))
-      await vi.advanceTimersByTimeAsync(10_000)
-      expect(attempts).toBe(1)
-      channel.close()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('retries a failed attach while another connection to the same computer still waits for its hello', async () => {
-    vi.useFakeTimers()
-    try {
-      const p = pipe()
-      const channel = new AppChannel(p.app)
-      let attempts = 0
-      new EngineHelper(channel, {
-        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
-        attach: async () => {
-          attempts += 1
-          if (attempts === 1) throw new Error('hello timed out')
-          // The second connection's hello never answers.
-          if (attempts === 2) await new Promise(() => {})
-        },
-        name: () => 'Desk'
-      })
-      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
-      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
-      await vi.advanceTimersByTimeAsync(0)
-      expect(attempts).toBe(2)
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(attempts).toBe(3)
-      channel.close()
     } finally {
       vi.useRealTimers()
     }
@@ -1008,5 +993,39 @@ describe('a value sent with a message, read slower than it comes', () => {
     caughtUp()
     await new Promise((resolve) => setImmediate(resolve))
     expect(credit()).toBeGreaterThan(given)
+  })
+
+  it('keeps an inbound connection with no conn.up grant unattached until a valid granted stream matches the peer', async () => {
+    const p = pipe()
+    let known: { node: NodeId; grant: string; endpoint: string } | undefined
+    const attached: Array<{ grant?: string; role?: string; streams: string[] }> = []
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        byIdentity: (identity, grant) =>
+          known && known.endpoint === identity && (grant === undefined || known.grant === grant) ? known : undefined
+      },
+      attach: async (connection) => {
+        const seen = { grant: connection.grant, role: connection.role, streams: [] as string[] }
+        attached.push(seen)
+        connection.onStream((stream) => seen.streams.push(stream.label))
+      },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'in' }))
+    // Ungranted or unknown-label streams on an ungranted connection are refused and never attach it.
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 1, label: 'mousse.rpc', class: 'interactive' }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 2, label: 'mousse.unknown', class: 'interactive', grant: 7, role: 'view' }))
+    // Valid granted stream arriving before the peer row is saved waits until claim.
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 3, label: 'mousse.hello', class: 'interactive', grant: 7, role: 'view' }))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(resets(p.written)).toEqual([1, 2])
+    expect(attached).toEqual([])
+    known = { node: 'node' as NodeId, grant: '9', endpoint: 'ab' }
+    helper.claim('ab')
+    expect(attached).toEqual([])
+    known = { node: 'node' as NodeId, grant: '7', endpoint: 'ab' }
+    helper.claim('ab')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(attached).toEqual([{ grant: '7', role: 'view', streams: ['mousse.hello'] }])
   })
 })

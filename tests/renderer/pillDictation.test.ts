@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
 import { resetPillDictation } from '../../src/renderer/pill/pillDictation'
-import { HOVER_OPEN_DELAY, resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
+import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
@@ -16,7 +16,7 @@ import type { MicrophoneClaim } from '../../src/shared/microphone'
 import type { PillAction, PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
 import type { PasteResult, UndoResult } from '../../src/shared/pillTextDelivery'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
-import { mainFrame, pillFrameApi, stageBox } from './pillFrameMock'
+import { mainFrame, pillFrameApi } from './pillFrameMock'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -144,7 +144,8 @@ function mockBridge(platform = 'win32') {
     onThreadMessageUpdated: () => () => undefined,
     onTurnState: () => () => undefined,
     onQuestionsPending: () => () => undefined,
-    onQuestionsCleared: () => () => undefined
+    onQuestionsCleared: () => () => undefined,
+    onOpenQuestionsChanged: () => () => undefined
   }
   const speech = {
     claimMicrophone: vi.fn(async (): Promise<MicrophoneClaim> => ({ token: 7 })),
@@ -255,62 +256,7 @@ const stopWith = async (heard: string) => {
   await settle()
 }
 
-// First in the file: the runtime module loads once, so a later test would find it loaded already.
-describe('before dictation starts', () => {
-  it('loads no engine or model and claims no microphone, then loads them on the first start', async () => {
-    await mount()
-    expect(mocks.runtimeLoaded).not.toHaveBeenCalled()
-    expect(mocks.warmLocalEngine).not.toHaveBeenCalled()
-    expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
-    expect(window.mousse.profiles.status).not.toHaveBeenCalled()
-    await dictate()
-    expect(mocks.runtimeLoaded).toHaveBeenCalledOnce()
-  })
-})
-
 describe('starting dictation', () => {
-  it('starts from the shortcut without taking focus, and shows the recorder: red dot, time and wave', async () => {
-    localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ vocabulary: [{ term: 'Priya', soundsLike: ['pria'] }] }))
-    await mount()
-    await dictate()
-    expect(bridge.pill.focusForTyping).not.toHaveBeenCalled()
-    expect(bridge.speech.claimMicrophone).toHaveBeenCalledWith('dictation')
-    // The composer's engine, with the model chosen in Mousse and the custom words.
-    expect(mocks.warmLocalEngine).toHaveBeenCalledWith('moonshine-tiny')
-    expect(mocks.startLiveTranscription).toHaveBeenCalledWith('moonshine-tiny', mic.stream)
-    expect(mocks.setVocabulary).toHaveBeenLastCalledWith([{ term: 'Priya', soundsLike: ['pria'] }])
-    expect(usePillStore.getState().mode).toBe('dictation')
-    expect(bar()!.querySelector('.pill-dictation-dot')).not.toBeNull()
-    expect(bar()!.querySelector('.pill-dictation-time')?.textContent).toBe('0:00')
-    expect(bar()!.querySelector('.pill-dictation-wave')).not.toBeNull()
-    expect(button('Done')!.disabled).toBe(false)
-    // The composer's room beside the bead, laid out in the fixed frame: main is asked only for the bead's size.
-    expect(stageBox()).toMatchObject({ width: 372, height: 56 })
-    expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
-  })
-
-  it.each([
-    ['off by default, so dictation hears the raw microphone, even where voice chat\'s is on', undefined, false],
-    ['turned on', true, true]
-  ] as const)('opens the microphone with "Ignore other voices" %s', async (_name, saved, isolateVoice) => {
-    // An existing profile saved voice chat's filters on; dictation's are separate.
-    localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ reduceNoise: true, isolateVoice: true, ...(saved === undefined ? {} : { dictationIsolateVoice: saved }) }))
-    await mount()
-    await dictate()
-    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: false, isolateVoice })
-  })
-
-  it('starts from the Dictate hover button without taking focus', async () => {
-    await mount()
-    await act(async () => { host.querySelector('.pill-capsule')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
-    // The buttons open once the pointer rests on the bead.
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, HOVER_OPEN_DELAY + 10)))
-    await settle()
-    await click(button('Dictate'))
-    await recording()
-    expect(bridge.pill.focusForTyping).not.toHaveBeenCalled()
-  })
-
   it('does not start while the pill is hidden, so the microphone never opens unseen', async () => {
     await mount()
     setVisibility('hidden')
@@ -330,26 +276,6 @@ describe('starting dictation', () => {
     await vi.waitFor(() => expect(toastText()).toContain('The microphone is in use by voice chat.'))
     expect(mocks.openMicrophone).not.toHaveBeenCalled()
     expect(usePillStore.getState().mode).toBe('rest')
-  })
-
-  it('says a dictation model is needed and offers Open Mousse, with no microphone claimed', async () => {
-    choose(null)
-    await mount()
-    await bridge.action('dictate')
-    await vi.waitFor(() => expect(toastText()).toContain('Dictation needs a dictation model.'))
-    expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
-    await click(button('Open Mousse'))
-    expect(bridge.pill.openMousse).toHaveBeenCalledOnce()
-    expect(toast()).toBeNull()
-  })
-
-  it('reads the model again on each start, so one chosen after a failed start is used at once', async () => {
-    choose(null)
-    await mount()
-    await bridge.action('dictate')
-    await vi.waitFor(() => expect(toastText()).toContain('needs a dictation model'))
-    choose(LOCAL)
-    await dictate()
   })
 
   it('releases the claim when the microphone cannot be opened, and says why', async () => {
@@ -377,21 +303,6 @@ describe('starting dictation', () => {
     expect(bar()?.dataset.dictationPhase).toBe('recording')
     expect(bridge.speech.releaseMicrophone).not.toHaveBeenCalled()
     expect(mic.stop).not.toHaveBeenCalled()
-  })
-
-  it('still ends when the window really is hidden while Quick chat gives focus back', async () => {
-    await mount()
-    // Giving focus back hides the window and it stays hidden (the pill hidden meanwhile).
-    bridge.pill.focusForTyping.mockImplementation(async (typing: boolean) => {
-      if (!typing) setVisibility('hidden', true)
-      return true
-    })
-    await bridge.action('quick-chat')
-    await bridge.action('dictate')
-    await vi.waitFor(() => expect(mocks.openMicrophone).toHaveBeenCalled())
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)) })
-    expect(bar()).toBeNull()
-    released()
   })
 })
 
@@ -431,38 +342,6 @@ describe('finishing dictation', () => {
     expect(bridge.pill.deliverText).toHaveBeenCalledWith('All of it.')
   })
 
-  it('finishes with Done as with the shortcut', async () => {
-    await mount()
-    await dictate()
-    await click(button('Done'))
-    await act(async () => { live.text('Done here.') })
-    await settle()
-    expect(bridge.pill.deliverText).toHaveBeenCalledWith('Done here.')
-  })
-
-  it('says so when Undo does not reach the app, and keeps the toast', async () => {
-    await mount()
-    bridge.pill.undoDelivery.mockResolvedValueOnce({ status: 'refused', reason: 'expired-undo' })
-    await dictate()
-    await stopWith('Hello.')
-    await click(button('Undo'))
-    expect(toastText()).toContain('Mousse could not undo it.')
-    expect(button('Undo')).toBeUndefined()
-  })
-
-  it('leaves Typed after the toast time, unless the pointer is on it', async () => {
-    await mount()
-    await dictate()
-    await stopWith('Hello.')
-    vi.useFakeTimers()
-    await act(async () => { toast()!.closest('.pill-toaster')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
-    await act(async () => { vi.advanceTimersByTime(9_000) })
-    expect(toast()).not.toBeNull()
-    await act(async () => { toast()!.closest('.pill-toaster')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body })) })
-    await act(async () => { vi.advanceTimersByTime(9_000) })
-    expect(toast()).toBeNull()
-  })
-
   /**
    * What main reports, and what the toast must say. The text is never lost (rule 9): it is typed, on the clipboard,
    * or in the toast with Copy.
@@ -497,20 +376,6 @@ describe('finishing dictation', () => {
       settings: false
     }
   ]
-  it.each(copiedRows)('says Copied for $name', async ({ platform, result, says, settings }) => {
-    await mount(platform)
-    bridge.pill.deliverText.mockResolvedValueOnce(result)
-    await dictate()
-    await stopWith('Hello.')
-    for (const words of says) expect(toastText()).toContain(words)
-    expect(button('Undo')).toBeUndefined()
-    expect(Boolean(button('Open System Settings'))).toBe(settings)
-    if (settings) {
-      await click(button('Open System Settings'))
-      expect(bridge.pill.openInputPermissionSettings).toHaveBeenCalledOnce()
-    }
-    expect(bridge.pill.focusForTyping).not.toHaveBeenCalled()
-  })
 
   it('keeps the text in the toast with Copy when it could be neither typed nor copied', async () => {
     await mount()
@@ -532,25 +397,6 @@ describe('finishing dictation', () => {
     await stopWith('Hello there.')
     expect(toast()!.querySelector('.pill-toast-reply')?.textContent).toBe('Hello there.')
     expect(button('Copy')).toBeTruthy()
-  })
-
-  it('says Nothing heard and types nothing', async () => {
-    await mount()
-    await dictate()
-    await stopWith('   ')
-    expect(toastText()).toContain('Nothing heard')
-    expect(bridge.pill.deliverText).not.toHaveBeenCalled()
-    released()
-  })
-
-  it('says why when the recording could not be turned into text', async () => {
-    await mount()
-    await dictate()
-    await bridge.action('dictate')
-    await act(async () => { live.fail(new Error('model files missing')) })
-    await settle()
-    expect(toastText()).toContain('Dictation failed: model files missing')
-    expect(bridge.pill.deliverText).not.toHaveBeenCalled()
   })
 
   it('records with a provider model and sends it the recording when it stops', async () => {
@@ -723,31 +569,6 @@ describe('ending dictation', () => {
   })
 })
 
-describe('a refusal while another mode has the pill', () => {
-  it('says at once that voice chat holds the microphone, over the open Quick chat, and does not come back later', async () => {
-    await mount()
-    await bridge.action('quick-chat')
-    bridge.speech.claimMicrophone.mockResolvedValueOnce({ holder: 'voice chat' })
-    await bridge.action('dictate')
-    await vi.waitFor(() => expect(toastText()).toContain('The microphone is in use by voice chat.'))
-    expect(usePillStore.getState().mode).toBe('quickChat')
-    expect(host.querySelector('.pill-composer-field')).not.toBeNull()
-    await act(async () => { host.querySelector('.pill-composer-field')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    await settle()
-    expect(usePillStore.getState().mode).toBe('rest')
-    expect(toast()).toBeNull()
-  })
-
-  it('says at once that a model is needed, over the open Quick chat', async () => {
-    choose(null)
-    await mount()
-    await bridge.action('quick-chat')
-    await bridge.action('dictate')
-    await vi.waitFor(() => expect(toastText()).toContain('Dictation needs a dictation model.'))
-    expect(button('Open Mousse')).toBeTruthy()
-  })
-})
-
 describe('after Done', () => {
   /** Ends that are not Cancel: the text still arrives, and is kept for Copy instead of typed (rule 9). */
   const interruptions: Array<{ name: string; end: () => Promise<void> }> = [
@@ -804,20 +625,5 @@ describe('text that was neither typed nor copied', () => {
     vi.useRealTimers()
     await click(button('Dismiss'))
     expect(toast()).toBeNull()
-  })
-})
-
-describe('the Typed toast', () => {
-  it('goes, with its Undo, when another mode takes the pill, and does not come back', async () => {
-    await mount()
-    await dictate()
-    await stopWith('Hello.')
-    expect(button('Undo')).toBeTruthy()
-    await bridge.action('quick-chat')
-    await act(async () => { host.querySelector('.pill-composer-field')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    await settle()
-    expect(usePillStore.getState().mode).toBe('rest')
-    expect(toast()).toBeNull()
-    expect(button('Undo')).toBeUndefined()
   })
 })

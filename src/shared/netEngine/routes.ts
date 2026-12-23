@@ -4,6 +4,7 @@
  * them, to say which need the owner's approval, and to refuse a typo before asking the helper. Pure, so a window
  * can use it too.
  */
+import type { NetEngineRelayKind } from './local'
 
 /** A route kind (§1.1). `ws` is plain WebSocket to a tunnel client on this computer; `ssh` never crosses the wire. */
 export type RouteKind = 'tcp' | 'wss' | 'ws' | 'ssh'
@@ -33,6 +34,19 @@ export interface ParsedRoute {
 }
 
 export const WS_PATH_SUFFIX = '/mousse-net/1'
+
+/** How an added Direct QUIC route is written, by the helper and here: a way with no address of its own. */
+export const QUIC_ROUTE = 'quic://direct'
+
+/** A stored route as the helper names it: Direct QUIC saved earlier as `quic` is `QUIC_ROUTE`. */
+export function storedRoute(route: string): string {
+  return route === 'quic' ? QUIC_ROUTE : route
+}
+
+/** `routes` as the helper names them ([`storedRoute`]), each once. */
+export function storedRoutes(routes: readonly string[]): string[] {
+  return [...new Set(routes.map(storedRoute))]
+}
 const PATH_MAX_BYTES = 200
 
 // ---------------------------------------------------------------- addresses
@@ -418,6 +432,30 @@ export function parseRelayDestination(text: string): RelayEndpoint | undefined {
 /** A relay destination as a person reads it: `host:port`. */
 export function relayText(destination: string): string {
   return parseRelayDestination(destination)?.text ?? destination.replace(/^relay:\/\//, '')
+}
+
+/** A Mousse relay as the helper names it (§7): `mousse-relay:<relay id hex>`. Its address never leaves the helper. */
+const MOUSSE_RELAY_KEY = /^mousse-relay:[0-9a-f]{64}$/
+
+/** Whether `text` is exactly a Mousse relay's opaque key (lower-case hex id). */
+export const isMousseRelayKey = (text: string): boolean => MOUSSE_RELAY_KEY.test(text)
+
+/**
+ * A relay destination as the helper names one, or undefined: `relay://host:port` (own and other relays), or a Mousse
+ * relay's opaque key. Relay ops (allow, dismiss, remove) send it back as it is.
+ */
+export function relayDestination(text: string): string | undefined {
+  const value = text.trim().toLowerCase()
+  if (MOUSSE_RELAY_KEY.test(value)) return value
+  return parseRelayDestination(text)?.destination
+}
+
+/**
+ * A relay as a sentence names it, by whose it is: "your relay", "the Mousse relay", or "a relay" for any other.
+ * Its address (`relayText`) is for details and tooltips only.
+ */
+export function relayName(kind: NetEngineRelayKind | undefined): string {
+  return kind === 'own' ? 'your relay' : kind === 'mousse' ? 'the Mousse relay' : 'a relay'
 }
 
 /**

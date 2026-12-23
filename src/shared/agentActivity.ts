@@ -83,6 +83,32 @@ export type AgentActivityItem = ActivityBase &
         nativeId?: string
         background?: boolean
         durationMs?: number
+        /**
+         * Where the runtime writes a background agent's transcript as it works (Claude Code's task output file), read
+         * on this computer for its page while the turn that started it is over.
+         */
+        outputFile?: string
+      }
+    | {
+        /**
+         * A runtime's workflow (Claude Code's `Workflow` tool): one call that runs many background agents in phases.
+         * The call returns at once with where the run writes its journal; `progress` is what Mousse read there.
+         */
+        kind: 'agent_workflow'
+        /** The script's `meta.name` ("purge-low-signal-tests"). */
+        name?: string
+        /** The script's `meta.description`, one line. */
+        description?: string
+        /** The phases the script declared, in order. */
+        phases?: string[]
+        /** The runtime's id of the run (`wf_…`); `runId` is the Mousse run the call was made in. */
+        workflowRunId?: string
+        /** The runtime's task id for the run, which its background roster and its end name. */
+        nativeId?: string
+        /** The folder the run writes its journal and its agents' logs to. */
+        dir?: string
+        progress?: import('./agentWorkflow').AgentWorkflowProgress
+        durationMs?: number
       }
     | {
         kind: 'generic'
@@ -317,10 +343,6 @@ export function buildUnifiedDiff(
   return { diff, added: addedLines.length, removed: removedLines.length }
 }
 
-export function unifiedDiff(path: string, oldText: string, newText: string): string {
-  return buildUnifiedDiff(path, oldText, newText).diff
-}
-
 /**
  * The old and new text a stored diff describes, for a viewer that draws two texts. Hunks are joined
  * in order; a diff without hunk headers (Codex gives an added or deleted file's text as it is) is
@@ -489,8 +511,6 @@ export function knownToolName(rawName: string | undefined): string | undefined {
     case 'skilllist':
     case 'loadskill':
     case 'listskills':
-    case 'skillload':
-    case 'skilllist':
       return 'Skill'
     case 'agent':
       return 'Agent'

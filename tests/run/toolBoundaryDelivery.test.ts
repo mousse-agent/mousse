@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { planWakeNotice } from '../../src/mms/run/delegation/notice'
-import { deliverAtToolBoundary, releaseToolBoundary } from '../../src/mms/run/delegation/wake'
+import { deliverAtToolBoundary } from '../../src/mms/run/delegation/wake'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -57,21 +57,6 @@ describe('deliverAtToolBoundary', () => {
     expect(report.restored).toHaveLength(1)
     expect(report.wakes).toHaveLength(1)
     expect(fx.engine.inbox.listForDelegation(child.delegationId)[0].status).toBe('delivered')
-  })
-
-  it('a released delivery is pending again, read by nothing and not counted as a failed attempt', async () => {
-    const { fx, parent, child } = await withResult()
-    const [before] = fx.engine.inbox.listForDelegation(child.delegationId)
-    const attempts = fx.engine.inbox.pendingCount(before.inboxId, 'parent')
-    const delivery = deliver(fx, parent.runId)!
-    expect(releaseToolBoundary(fx.store, delivery)).toHaveLength(1)
-    const [row] = fx.engine.inbox.listForDelegation(child.delegationId)
-    expect(row.status).toBe('pending')
-    expect((row.payload as { steerTakenBy?: unknown }).steerTakenBy ?? null).toBeNull()
-    expect(fx.engine.inbox.pendingCount(row.inboxId, 'parent')).toBe(attempts)
-    expect(fx.engine.inbox.listDeliveredByRun(parent.runId)).toEqual([])
-    // The next tool call carries it again.
-    expect(deliver(fx, parent.runId)?.inboxIds).toEqual([row.inboxId])
   })
 
   it('leaves the rows pending for a runtime that steers natively, a run that is not the active one, and a run being stopped', async () => {

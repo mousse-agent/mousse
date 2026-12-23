@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { closeFileInSnapshot, fileWorkspaceScope, openFileInSnapshot } from '../src/renderer/stores/filesStore'
-import { normalizeWorkspacePath, SerializedAutosave, reconcileExternalContent } from '../src/renderer/utils/fileWorkspace'
+
+import { SerializedAutosave, reconcileWithDisk } from '../src/renderer/utils/fileWorkspace'
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -9,148 +9,66 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-describe('files workspace persistence model', () => {
-  it('scopes tabs by profile, project and thread', () => {
-    expect(fileWorkspaceScope('one', 'thread-a', 'project-a')).not.toBe(fileWorkspaceScope('two', 'thread-a', 'project-a'))
-    expect(fileWorkspaceScope('one', 'thread-a', 'project-a')).not.toBe(fileWorkspaceScope('one', 'thread-b', 'project-a'))
-    expect(fileWorkspaceScope('one', 'thread-a', 'project-a')).not.toBe(fileWorkspaceScope('one', 'thread-a', 'project-b'))
-  })
 
-  it('keeps multiple paths and picks a neighboring tab when closing', () => {
-    let snapshot = { openPaths: [] as string[], activePath: null as string | null }
-    snapshot = openFileInSnapshot(snapshot, 'one.ts')
-    snapshot = openFileInSnapshot(snapshot, 'two.ts')
-    snapshot = openFileInSnapshot(snapshot, 'three.ts')
-    expect(snapshot).toEqual({ openPaths: ['one.ts', 'two.ts', 'three.ts'], activePath: 'three.ts' })
-    expect(closeFileInSnapshot(snapshot, 'three.ts')).toEqual({ openPaths: ['one.ts', 'two.ts'], activePath: 'two.ts' })
-  })
 
-  it('canonicalizes tree-relative and link-absolute workspace paths to one tab path', () => {
-    expect(normalizeWorkspacePath('src\\editor.ts', 'C:\\repo')).toBe('src/editor.ts')
-    expect(normalizeWorkspacePath('C:\\repo\\src\\editor.ts', 'C:\\repo')).toBe('src/editor.ts')
-    expect(normalizeWorkspacePath('/repo/src/../README.md', '/repo')).toBe('README.md')
-    expect(normalizeWorkspacePath('/elsewhere/file.ts', '/repo')).toBe('/elsewhere/file.ts')
-  })
-})
-
-describe('file external-update reconciliation', () => {
-  it('applies disk changes only to a clean editor', () => {
-    expect(reconcileExternalContent('old', 'old', 'agent edit')).toEqual({ kind: 'replace', content: 'agent edit' })
-    expect(reconcileExternalContent('old', 'my edit', 'agent edit')).toEqual({ kind: 'conflict', diskContent: 'agent edit' })
-    expect(reconcileExternalContent('old', 'my edit', 'old')).toEqual({ kind: 'unchanged' })
+describe('what a read of an open file means', () => {
+  const opened = { content: 'old', savedContent: 'old', revision: 'r1' }
+  it.each([
+    ['nothing changed', { ...opened, content: 'mine' }, { content: 'old', revision: 'r1' }, 'unchanged'],
+    ['a clean editor takes the disk', opened, { content: 'theirs', revision: 'r2' }, 'replace'],
+    ['a clean editor takes bytes that are no longer UTF-8 and look the same', opened, { content: 'old', revision: 'r2', notUtf8: true }, 'replace'],
+    ['an edit is never dropped', { ...opened, content: 'mine' }, { content: 'theirs', revision: 'r2' }, 'conflict'],
+    ['the unanswered save arrived', { ...opened, content: 'more', sent: 'mine' }, { content: 'mine', revision: 'r2' }, 'arrived'],
+    ['the unanswered save never arrived', { ...opened, content: 'more', sent: 'mine' }, { content: 'old', revision: 'r1' }, 'unchanged'],
+    ['bytes that are not UTF-8 are not the text that was sent', { ...opened, sent: 'mine' }, { content: 'mine', revision: 'r2', notUtf8: true }, 'conflict'],
+    ['another text came after the unanswered save', { ...opened, sent: 'mine' }, { content: 'theirs', revision: 'r2' }, 'conflict']
+  ] as const)('%s', (_name, file, disk, found) => {
+    expect(reconcileWithDisk(file, disk)).toBe(found)
   })
 })
 
 describe('SerializedAutosave', () => {
-  it('preflights disk state and does not overwrite an external edit', async () => {
-    const write = vi.fn(async () => undefined)
-    const onConflict = vi.fn()
-    const save = new SerializedAutosave({
-      read: async () => 'external', write, onSaved: vi.fn(), onConflict, onError: vi.fn(), delay: 1
-    })
-    save.schedule({ content: 'mine', baseline: 'original' })
-    await save.flush()
-    expect(write).not.toHaveBeenCalled()
-    expect(onConflict).toHaveBeenCalledWith('external')
-  })
-
-  it('rebases realistic edits made while its own write is in flight', async () => {
-    let disk = 'a'
-    const firstWrite = deferred<void>()
+  it('writes edits made during a save after it, one save at a time', async () => {
+    const first = deferred<string>()
     const writes: string[] = []
-    const save = new SerializedAutosave({
-      read: async () => disk,
-      write: async (content) => {
-        writes.push(content)
-        if (writes.length === 1) await firstWrite.promise
-        disk = content
-      },
-      onSaved: vi.fn(), onConflict: vi.fn(), onError: vi.fn(), delay: 1
+    const onSaved = vi.fn()
+    const queue = new SerializedAutosave({
+      save: async (content) => { writes.push(content); return writes.length === 1 ? first.promise : 'v2' },
+      onSaved, onError: vi.fn(), delay: 1
     })
-    save.schedule({ content: 'b', baseline: 'a' })
-    const flushing = save.flush()
-    await vi.waitFor(() => expect(writes).toEqual(['b']))
-    // savedContent in the real UI is still "a" until the first write resolves.
-    save.schedule({ content: 'c', baseline: 'a' })
-    firstWrite.resolve()
+    queue.schedule('b')
+    const flushing = queue.flush()
+    queue.schedule('c')
+    expect(writes).toEqual(['b'])
+    first.resolve('v1')
     await flushing
     expect(writes).toEqual(['b', 'c'])
-    expect(disk).toBe('c')
-  })
-
-  it('rebases an edit queued during a delayed preflight read', async () => {
-    let disk = 'a'
-    const firstRead = deferred<string>()
-    let reads = 0
-    const writes: string[] = []
-    const save = new SerializedAutosave({
-      read: async () => ++reads === 1 ? firstRead.promise : disk,
-      write: async (content) => { writes.push(content); disk = content },
-      onSaved: vi.fn(), onConflict: vi.fn(), onError: vi.fn(), delay: 1
-    })
-    save.schedule({ content: 'b', baseline: 'a' })
-    const flushing = save.flush()
-    save.schedule({ content: 'c', baseline: 'a' })
-    firstRead.resolve('a')
-    await flushing
-    expect(writes).toEqual(['b', 'c'])
-  })
-
-  it('does not rebase a pending attempt with a genuinely different baseline', async () => {
-    let disk = 'a'
-    const firstWrite = deferred<void>()
-    const write = vi.fn(async (content: string) => {
-      if (content === 'b') await firstWrite.promise
-      disk = content
-    })
-    const onConflict = vi.fn()
-    const save = new SerializedAutosave({ read: async () => disk, write, onSaved: vi.fn(), onConflict, onError: vi.fn(), delay: 1 })
-    save.schedule({ content: 'b', baseline: 'a' })
-    const flushing = save.flush()
-    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
-    save.schedule({ content: 'mine', baseline: 'external-baseline' })
-    firstWrite.resolve()
-    await flushing
-    expect(write).toHaveBeenCalledTimes(1)
-    expect(onConflict).toHaveBeenCalledWith('b')
+    expect(onSaved.mock.calls).toEqual([['b', 'v1'], ['c', 'v2']])
   })
 
   it('disposes pending follow-up writes and suppresses stale completion callbacks', async () => {
-    let disk = 'a'
-    const firstWrite = deferred<void>()
+    const first = deferred<string>()
     const writes: string[] = []
     const onSaved = vi.fn()
-    const save = new SerializedAutosave({
-      read: async () => disk,
-      write: async (content) => { writes.push(content); await firstWrite.promise; disk = content },
-      onSaved, onConflict: vi.fn(), onError: vi.fn(), delay: 1
-    })
-    save.schedule({ content: 'b', baseline: 'a' })
-    const flushing = save.flush()
-    await vi.waitFor(() => expect(writes).toEqual(['b']))
-    save.schedule({ content: 'c', baseline: 'a' })
-    save.dispose()
-    firstWrite.resolve()
+    const queue = new SerializedAutosave({ save: async (content) => { writes.push(content); return first.promise }, onSaved, onError: vi.fn(), delay: 1 })
+    queue.schedule('b')
+    const flushing = queue.flush()
+    queue.schedule('c')
+    queue.dispose()
+    first.resolve('v1')
     await flushing
     expect(writes).toEqual(['b'])
     expect(onSaved).not.toHaveBeenCalled()
   })
 
-  it('retains the latest pending edit after a write failure for explicit retry', async () => {
-    let disk = 'a'
-    let fail = true
-    const write = vi.fn(async (content: string) => {
-      if (fail) throw new Error('offline')
-      disk = content
-    })
+  it('retains the latest pending edit after a failed save for explicit retry', async () => {
+    const save = vi.fn(async (_content: string) => 'v1').mockRejectedValueOnce(new Error('offline'))
     const onError = vi.fn()
-    const save = new SerializedAutosave({ read: async () => disk, write, onSaved: vi.fn(), onConflict: vi.fn(), onError, delay: 1 })
-    save.schedule({ content: 'b', baseline: 'a' })
-    await save.flush()
+    const queue = new SerializedAutosave({ save, onSaved: vi.fn(), onError, delay: 1 })
+    queue.schedule('')
+    await queue.flush()
     expect(onError).toHaveBeenCalledOnce()
-    fail = false
-    await save.flush()
-    expect(disk).toBe('b')
-    expect(write).toHaveBeenCalledTimes(2)
+    await queue.flush()
+    expect(save.mock.calls).toEqual([[''], ['']])
   })
 })

@@ -14,6 +14,8 @@ import { instanceEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import { FakeCursorHost, hostFailure } from './fakeCursorHost'
+import { pasteCursorKey } from './fixtures/cursorSignIn'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 const runtimes: DriverRuntime[] = []
@@ -107,40 +109,16 @@ describe('Cursor keys', () => {
       }
     })
     await runtime.signIn!(session, '/tmp', 'account')
-    const pasting = new LoginSession('login-2')
-    pasting.on('event', (event: ProviderLoginEvent) => {
-      if (event.type === 'prompt') pasting.respond({ sessionId: 'login-2', kind: 'prompt', value: 'user-key' })
-    })
-    expect(await runtime.signIn!(pasting, '/tmp', 'api_key')).toMatchObject({ success: true })
+    expect(await pasteCursorKey(runtime, '/tmp', 'user-key')).toMatchObject({ success: true })
     expect(await runtime.identity!(new AbortController().signal)).toBe('cursor-user:7')
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_in', methodLabel: 'API key' })
     await runtime.adapter.startTurn(
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
-      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
-      { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
+      { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
     )
     expect(host.calls('create')[0]).toMatchObject({ apiKey: 'user-key' })
-  })
-
-  it('asks which way to sign in, account first', async () => {
-    const { runtime, session, events } = setup({ login: () => ({ apiKey: 'minted-key' }) })
-    session.on('event', (event: ProviderLoginEvent) => {
-      if (event.type === 'select') session.respond({ sessionId: 'login-1', kind: 'select', value: 'account' })
-    })
-    expect(await runtime.signIn!(session, '/tmp')).toMatchObject({ success: true })
-    const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
-    expect(select.options.map((option) => option.label)).toEqual(['Sign in with your Grok Build account', 'API key'])
-  })
-
-  it('names an entry saved under the old default name by its Grok Build name', async () => {
-    const { runtime, session, events } = setup({ login: () => ({ apiKey: 'minted-key' }) }, { displayName: 'Cursor 2' })
-    session.on('event', (event: ProviderLoginEvent) => {
-      if (event.type === 'select') session.respond({ sessionId: 'login-1', kind: 'select', value: 'account' })
-    })
-    await runtime.signIn!(session, '/tmp')
-    const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
-    expect(select.message).toBe('How do you sign in to Grok Build 2?')
   })
 
   it('falls back to the key fingerprint when Cursor cannot say who it belongs to, and refuses a key Cursor rejects', async () => {
@@ -150,10 +128,10 @@ describe('Cursor keys', () => {
         throw refuse ? hostFailure('invalid key', { auth: true, name: 'AuthenticationError' }) : hostFailure('offline', { name: 'NetworkError' })
       }
     })
-    await runtime.adoptApiKey!('team-key')
+    expect(await pasteCursorKey(runtime, '/tmp', 'team-key')).toMatchObject({ success: true })
     expect(await runtime.identity!(new AbortController().signal)).toBe(cursorKeySubject('team-key'))
     refuse = true
-    await expect(runtime.adoptApiKey!('bad-key')).rejects.toThrow('Grok Build refused this key.')
+    expect(await pasteCursorKey(runtime, '/tmp', 'bad-key')).toMatchObject({ success: false, error: expect.stringContaining('refused this key') })
     expect(await runtime.identity!(new AbortController().signal)).toBe(cursorKeySubject('team-key'))
   })
 
@@ -180,12 +158,12 @@ describe('Cursor keys', () => {
       },
       close: () => ({})
     })
-    await runtime.adoptApiKey!('user-key')
+    expect(await pasteCursorKey(runtime, '/tmp', 'user-key')).toMatchObject({ success: true })
     await expect(runtime.adapter.startTurn(
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
-      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
-      { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
+      { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
     )).rejects.toThrow(/Sign in to Work/)
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_out', message: expect.stringMatching(/refused/) })
     expect(runtime.configured()).toBe(false)

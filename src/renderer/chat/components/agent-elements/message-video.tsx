@@ -105,10 +105,12 @@ function useVideoStream(path: string | null, threadId: string | null, thumbnailS
     : { url: undefined };
 }
 
-export function MessageVideoTile({ video, threadId = null, thumbnailScope, onOpen, onDragStart }: {
+export function MessageVideoTile({ video, threadId = null, thumbnailScope, title, onOpen, onDragStart }: {
   video: MessageVideoSource | { filename: string; url: string };
   threadId?: string | null;
   thumbnailScope?: VideoThumbnailScope;
+  /** The tooltip, in place of the name. */
+  title?: string;
   onOpen: () => void;
   onDragStart?: DragEventHandler<HTMLButtonElement>;
 }) {
@@ -139,7 +141,7 @@ export function MessageVideoTile({ video, threadId = null, thumbnailScope, onOpe
       type="button"
       className="chat-video-tile rounded-an-message"
       aria-label={`Preview ${video.filename}`}
-      title={video.filename}
+      title={title ?? video.filename}
       onClick={onOpen}
       draggable={Boolean(onDragStart)}
       onDragStart={onDragStart}

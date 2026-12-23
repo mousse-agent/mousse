@@ -3,9 +3,7 @@
 // See THIRD_PARTY_NOTICES.md.
 
 /**
- * Mousse's canonical transcript (`NativeLlmContext`): the messages a thread keeps for handoffs,
- * fork and undo. The shape is the one pi-ai 0.85.1 writes, so stored transcripts read unchanged;
- * Mousse owns it from here and it no longer follows pi-ai upgrades.
+ * Pi-ai 0.85.1 message types used by agent definition turns and provider wire adapters.
  */
 
 export interface TextContent {

@@ -1,19 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChatMessage, TurnState } from '../src/shared/types'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotChatMessage, BotSummary } from '../src/shared/bots/personal/chat'
+import type { ChatMessage, QueuedMessage } from '../src/shared/types'
 import { clearBotLiveReplies, noteThreadMessage } from '../src/renderer/stores/botLiveReplies'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { setBotsClient, useBotsStore } from '../src/renderer/stores/botsStore'
-import { applyStreamedUpdates, clearAllLiveText } from '../src/renderer/stores/liveTextStore'
+import { clearAllLiveText } from '../src/renderer/stores/liveTextStore'
 import { createBotVoiceTarget } from '../src/renderer/voice/botVoiceTarget'
-import { createQuickChatVoiceTarget, createThreadVoiceTarget, type VoiceThreadSnapshot } from '../src/renderer/voice/threadVoiceTarget'
+import { createThreadVoiceTarget } from '../src/renderer/voice/threadVoiceTarget'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
-import { withVoiceToast } from '../src/renderer/pill/pillBotVoice'
 import { AT, fakeBots, message, summary } from './renderer/fakeBotsClient'
 
 const assistant = (id: string, turnId: string, content: string, streaming = false): ChatMessage =>
   ({ id, turnId, role: 'assistant', content, streaming, timestamp: AT })
-const turn = (id: string, phase: TurnState['phase']): TurnState =>
-  ({ threadId: 'thread', turnId: id, phase, updatedAt: AT })
 
 function read(target: VoiceTarget) {
   const events: Array<VoiceReply | string> = []
@@ -32,127 +30,8 @@ afterEach(() => {
   setBotsClient(null)
   useAppStore.setState(useAppStore.getInitialState(), true)
   useBotsStore.setState(useBotsStore.getInitialState(), true)
-})
-
-it('uses the thread Send callback and observes both the live overlay and the final transcript', async () => {
-  const old = assistant('old', 'previous', 'Old answer.')
-  useAppStore.setState({ activeThreadId: 'thread', messages: [old] })
-  const send = vi.fn(async () => {})
-  const target = createThreadVoiceTarget('thread', send)
-  const replies = read(target)
-  await target.send('A new question', { spoken: true })
-  expect(send).toHaveBeenCalledWith('A new question', { spoken: true })
-
-  const draft = assistant('answer', 'new', 'First', true)
-  useAppStore.setState({ turnStates: { thread: turn('new', 'streaming') }, messages: [old, draft] })
-  applyStreamedUpdates([{ ...draft, content: 'First sentence.' }], [old, draft], () => {
-    throw new Error('The incremental update should only reach the live overlay')
-  })
-  const tool: ChatMessage = { ...assistant('tool', 'new', 'Tool payload'), kind: 'tool_call' }
-  const last = assistant('last', 'new', 'The end.')
-  useAppStore.setState({
-    messages: [old, { ...draft, content: 'First sentence.', streaming: false }, tool, last],
-    turnStates: { thread: turn('new', 'completed') }
-  })
-  expect(replies.texts()).toEqual(['First', 'First sentence.', '', 'The end.', 'end new'])
-  expect(replies.events[2]).toMatchObject({ kind: 'tool' })
-  replies.stop()
-  useAppStore.setState({ activeThreadId: 'elsewhere', messages: [assistant('ignored', 'future', 'After voice chat ended.')] })
-  await expect(target.send('Do not send this to the other thread')).rejects.toThrow('conversation was closed')
-  expect(send).toHaveBeenCalledOnce()
-  expect(replies.events).toHaveLength(5)
-})
-
-it('starts Quick chat on the first send and ends even a turn with no reply text', async () => {
-  let snapshot: VoiceThreadSnapshot = { threadId: null, messages: [] }
-  let notify: (() => void) | undefined
-  const send = vi.fn(async () => {
-    snapshot = { threadId: 'quick', messages: [], turn: turn('quick-run', 'thinking') }
-    notify?.()
-  })
-  const target = createQuickChatVoiceTarget(send, {
-    getSnapshot: () => snapshot,
-    subscribe: (refresh) => { notify = refresh; return () => { notify = undefined } }
-  })
-  const replies = read(target)
-  expect(snapshot.threadId).toBeNull()
-  await target.send('First Quick chat message', { spoken: true })
-  expect(send).toHaveBeenCalledWith('First Quick chat message', { spoken: true })
-  snapshot = { ...snapshot, turn: turn('quick-run', 'completed') }
-  notify?.()
-  expect(replies.texts()).toEqual(['end quick-run'])
-  snapshot = { ...snapshot, turn: turn('failed-too-fast', 'failed') }
-  notify?.()
-  expect(replies.texts()).toEqual(['end quick-run', 'end failed-too-fast'])
-  replies.stop()
-})
-
-describe('a reply that lands after its turn settled', () => {
-  const old = assistant('old', 'previous', 'Old answer.')
-  function open(settled = 'previous') {
-    useAppStore.setState({ activeThreadId: 'thread', messages: [old], turnStates: { thread: turn(settled, 'completed') } })
-    return read(createThreadVoiceTarget('thread', async () => {}))
-  }
-  const settle = (id: string) => {
-    useAppStore.setState({ turnStates: { thread: turn(id, 'thinking') } })
-    useAppStore.setState({ turnStates: { thread: turn(id, 'completed') } })
-  }
-
-  it('is spoken once and ends its turn again; later edits stay quiet', () => {
-    const replies = open()
-    settle('fast')
-    expect(replies.texts()).toEqual(['end fast'])
-    const answer = assistant('answer', 'fast', 'Here is a reply.')
-    useAppStore.setState({ messages: [old, answer] })
-    expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
-    useAppStore.setState({ messages: [old, { ...answer, content: 'Here is a reply, edited.' }] })
-    useAppStore.setState({ messages: [old, { ...answer, content: 'Here is a reply, edited.' }, assistant('more', 'fast', 'More.')] })
-    expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
-    replies.stop()
-  })
-
-  it('is dropped once a newer turn started', () => {
-    const replies = open()
-    settle('fast')
-    useAppStore.setState({ turnStates: { thread: turn('next', 'thinking') } })
-    useAppStore.setState({ messages: [old, assistant('answer', 'fast', 'Stale reply.')] })
-    expect(replies.texts()).toEqual(['end fast'])
-    replies.stop()
-  })
-
-  it('is dropped when a newer turn took over straight from it', () => {
-    const replies = open()
-    useAppStore.setState({ turnStates: { thread: turn('a', 'thinking') } })
-    useAppStore.setState({ turnStates: { thread: turn('b', 'streaming') } })
-    useAppStore.setState({ turnStates: { thread: turn('b', 'completed') }, messages: [old, assistant('late-a', 'a', 'Stale A.')] })
-    expect(replies.texts()).toEqual(['end a', 'end b'])
-    replies.stop()
-  })
-
-  it('keeps a silently settled turn’s allowance when an earlier late reply lands in the same update', () => {
-    const replies = open()
-    settle('a')
-    useAppStore.setState({ turnStates: { thread: turn('b', 'completed') }, messages: [old, assistant('late-a', 'a', 'Late A.')] })
-    useAppStore.setState({ messages: [old, assistant('late-a', 'a', 'Late A.'), assistant('late-b', 'b', 'Late B.')] })
-    expect(replies.texts()).toEqual(['end a', 'end b', 'Late A.', 'end a', 'Late B.', 'end b'])
-    replies.stop()
-  })
-
-  it('is dropped for a turn that already spoke, so an interrupted reply does not resume', () => {
-    const replies = open()
-    useAppStore.setState({ turnStates: { thread: turn('spoke', 'streaming') }, messages: [old, assistant('first', 'spoke', 'First.')] })
-    useAppStore.setState({ turnStates: { thread: turn('spoke', 'completed') } })
-    useAppStore.setState({ messages: [old, assistant('first', 'spoke', 'First.'), assistant('second', 'spoke', 'Second.')] })
-    expect(replies.texts()).toEqual(['First.', 'end spoke'])
-    replies.stop()
-  })
-
-  it('is dropped for a turn that settled before voice chat opened', () => {
-    const replies = open('before')
-    useAppStore.setState({ messages: [old, assistant('answer', 'before', 'Not for voice.')] })
-    expect(replies.texts()).toEqual([])
-    replies.stop()
-  })
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to the posted answer when the chat changes to %s', async (next) => {
@@ -160,6 +39,8 @@ it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to t
   const service = fakeBots({ bots: [idle] })
   setBotsClient(service.client)
   useBotsStore.setState({ profileId: 'profile', bots: [idle], drafts: { bot: 'Keep my typed draft' } })
+  const send = service.client.send
+  service.client.send = vi.fn(async (...args) => ({ ...await send(...args), activationId: 'run' }))
   const target = createBotVoiceTarget('bot')
   const replies = read(target)
   await target.send('Spoken question')
@@ -168,7 +49,8 @@ it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to t
 
   vi.mocked(service.client.send).mockRejectedValueOnce(new Error('Bot send was refused'))
   await expect(target.send('Unsent speech')).rejects.toThrow('Bot send was refused')
-  expect(useBotsStore.getState().drafts.bot).toBe('Keep my typed draft')
+  // Refused words wait in the composer, after what is written there.
+  expect(useBotsStore.getState().drafts.bot).toBe('Keep my typed draft\nUnsent speech')
 
   useBotsStore.setState({ bots: [{ ...idle, chat: { activationId: 'run' } }] })
   noteThreadMessage('home', assistant('home-reply', 'run', 'Here is', true), false)
@@ -181,47 +63,11 @@ it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to t
   })
   expect(replies.texts()).toEqual(['Here is'])
   useBotsStore.setState({
-    chats: { bot: { messages: [answered], hasMore: false, loadingOlder: false } }
+    chats: { bot: { messages: [answered], hasMore: false, loadingOlder: false, loaded: true, stale: false, open: [] } }
   })
   expect(replies.texts()).toEqual(['Here is', 'Here is my answer.', 'end run'])
   expect(replies.events[1]).toMatchObject({ botId: 'bot', rowId: 'home-reply' })
   replies.stop()
-})
-
-it('ends with the bot’s error when the service saves a message but refuses to start a turn', async () => {
-  const idle = summary('bot', { work: [] })
-  const service = fakeBots({ bots: [idle] })
-  const send = service.client.send
-  service.client.send = async (...args) => ({ ...await send(...args), activationId: 'run' })
-  setBotsClient(service.client)
-  const refusal = (seq: number, id: string, text: string, activationId?: string) =>
-    message(seq, { id, activationId, author: 'bot', kind: 'error', text: '', error: { text } })
-  const previous = refusal(1, 'old-refusal', 'Old error')
-  const cache = { messages: [previous], hasMore: false, loadingOlder: false }
-  useBotsStore.setState({ profileId: 'profile', bots: [idle], chats: { bot: cache } })
-  const target = createBotVoiceTarget('bot')
-  const reply = vi.fn()
-  const ended = vi.fn()
-  const stopReplies = target.onReply(reply)
-  const stopEnds = target.onTurnEnd(ended)
-  await target.send('May I start?')
-
-  const [saved] = service.chats.bot
-  const rejected = refusal(saved.seq + 1, 'refusal', 'Permission was refused')
-  const messages = [previous, saved, rejected]
-  useBotsStore.setState({ chats: { bot: { ...cache, messages } } })
-  expect(ended).toHaveBeenNthCalledWith(1, 'refusal', 'Permission was refused')
-  await target.send('Try again')
-  useBotsStore.setState({ bots: [{ ...idle, chat: { activationId: 'run' } }] })
-  const next = useBotsStore.getState().chats.bot!.messages.at(-1)!
-  const failed = refusal(next.seq + 1, 'failed', 'The run failed', 'run')
-  useBotsStore.setState({ chats: { bot: { ...cache, messages: [...messages, next, failed] } } })
-  useBotsStore.setState({ bots: [idle] })
-  expect(ended).toHaveBeenNthCalledWith(2, 'run', 'The run failed')
-  expect(ended).toHaveBeenCalledTimes(2)
-  expect(reply).not.toHaveBeenCalled()
-  stopReplies()
-  stopEnds()
 })
 
 it('keeps the spoken turn open when unrelated bot work fails', async () => {
@@ -251,56 +97,304 @@ it('keeps the spoken turn open when unrelated bot work fails', async () => {
   stop()
 })
 
-it('keeps a late reply to an earlier turn out of the toast of a question queued after it', async () => {
-  const replies = new Set<(row: VoiceReply) => void>()
-  const ends = new Set<(turnId: string) => void>()
-  const inner: VoiceTarget = {
-    send: async () => {},
-    onReply: (listener) => { replies.add(listener); return () => replies.delete(listener) },
-    onTurnEnd: (listener) => { ends.add(listener); return () => ends.delete(listener) },
-    conversation: () => null
-  }
-  const toast = { show: vi.fn(), reply: vi.fn(), end: vi.fn() }
-  const target = withVoiceToast(inner, toast)
-  const stop = [target.onReply(() => {}), target.onTurnEnd(() => {})]
-  await target.send('First question')
-  await target.send('Queued question')
-  const end = (turnId: string) => { for (const listener of ends) listener(turnId) }
-  const reply = (turnId: string, text: string) => { for (const listener of replies) listener({ turnId, rowId: turnId, text }) }
-  // Turn A settles before its short reply arrives, then the late reply ends A again.
-  end('a')
-  expect(toast.show).toHaveBeenLastCalledWith('Queued question')
-  reply('a', 'Answer to the first.')
-  end('a')
-  expect(toast.reply).not.toHaveBeenCalled()
-  expect(toast.end).not.toHaveBeenCalled()
-  reply('b', 'Answer to the queued one.')
-  end('b')
-  expect(toast.reply).toHaveBeenLastCalledWith('Answer to the queued one.')
-  expect(toast.end).toHaveBeenCalledOnce()
-  for (const off of stop) off()
+it('emits bot turn attachments on turn end without double-counting extracted local images in live or posted text', async () => {
+  const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
+  const service = fakeBots({ bots: [bot] })
+  setBotsClient(service.client)
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const target = createBotVoiceTarget('bot')
+  const ended = vi.fn()
+  const replied = vi.fn()
+  const stopEnd = target.onTurnEnd(ended)
+  const stopReply = target.onReply(replied)
+
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.', true), false)
+  await vi.waitFor(() => expect(replied).toHaveBeenCalledWith(expect.objectContaining({ rowId: 'home-reply', text: 'Look at this.' })))
+
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.png)\n\nHere are the details.', true), false)
+  await vi.waitFor(() => expect(replied).toHaveBeenCalledWith(expect.objectContaining({ rowId: 'home-reply', text: 'Look at this.\n\nHere are the details.' })))
+
+  const reply = message(1, {
+    id: 'answer',
+    author: 'bot',
+    kind: 'text',
+    activationId: 'chat',
+    text: 'Look at this.\n\n![shot](file:///tmp/shot.png)\n\nHere are the details.',
+    applets: [{ reference: { appletId: 'a1', revisionId: 'r1', sourceHash: 'h', title: 'Calc', description: 'calc' } }] as never
+  })
+  useBotsStore.setState({
+    bots: [{ ...bot, chat: undefined }],
+    chats: { bot: { messages: [reply], hasMore: false, loadingOlder: false, loaded: true, stale: false, open: [] } }
+  })
+  expect(ended).toHaveBeenCalledExactlyOnceWith('chat', undefined, { applets: ['Calc'], images: 1 })
+  expect(replied).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Look at this.\n\nHere are the details.' }))
+  stopEnd()
+  stopReply()
 })
 
-it('surfaces a bot chat turn’s tool calls between its words, sorted for wait cues', async () => {
-  const bot = summary('bot', { homeThreadId: 'home', work: [], chat: { activationId: 'run' } })
-  setBotsClient(fakeBots({ bots: [bot] }).client)
-  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
-  const replies = read(createBotVoiceTarget('bot'))
+describe('a thread: one turn, one answer', () => {
+  let target: VoiceTarget
+  let replies: ReturnType<typeof read>
+  let send: ReturnType<typeof vi.fn<VoiceTarget['send']>>
+  let queueChanged: (update: { threadId: string; items: QueuedMessage[] }) => void
 
-  noteThreadMessage('home', assistant('home-opening', 'run', 'Let me look that up.', true), true)
-  await vi.waitFor(() => expect(replies.texts()).toEqual(['Let me look that up.']))
-  const tool: ChatMessage = {
-    id: 'home-tool', turnId: 'run', role: 'assistant', kind: 'claude_tool_call', content: '', timestamp: AT,
-    toolCall: { title: 'Search', summary: '', details: [], toolName: 'WebSearch', status: 'processing' }
+  const user = (id: string, content: string, more: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'user', content, timestamp: AT, ...more })
+  const show = (...messages: ChatMessage[]) => useAppStore.setState({ messages })
+  const running = (turnId: string, phase = 'streaming') => useAppStore.setState({ turnStates: { thread: { turnId, phase } } as never })
+  const ended = (turnId: string) => useAppStore.setState({ turnStates: { thread: { turnId, phase: 'completed' } } as never })
+  const queue = (...items: Array<Partial<QueuedMessage>>) => queueChanged({ threadId: 'thread', items: items.map((item) => ({ threadId: 'thread', state: 'queued', intent: 'steer', ...item }) as QueuedMessage) })
+
+  beforeEach(() => {
+    vi.stubGlobal('window', { mousse: { queue: { onUpdated: (listener: typeof queueChanged) => { queueChanged = listener; return () => {} } } } })
+    useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
+    send = vi.fn<VoiceTarget['send']>(async () => {})
+    target = createThreadVoiceTarget('thread', send)
+    replies = read(target)
+  })
+  afterEach(() => replies.stop())
+
+  it('words said before the first sound join the turn, and only what it writes after reading them is heard', async () => {
+    const asked = user('u1', 'What is on?', { turnId: 't1' })
+    await target.send('What is on?', { requestId: 'r1' })
+    show(asked)
+    running('t1')
+    await target.send('And on Friday', { requestId: 'r2' })
+    queue({ id: 'q2', content: 'And on Friday', clientRequestId: 'r2' })
+    // Written without the second question, and still growing while it waits to be read.
+    show(asked, assistant('a1', 't1', 'Today the', true))
+    show(asked, assistant('a1', 't1', 'Today the dentist at nine.'))
+    expect(replies.texts()).toEqual([])
+
+    queue()
+    const steer = user('q2', 'And on Friday', { steered: true })
+    show(asked, assistant('a1', 't1', 'Today the dentist at nine.'), steer)
+    show(asked, assistant('a1', 't1', 'Today the dentist at nine. Late.'), steer, assistant('a2', 't1', 'Dentist today, a film on Friday.', true))
+    expect(replies.texts()).toEqual(['Dentist today, a film on Friday.'])
+    show(asked, assistant('a1', 't1', 'Today the dentist at nine. Late.'), steer, assistant('a2', 't1', 'Dentist today, a film on Friday.'))
+    ended('t1')
+    expect(replies.texts()).toHaveLength(2)
+    expect(target.status()).toEqual({ card: false, awaiting: false })
+  })
+
+  it('words said mid-reply end what was being read; an agent that takes them only at its next step lets out no half sentence of the old answer', async () => {
+    const asked = user('u1', 'Tell me a story', { turnId: 't1' })
+    await target.send('Tell me a story', { requestId: 'r1' })
+    running('t1')
+    show(asked, assistant('a1', 't1', 'Once upon a time', true))
+    expect(replies.texts()).toEqual(['Once upon a time'])
+
+    await target.send('Make it short', { requestId: 'r2' })
+    queue({ id: 'q2', content: 'Make it short', clientRequestId: 'r2' })
+    for (const text of ['Once upon a time there was', 'Once upon a time there was a mouse who']) show(asked, assistant('a1', 't1', text, true))
+    show(asked, assistant('a1', 't1', 'Once upon a time there was a mouse who sang.'), assistant('a2', 't1', 'It sang every'))
+    expect(replies.texts()).toEqual(['Once upon a time'])
+
+    const steer = user('q2', 'Make it short', { steered: true })
+    const old = [asked, assistant('a1', 't1', 'Once upon a time there was a mouse who sang.'), assistant('a2', 't1', 'It sang every night.')]
+    show(...old, steer)
+    show(...old, steer, assistant('a3', 't1', 'A mouse sang. The end.'))
+    ended('t1')
+    const heard = replies.events.filter((event) => typeof event !== 'string').map(({ text }) => text)
+    expect(heard).toEqual(['Once upon a time', 'A mouse sang. The end.'])
+    // The new answer is one of its own, so the session starts it afresh.
+    const ids = replies.events.filter((event) => typeof event !== 'string').map(({ turnId }) => turnId)
+    expect(new Set(ids).size).toBe(2)
+  })
+
+  it('words its turn never read become the next turn, which is followed and read once', async () => {
+    const asked = user('u1', 'What is on?', { turnId: 't1' })
+    await target.send('What is on?', { requestId: 'r1' })
+    running('t1')
+    show(asked)
+    await target.send('And on Friday', { requestId: 'r2' })
+    queue({ id: 'q2', content: 'And on Friday', clientRequestId: 'r2' })
+    const first = assistant('a1', 't1', 'The dentist at nine.')
+    show(asked, first)
+    ended('t1')
+    // It comes back under a new id, as the queue makes it.
+    queue({ id: 'q3', content: 'And on Friday', source: 'steer-late', intent: 'queue' } as Partial<QueuedMessage>)
+    expect(target.status().awaiting).toBe(true)
+    expect(replies.texts().filter((text) => !text.startsWith('end'))).toEqual([])
+
+    queue()
+    running('t2')
+    show(asked, first, user('u2', 'And on Friday', { turnId: 't2', queueItemId: 'q3' }))
+    show(asked, first, user('u2', 'And on Friday', { turnId: 't2', queueItemId: 'q3' }), assistant('a2', 't2', 'A film.'))
+    ended('t2')
+    expect(replies.texts().filter((text) => !text.startsWith('end'))).toEqual(['A film.'])
+    expect(replies.texts().at(-1)).toBe('end t2')
+    expect(target.status().awaiting).toBe(false)
+  })
+
+  it('words sent just as the turn ends get their own turn, and the finished reply is dropped', async () => {
+    const asked = user('u1', 'What is on?', { turnId: 't1' })
+    await target.send('What is on?', { requestId: 'r1' })
+    running('t1')
+    show(asked, assistant('a1', 't1', 'The dentist', true))
+    const sent = Promise.withResolvers<void>()
+    send.mockReturnValueOnce(sent.promise)
+    const sending = target.send('Which dentist?', { requestId: 'r2' })
+    show(asked, assistant('a1', 't1', 'The dentist at nine.'))
+    ended('t1')
+    sent.resolve()
+    await sending
+    running('t2')
+    show(asked, assistant('a1', 't1', 'The dentist at nine.'), user('u2', 'Which dentist?', { turnId: 't2' }), assistant('a2', 't2', 'Doctor Rao.'))
+    ended('t2')
+    expect(replies.texts().filter((text) => !text.startsWith('end'))).toEqual(['The dentist', 'Doctor Rao.'])
+  })
+
+  it('stands at a card while a question or an approval is open, and owes the answer again once it is gone', async () => {
+    await target.send('Book it', { requestId: 'r1' })
+    running('t1')
+    show(user('u1', 'Book it', { turnId: 't1' }))
+    expect(target.status()).toEqual({ card: false, awaiting: true })
+    running('t1', 'awaiting_input')
+    expect(target.status()).toMatchObject({ card: true })
+    running('t1')
+    expect(target.status()).toEqual({ card: false, awaiting: true })
+  })
+
+  it('says why an answer will not come soon: a usage limit, the queue after a moment, a computer that is offline', async () => {
+    vi.useFakeTimers()
+    const stalled = vi.fn()
+    const stop = target.onStatus(() => stalled(target.status().stalled))
+    await target.send('What is on?', { requestId: 'r1' })
+    show(user('u1', 'What is on?', { turnId: 't1' }))
+    running('t1', 'paused')
+    expect(target.status().stalled).toBe('paused')
+    running('t1')
+    expect(target.status().stalled).toBeUndefined()
+    useAppStore.setState({ threads: [{ id: 'thread', offline: true }] as never })
+    expect(target.status().stalled).toBe('offline')
+    useAppStore.setState({ threads: [{ id: 'thread' }] as never })
+    ended('t1')
+
+    await target.send('Next', { requestId: 'r2' })
+    queue({ id: 'q2', content: 'Next', clientRequestId: 'r2', intent: 'queue' })
+    expect(target.status().stalled).toBeUndefined()
+    vi.advanceTimersByTime(4_000)
+    expect(target.status().stalled).toBe('queued')
+    expect(stalled).toHaveBeenLastCalledWith('queued')
+    stop()
+  })
+
+  it('stops waiting for a turn that never comes', async () => {
+    vi.useFakeTimers()
+    await target.send('Hello?', { requestId: 'r1' })
+    expect(target.status().awaiting).toBe(true)
+    vi.advanceTimersByTime(10_000)
+    expect(target.status().awaiting).toBe(false)
+  })
+})
+
+describe('a bot: one turn, one answer', () => {
+  let service: ReturnType<typeof fakeBots>
+  let target: VoiceTarget
+  let replies: ReturnType<typeof read>
+  let joins: string
+  const idle = summary('bot', { homeThreadId: 'home', work: [] })
+
+  const chat = (activationId: string | null, more: Partial<BotSummary> = {}) =>
+    useBotsStore.setState({ bots: [{ ...idle, ...(activationId ? { chat: { activationId } } : {}), ...more }] })
+  const rows = () => useBotsStore.getState().chats.bot!.messages
+  const put = (messages: BotChatMessage[], open: BotChatMessage[] = []) =>
+    useBotsStore.setState({ chats: { bot: { messages, hasMore: false, loadingOlder: false, loaded: true, stale: false, open } } })
+  const post = (activationId: string, text: string, more: Partial<BotChatMessage> = {}) =>
+    put([...rows(), message((rows().at(-1)?.seq ?? 0) + 1, { id: `p${rows().length}`, author: 'bot', kind: 'text', activationId, text, ...more })])
+  /** The bot's reply as its home thread writes it, shown at the next frame. */
+  const writes = async (id: string, turn: string, text: string) => {
+    noteThreadMessage('home', assistant(id, turn, text, true), false)
+    await new Promise((resolve) => setTimeout(resolve, 40))
   }
-  noteThreadMessage('home', tool, true)
-  await vi.waitFor(() => expect(replies.events).toHaveLength(2))
-  expect(replies.events[1]).toMatchObject({ botId: 'bot', turnId: 'run', rowId: 'home-tool', kind: 'tool', toolCategory: 'search' })
+  const reads = (text: string) => noteThreadMessage('home', { id: `s-${text}`, role: 'user', content: `The owner added:\n${text}`, timestamp: AT }, true)
+  const heard = () => replies.texts().filter((text) => !text.startsWith('end'))
 
-  noteThreadMessage('home', assistant('home-after', 'run', 'It is sunny today.', true), true)
-  await vi.waitFor(() => expect(replies.events).toHaveLength(3))
-  expect(replies.events[2]).toMatchObject({ rowId: 'home-after', text: 'It is sunny today.' })
-  // The tool row is reported once, never again as the live words change.
-  expect(replies.events.filter((event) => typeof event !== 'string' && event.kind === 'tool')).toHaveLength(1)
-  replies.stop()
+  beforeEach(() => {
+    service = fakeBots({ bots: [idle] })
+    const send = service.client.send
+    joins = 'run-1'
+    service.client.send = vi.fn(async (...args) => ({ ...await send(...args), activationId: joins }))
+    setBotsClient(service.client)
+    useBotsStore.setState({ profileId: 'profile', bots: [idle] })
+    target = createBotVoiceTarget('bot')
+    replies = read(target)
+  })
+  afterEach(() => replies.stop())
+
+  it('words that join the running turn are answered by what it writes after it read them', async () => {
+    await target.send('Tell me a story')
+    chat('run-1')
+    await writes('h1', 'run-1', 'Once upon a time')
+    expect(heard()).toEqual(['Once upon a time'])
+    await target.send('Make it short')
+    await writes('h1', 'run-1', 'Once upon a time there was a')
+    await writes('h1', 'run-1', 'Once upon a time there was a mouse.')
+    expect(heard()).toEqual(['Once upon a time'])
+
+    reads('Make it short')
+    await writes('h2', 'run-1', 'A mouse sang.')
+    post('run-1', 'A mouse sang.')
+    chat(null)
+    expect(heard()).toEqual(['Once upon a time', 'A mouse sang.'])
+    expect(target.status().awaiting).toBe(false)
+  })
+
+  it('words the turn never read are answered by the turn they move to', async () => {
+    await target.send('Tell me a story')
+    chat('run-1')
+    await writes('h1', 'run-1', 'Once upon')
+    await target.send('Make it short')
+    post('run-1', 'Once upon a time there was a mouse.')
+    chat(null)
+    expect(heard()).toEqual(['Once upon'])
+    expect(target.status().awaiting).toBe(true)
+    chat('run-2')
+    post('run-2', 'A mouse sang.')
+    chat(null)
+    expect(heard()).toEqual(['Once upon', 'A mouse sang.'])
+  })
+
+  it('stands at the chat\'s own question; words said over it are answered by their own turn, not by the answer\'s', async () => {
+    const question = message(5, { id: 'ask', author: 'bot', kind: 'text', activationId: 'run-0', text: 'Which flat?', question: { questionId: 'q', choices: [], other: true, status: 'open' } })
+    put([question], [question])
+    expect(target.status().card).toBe(true)
+    joins = 'run-held'
+    await target.send('Also check the parking')
+    put(rows().map((row) => row.author === 'owner' ? { ...row, waitsForAnswer: true } : row), [question])
+    // The tapped answer's turn.
+    put(rows().map((row) => row.id === 'ask' ? { ...row, question: { ...row.question!, status: 'answered' } } : row))
+    chat('run-tap')
+    expect(target.status()).toMatchObject({ card: false, awaiting: true })
+    post('run-tap', 'Booked flat B.')
+    expect(heard()).toEqual(['Which flat?'])
+
+    put(rows().map(({ waitsForAnswer: _, ...row }) => row))
+    chat('run-held')
+    post('run-held', 'There is parking.')
+    chat(null)
+    expect(heard()).toEqual(['Which flat?', 'There is parking.'])
+  })
+
+  it('a card of its background work, or one passed on from a thread, holds nothing', () => {
+    const question = { questionId: 'q', choices: [], other: true, status: 'open' as const }
+    const work = message(5, { id: 'w', author: 'bot', kind: 'text', activationId: 'job', question: { ...question, work: true } })
+    const thread = message(6, { id: 't', author: 'bot', kind: 'text', activationId: 'x', question: { ...question, thread: { threadId: 'th', title: 'T' } } })
+    const ask = message(7, { id: 'a', author: 'bot', kind: 'text', activationId: 'job', ask: { askId: 'a', title: 'use the browser', note: '', status: 'open' } as never })
+    put([work, thread, ask], [work, thread, ask])
+    expect(target.status().card).toBe(false)
+    const mine = message(4, { id: 'm', author: 'owner', kind: 'text', activationId: 'job' })
+    put([mine, work, thread, ask], [work, thread, ask])
+    expect(target.status().card).toBe(true)
+  })
+
+  it('says it is paused or offline while an answer is owed', async () => {
+    await target.send('What is on?')
+    chat(null, { state: 'paused' })
+    expect(target.status().stalled).toBe('paused')
+    chat('run-1', { lives: { node: 'n', name: 'Mac', offline: true } })
+    expect(target.status().stalled).toBe('offline')
+    chat('run-1')
+    expect(target.status().stalled).toBeUndefined()
+  })
 })

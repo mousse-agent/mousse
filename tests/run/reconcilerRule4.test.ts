@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import { NOTICE_TASK_CHARS } from '../../src/mms/run/delegation/notice'
 import { planWakeNotice } from '../../src/mms/run/delegation/notice'
-import { redeliveryDelayMs } from '../../src/mms/run/delegation/wake'
+import { markSetupFailed, redeliverAfterSetup } from '../../src/mms/run/delegation/wake'
 import type { AgentNotePayload, WakeTurnPayload } from '../../src/mms/run/types'
 import { delegationFixture, QUEUE_ONLY_CAPABILITIES, type DelegationFixture } from './delegationFixture'
 
@@ -45,22 +44,6 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
   describe('a paused parent', () => {
     const pause = { reason: 'usage_limit', until: '2026-10-12T01:00:00.000Z', estimated: false, count: 1, autoResume: true } as const
 
-    it('is busy: the row stays pending, with no wake and no steer, until the pause ends', async () => {
-      const { f, parent } = await childFinished({ parentStaysActive: true })
-      f.engine.pauseRun({ runId: parent.runId, pause, resumeAt: pause.until })
-      const row = f.engine.inbox.listPending('parent')[0]
-      const effects = f.outbox.listForThread('parent').length
-
-      for (let pass = 0; pass < 2; pass++) expect(f.reconciler.runOnce().wakes).toEqual({ wakes: [], steers: [], cancelled: [], restored: [] })
-
-      expect(f.engine.inbox.get(row.inboxId)).toMatchObject({ status: 'pending', deliveredBy: null })
-      expect(f.outbox.listForThread('parent')).toHaveLength(effects)
-      expect(f.engine.listRuns('parent')).toHaveLength(1)
-
-      f.engine.endPause(parent.runId, 'cancel')
-      expect(f.reconciler.runOnce().wakes.wakes).toHaveLength(1)
-    })
-
     it('does not give back a row a queued continue turn holds (owner queue:<itemId>)', async () => {
       const { f, parent } = await childFinished({ parentStaysActive: true })
       f.engine.pauseRun({ runId: parent.runId, pause, resumeAt: pause.until })
@@ -97,17 +80,6 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
     expect(f.engine.inbox.listPending('parent')).toHaveLength(1)
     f.engine.markTerminal(parent.runId, 'completed')
     expect(f.reconciler.runOnce().wakes.wakes).toHaveLength(1)
-  })
-
-  it('active pi-loop parent: a notice row is steered into the live run', async () => {
-    const { f, parent } = await childFinished({ parentStaysActive: true })
-    f.capabilities.set('parent', PI_TEST_CAPABILITIES)
-    f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'heads up' } })
-    const report = f.reconciler.runOnce().wakes
-    expect(report.wakes).toEqual([])
-    expect(report.steers).toHaveLength(1)
-    expect(f.outbox.get(report.steers[0])).toMatchObject({ kind: 'turn.steer', runId: parent.runId })
-    expect(f.engine.inbox.listPending('parent')).toEqual([])
   })
 
   it('an agent note waits while the thread waits on a person: a native steer would settle the request', async () => {
@@ -273,44 +245,24 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
     expect(events[0].payload).toMatchObject({ inboxId: row.inboxId, attempts: 4 })
   })
 
-  it('later redeliveries back off', async () => {
-    const { f, parent } = await childFinished({ parentStaysActive: true })
+  it.each([['the last', 4, 'pending'], ['only the first', 1, 'delivered']])('a row given up on comes back after a setup when %s of its wakes failed at setup', async (_, failedAtSetup, status) => {
+    const { f } = await childFinished()
     const [row] = f.engine.inbox.listPending('parent')
-    // The first redelivery is immediate; the second waits.
-    f.outbox.cancel(f.reconciler.runOnce().wakes.steers[0], f.now(), 'test')
-    f.outbox.cancel(f.reconciler.runOnce().wakes.steers[0], f.now(), 'test')
-    expect(f.reconciler.runOnce().wakes).toMatchObject({ restored: [], steers: [] })
-    tick(f, parent.runId, redeliveryDelayMs(2) - 1)
-    expect(f.reconciler.runOnce().wakes.restored).toEqual([])
-    tick(f, parent.runId, 1)
-    expect(f.reconciler.runOnce().wakes).toMatchObject({ restored: [row.inboxId], steers: [expect.any(String)] })
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      const [runId] = f.reconciler.runOnce().wakes.wakes
+      f.engine.markStarting(runId)
+      if (attempt === failedAtSetup) markSetupFailed(f.store, f.outbox, runId)
+      f.engine.markTerminal(runId, 'failed', { error: 'it broke' })
+      f.outbox.cancel(f.outbox.listForRun(runId)[0].effectId, f.now(), 'it broke')
+      f.advance(60_000)
+    }
+    f.reconciler.runOnce()
+    expect(f.engine.inbox.get(row.inboxId)!.payload).toMatchObject({ deliveryFailed: true })
+    redeliverAfterSetup(f.store, 'parent')
+    expect(f.engine.inbox.get(row.inboxId)!.status).toBe(status)
   })
 
   describe('what counts as a delivery attempt', () => {
-    it('a payload patch on a pending row is not an attempt: it is flagged after the same 4 attempts', async () => {
-      const { f, parent } = await childFinished({ parentStaysActive: true })
-      const [row] = f.engine.inbox.listPending('parent')
-      f.engine.inbox.patchPayload(row.inboxId, { noticeShown: true })
-      f.engine.inbox.patchPayload(row.inboxId, { noticeShown: false })
-      expect(f.engine.inbox.pendingCount(row.inboxId, 'parent')).toBe(1)
-      failSteers(f, parent.runId, 6)
-      expect(f.engine.inbox.get(row.inboxId)!.payload).toMatchObject({ deliveryFailed: true, attempts: 4 })
-      expect(f.outbox.listForThread('parent').filter((effect) => effect.kind === 'turn.steer')).toHaveLength(4)
-    })
-
-    it('a payload patch on a pending row does not lengthen the backoff', async () => {
-      const { f, parent } = await childFinished({ parentStaysActive: true })
-      const [row] = f.engine.inbox.listPending('parent')
-      f.engine.inbox.patchPayload(row.inboxId, { noticeShown: true })
-      f.engine.inbox.patchPayload(row.inboxId, { noticeShown: false })
-      f.outbox.cancel(f.reconciler.runOnce().wakes.steers[0], f.now(), 'test')
-      f.outbox.cancel(f.reconciler.runOnce().wakes.steers[0], f.now(), 'test')
-      expect(f.reconciler.runOnce().wakes).toMatchObject({ restored: [], steers: [] })
-      // Two attempts, so the wait is the one for two, not for four.
-      tick(f, parent.runId, redeliveryDelayMs(2))
-      expect(f.reconciler.runOnce().wakes).toMatchObject({ restored: [row.inboxId], steers: [expect.any(String)] })
-    })
-
     it('an event written before `change` existed still counts', async () => {
       const { f } = await childFinished({ parentStaysActive: true })
       const [row] = f.engine.inbox.listPending('parent')

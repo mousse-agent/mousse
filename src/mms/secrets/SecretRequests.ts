@@ -72,12 +72,12 @@ export class SecretRequests extends EventEmitter {
 
   constructor(private readonly vault: SecretVault, private readonly now: () => number = Date.now, private readonly options: SecretRequestsOptions = {}) {
     super()
-    // Every open thread stream of a paired device listens for its thread's requests (`MmsThreadSource`): many at once.
+    // Every open thread view of another device listens for its thread's requests (`src/mms/bridge/live/thread.ts`): many at once.
     this.setMaxListeners(0)
   }
 
   /** Puts a card in the thread and waits for the person. */
-  request(threadId: string, input: SecretRequestInput, options: { signal?: AbortSignal; timeoutMs?: number; detach?: boolean } = {}): Promise<SecretRequestOutcome> {
+  request(threadId: string, input: SecretRequestInput, options: { signal?: AbortSignal; timeoutMs?: number; detach?: boolean; setByRun?: string } = {}): Promise<SecretRequestOutcome> {
     const label = input.label.trim().slice(0, 120)
     const reason = input.reason.trim().slice(0, 600)
     const link = safeSecretLink(input.link)
@@ -105,7 +105,7 @@ export class SecretRequests extends EventEmitter {
         if (timer) clearTimeout(timer)
         options.signal?.removeEventListener('abort', onAbort)
         this.emit('changed', { threadId })
-        if (entry.detached) this.postLate(threadId, requestId, label, outcome)
+        if (entry.detached) this.postLate(threadId, requestId, label, outcome, options.setByRun)
         else resolve(outcome)
       }
       const detach = (): void => {
@@ -132,7 +132,7 @@ export class SecretRequests extends EventEmitter {
   }
 
   /** A detached request was answered, reused or declined: the thread's inbox hears it once, by name, never the value. */
-  private postLate(threadId: string, requestId: string, label: string, outcome: SecretRequestOutcome): void {
+  private postLate(threadId: string, requestId: string, label: string, outcome: SecretRequestOutcome, setByRun?: string): void {
     if (outcome.kind !== 'stored' && outcome.kind !== 'saved_reused' && outcome.kind !== 'declined') return
     const text = outcome.kind === 'declined'
       ? `The user declined your secret request for ${label}. Nothing was stored. Carry on without it, and do not ask for it again unless the user asks you to.`
@@ -143,7 +143,8 @@ export class SecretRequests extends EventEmitter {
       label: outcome.kind === 'declined' ? `Secret declined · ${label}` : `Secret given · ${label}`,
       brief: `Asked for ${label}`,
       text,
-      attention: 'needed'
+      attention: 'needed',
+      ...(setByRun ? { setByRun } : {})
     }
     try {
       this.options.post?.(threadId, payload, `secret-request:${requestId}`)
@@ -229,7 +230,7 @@ export function secretOutcomeText(outcome: SecretRequestOutcome): { text: string
     case 'stored':
     case 'saved_reused': {
       const kept = outcome.kind === 'saved_reused' ? 'a saved secret' : outcome.keep === 'thread' ? 'for this thread only' : outcome.keep === 'day' ? 'for 24 hours' : 'saved in Settings'
-      if (outcome.binding?.signIn) return { text: `${secretGivenSentence(outcome.name, kept)} It is the password for signing in at ${outcome.binding.host}. To sign in, open the site's sign-in page in your browser, fill the other fields yourself, and fill its password field with browser_act {"type": "fill", "target": <the password field>, "secret": "${outcome.name}"}. Mousse types it only into a password field on ${outcome.binding.host}; you never see it.` }
+      if (outcome.binding?.signIn) return { text: `${secretGivenSentence(outcome.name, kept)} It is the password for signing in at ${outcome.binding.host}. To sign in, open the site's sign-in page in your browser, fill the other fields yourself, click its password field, then type the password with browser_act {"action": "type", "secret": "${outcome.name}"}. Mousse types it only into a password field on ${outcome.binding.host}; you never see it.` }
       if (outcome.binding) return { text: `${secretGivenSentence(outcome.name, kept)} It is bound to ${outcome.binding.service ?? outcome.binding.host}, read only. Use secret_fetch when available; Mousse keeps the value and adds it only to that service's requests.` }
       return {
         text: [

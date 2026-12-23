@@ -257,8 +257,8 @@ async function folderGone(path: string): Promise<boolean> {
 async function gitAsync(cwd: string, args: readonly string[], absent: (code: string | number | undefined, stderr: string) => boolean): Promise<string | null> {
   const argv = await withoutRepoProgramsAsync(cwd, args)
   return new Promise((settle, reject) => {
-    const env = gitEnvFor(repoProgramEnv({ ...process.env, LC_ALL: 'C' }))
-    timeGitChild(() => execFileGit(gitFile(), argv, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    const env = repoProgramEnv({ ...process.env, LC_ALL: 'C' })
+    timeGitChild(() => execFileGit(gitFile(), argv, { cwd, env: gitEnvFor(env), encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) settle(stdout.trim())
       else if (absent(error.code, stderr)) settle(null)
       else reject(error)

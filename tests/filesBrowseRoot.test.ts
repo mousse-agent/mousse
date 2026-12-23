@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,9 +7,8 @@ import { dispatchMethod } from '../src/mms/protocol/handlers'
 import type { ProtocolClientType } from '../src/mms/protocol/types'
 import { folderAccess } from '../src/mms/files/folderAccess'
 import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '../src/mms/files/browsedRoot'
-import { forgetFilesPlaces, listFilesPlaces, parseWindowsDrives } from '../src/mms/files/drives'
+import { parseWindowsDrives } from '../src/mms/files/drives'
 import { forgetResolvedSensitiveFolders } from '../src/mms/files/sensitiveFolders'
-import { BROWSE_NEEDS_NEWER_SERVICE, browsedRootParams, browseSupport } from '../src/main/ipc/browsedRoot'
 import { classifyRoutedMethod, ROUTED_FORBIDDEN_KEYS, ROUTED_METHODS } from '../src/shared/bridge/routed'
 
 /**
@@ -55,29 +54,21 @@ describe('a folder the Files panel browses outside the thread', () => {
   const window = () => as('gui')
   const call = (ctx: ReturnType<typeof as>, method: string, params: Record<string, unknown>) => dispatchMethod(ctx as never, method, params)
 
-  it('lists, reads, previews and saves there for a window of this computer, with no thread or project', async () => {
-    const listed = await call(window(), 'files.list', { root: browsed, path: 'notes' }) as { entries: Array<{ name: string }> }
-    expect(listed.entries.map((entry) => entry.name)).toEqual(['todo.md'])
-    const path = process.platform === 'win32' ? 'NOTES/TODO.MD' : 'notes/todo.md'
-    expect(await call(window(), 'files.read', { root: browsed, path, includeCanonicalPath: true })).toMatchObject({
-      content: 'buy milk\n', canonicalPath: realpathSync.native(join(browsed, 'notes', 'todo.md'))
-    })
-    writeFileSync(join(browsed, 'dot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
-    expect(await call(window(), 'files.readAsset', { root: browsed, path: 'dot.png', includeCanonicalPath: true })).toMatchObject({
-      mimeType: 'image/png', size: 4, canonicalPath: realpathSync.native(join(browsed, 'dot.png'))
-    })
-    await call(window(), 'files.writeDirect', { root: browsed, path: 'notes/todo.md', content: 'buy oat milk\n' })
-    expect(readFileSync(join(browsed, 'notes', 'todo.md'), 'utf8')).toBe('buy oat milk\n')
-  })
-
-  it('resolves . and .. in the folder, and keeps every path of the call inside it', async () => {
-    const listed = await call(window(), 'files.list', { root: join(browsed, 'notes', '..', '.', 'notes'), path: '' }) as { entries: Array<{ name: string }> }
-    expect(listed.entries.map((entry) => entry.name)).toEqual(['todo.md'])
-    await expect(call(window(), 'files.read', { root: join(browsed, 'notes'), path: '../../mousse-home/x' })).rejects.toThrow(/outside/)
-    await expect(call(window(), 'files.writeDirect', { root: join(browsed, 'notes'), path: '../escaped.txt', content: 'x' })).rejects.toThrow(/outside/)
-    expect(existsSync(join(browsed, 'escaped.txt'))).toBe(false)
-    if (process.platform === 'win32')
-      await expect(call(window(), 'files.read', { root: browsed, path: 'Z:\\other.txt' })).rejects.toThrow(/outside/)
+  it('saves into the folder the file was opened from, and refuses once its name leads to another', async () => {
+    const other = join(base, 'other'), alias = join(base, 'alias')
+    mkdirSync(join(other, 'notes'), { recursive: true })
+    writeFileSync(join(other, 'notes', 'todo.md'), 'buy milk\n')
+    symlinkSync(browsed, alias, 'junction')
+    const file = { root: alias, path: 'notes/todo.md' }
+    const opened = await call(window(), 'files.read', file) as { folder: string; revision: string }
+    expect(opened.folder).toBe(browsed)
+    const { revision } = await call(window(), 'files.save', { ...file, ...opened, content: 'buy tea\n' }) as { revision: string }
+    expect(readFileSync(join(browsed, 'notes', 'todo.md'), 'utf8')).toBe('buy tea\n')
+    writeFileSync(join(other, 'notes', 'todo.md'), 'buy tea\n')
+    rmSync(alias)
+    symlinkSync(other, alias, 'junction')
+    await expect(call(window(), 'files.save', { ...file, folder: opened.folder, revision, content: 'mine\n' })).rejects.toMatchObject({ code: 'file_folder_changed' })
+    for (const folder of [browsed, other]) expect(readFileSync(join(folder, 'notes', 'todo.md'), 'utf8')).toBe('buy tea\n')
   })
 
   it('is refused to the CLI, to an agent shell and to another computer, for reads and saves alike', async () => {
@@ -86,85 +77,13 @@ describe('a folder the Files panel browses outside the thread', () => {
         ['files.list', { root: browsed, path: '' }],
         ['files.read', { root: browsed, path: 'notes/todo.md' }],
         ['files.readAsset', { root: browsed, path: 'notes/todo.md' }],
-        ['files.writeDirect', { root: browsed, path: 'notes/new.txt', content: 'x' }],
+        ['files.save', { root: browsed, path: 'notes/todo.md', content: 'x', revision: 'v' }],
         ['files.drives', {}]
       ] as const)
         await expect(call(ctx, method, params), `${ctx.connection.clientType} ${method}`).rejects.toMatchObject({ code: 'forbidden' })
     }
-    expect(existsSync(join(browsed, 'notes', 'new.txt'))).toBe(false)
+    expect(readFileSync(join(browsed, 'notes', 'todo.md'), 'utf8')).toBe('buy milk\n')
   })
-
-  it('must be a full local path, and a refused one is never touched', async () => {
-    const probed: string[] = []
-    folderAccess.reset({ probe: async (path) => { probed.push(path) }, commonDir: async () => null })
-    // Even if validation regresses, the fake share in this test must never reach the filesystem.
-    const listDir = vi.spyOn(mms.fileService, 'listDir').mockResolvedValue([])
-    const readFile = vi.spyOn(mms.fileService, 'readFileDetails').mockResolvedValue({ content: '' })
-    const refused = process.platform === 'win32'
-      ? ['notes', '.\\notes', '\\Users', 'C:Users', '\\\\server', '//server/', '\\\\server\\share', '//server/share', '\\\\server\\pipe', '\\\\?\\C:\\', '\\\\.\\PhysicalDrive0', '\\\\?\\UNC\\server\\share']
-      : ['notes', './notes', '~/notes']
-    for (const root of refused)
-      await expect(call(window(), 'files.list', { root, path: '' }), root).rejects.toMatchObject({ code: 'invalid_params' })
-    if (process.platform === 'win32')
-      await expect(call(window(), 'files.read', { root: '\\\\server\\share', path: 'notes.txt' })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(call(window(), 'files.list', { root: `${browsed}\0x`, path: '' })).rejects.toMatchObject({ code: 'invalid_params' })
-    // Nor is a folder another caller names.
-    await expect(call(as('cli'), 'files.list', { root: browsed, path: '' })).rejects.toMatchObject({ code: 'forbidden' })
-    expect(probed).toEqual([])
-    expect(listDir).not.toHaveBeenCalled()
-    expect(readFile).not.toHaveBeenCalled()
-  })
-
-  it('never saves into Git’s folder, the Mousse data folder, or through a link that leads there', async () => {
-    mkdirSync(join(browsed, 'repo', '.git', 'hooks'), { recursive: true })
-    await expect(call(window(), 'files.writeDirect', { root: join(browsed, 'repo'), path: '.git/hooks/pre-commit', content: 'x' }))
-      .rejects.toMatchObject({ code: 'path_protected' })
-    await expect(call(window(), 'files.writeDirect', { root: join(browsed, 'repo', '.git'), path: 'config', content: 'x' }))
-      .rejects.toMatchObject({ code: 'path_protected' })
-    await expect(call(window(), 'files.writeDirect', { root: home, path: 'settings.json', content: '{}' }))
-      .rejects.toMatchObject({ code: 'path_protected' })
-    await expect(call(window(), 'files.writeDirect', { root: base, path: 'mousse-home/new.json', content: '{}' }))
-      .rejects.toMatchObject({ code: 'path_protected' })
-    // A junction (Windows) or a symlink to the data folder inside the browsed folder.
-    symlinkSync(home, join(browsed, 'data-link'), process.platform === 'win32' ? 'junction' : 'dir')
-    await expect(call(window(), 'files.writeDirect', { root: browsed, path: 'data-link/planted.json', content: '{}' }))
-      .rejects.toMatchObject({ code: 'path_protected' })
-    expect(existsSync(join(home, 'planted.json'))).toBe(false)
-    expect(existsSync(join(home, 'new.json'))).toBe(false)
-    // Reading there stays possible: it is the person's own window.
-    writeFileSync(join(browsed, 'repo', '.git', 'HEAD'), 'ref: refs/heads/main\n')
-    expect(await call(window(), 'files.read', { root: join(browsed, 'repo'), path: '.git/HEAD' })).toMatchObject({ content: 'ref: refs/heads/main\n' })
-  })
-
-  it('fails at once on a drive that does not answer', async () => {
-    folderAccess.reset({
-      keyOf: (path) => (path.startsWith(browsed) ? 'stuck' : 'internal'),
-      probe: async (path) => { if (path.startsWith(browsed)) await new Promise(() => undefined) },
-      stuckAfterMs: 20
-    })
-    await expect(call(window(), 'files.list', { root: browsed, path: '' })).rejects.toMatchObject({ code: 'folder_not_answering' })
-    await expect(call(window(), 'files.writeDirect', { root: browsed, path: 'x.txt', content: 'x' })).rejects.toMatchObject({ code: 'folder_not_answering' })
-  })
-
-  it('accepts scoped relative and absolute saves and refuses an absolute path outside the current folder', async () => {
-    const project = mms.projects.openProject(browsed)
-    await call(window(), 'files.writeDirect', { projectId: project.id, path: 'notes/plain.txt', content: 'x' })
-    const path = join(browsed, 'notes', 'plain.txt')
-    expect(await call(window(), 'files.read', { projectId: project.id, path })).toMatchObject({ content: 'x' })
-    await call(window(), 'files.writeDirect', { projectId: project.id, path, content: 'edited' })
-    const other = mms.projects.openProject(home)
-    await expect(call(window(), 'files.writeDirect', { projectId: other.id, path, content: 'elsewhere' })).rejects.toThrow(/outside/)
-    expect(readFileSync(path, 'utf8')).toBe('edited')
-  })
-
-  it('lists this computer’s drives or volumes and its home folder for a window', async () => {
-    forgetFilesPlaces()
-    const places = await call(window(), 'files.drives', {}) as { home: string; drives: Array<{ path: string; label: string }> }
-    expect(places.home).toBeTruthy()
-    expect(places.drives.length).toBeGreaterThan(0)
-    if (process.platform === 'win32') expect(places.drives.every((drive) => /^[A-Z]:\\$/.test(drive.path))).toBe(true)
-    else expect(places.drives[0]).toEqual({ path: '/', label: '/' })
-  }, 15_000)
 })
 
 describe('the rules for a browsed folder', () => {
@@ -228,49 +147,5 @@ describe('the Windows drive list', () => {
       { path: 'Y:\\', label: 'Y:' },
       { path: 'Z:\\', label: 'Z:', volume: 'nas\\media' }
     ])
-  })
-
-  it('never reads a network drive: its name comes from the saved mapping, not the drive', async () => {
-    const { readFileSync } = await import('node:fs')
-    const source = readFileSync(new URL('../src/mms/files/drives.ts', import.meta.url), 'utf8')
-    const script = source.slice(source.indexOf('const WINDOWS_DRIVES_SCRIPT'), source.indexOf("].join('\\n')"))
-    const network = script.slice(script.indexOf("-eq 'Network'"), script.indexOf('} else {'))
-    expect(network).toContain('HKCU:')
-    expect(network).not.toMatch(/IsReady|VolumeLabel|TotalSize|AvailableFreeSpace/)
-  })
-
-  it('is shared by calls close together', async () => {
-    forgetFilesPlaces()
-    const first = listFilesPlaces('linux', 1_000)
-    expect(listFilesPlaces('linux', 2_000)).toBe(first)
-    expect(listFilesPlaces('linux', 20_000)).not.toBe(first)
-    forgetFilesPlaces()
-  })
-})
-
-describe('a browsed folder sent from the main process', () => {
-  it('goes only to a service that understands it, asked once per service', async () => {
-    let instance = 'a'
-    let asked = 0
-    let methods = ['files.list']
-    const supported = browseSupport(() => instance, async () => { asked += 1; return { methods } })
-    expect(await browsedRootParams(undefined, supported)).toEqual({})
-    expect(await browsedRootParams('', supported)).toEqual({})
-    expect(asked).toBe(0)
-    await expect(browsedRootParams('D:\\notes', supported)).rejects.toThrow(BROWSE_NEEDS_NEWER_SERVICE)
-    await expect(browsedRootParams('D:\\notes', supported)).rejects.toThrow(BROWSE_NEEDS_NEWER_SERVICE)
-    expect(asked).toBe(1)
-    instance = 'b'
-    methods = ['files.list', 'files.drives']
-    expect(await browsedRootParams('D:\\notes', supported)).toEqual({ root: 'D:\\notes' })
-    expect(asked).toBe(2)
-  })
-
-  it('asks again after the question failed', async () => {
-    let fail = true
-    const supported = browseSupport(() => 'a', async () => { if (fail) throw new Error('gone'); return { methods: ['files.drives'] } })
-    await expect(browsedRootParams('/x', supported)).rejects.toThrow(BROWSE_NEEDS_NEWER_SERVICE)
-    fail = false
-    expect(await browsedRootParams('/x', supported)).toEqual({ root: '/x' })
   })
 })

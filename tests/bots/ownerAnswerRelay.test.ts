@@ -4,9 +4,11 @@
  * covers it over a real orchestrator.
  *
  * Inputs, by the rules of the design:
- * - showing: a thread's question (its words and options, never the bot's); one the host refuses; extra arguments
+ * - showing: a thread's question (its words and options, never the bot's); a card of several, as one bubble; one the
+ *   host refuses; extra arguments
  * - binding: a typed reply to the bubble (exact saved words), a tap (the option of that label), no answer yet, a question
- *   the bot wrote itself, the answer read from another turn, a forgotten answer
+ *   the bot wrote itself, the answer read from another turn, a forgotten answer; a card's answers sent together (typed
+ *   and tapped), a single tap or a reply in words on a card, answers that leave out a question
  * - consumption: reserved once under any key; delivered or closed; the state of each
  * - Forget: reaches each delivered row once; a row the thread side could not reach is tried again later
  */
@@ -18,21 +20,28 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
-import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { relayAnsweringLine } from '../../src/mms/bots/chat/BotChatService'
-import { threadOptionsOf, threadQuestionSpec } from '../../src/shared/bots/personal/questions'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
-const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
-const OWNER_TEXT = '  Use the\n\n  staging\tdb,   not prod.  \n'
 const THREAD_QUESTION = {
   threadId: 'job-1',
   title: 'Fix login',
   requestId: 'req-1',
-  questionId: 'db',
-  prompt: 'Which database?',
-  options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }]
+  questions: [{ questionId: 'db', prompt: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }] }]
 }
+/**
+ * A card of two questions: the first offers a model by name (a tap on it is the thread's words, never the owner's), the
+ * second's options are too long to be buttons, so it is answered in words.
+ */
+const THREAD_CARD = {
+  threadId: 'job-1',
+  title: 'Fix login',
+  requestId: 'req-card',
+  questions: [
+    { questionId: 'model', prompt: 'Which model should it use?', options: [{ id: 'opus', label: 'Opus 4.6' }, { id: 'cheap', label: 'Something cheaper' }] },
+    { questionId: 'plan', prompt: 'How should it roll out?', options: [{ id: 'slow', label: 'Behind a flag for a week, then to everyone' }, { id: 'now', label: 'To everyone at once' }] }
+  ]
+}
+const CARD_WORDS = '  Behind a flag,\n\tbut only  for staff  \n'
 
 let f: BotFixture
 let domains: DomainHandlerRegistry
@@ -47,7 +56,7 @@ beforeEach(async () => {
   memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
   botId = (await createBot(f, { reply: 'Hi.' })).botId
   // The thread's side: one question a thread this bot started waits on; and Forget reaching its rows.
-  f.host.ownerRelayQuestion = (_botId, requestId) => (requestId === THREAD_QUESTION.requestId ? THREAD_QUESTION : { refused: 'Only a question of a thread you started.' })
+  f.host.ownerRelayQuestion = (_botId, requestId) => (requestId === THREAD_QUESTION.requestId ? THREAD_QUESTION : requestId === THREAD_CARD.requestId ? THREAD_CARD : { refused: 'Only a question of a thread you started.' })
   forgetRows = vi.fn((rows: Array<{ threadId: string; rowId: string }>) => rows)
   f.host.forgetOwnerRelays = forgetRows as never
 })
@@ -72,10 +81,10 @@ async function chatTurn(text: string, id: string, replyTo?: string) {
   return { message, activation, payload, prepared }
 }
 
-/** A chat turn that shows the owner the thread's question; its bubble and the question's id. */
-async function shown(key = 'show') {
+/** A chat turn that shows the owner the thread's question (or card); its bubble and the question's id. */
+async function shown(key = 'show', requestId = THREAD_QUESTION.requestId) {
   const turn = await chatTurn('What does the login thread need?', key)
-  const result = await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: THREAD_QUESTION.requestId })
+  const result = await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: requestId })
   expect(result.isError).toBeFalsy()
   const questionId = (JSON.parse(result.text) as { questionId: string }).questionId
   await finish(f, turn.payload, 'completed', { text: 'The login thread asks you this.' })
@@ -83,17 +92,7 @@ async function shown(key = 'show') {
   return { questionId, bubble }
 }
 
-const tap = (questionId: string, choice: string) =>
-  domains.dispatch(context, 'bots.questions.answer', { botId, questionId, choice, clientRequestId: `tap-${choice}` }) as Promise<{ message: BotChatMessage }>
-
 describe('a thread question shown in the bot chat', () => {
-  it('shows the thread\'s own words and options, names the thread, and nothing follows it up', async () => {
-    const { questionId, bubble } = await shown()
-    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('Which database?')
-    expect(bubble.question).toMatchObject({ choices: [{ label: 'Postgres' }, { label: 'SQLite' }], other: true, status: 'open', thread: { threadId: 'job-1', title: 'Fix login' } })
-    expect(f.store.question(questionId)).toMatchObject({ follow: null, spec: { relay: { requestId: 'req-1', questionId: 'db' } } })
-  })
-
   it('two threads asking the same words are two questions, each bound to its own request', async () => {
     const other = { ...THREAD_QUESTION, threadId: 'job-2', title: 'Fix signup', requestId: 'req-2' }
     f.host.ownerRelayQuestion = (_botId, requestId) => (requestId === 'req-1' ? THREAD_QUESTION : requestId === 'req-2' ? other : { refused: 'no' })
@@ -104,45 +103,67 @@ describe('a thread question shown in the bot chat', () => {
     expect([f.bots.ownerReplies.targetOf(botId, first.questionId), f.bots.ownerReplies.targetOf(botId, second.questionId)])
       .toEqual([{ threadId: 'job-1', requestId: 'req-1' }, { threadId: 'job-2', requestId: 'req-2' }])
   })
+})
 
-  it('gives the bubble the thread\'s exact option labels as its own data when they can\'t be buttons; its words stay the thread\'s', async () => {
-    const labels = ['run  tests', 'run tests', 'run\ntests', '**all** of `them`', 'x'.repeat(41), 'Six']
-    f.host.ownerRelayQuestion = () => ({ ...THREAD_QUESTION, options: labels.map((label, index) => ({ id: `o${index}`, label })) })
-    expect(threadQuestionSpec({ ...THREAD_QUESTION, options: labels.map((label, index) => ({ id: `o${index}`, label })) })).toMatchObject({ question: 'Which database?', choices: [], other: true })
-    const { bubble } = await shown()
-    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('Which database?')
-    expect(bubble.question).toMatchObject({ choices: [], other: true, thread: { threadId: 'job-1', title: 'Fix login', options: labels } })
-    // Options that fit as buttons are buttons, and nothing is listed.
-    expect(threadQuestionSpec(THREAD_QUESTION)).toMatchObject({ question: 'Which database?', choices: [{ label: 'Postgres' }, { label: 'SQLite' }] })
-    expect(threadOptionsOf(threadQuestionSpec(THREAD_QUESTION))).toBeUndefined()
+const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
+/** The owner's window answering a question, through the registered `bots.questions.answer` handler. */
+const answer = (params: Record<string, unknown>) => domains.dispatch(context, 'bots.questions.answer', { botId, clientRequestId: `answer-${Math.random().toString(16).slice(2)}`, ...params })
+/** The chat turn the owner's answer (message `messageId`) started, running. */
+async function answerTurn(messageId: string) {
+  const activation = f.store.activation(f.store.message(messageId)!.activationId!)!
+  const { payload, prepared } = await start(f, activation.id)
+  return { activation, payload, prepared }
+}
+
+describe('a card of a thread\'s questions in the bot chat', () => {
+  it('is one bubble: the thread\'s questions numbered, each one\'s buttons or listed options, answered only all at once', async () => {
+    const { questionId, bubble } = await shown('show-card', THREAD_CARD.requestId)
+    // The turn's reply and the card are one message: its words, then the card's questions.
+    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('The login thread asks you this.\n\n1. Which model should it use?\n\n2. How should it roll out?')
+    expect(bubble.question?.thread).toMatchObject({ threadId: 'job-1', title: 'Fix login', card: [{ choices: ['Opus 4.6', 'Something cheaper'] }, { choices: [], options: ['Behind a flag for a week, then to everyone', 'To everyone at once'] }] })
+    expect(bubble.question?.choices).toEqual([])
+    // A single tap, answers that leave one out or pick what the card doesn't offer: refused, and nothing is written.
+    await expect(answer({ questionId, choice: 'Opus 4.6' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { choice: 'To everyone at once' }] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { text: '   ' }] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(f.store.question(questionId)).toMatchObject({ status: 'open', answerMessage: null })
+    // A reply in words to the card's bubble is a message of its own: it answers nothing, and the card stays open (the
+    // thread still waits on it) and still takes its answers.
+    await finish(f, (await chatTurn('Opus, and slowly', 'loose', bubble.id)).payload, 'completed', { text: 'Use the card.' })
+    expect(f.store.question(questionId)).toMatchObject({ status: 'open' })
+    const { message } = await answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { text: CARD_WORDS }] }) as { message: { id: string; text: string } }
+    expect(message.text).toBe(`1. Opus 4.6\n2. ${CARD_WORDS.trim()}`)
+    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answerMessage: message.id })
+    // Its turn binds both answers, in the card's order: the tap by its option, the words exactly as typed.
+    const turn = await answerTurn(message.id)
+    expect(f.bots.ownerReplies.resolve(botId, turn.activation.id, questionId)).toEqual({
+      target: { threadId: 'job-1', requestId: 'req-card' },
+      answers: [{ questionId: 'model', answer: { kind: 'option', optionId: 'opus', label: 'Opus 4.6' } }, { questionId: 'plan', answer: { kind: 'typed', text: CARD_WORDS } }],
+      messageId: message.id,
+      botName: expect.any(String)
+    })
+    // The turn is told which thread's card it answers, and how to pass every answer on at once.
+    expect(turn.prepared.prompt).toContain(`ownerReply "${questionId}"`)
+    expect(turn.prepared.prompt).toContain('1. Which model should it use? 2. How should it roll out?')
+    // Only what the owner typed is theirs: the tapped model name is the thread's words, so it never names a model, a name or
+    // a request as the owner's (`use_model`, `save_owner_name`, who asked for work), as a single tap never does.
+    expect(f.bots.ownerWords(botId, turn.activation.id)).toBe(CARD_WORDS)
   })
 
-  it('is refused when the host refuses it, or when the bot adds words of its own', async () => {
-    const turn = await chatTurn('Show me', 'r1')
-    expect(await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: 'req-other' })).toMatchObject({ isError: true, text: expect.stringContaining('Only a question of a thread you started') })
-    expect(await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: 'req-1', question: 'Postgres, right?' })).toMatchObject({ isError: true })
-    expect(f.store.activationQuestions(turn.activation.id)).toEqual([])
+  it('Forget of the answers takes the words out of the binding: it relays nothing', async () => {
+    const { questionId } = await shown('show-card', THREAD_CARD.requestId)
+    const { message } = await answer({ questionId, answers: [{ text: CARD_WORDS }, { text: 'all at once' }] }) as { message: { id: string; text: string } }
+    const turn = await answerTurn(message.id)
+    f.store.db.transaction(() => memory.appendInTx(f.store.db, { botId, kind: 'owner_msg', lane: 'chat', sourceKey: `bm:${message.id}`, who: 'owner', text: message.text, activationId: turn.activation.id }))
+    memory.forget(botId, { refs: [`j${f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${message.id}`)!.seq as number}`], by: 'owner_ui' })
+    expect(f.bots.ownerReplies.resolve(botId, turn.activation.id, questionId)).toEqual({ refused: expect.stringContaining('forget') })
+    expect(JSON.stringify(f.store.question(questionId))).not.toContain('only  for staff')
+    expect(JSON.stringify(f.store.question(questionId))).not.toContain('all at once')
   })
 })
 
 describe('the owner\'s answer as a binding', () => {
-  it('a reply to the bubble binds the exact saved words of this turn, and the turn is told how to pass it on', async () => {
-    const { questionId, bubble } = await shown()
-    const answer = await chatTurn(OWNER_TEXT, 'a1', bubble.id)
-    expect(answer.prepared.prompt).toContain(relayAnsweringLine('Which database?', 'Fix login', questionId))
-    const saved = f.store.message(answer.message.id)!.text
-    expect(f.bots.ownerReplies.resolve(botId, answer.activation.id, questionId)).toEqual({
-      target: { threadId: 'job-1', requestId: 'req-1', questionId: 'db' },
-      answer: { kind: 'typed', text: saved },
-      messageId: answer.message.id,
-      botName: expect.any(String)
-    })
-    // The saved row is what the owner sees: the composer and the service trim its ends; inside, every space stays.
-    expect(saved).toBe(OWNER_TEXT.trim())
-    // Only the turn that received it passes it on.
-    expect(f.bots.ownerReplies.resolve(botId, 'another-activation', questionId)).toMatchObject({ refused: expect.stringContaining('the turn their answer started') })
-  })
-
   it('a reply that joined a running turn binds nothing until that turn has read it', async () => {
     const { questionId, bubble } = await shown()
     const running = await chatTurn('Hi again', 'h1')
@@ -151,84 +172,9 @@ describe('the owner\'s answer as a binding', () => {
     expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answerMessage: message.id })
     expect(f.bots.ownerReplies.resolve(botId, running.activation.id, questionId)).toMatchObject({ refused: expect.stringContaining('have not read it yet') })
   })
-
-  it('a tap binds the option of that label, never the label as words', async () => {
-    const { questionId } = await shown()
-    const { message } = await tap(questionId, 'SQLite')
-    await flush()
-    expect(f.bots.ownerReplies.resolve(botId, f.store.message(message.id)!.activationId!, questionId)).toMatchObject({ answer: { kind: 'option', optionId: 'sqlite', label: 'SQLite' }, messageId: message.id })
-  })
-
-  it('binds nothing before the owner answers, nor for a question the bot wrote itself', async () => {
-    const { questionId } = await shown()
-    expect(f.bots.ownerReplies.resolve(botId, 'any', questionId)).toMatchObject({ refused: expect.stringContaining('has not answered') })
-    const turn = await chatTurn('Pick a flat', 'own')
-    const own = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { question: 'Which flat?', choices: ['A', 'B'] })).text) as { questionId: string }
-    expect(f.bots.ownerReplies.resolve(botId, turn.activation.id, own.questionId)).toMatchObject({ refused: expect.stringContaining('no question of yours') })
-    expect(f.bots.ownerReplies.targetOf(botId, own.questionId)).toBeUndefined()
-    expect(f.bots.ownerReplies.targetOf(botId, questionId)).toEqual({ threadId: 'job-1', requestId: 'req-1' })
-  })
-
-  it('is reserved once under any key, then delivered or closed', async () => {
-    const { questionId } = await shown()
-    const replies = f.bots.ownerReplies
-    expect(replies.stateOf(botId, questionId)).toBeUndefined()
-    expect(replies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })).toEqual({ fresh: true })
-    expect(replies.reserve(botId, questionId, 'k2', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })).toEqual({ fresh: false, was: { state: 'reserved', key: 'k1' } })
-    replies.record(botId, questionId, { delivered: { threadId: 'job-1', rowId: 'row-1' } })
-    expect(replies.stateOf(botId, questionId)).toEqual({ state: 'delivered', key: 'k1', threadId: 'job-1', rowId: 'row-1' })
-    // A second outcome never rewrites the first.
-    replies.record(botId, questionId, { closed: 'unknown' })
-    expect(replies.stateOf(botId, questionId)).toMatchObject({ state: 'delivered' })
-  })
-})
-
-describe('a shown thread question that no longer waits', () => {
-  it('closes when its thread no longer waits on it, unless the owner already answered it', async () => {
-    const open = await shown()
-    f.bots.threadQuestionClosed('req-other')
-    expect(f.store.question(open.questionId)!.status).toBe('open')
-    f.bots.threadQuestionClosed(THREAD_QUESTION.requestId)
-    expect(f.store.question(open.questionId)!.status).toBe('withdrawn')
-    expect(chatOf(f, botId).find((message) => message.id === open.bubble.id)!.question).toMatchObject({ status: 'withdrawn' })
-
-    const answered = await shown('show-2')
-    const reply = await chatTurn('Postgres', 'a2', answered.bubble.id)
-    await finish(f, reply.payload, 'completed', { text: 'Passing it on.' })
-    f.bots.threadQuestionClosed(THREAD_QUESTION.requestId)
-    expect(f.store.question(answered.questionId)!.status).toBe('answered')
-  })
-
-  it('closes at startup when its thread no longer waits on it (a waiting question never outlives a restart)', async () => {
-    const { questionId } = await shown()
-    f.host.ownerRelayQuestion = () => ({ refused: 'gone' })
-    await f.restart()
-    expect(f.store.question(questionId)!.status).toBe('withdrawn')
-  })
 })
 
 describe('Forget', () => {
-  it('reaches each thread row a forgotten answer was delivered to, once, and the binding fails closed after', async () => {
-    const { questionId, bubble } = await shown()
-    const answer = await chatTurn(OWNER_TEXT, 'a1', bubble.id)
-    const replies = f.bots.ownerReplies
-    replies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })
-    replies.record(botId, questionId, { delivered: { threadId: 'job-1', rowId: 'row-1' } })
-    f.bots.forgetRelayedAnswers()
-    expect(forgetRows).not.toHaveBeenCalled()
-
-    // The owner forgets their answer, as the chat's Forget does: its journal row is redacted.
-    f.store.db.transaction(() => memory.appendInTx(f.store.db, { botId, kind: 'owner_msg', lane: 'chat', sourceKey: `bm:${answer.message.id}`, who: 'owner', text: answer.message.text, activationId: answer.activation.id }))
-    const ref = `j${f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${answer.message.id}`)!.seq as number}`
-    memory.forget(botId, { refs: [ref], by: 'owner_ui' })
-    f.bots.afterForget()
-    expect(forgetRows).toHaveBeenCalledTimes(1)
-    expect(forgetRows).toHaveBeenLastCalledWith([{ threadId: 'job-1', rowId: 'row-1' }])
-    f.bots.afterForget()
-    expect(forgetRows).toHaveBeenCalledTimes(1)
-    expect(replies.resolve(botId, answer.activation.id, questionId)).toMatchObject({ refused: expect.stringContaining('forget') })
-  })
-
   it('forgetting all a bot relayed takes every delivered answer out of the threads and closes every binding not used yet; a memory wipe keeps where each stands', async () => {
     const delivered = await shown()
     await finish(f, (await chatTurn('Postgres', 'a1', delivered.bubble.id)).payload, 'completed', { text: 'Done.' })

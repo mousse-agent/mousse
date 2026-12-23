@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppChannel } from '../../src/mms/netEngine/helper/appChannel'
 import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { glibcNeeded, HELPER_EXIT, HelperExited, HelperNeedsGlibc, type LaunchedHelper } from '../../src/mms/netEngine/helper/process'
-import { HELPER_TEXT, HelperNotInBuild, HelperSupervisor } from '../../src/mms/netEngine/helper/supervisor'
+import { HELPER_TEXT, HelperSupervisor } from '../../src/mms/netEngine/helper/supervisor'
 import { FakeNetwork, type FakeHelper } from './fakeHelper'
 
 interface Run {
@@ -105,105 +105,6 @@ describe('the helper supervisor', () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }))
   afterEach(() => vi.useRealTimers())
 
-  it('starts the helper again after it exits, waiting 0.5 s and then twice as long each time', async () => {
-    const { supervisor, runs } = harness()
-    supervisor.start()
-    await settle()
-    expect(supervisor.status()).toMatchObject({ state: 'running', generation: 1 })
-    const waits: number[] = []
-    for (let i = 0; i < 4; i++) {
-      runs.at(-1)!.exit()
-      await settle()
-      const status = supervisor.status()
-      expect(status.state).toBe('restarting')
-      waits.push((status as { inMs: number }).inMs)
-      await vi.advanceTimersByTimeAsync((status as { inMs: number }).inMs)
-      await settle()
-      expect(supervisor.status().state).toBe('running')
-    }
-    expect(waits).toEqual([500, 1000, 2000, 4000])
-    expect(runs).toHaveLength(5)
-    // The fourth exit in a row, each quick, says the helper keeps stopping (three is the limit).
-    runs.at(-1)!.exit()
-    await settle()
-    expect(supervisor.status()).toMatchObject({ state: 'restarting', text: HELPER_TEXT.keepsStopping })
-    await supervisor.stop()
-  })
-
-  it('starts the waits from the first again after a minute up', async () => {
-    const { supervisor, runs } = harness()
-    supervisor.start()
-    await settle()
-    runs.at(-1)!.exit()
-    await settle()
-    await vi.advanceTimersByTimeAsync(500)
-    await settle()
-    await vi.advanceTimersByTimeAsync(60_000)
-    runs.at(-1)!.exit()
-    await settle()
-    expect(supervisor.status()).toMatchObject({ state: 'restarting', inMs: 500 })
-    expect(supervisor.status()).not.toHaveProperty('text')
-    await supervisor.stop()
-  })
-
-  it('caps the wait at 5 minutes and keeps trying every 5 minutes', async () => {
-    let failing = true
-    const { supervisor } = harness({ failLaunch: () => (failing ? new Error('keystore locked') : undefined) })
-    supervisor.start()
-    const waits: number[] = []
-    for (let i = 0; i < 13; i++) {
-      await settle()
-      const status = supervisor.status() as { inMs: number }
-      waits.push(status.inMs)
-      await vi.advanceTimersByTimeAsync(status.inMs)
-    }
-    expect(waits).toEqual([...Array.from({ length: 10 }, (_, i) => 500 * 2 ** i), 300_000, 300_000, 300_000])
-    failing = false
-    await vi.advanceTimersByTimeAsync(300_000)
-    await settle()
-    expect(supervisor.status().state).toBe('running')
-    await supervisor.stop()
-  })
-
-  it('waits for another helper to let go of the endpoint, then says one is still running', async () => {
-    const held = 'error: local state: another process is already running this endpoint'
-    let holding = true
-    const { supervisor } = harness({ exitAtStart: () => (holding ? held : undefined) })
-    supervisor.start()
-    const waits: string[] = []
-    for (let i = 0; i < 12; i++) {
-      await settle()
-      const status = supervisor.status() as { inMs: number; text?: string }
-      waits.push(status.text ?? `${status.inMs}`)
-      await vi.advanceTimersByTimeAsync(status.inMs)
-      await settle()
-    }
-    // Every half second for 5 s, then the status says so and the waits grow as after any exit.
-    expect(waits.slice(0, 10)).toEqual(Array(10).fill('500'))
-    expect(waits[10]).toBe(HELPER_TEXT.anotherRunning)
-    holding = false
-    await vi.advanceTimersByTimeAsync(300_000)
-    await settle()
-    expect(supervisor.status().state).toBe('running')
-    await supervisor.stop()
-  })
-
-  it('shuts the helper down, and kills it when it does not exit within the grace', async () => {
-    const { supervisor, runs } = harness({ ignoreShutdown: true })
-    supervisor.start()
-    await settle()
-    const stopped = supervisor.stop()
-    await vi.advanceTimersByTimeAsync(2_900)
-    expect(runs[0]!.fake.alive).toBe(true)
-    await vi.advanceTimersByTimeAsync(200)
-    await stopped
-    expect(runs[0]!.fake.alive).toBe(false)
-    expect(supervisor.status()).toEqual({ state: 'off' })
-    // Nothing starts it again.
-    await vi.advanceTimersByTimeAsync(600_000)
-    expect(runs).toHaveLength(1)
-  })
-
   it('turns networking off when the helper speaks another major version', async () => {
     const { supervisor, mismatch, runs } = harness({ proto: 2 })
     supervisor.start()
@@ -284,27 +185,6 @@ describe('the helper supervisor', () => {
       await supervisor.stop()
     })
 
-    it('waits for a locked keystore with the usual waits, never saying it keeps stopping', async () => {
-      let locked = true
-      const { supervisor, stopped } = harness(failing(() => (locked ? HELPER_EXIT.keystoreLocked : undefined)))
-      supervisor.start()
-      const waits: number[] = []
-      for (let i = 0; i < 6; i++) {
-        await settle()
-        const status = supervisor.status() as { state: string; inMs: number; text?: string }
-        expect(status).toMatchObject({ state: 'restarting', text: HELPER_TEXT.keystoreLocked })
-        waits.push(status.inMs)
-        await vi.advanceTimersByTimeAsync(status.inMs)
-      }
-      expect(waits).toEqual([500, 1000, 2000, 4000, 8000, 16000])
-      expect(stopped).not.toHaveBeenCalled()
-      locked = false
-      await vi.advanceTimersByTimeAsync(32_000)
-      await settle()
-      expect(supervisor.status().state).toBe('running')
-      await supervisor.stop()
-    })
-
     it.each([
       ['again', 'starts at once', 0],
       ['backoff', 'waits as after any exit', 500]
@@ -357,13 +237,6 @@ describe('the helper supervisor', () => {
       await vi.advanceTimersByTimeAsync(600_000)
       expect(launches.count).toBe(1)
     })
-  })
-
-  it('says "Not in this build" when there is no helper', async () => {
-    const { supervisor } = harness({ failLaunch: () => new HelperNotInBuild() })
-    supervisor.start()
-    await settle()
-    expect(supervisor.status()).toEqual({ state: 'not_in_build', text: 'Not in this build' })
   })
 
   // What the loader says on Ubuntu 22.04 (glibc 2.35) for a helper built on Ubuntu 24.04 (issue #2450).

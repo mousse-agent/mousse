@@ -38,6 +38,7 @@ export interface RemoteLaunchRecord {
   hidden: boolean | null
   instanceId: string | null
   model: string | null
+  effort?: string
   /** The most the thread may run in there, before that computer's limit narrows it: the launcher's own mode. */
   permissionMode: PermissionMode
   /** This launch asks the receiving computer to apply its default at creation. Kept beside the mark. */
@@ -91,12 +92,13 @@ function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
       run: String(value.run ?? ''),
       title: String(value.title ?? ''),
       hops: Number.isSafeInteger(value.hops) ? value.hops! : 1,
-      // A mark that cannot be read narrows to the strictest mode.
+      // A mark that cannot be read narrows to the strictest mode, and its work counts as a webhook's.
       mode: isPermissionMode(value.mode) ? value.mode : 'ask',
+      webhookRooted: value.webhookRooted !== false,
       ...(value.inheritDefault === true ? { inheritDefault: true as const } : {})
     }
   } catch {
-    return { thread: '', run: '', title: '', hops: 1, mode: 'ask' }
+    return { thread: '', run: '', title: '', hops: 1, mode: 'ask', webhookRooted: true }
   }
 }
 
@@ -146,6 +148,7 @@ function fromRow(row: Row): RemoteLaunchRecord {
     hidden: row.hidden === null || row.hidden === undefined ? null : int(row.hidden) === 1,
     instanceId: str(row.instance_id),
     model: str(row.model),
+    ...(typeof row.effort === 'string' ? { effort: row.effort } : {}),
     permissionMode: isPermissionMode(mode) ? mode : 'ask',
     remoteMode: remoteMode && isPermissionMode(remoteMode) ? remoteMode : null,
     // A row's first_message_mode is retired (Plan mode is gone): a first message always runs as an agent turn.
@@ -179,6 +182,20 @@ const COLUMNS: Record<keyof RemoteLaunchPatch, string> = {
 
 export type NewRemoteLaunch = Omit<RemoteLaunchRecord, 'remoteThreadId' | 'remoteRunId' | 'remoteMode' | 'state' | 'firstMessageState' | 'lastError' | 'stop' | 'createdAt' | 'updatedAt'>
 
+/**
+ * The bot that launched a thread, from its launch record: the bot its first message was sent as (`senderBot`), else the
+ * bot whose turn ran the launch (`botOfRun` with `launcherRunId`), since a launch to a computer that takes no bot in the
+ * message, or one with no first message, keeps no `senderBot`. Undefined for no record, or an agent's launch.
+ */
+export function launchRecordBot(
+  record: Pick<RemoteLaunchRecord, 'senderBot' | 'launcherRunId'> | null | undefined,
+  botOfRun: (runId: string) => { botId: string; name: string } | undefined
+): { botId: string; name: string } | undefined {
+  if (!record) return undefined
+  if (record.senderBot) return { botId: record.senderBot.id, name: record.senderBot.name }
+  return botOfRun(record.launcherRunId)
+}
+
 /** The rows of `remote_launches`. Synchronous; every write joins the caller's transaction. */
 export class RemoteLaunchRecords {
   constructor(private readonly store: RunStore) {}
@@ -188,9 +205,9 @@ export class RemoteLaunchRecords {
     this.store.db
       .statement(
         `INSERT INTO remote_launches(creation_key, launcher_thread_id, launcher_run_id, node, computer_name, title,
-           remote_project_id, worktree, hidden, instance_id, model, permission_mode, first_message, first_message_mode, mark,
+           remote_project_id, worktree, hidden, instance_id, model, effort, permission_mode, first_message, first_message_mode, mark,
            state, first_message_state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?)`
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?)`
       )
       .run(
         input.creationKey,
@@ -205,6 +222,7 @@ export class RemoteLaunchRecords {
         input.hidden === null ? null : input.hidden ? 1 : 0,
         input.instanceId,
         input.model,
+        input.effort ?? null,
         input.permissionMode,
         input.firstMessage?.content ?? null,
         input.firstMessage ? 'agent' : null,

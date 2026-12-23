@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import type { NetEngineStatus } from '../../shared/netEngine/local'
+import type { NetEngineAccountNotice, NetEngineStatus } from '../../shared/netEngine/local'
 import { accountPhonesShown, isNewPhone } from '../components/netEngine/accountPhones'
 import { showToast } from '../components/ui/Toast'
 import { useAppStore } from '../stores/appStore'
@@ -16,8 +16,15 @@ export function forgetAccountPhoneNotices(): void {
 /** The notice's second line, under the phone's name: short enough to fit, and never a prompt (design §8.3). */
 export const ACCOUNT_PHONE_NOTICE = 'New on your Mousse ID account'
 
-/** The same notice for a phone that waits for Allow here (its card asks), as every phone does unless auto-allowed. */
+/** The same notice for a phone that waits for Allow here (its card asks), when it asks to connect. */
 export const ACCOUNT_PHONE_WAITING = 'Waiting for your Allow'
+
+/** What a notice about a phone says under its name (account trust §16). */
+export function accountNoticeText(notice: NetEngineAccountNotice): string {
+  if (notice.kind === 'shared_sent') return 'Allowed here. Mousse Plus received the approval for the selected computers.'
+  if (notice.kind === 'shared_failed') return 'Allowed here. Your other computers will still ask.'
+  return `Allowed by ${notice.by ?? 'another of your computers'}`
+}
 
 /**
  * One non-blocking notice per phone that joined this computer's Plus account while the daemon ran. The daemon marks
@@ -43,10 +50,29 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
           key: `account-phone-${phone.id}`,
           title: phone.name,
           message: phone.waiting ? ACCOUNT_PHONE_WAITING : ACCOUNT_PHONE_NOTICE,
-          action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-account-phones') }
+          action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-list') }
         })
       })
       // A claim that did not go through (not connected, say) is asked again on a later status.
+      .catch(() => asked.delete(key))
+  }
+  // A phone another computer allowed here, or an Allow whose other computers still ask: once, in one window.
+  for (const notice of account.notices ?? []) {
+    const key = `notice:${notice.id}`
+    if (asked.has(key)) continue
+    asked.add(key)
+    const profile = useAppStore.getState().profileId
+    void window.mousse.platformRequest
+      .request<{ show?: boolean }>('netEngine.accountPhoneNotice.claim', { id: notice.id })
+      .then((answer) => {
+        if (!answer?.show || useAppStore.getState().profileId !== profile) return
+        showToast({
+          key: `account-notice-${notice.id}`,
+          title: notice.name,
+          message: accountNoticeText(notice),
+          action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-list') }
+        })
+      })
       .catch(() => asked.delete(key))
   }
 }

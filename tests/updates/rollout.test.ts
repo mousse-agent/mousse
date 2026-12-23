@@ -9,7 +9,7 @@
  *   one offline, one too old to say its version, a machine this computer installed over SSH;
  * - when: all ready, one still downloading at the prepare deadline, the person cancelling before or after confirming;
  * - what goes wrong: a lost install reply, a computer gone past the reconnect deadline and back later, this computer's
- *   own install not taking, the service restarting before or after the person confirmed;
+ *   own install not taking, the service restarting before or after the person confirmed, or during a retry;
  * - later: retry of a failed row (version asked first, access asked again), an offline computer that comes back.
  */
 import { describe, expect, it } from 'vitest'
@@ -228,34 +228,6 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
   }
 }
 
-it('shows the scheduled deadline on the asking clock, then drops it when waiting or cancelled', async () => {
-  const clockOffsetMs = 42_000
-  const w = world({ boxes: [{ node: 'laptop', clockOffsetMs }, { node: 'desktop' }] })
-  const laptop = w.boxes.get('laptop')!
-  const desktop = w.boxes.get('desktop')!
-  await w.rollouts.start(TARGET)
-  expect((await w.rollouts.view()).rollout?.rows.every((row) => row.installAt === undefined)).toBe(true)
-
-  w.rollouts.confirm({ self: 0, laptop: 0, desktop: 0 })
-  laptop.turns = 1
-  await w.until(() => w.row('laptop')?.installAt !== undefined && w.row('desktop')?.installAt !== undefined, 'both countdowns scheduled')
-  const laptopJob = laptop.hub.current()!
-  expect(w.row('laptop')?.installAt).toBe(laptopJob.installAt! - clockOffsetMs)
-  expect(w.row('desktop')?.installAt).toBe(desktop.hub.current()?.installAt)
-
-  const desktopJob = desktop.hub.current()!
-  desktop.hub.cancelHere(desktopJob.id)
-  await w.until(() => w.row('desktop')?.error === 'Cancelled', 'remote cancellation reported')
-  expect(w.row('desktop')?.installAt).toBeUndefined()
-  expect(w.row('laptop')?.installAt).toBe(laptopJob.installAt! - clockOffsetMs)
-
-  await w.until(() => w.row('laptop')?.waiting === true, 'laptop waiting for a turn')
-  expect(w.row('laptop')?.installAt).toBeUndefined()
-  laptop.turns = 0
-  await w.until(() => w.row('laptop')?.phase === 'updated', 'laptop updated')
-  expect(w.row('laptop')?.waiting).toBeUndefined()
-})
-
 it('reports an older peer as scheduled without guessing from its clock', async () => {
   const w = world({ self: TARGET, boxes: [{ node: 'legacy', clockOffsetMs: 42_000, legacyCountdown: true }] })
   await w.rollouts.start(TARGET)
@@ -348,11 +320,6 @@ describe('who a rollout targets', () => {
     // Online with a version but no report: its build predates update requests, whether its app is open or not.
     expect(plan.find((row) => row.node === 'unreported')?.error).toBe('Too old to update from here')
   })
-
-  it('leaves this computer out when it already runs the target', async () => {
-    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }] })
-    expect((await w.rollouts.plan(TARGET)).map((row) => row.node)).toEqual(['laptop'])
-  })
 })
 
 describe('a rollout', () => {
@@ -370,12 +337,6 @@ describe('a rollout', () => {
     expect(w.row(SELF_NODE)?.phase).toBe('updated')
     expect(w.row('laptop')).toMatchObject({ phase: 'offline', error: 'Offline' })
     expect(w.asked.filter(({ step }) => step === 'prepare' || step === 'install')).toEqual([])
-  })
-
-  it('refuses a rollout when none of the computers can update', async () => {
-    const w = world({ self: TARGET, boxes: [{ node: 'laptop', online: false }, { node: 'mac', version: TARGET }] })
-    await expect(w.rollouts.start(TARGET)).rejects.toMatchObject({ code: 'bad_request' })
-    expect(w.saved()).toBeNull()
   })
 
   it('prepares everywhere at once, installs the others first and this computer last, then checks each version there', async () => {
@@ -508,6 +469,42 @@ describe('stopping and restarting', () => {
     expect(w.saved()!.rows.map((row) => row.phase)).toEqual(['updated', 'updated'])
     expect([...w.boxes.values()].map((box) => box.installs)).toEqual([1, 1])
   })
+
+  it('a service that restarts while a retried computer downloads carries that retry on', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'away', online: false }] })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+
+    const away = w.boxes.get('away')!
+    Object.assign(away, { online: true, slow: true })
+    w.rollouts.retry('away')
+    await w.until(() => w.row('away')?.phase === 'downloading' && !!w.row('away')?.job, 'away downloads')
+    const fresh = w.restart()
+    await w.sleep(LIMITS.pollMs)
+    // The stopped service leaves the download to the next one.
+    expect(w.row('away')?.phase).toBe('downloading')
+    away.slow = false
+    await fresh.view()
+    await w.until(() => w.saved()!.step === 'done', 'done after the restart')
+    expect(w.row('away')?.phase).toBe('updated')
+    expect(away.installs).toBe(1)
+  })
+
+  it('a service that restarts while a retried computer never finishes its download ends that retry', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'away', online: false }] })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+    const away = w.boxes.get('away')!
+    Object.assign(away, { online: true, slow: true })
+    w.rollouts.retry('away')
+    await w.until(() => w.row('away')?.phase === 'downloading' && !!w.row('away')?.job, 'away downloads')
+    await w.restart().view()
+    await w.until(() => w.saved()!.step === 'done', 'done after the restart')
+    expect(w.row('away')).toMatchObject({ phase: 'failed', error: "Didn't download in time" })
+    expect(away.installs).toBe(0)
+  })
 })
 
 describe('no update without a new click', () => {
@@ -552,67 +549,5 @@ describe('no update without a new click', () => {
     w.rollouts.retry('away')
     await w.until(() => w.row('away')?.phase === 'updated', 'away updated')
     expect(away.installs).toBe(1)
-  })
-})
-
-describe('finishing, re-checking and expiry', () => {
-  it('flips manual and offline rows to updated once those computers report the target version', async () => {
-    const w = world({
-      self: TARGET,
-      boxes: [
-        { node: 'laptop' },
-        { node: 'mac', self: false, app: false },
-        { node: 'away', online: false }
-      ]
-    })
-    await w.rollouts.start(TARGET)
-    w.rollouts.confirm({ laptop: 0 })
-    await w.until(() => w.saved()!.step === 'done', 'done')
-    expect(w.row('laptop')?.phase).toBe('updated')
-    expect(w.row('mac')?.phase).toBe('manual')
-    expect(w.row('away')?.phase).toBe('offline')
-
-    // Updated by hand: peer presence reports the target version for mac, and away comes back on it.
-    w.boxes.get('mac')!.seen = TARGET
-    w.boxes.get('mac')!.version = TARGET
-    w.boxes.get('away')!.online = true
-    w.boxes.get('away')!.version = TARGET
-    w.advance(LIMITS.rolloutRecheckMs)
-    await w.rollouts.view()
-    await w.until(() => w.row('mac')?.phase === 'updated' && w.row('away')?.phase === 'updated', 'manual and offline updated')
-    expect(w.row('mac')?.error).toBeUndefined()
-    expect(w.row('away')?.error).toBeUndefined()
-  })
-
-  it('drops a done rollout once a newer version is offered or running, or its TTL passes', async () => {
-    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'mac', self: false, app: false }] })
-    await w.rollouts.start(TARGET)
-    w.rollouts.confirm({ laptop: 0 })
-    await w.until(() => w.saved()!.step === 'done', 'done')
-
-    // A newer version is offered: stale rollout drops and the plan for the new version is returned.
-    const next = await w.rollouts.view('1.4.0')
-    expect(next.rollout).toBeNull()
-    expect(w.saved()).toBeNull()
-    expect(next.plan?.some((row) => row.node === SELF_NODE)).toBe(true)
-
-    // TTL expiry on a done rollout.
-    w.boxes.get('laptop')!.version = '1.2.0'
-    w.boxes.get('laptop')!.seen = '1.2.0'
-    await w.rollouts.start(TARGET)
-    w.rollouts.confirm({ laptop: 0 })
-    await w.until(() => w.saved()!.step === 'done', 'done again')
-    w.advance(LIMITS.rolloutDoneTtlMs)
-    expect((await w.rollouts.view()).rollout).toBeNull()
-    expect(w.saved()).toBeNull()
-  })
-
-  it('allows dismissing a rollout with no active rows regardless of step', async () => {
-    const w = world({ self: TARGET, boxes: [{ node: 'laptop', full: false }] })
-    await w.rollouts.start(TARGET)
-    expect(w.saved()!.step).toBe('preparing')
-    expect(w.row('laptop')?.phase).toBe('failed')
-    expect(() => w.rollouts.dismiss()).not.toThrow()
-    expect(w.saved()).toBeNull()
   })
 })

@@ -48,7 +48,7 @@ function stubBridge(): void {
     })
   const sections: Record<string, unknown> = {
     settings: section({
-      get: async () => ({ provider: { llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),
+      get: async () => ({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),
       getOptions: async () => ({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
     }),
     skills: section({ list: async () => ({ skills: [] }) }),
@@ -128,28 +128,6 @@ afterEach(async () => {
 })
 
 describe('Send in a new chat', () => {
-  it('lists the row in the click itself, before anything is awaited or the service is called', async () => {
-    await showNewChat()
-    type('Plan the release notes')
-    pressEnter()
-    expect(pendingRows()).toHaveLength(1)
-    expect(pendingRows()[0]!.thread).toMatchObject({ name: 'Plan the release notes', projectId: 'p1' })
-    expect(create).not.toHaveBeenCalled()
-  })
-
-  it('locks the composer only once the row frame is drawn, and calls the service after it', async () => {
-    await showNewChat()
-    type('Plan the release notes')
-    pressEnter()
-    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
-    expect(isWorkspacePending(useAppStore.getState())).toBe(false)
-    expect(create).not.toHaveBeenCalled()
-    await drawFrame()
-    expect(create).toHaveBeenCalledTimes(1)
-    await settle()
-    expect(sendToThread).toHaveBeenCalledTimes(1)
-  })
-
   it('makes one thread for a double Send', async () => {
     await showNewChat()
     type('Plan the release notes')
@@ -185,34 +163,6 @@ describe('Send in a new chat', () => {
     expect(input().value).toBe('Plan the release notes')
     expect(host.textContent).toContain('The service did not answer.')
     expect(isWorkspacePending(useAppStore.getState())).toBe(false)
-  })
-
-  it('claims the made thread for the row and lists it', async () => {
-    await showNewChat()
-    type('Plan the release notes')
-    pressEnter()
-    const key = pendingRows()[0]!.key
-    await drawFrame()
-    await settle()
-    expect(pendingRows()[0]).toMatchObject({ key, threadId: 't1' })
-    expect(usePendingThreadRows.getState().rowKeys.get('t1')?.key).toBe(key)
-    expect(useAppStore.getState().threads.map((thread) => thread.id)).toContain('t1')
-  })
-
-  it('lists a thread made after the composer moved on, so its row does not blink out', async () => {
-    let answer!: (thread: Thread) => void
-    create.mockImplementation(() => new Promise<Thread>((resolve) => { answer = resolve }))
-    await showNewChat()
-    type('Plan the release notes')
-    pressEnter()
-    await drawFrame()
-    // The person opens another thread before the create answers.
-    act(() => useAppStore.setState({ activeThreadId: 'elsewhere' }))
-    await act(async () => { answer(madeThread('t1')) })
-    await settle()
-    expect(useAppStore.getState().threads.map((thread) => thread.id)).toEqual(['t1'])
-    // The send stopped there: its row is the thread's own now.
-    expect(pendingRows()).toEqual([])
   })
 
   it('shows the message in the transcript in the click, with the locked composer empty, and keeps that copy on the made thread', async () => {

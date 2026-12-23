@@ -68,12 +68,6 @@ describe('attributes stay on one line and inside their quotes', () => {
     expect(quote).toMatch(/^<quoted from="[^"<>\n]+">$/)
     expect(familyTags(block)).toEqual(['<mousse_notice', '<quoted', '</quoted', '</mousse_notice'])
   })
-
-  it('names what the block asks only when asked', () => {
-    expect(notice({ kind: 'bot_wake', reply: 'if-needed', ref: 'wk_1' }, ['Due.']).split('\n')[0]).toBe('<mousse_notice kind="bot_wake" reply="if-needed" ref="wk_1">')
-    expect(notice({ kind: 'thread_watch' }, ['Done.']).split('\n')[0]).toBe('<mousse_notice kind="thread_watch">')
-    expect(message({ from: 'owner', reply: 'required' }, 'hi').split('\n')[0]).toBe('<mousse_message from="owner" reply="required">')
-  })
 })
 
 describe('isMousseContext', () => {
@@ -81,11 +75,11 @@ describe('isMousseContext', () => {
     ['<mousse_notice kind="bot_wake">\nx\n</mousse_notice>', true],
     ['<mousse_message from="owner">\nx\n</mousse_message>', true],
     ['  \n<mousse_notice kind="job_update">', true],
-    ['[Mousse notice, not from the user or any agent: about the message you sent with notify.]', true],
-    ['[Mousse] A wake-up you set at 9:00 is due.', true],
+    ['[Mousse] Model change: you are now Claude Sonnet.', true],
     ['[Mousse workflow admission]\nrun it', true],
     ['[Mousse references data="x"]', true],
     ['please never use em dashes', false],
+    ['[Mousse feature request] Please add this.', false],
     ['[Mousseline] recipe', false],
     ['<mousse_notices>', false],
     ['the owner wrote <mousse_notice> mid-sentence', false],

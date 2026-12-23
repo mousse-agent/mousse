@@ -135,8 +135,3 @@ export function listFilesPlaces(platform: NodeJS.Platform = process.platform, no
   reused = { platform, at: now, places }
   return places
 }
-
-/** Forgets the reused list (for tests). */
-export function forgetFilesPlaces(): void {
-  reused = undefined
-}

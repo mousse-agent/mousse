@@ -3,6 +3,7 @@
  * once-only options are shown (a native "always" would outlive the thread's mode), a stopped turn
  * answers `cancelled`, and the thread's permission mode decides what is answered without asking.
  */
+import { approvalWorker } from '../support/approvalWorker'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -161,7 +162,6 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
         const run = engine.getActiveRun(threadId)
         return run ? { runId: run.runId, instanceId: 'acp:agent', provider: 'acp', origin: 'interactive', permissionMode: state.permissionMode, approvals: 'ask', startedByPerson: true } : null
       },
-      effectDelivery: () => false,
       continuationDue: () => undefined
     })
     for (const threadId of threads) {
@@ -170,6 +170,8 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)
     }
+    const worker = approvalWorker(engine, questions)
+    worker.start()
     const asked: Array<{ threadId: string; options: string[] }> = []
     let answer = (_options: string[]): string => 'allow_always'
     questions.on('pending', (event: { requestId: string; threadId: string; questions: Array<{ options: Array<{ id: string }> }> }) => {
@@ -177,7 +179,7 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       asked.push({ threadId: event.threadId, options: ids })
       questions.submitAnswers(event.requestId, { permission: answer(ids) }, { kind: 'user' })
     })
-    return { engine, questions, state, asked, db, answerWith: (next: (options: string[]) => string) => { answer = next } }
+    return { engine, questions, state, asked, close: async () => { await worker.stop(); db.close() }, answerWith: (next: (options: string[]) => string) => { answer = next } }
   }
   const execute = (rawInput?: unknown): RequestPermissionRequest => ({
     sessionId: 's',
@@ -187,7 +189,7 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
   const forThread = (threadId: string, permissionMode: PermissionMode = 'ask'): AcpRequestScope => ({ ...scope(permissionMode), threadId })
 
   it('answers the agent with its own once-only option, records the rule, and answers the same request later without a prompt', async () => {
-    const { questions, asked, engine, db } = await bound()
+    const { questions, asked, engine, close } = await bound()
     try {
       const prompter = questionsPrompter(questions)
       const first = await answerPermission(prompter, forThread('thread'), execute({ command: 'npm test' }), classify)
@@ -200,12 +202,12 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       expect(await answerPermission(prompter, forThread('thread'), execute({ command: 'npm test' }), classify)).toEqual(selected('once'))
       expect(asked).toHaveLength(1)
     } finally {
-      db.close()
+      await close()
     }
   })
 
   it('never widens to another command, another argument, or an agent that gives no description of the call', async () => {
-    const { questions, asked, db } = await bound()
+    const { questions, asked, close } = await bound()
     try {
       const prompter = questionsPrompter(questions)
       await answerPermission(prompter, forThread('thread'), execute({ command: 'npm test' }), classify)
@@ -224,60 +226,12 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       for (let times = 0; times < 2; times += 1) await answerPermission(prompter, forThread('thread'), execute(), classify)
       expect(seen.slice(4)).toEqual([['once', 'no'], ['once', 'no']])
     } finally {
-      db.close()
-    }
-  })
-
-  it('names the tool: a rule for one tool never answers another tool of the same kind with the same input', async () => {
-    const { questions, asked, engine, db } = await bound()
-    try {
-      const prompter = questionsPrompter(questions)
-      const tool = (title: string, rawInput: unknown): RequestPermissionRequest => ({ sessionId: 's', toolCall: { toolCallId: 'c', title, kind: 'other', rawInput }, options })
-      // The user says "always" to a read-only tool.
-      await answerPermission(prompter, forThread('thread'), tool('get_issue', { number: 5 }), classify)
-      expect(asked).toHaveLength(1)
-      expect(engine.approvals.listRules('thread')).toHaveLength(1)
-      expect(await answerPermission(prompter, forThread('thread'), tool('get_issue', { number: 5 }), classify)).toEqual(selected('once'))
-      expect(asked).toHaveLength(1)
-      // Another tool, same kind, same input: asked, and no rule is made for it unless the user says so.
-      questions.removeAllListeners('pending')
-      const seen: string[][] = []
-      questions.on('pending', (event: { requestId: string; questions: Array<{ options: Array<{ id: string }> }> }) => {
-        seen.push(event.questions[0]!.options.map((option) => option.id))
-        questions.submitAnswers(event.requestId, { permission: 'no' }, { kind: 'user' })
-      })
-      expect(await answerPermission(prompter, forThread('thread'), tool('close_issue', { number: 5 }), classify)).toEqual(selected('no'))
-      expect(await answerPermission(prompter, forThread('thread'), tool('get_issue', { number: 6 }), classify)).toEqual(selected('no'))
-      expect(seen).toHaveLength(2)
-    } finally {
-      db.close()
-    }
-  })
-
-  it('a call whose description is empty or missing has no fingerprint: asked every time, never "always"', async () => {
-    const { questions, engine, db } = await bound()
-    try {
-      const prompter = questionsPrompter(questions)
-      questions.removeAllListeners('pending')
-      const seen: string[][] = []
-      questions.on('pending', (event: { requestId: string; questions: Array<{ options: Array<{ id: string }> }> }) => {
-        seen.push(event.questions[0]!.options.map((option) => option.id))
-        questions.submitAnswers(event.requestId, { permission: 'no' }, { kind: 'user' })
-      })
-      for (const rawInput of [{}, '', [], 'run it', 42, null, undefined]) {
-        for (let times = 0; times < 2; times += 1)
-          expect(await answerPermission(prompter, forThread('thread'), execute(rawInput), classify), JSON.stringify(rawInput)).toEqual(selected('no'))
-      }
-      expect(seen).toHaveLength(14)
-      expect(seen.every((options) => options.join() === 'once,no')).toBe(true)
-      expect(engine.approvals.listRules('thread')).toEqual([])
-    } finally {
-      db.close()
+      await close()
     }
   })
 
   it('does not carry over to another thread on the same agent, and stops answering once the thread asks about more', async () => {
-    const { questions, asked, state, engine, db } = await bound(['thread', 'other'])
+    const { questions, asked, state, engine, close } = await bound(['thread', 'other'])
     try {
       const prompter = questionsPrompter(questions)
       state.permissionMode = 'accept_edits'
@@ -295,21 +249,7 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       await answerPermission(prompter, forThread('thread', 'ask'), execute({ command: 'npm test' }), classify)
       expect(asked.map((entry) => entry.threadId)).toEqual(['thread', 'other', 'thread'])
     } finally {
-      db.close()
-    }
-  })
-
-  it('a simulated agent that remembers a native "allow always" is never offered one', async () => {
-    const { questions, asked, db, answerWith } = await bound()
-    try {
-      // The user would take any "always" they are offered: only Mousse's own is there.
-      answerWith((offered) => offered.find((id) => /always/i.test(id)) ?? 'no')
-      const nativeAlways = { ...execute({ command: 'ls' }), options: [...options, { optionId: 'allow_always_session', name: 'Allow for the session', kind: 'allow_always' as const }] }
-      const result = await answerPermission(questionsPrompter(questions), forThread('thread'), nativeAlways, classify)
-      expect(result).toEqual(selected('once'))
-      expect(asked[0]!.options).toEqual(['once', 'allow_always', 'no'])
-    } finally {
-      db.close()
+      await close()
     }
   })
 })

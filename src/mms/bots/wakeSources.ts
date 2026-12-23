@@ -39,8 +39,9 @@ export interface WakeThreadDeps {
   run?(threadId: string, runId: string): { status: string; endedAt?: string | null; ended: boolean } | undefined
   /**
    * Whether the thread is still busy for thread `from`: a run live or queued, or anything it started or that waits to
-   * start its next turn (the rule a subagent's result waits on, `childBusy`), or a wake-up of its own still to come
-   * besides one waiting for `from` to be done (two threads waiting for each other to be done would wait for ever).
+   * start its next turn (the rule a subagent's result waits on, `childBusy`), or a pull request its agent watches, or a
+   * wake-up of its own still to come besides one waiting for `from` to be done (two threads waiting for each other to be
+   * done would wait for ever).
    */
   busy?(threadId: string, from: string): boolean
 }
@@ -255,15 +256,6 @@ export function threadWakeOutcome(event: ThreadWakeEvent, seen: WakeThreadState 
   if (seen.state === 'archived') return { kind: 'ended', reason: 'thread_archived' }
   if (seen.state === 'deleted') return { kind: 'ended', reason: 'thread_deleted' }
   return { kind: 'thread', threadId: event.threadId, status: seen.lastRun?.status ?? 'completed', ...(title ? { title: title.slice(0, 120) } : {}) }
-}
-
-/**
- * What happened to a wake's pull request by now, from one read, or undefined while it is still to come or the read
- * failed (tried again later, until the wake gives up). `setAt`: when the wake was set, the cutoff of an older review
- * wake that has no GitHub cursor.
- */
-export function pullRequestWakeOutcome(event: PullRequestWakeEvent, read: WakePullRequestState | { none: true } | { problem: string } | undefined, setAt: string): BotWakeFired | undefined {
-  return pullRequestWakeHappened(event, read, setAt)?.fired
 }
 
 /**

@@ -8,7 +8,6 @@ import {
 } from '../../src/mms/speech/registerSpeechRemoteMethods'
 import { NetError, newId, type NodeId } from '../../src/shared/net'
 import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
-import { SPEECH_REMOTE_PROGRESS_EVENT } from '../../src/shared/speechRelay'
 import { LOCAL_STT_MODELS } from '../../src/shared/dictation'
 import { LOCAL_TTS_MODELS } from '../../src/shared/readAloud'
 import type { BridgeClient } from '../../src/mms/bridge/peers'
@@ -40,13 +39,11 @@ function makeClient(overrides: Partial<BridgeClient> = {}): BridgeClient {
     rpc: vi.fn(async () => ({ ok: true })),
     rpcResult: vi.fn(async () => null),
     rpcCancel: vi.fn(async () => undefined),
-    subscribe: vi.fn(() => ({ close: () => undefined })),
     getBlob: vi.fn(async () => new Uint8Array()),
     append: vi.fn(async () => ({ epoch: 1, seq: 1, recvTs: 0 })),
     putBlob: vi.fn(async () => undefined),
     state: vi.fn(() => 'open' as const),
     onClosed: vi.fn(() => () => undefined),
-    onEphemeral: vi.fn(() => () => undefined),
     ...overrides
   }
 }
@@ -119,59 +116,6 @@ describe('registerSpeechRemoteMethods', () => {
       ).toThrow()
   })
 
-  it('forwards read and mutating speech RPCs, passing idem only for mutations and streaming progress back', async () => {
-    const node = newId('node') as NodeId
-    const emitted: Array<{ type: string; data: unknown }> = []
-    const rpc = vi.fn(async (method: string, params: unknown, opts: { idem?: string; onProgress?: (d: unknown) => void }) => {
-      if (method === 'speech.download') {
-        opts.onProgress?.({ type: 'status', state: { status: 'downloading', receivedBytes: 50, totalBytes: 100 } })
-        return { ok: true, state: { status: 'downloaded' } }
-      }
-      return { ok: true, method, params }
-    })
-    const client = makeClient({ rpc })
-    const peers: SpeechRemotePeersPort = {
-      client: () => client,
-      name: () => 'Workstation',
-      cutOff: () => undefined
-    }
-    const registry = new DomainHandlerRegistry()
-    registerSpeechRemoteMethods(registry, () => peers)
-    const ctx = makeContext({
-      emitConnectionEvent: async (type, data) => {
-        emitted.push({ type, data })
-      }
-    })
-
-    // Read-only options call omits idem.
-    await registry.dispatch(ctx, 'speech.remote.call', {
-      node,
-      method: 'speech.options',
-      params: { kind: 'readAloud' }
-    })
-    expect(rpc.mock.calls[0][2].idem).toBeUndefined()
-
-    // Mutating download call includes idem and streams progress events.
-    const downloadRes = await registry.dispatch(ctx, 'speech.remote.call', {
-      node,
-      method: 'speech.download',
-      params: { kind: 'readAloud', modelId: 'kokoro-82m' },
-      requestId: 'sr_dl_01'
-    })
-    expect(downloadRes).toEqual({ ok: true, state: { status: 'downloaded' } })
-    expect(typeof rpc.mock.calls[1][2].idem).toBe('string')
-    expect(emitted).toEqual([
-      {
-        type: SPEECH_REMOTE_PROGRESS_EVENT,
-        data: {
-          requestId: 'sr_dl_01',
-          node,
-          data: { type: 'status', state: { status: 'downloading', receivedBytes: 50, totalBytes: 100 } }
-        }
-      }
-    ])
-  })
-
   /**
    * A window like the real server's: it takes 8 events at a time, each written a moment later, and refuses more.
    * `taken` slots start in use by other features (a bot's browser view) and free up after `freeAfterMs`.
@@ -224,22 +168,6 @@ describe('registerSpeechRemoteMethods', () => {
     })
     expect(answer).toEqual({ ok: true, clips: 1 })
     expect(window.received.map((part) => (part as { part: number }).part)).toEqual(Array.from({ length: 30 }, (_, index) => index))
-  })
-
-  it("waits for the window's slots when other features hold them all, then sends every part", async () => {
-    // A bot's browser view holds all 8 slots for 60 ms.
-    const window = busyWindow(8, 8, 60)
-    const registry = new DomainHandlerRegistry()
-    registerSpeechRemoteMethods(registry, () => speakingPeer(12, () => ({ ok: true, clips: 1 }))(window))
-    const answer = await registry.dispatch(makeContext({ emitConnectionEvent: window.emitConnectionEvent }), 'speech.remote.call', {
-      node: newId('node'),
-      method: 'speech.speak',
-      params: { text: 'A long sentence.' },
-      requestId: 'sr_full_1'
-    })
-    expect(answer).toEqual({ ok: true, clips: 1 })
-    expect(window.refused()).toBeGreaterThan(0)
-    expect(window.received).toHaveLength(12)
   })
 
   it('fails a read aloud call whose audio could not reach the window, instead of answering ok', async () => {

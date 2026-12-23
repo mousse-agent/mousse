@@ -10,12 +10,9 @@ import type { Thread } from '../../shared/types'
  *   at expiry, so a run that waits on one ends too.
  * - Archiving can fail for a while; the thread is tried again when a run ends and every minute, and in the meantime
  *   no turn starts in it (the orchestrator refuses).
- * - A delete an expiry started when expiry still deleted (trashed but not yet purged) is finished by the next pass.
  */
 export interface ThreadExpiryDeps {
   listThreads(): readonly Thread[]
-  /** Threads already in the trash or half purged whose expiry passed: a delete that did not finish. */
-  unfinished(now: number): readonly string[]
   /** An active turn or run in the thread or any thread it owns. */
   runInProgress(threadId: string): boolean
   /** Stops every run in the thread and the threads it owns, and clears their queues. */
@@ -24,8 +21,6 @@ export interface ThreadExpiryDeps {
   quiesce(threadId: string): Promise<void> | void
   /** Archives the thread (when it is not already) and removes its expiry. */
   archive(threadId: string): Promise<void>
-  /** Finishes a delete an earlier expiry started: purge with the expiry's authority. */
-  deleteForGood(threadId: string): Promise<void>
   /** Called whenever a run ends; returns the unsubscribe. */
   onRunEnd(listener: (threadId: string) => void): () => void
   now?(): number
@@ -154,7 +149,6 @@ export class ThreadExpiryService {
     const now = this.now()
     const due = this.dueThreads(now)
     const ids = new Set(due.map((thread) => thread.id))
-    for (const id of this.deps.unfinished(now)) ids.add(id)
     // A thread no longer due (extended, removed, already gone) stops waiting.
     for (const id of [...this.waiting]) if (!ids.has(id)) this.waiting.delete(id)
     for (const id of ids) {
@@ -165,11 +159,12 @@ export class ThreadExpiryService {
 
   private async expire(threadId: string, thread: Thread | undefined): Promise<void> {
     try {
+      // A thread no longer listed (deleted meanwhile) has nothing left to archive.
+      if (!thread) return
       // Questions, approvals and terminals end at expiry, before anything waits: a run that waits for an answer
       // would otherwise keep the thread forever. Refused, that run ends, and the thread goes with it.
-      if (thread) await this.deps.quiesce(threadId)
-      // A listed thread may still be running; one in the trash has nothing running.
-      if (thread && this.deps.runInProgress(threadId)) {
+      await this.deps.quiesce(threadId)
+      if (this.deps.runInProgress(threadId)) {
         if (!thread.expiryStopsRun) {
           this.waiting.add(threadId)
           return
@@ -177,9 +172,7 @@ export class ThreadExpiryService {
         await this.deps.stop(threadId)
         await this.deps.quiesce(threadId)
       }
-      // A listed thread is archived; one already in the trash is a delete an earlier expiry started, finished here.
-      if (thread) await this.deps.archive(threadId)
-      else await this.deps.deleteForGood(threadId)
+      await this.deps.archive(threadId)
       this.waiting.delete(threadId)
       this.reported.delete(threadId)
     } catch (error) {

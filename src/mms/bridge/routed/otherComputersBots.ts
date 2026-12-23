@@ -12,7 +12,8 @@ import {
   type OtherComputerThreadMessage,
   type OtherComputersBotsPort
 } from '../../protocol/otherComputersBotsPort'
-import type { FeedState, RemoteBotRegistry } from './RemoteBotRegistry'
+import type { RemoteBotRegistry } from './RemoteBotRegistry'
+import { isOwnersNo } from './computerErrors'
 
 /** The remote method a bot's message to a bot of another computer is (`BOT_METHODS`). */
 export const BOT_MESSAGE_METHOD = 'bots.botMessage.send'
@@ -28,19 +29,18 @@ export const THREAD_MESSAGE_METHOD = 'bots.threadMessage.send'
 /** How long a message waits for the bot's computer to take it: as long as a window's bot call. */
 const SEND_DEADLINE_MS = 30_000
 
-/** Where a computer's bots stand for this one's bots, from its feed's state and how many of its bots it lists. */
-export function otherComputerStatus(feed: FeedState, bots: number): OtherComputerBotsStatus {
-  switch (feed.kind) {
+/** Where a computer's bots stand for this one's bots (`RemoteBotRegistry.reach`). */
+export function otherComputerStatus({ state, code, bots }: Pick<ReturnType<RemoteBotRegistry['reach']>[number], 'state' | 'code' | 'bots'>): OtherComputerBotsStatus {
+  switch (state) {
     case 'live':
       return bots ? 'reached' : 'none_shared'
-    case 'opening':
+    case 'loading':
+    case 'catching_up':
       return 'connecting'
-    case 'away':
+    case 'offline':
       return 'offline'
     case 'refused':
-      return 'no_access'
-    case 'failing':
-      return 'unreadable'
+      return isOwnersNo(code) ? 'no_access' : 'unreadable'
   }
 }
 
@@ -51,7 +51,7 @@ export function otherComputerStatus(feed: FeedState, bots: number): OtherCompute
  * access there and the bot's Devices.
  */
 export function otherComputersBots(options: {
-  registry: Pick<RemoteBotRegistry, 'rows' | 'reach'>
+  registry: Pick<RemoteBotRegistry, 'rows' | 'reach'> & Partial<Pick<RemoteBotRegistry, 'displayRows'>>
   callBot(node: NodeId, method: string, params: Record<string, unknown>, options: { write: true; idem: string; deadlineMs: number }): Promise<unknown>
   /** Whether `node` offers `method` to other devices; false when it can't say (an older computer). */
   offers(node: NodeId, method: string): Promise<boolean>
@@ -73,7 +73,8 @@ export function otherComputersBots(options: {
     return version ? { computerVersion: version } : {}
   }
   const list = (): ReturnType<OtherComputersBotsPort['list']> => {
-    const bots: OtherComputerBot[] = options.registry.rows().map((row) => ({
+    const visible = options.registry.displayRows?.() ?? options.registry.rows()
+    const bots: OtherComputerBot[] = visible.map((row) => ({
       id: row.id,
       botId: row.botId,
       name: row.name,
@@ -84,7 +85,7 @@ export function otherComputersBots(options: {
       ...versionOf(row.node),
       ...(row.offline ? { offline: true as const } : {})
     }))
-    const computers = options.registry.reach().map((c) => ({ node: c.node, computer: c.name, status: otherComputerStatus(c.feed, c.bots) }))
+    const computers = options.registry.reach().map((c) => ({ node: c.node, computer: c.name, status: otherComputerStatus(c) }))
     return { bots, computers }
   }
   return {
@@ -147,7 +148,7 @@ export function otherComputersBots(options: {
 }
 
 function threadParamsOf(botId: string, message: OtherComputerThreadMessage): Record<string, unknown> {
-  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.from?.length ? { from: [...message.from] } : {}) }
+  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.from?.length ? { from: [...message.from] } : {}), ...(message.webhookRooted ? { webhookRooted: message.webhookRooted } : {}) }
 }
 
 function paramsOf(botId: string, message: OtherComputerBotMessage, takesWebhook: boolean, takesReplies = false): Record<string, unknown> {

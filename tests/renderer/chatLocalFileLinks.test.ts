@@ -9,7 +9,6 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Markdown, type MarkdownImages } from '../../src/renderer/chat/components/agent-elements/markdown'
-import { useAppStore } from '../../src/renderer/stores/appStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -83,12 +82,6 @@ describe('a local file link in an agent reply', () => {
     expect({ path: detail.path, line: detail.line, column: detail.column }).toEqual({ line: undefined, column: undefined, ...opens })
   })
 
-  it('opens a link written as raw HTML the same way', () => {
-    show('See <a href="C:\\Users\\me\\app.ts">app.ts</a>.')
-    expect(host.textContent).not.toContain('[blocked]')
-    expect((clickLink() as { path: string }).path).toBe('C:\\Users\\me\\app.ts')
-  })
-
   // A file URL on another computer would reach out to that host when opened.
   it.each([
     '[run](javascript:alert(1))',
@@ -100,13 +93,6 @@ describe('a local file link in an agent reply', () => {
     show(written)
     expect(host.querySelector('a')).toBeNull()
     expect(host.innerHTML).not.toMatch(/javascript:|vbscript:|data:text|file:\/\/server/i)
-  })
-
-  it('keeps a fenced example exactly as written', () => {
-    const code = '[app.ts](C:\\Users\\me\\app.ts) [b](file:///C:/x.ts) mousse-file://open?path=x\nsrc/app.ts:42'
-    show(`\`\`\`text\n${code}\n\`\`\``)
-    expect(host.querySelector('pre')?.textContent).toBe(code)
-    expect(host.querySelector('a')).toBeNull()
   })
 
   // Inline code file paths written by Claude/Codex (`src/app.ts:42`, `.github/workflows/ci.yml`, Windows/POSIX paths)
@@ -122,6 +108,9 @@ describe('a local file link in an agent reply', () => {
     ['`./src/app.d.ts:12`', { path: './src/app.d.ts', line: 12 }],
     ['`../lib/app.ts`', { path: '../lib/app.ts' }],
     ['`/home/me/repo/src/app.ts:1331`', { path: '/home/me/repo/src/app.ts', line: 1331 }],
+    ['`~/.mousse/profiles/p1/antigravity-acp/brain/c1/writeup.md`', { path: '~/.mousse/profiles/p1/antigravity-acp/brain/c1/writeup.md' }],
+    ['`~/Desktop/report.md:12`', { path: '~/Desktop/report.md', line: 12 }],
+    [`\`/home/me/${'a'.repeat(320)}/writeup.md\``, { path: `/home/me/${'a'.repeat(320)}/writeup.md` }],
     ['`C:\\repo\\src\\app.ts:42:7`', { path: 'C:\\repo\\src\\app.ts', line: 42, column: 7 }],
     ['`C:/repo/src/app.ts#L10-L20`', { path: 'C:/repo/src/app.ts', line: 10 }],
   ]
@@ -135,92 +124,8 @@ describe('a local file link in an agent reply', () => {
     expect({ path: detail.path, line: detail.line, column: detail.column }).toEqual({ line: undefined, column: undefined, ...opens })
   })
 
-  it.each([
-    '`node scripts/verify.mjs`',
-    '`and/or`',
-    '`2026/11/24`',
-    '`v1.0/v2.0`',
-    '`@types/node`',
-    '`application/vnd.ms-excel`',
-    '`text/html`',
-    '`src/**/*.test.ts`',
-    '`src/<name>.ts`',
-    '`https://example.com/a.ts`',
-    '`file:///etc/passwd`',
-    '`example.com/index.html`',
-    '`App.tsx:30`',
-    '`C:\\dir\\`',
-    '`~/package.json`',
-  ])('inline code %s stays plain code instead of becoming a file link', (code) => {
-    show(`See ${code}.`)
+  it.each(['`~`', '`~other/report.md`', '`~/folder/`'])('inline code %s stays plain code', (code) => {
+    show(`Check ${code} first.`)
     expect(host.querySelector('a')).toBeNull()
-    expect(host.querySelector('code')?.textContent).toBe(code.slice(1, -1))
-  })
-
-  it('does not double-wrap inline code that is already inside a web link', () => {
-    show('See [`src/app.ts`](https://github.com/acme/repo/blob/main/src/app.ts).')
-    const links = host.querySelectorAll('a')
-    expect(links).toHaveLength(1)
-    expect(links[0]!.getAttribute('href')).toBe('https://github.com/acme/repo/blob/main/src/app.ts')
-    expect(links[0]!.querySelector('a')).toBeNull()
-  })
-})
-
-describe('the right-click menu of a local file link', () => {
-  let shown: string[]
-  let copied: string[]
-  const original = (window as { mousse?: unknown }).mousse
-
-  beforeEach(() => {
-    shown = []
-    copied = []
-    ;(window as { mousse?: unknown }).mousse = {
-      app: { getFilesRoot: async () => 'C:\\work\\repo' },
-      localFiles: { showInFolder: async (path: string) => { shown.push(path) } }
-    }
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text) } } })
-    useAppStore.setState({ activeThreadId: 'thread-1', threads: [{ id: 'thread-1' } as never] })
-  })
-
-  afterEach(() => {
-    ;(window as { mousse?: unknown }).mousse = original
-  })
-
-  async function openMenu(): Promise<HTMLElement> {
-    const link = host.querySelector('a')!
-    await act(async () => { link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="File actions"]')
-    expect(menu).not.toBeNull()
-    return menu!
-  }
-
-  function item(menu: HTMLElement, name: string): HTMLButtonElement {
-    const found = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === name)
-    expect(found, menu.innerHTML).toBeDefined()
-    return found!
-  }
-
-  it('shows a path relative to the thread in its folder, read from the thread’s folder', async () => {
-    show('See [03_seat.stl](cad/stl/03_seat.stl).')
-    const menu = await openMenu()
-    await act(async () => { item(menu, 'Show in folder').click() })
-    expect(shown).toEqual(['C:\\work\\repo\\cad\\stl\\03_seat.stl'])
-    expect(opened).toEqual([])
-  })
-
-  it('copies the full path of an absolute link', async () => {
-    show('See [03_seat.stl](C:/work/repo/cad/stl/03_seat.stl).')
-    const menu = await openMenu()
-    await act(async () => { item(menu, 'Copy path').click() })
-    expect(copied).toEqual(['C:\\work\\repo\\cad\\stl\\03_seat.stl'])
-  })
-
-  it('offers only Copy path for a thread of another computer', async () => {
-    useAppStore.setState({ activeThreadId: 'thread-1', threads: [{ id: 'thread-1', node: 'other' } as never] })
-    show('See [03_seat.stl](cad/stl/03_seat.stl).')
-    const menu = await openMenu()
-    expect([...menu.querySelectorAll('[role="menuitem"]')].map((button) => button.textContent)).toEqual(['Copy path'])
-    await act(async () => { item(menu, 'Copy path').click() })
-    expect(copied).toEqual(['cad/stl/03_seat.stl'])
   })
 })

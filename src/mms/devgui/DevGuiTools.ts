@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { devGuiBridge, isDevGuiToolsEnabled } from './DevGuiBridge'
 
 export { isDevGuiToolsEnabled }
@@ -25,8 +26,6 @@ export const DEV_GUI_TOOL_NAMES = [
   'mousse_gui_evaluate',
   'mousse_gui_status'
 ] as const
-
-export type DevGuiToolName = (typeof DEV_GUI_TOOL_NAMES)[number]
 
 export interface DevGuiToolResult {
   text: string

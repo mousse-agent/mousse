@@ -164,7 +164,7 @@ export function onFoldedKey(snapshot: Pick<InstanceSnapshot, 'driver' | 'config'
 export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: readonly ProviderAddOption[]): AddChoice[] {
   const choices: AddChoice[] = []
   for (const [driver, info] of Object.entries(DRIVER_INFO) as Array<[HarnessDriverKind, (typeof DRIVER_INFO)[HarnessDriverKind]]>) {
-    if (info.family !== 'agent' || info.replaced) continue
+    if (info.family !== 'agent') continue
     // Every agent is an entry like any other: offered when there is none yet, or as another account.
     // An entry on a model API's key (`claude:api`) is not the agent's own setup.
     const existing = snapshots.find((snapshot) => snapshot.driver === driver && !onFoldedKey(snapshot))

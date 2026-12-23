@@ -403,7 +403,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
               if (released) throw new Error('Workflow file input writer lease was released')
               return this.readWorkspaceFile(path, request.context, resolved.cwd)
             },
-            release: () => { released = true; return lease.release() }
+            release: () => { released = true; lease.release() }
           }
         }
       }

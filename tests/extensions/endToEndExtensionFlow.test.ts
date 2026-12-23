@@ -54,7 +54,7 @@ import { OFFICIAL_REGISTRY_ID, sha256HexSync } from '../../src/mms/extensions/tr
 import { SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
 import { McpRegistry } from '../../src/mms/integrations/mcp/McpRegistry'
 import { McpManager } from '../../src/mms/integrations/mcp/McpManager'
-import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { extensionPanelTools } from '../../src/mms/run/mcp/appTools/extensions'
 import type { ExtensionSummonablePanel, ExtensionToolHost } from '../../src/mms/run/mcp/appTools/host'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
@@ -369,7 +369,7 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
     const now = () => new Date('2026-12-09T12:00:00.000Z')
     store = new ExtensionStateStore(join(profileRoot, 'extensions'))
     secrets = new ExtensionSecrets(profileRoot)
-    const context = createLegacySingleProfileContext({ profileId: 'p1', profileRoot })
+    const context = testProfileContext({ profileId: 'p1', profileRoot })
     skills = new SkillsRegistry(context)
     const mcpRegistry = new McpRegistry(context)
     // Only extension servers: the developer's own MCP config files stay out of this test.
@@ -384,7 +384,7 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
       value.integrations.mcp.enableForMainAgent = true
       value.integrations.mcp.enabledServers = [SERVER_ID]
     })
-    mcp = new McpManager(extensionOnly, settings as never, async () => {}, { context })
+    mcp = new McpManager({ ...extensionOnly, context: context }, settings as never, async () => {})
 
     bridge = new ExtensionIntegrationBridge({
       store,
@@ -515,13 +515,6 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
     await expect(catalog.acceptCatalog(await catalog.getRegistry(OFFICIAL_REGISTRY_ID), tampered, served.get('/registry.sig.json')!)).rejects.toMatchObject({ code: 'signature_invalid' })
 
     secrets.set(store.getInstalled(EXT_ID)!, 'licenseKey', LICENSE)
-  })
-
-  it('discovers the extension skill from the verified blob', async () => {
-    const snapshot = await skills.refresh({})
-    const skill = snapshot.skills.find((entry) => entry.id === SKILL_ID)
-    expect(skill).toMatchObject({ source: 'extension', name: 'video-editing' })
-    expect(skill!.skillPath).toBe(join(store.blobDir(sha), 'skills', 'video-editing', 'SKILL.md'))
   })
 
   it('summons the editor for two threads and keeps their sessions apart', async () => {

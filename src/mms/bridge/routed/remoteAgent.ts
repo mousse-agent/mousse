@@ -47,13 +47,14 @@ const MARK_ID_MAX = 256
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /**
- * The mark as the owner takes it: exactly its five fields, ids that are short text, a title (cleaned and cut later), a
- * whole hop count of 1 or more, and a mode. A mode this version does not know reads as Ask, the strictest.
+ * The mark as the owner takes it: exactly its fields, ids that are short text, a title (cleaned and cut later), a whole
+ * hop count of 1 or more, a mode, and whether a webhook request started the sender's work. A mode this version does not
+ * know reads as Ask, the strictest.
  */
 export function parseRoutedAgentMark(value: unknown): RoutedAgentMark & { mode: PermissionMode } {
   if (!isRecord(value)) throw new NetError('bad_request', `${ROUTED_AGENT_KEY} names the agent that makes the call.`)
   for (const key of Object.keys(value))
-    if (!['thread', 'run', 'title', 'hops', 'mode'].includes(key)) throw new NetError('bad_request', `${ROUTED_AGENT_KEY} does not take ${key}.`)
+    if (!['thread', 'run', 'title', 'hops', 'mode', 'webhookRooted'].includes(key)) throw new NetError('bad_request', `${ROUTED_AGENT_KEY} does not take ${key}.`)
   const id = (key: 'thread' | 'run'): string => {
     const raw = value[key]
     if (typeof raw !== 'string' || !raw || raw.length > MARK_ID_MAX || raw.includes('\0')) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.${key} is not valid.`)
@@ -62,7 +63,8 @@ export function parseRoutedAgentMark(value: unknown): RoutedAgentMark & { mode: 
   if (typeof value.title !== 'string' || value.title.length > 4 * ROUTED_AGENT_TITLE_MAX) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.title is not valid.`)
   if (!Number.isSafeInteger(value.hops) || (value.hops as number) < 1 || (value.hops as number) > 1000) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.hops is not valid.`)
   if (typeof value.mode !== 'string' || value.mode.length > 32) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.mode is not valid.`)
-  return { thread: id('thread'), run: id('run'), title: value.title, hops: value.hops as number, mode: isPermissionMode(value.mode) ? value.mode : 'ask' }
+  if (typeof value.webhookRooted !== 'boolean') throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.webhookRooted is not valid.`)
+  return { thread: id('thread'), run: id('run'), title: value.title, hops: value.hops as number, mode: isPermissionMode(value.mode) ? value.mode : 'ask', webhookRooted: value.webhookRooted }
 }
 
 const LOOK_KEYS = ['colour', 'accessory', 'kind', 'eyes', 'eyeColour'] as const
@@ -99,7 +101,7 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
   'orchestrator.abort': ['threadId', 'runId', 'clientRequestId'],
   'threads.archive': ['threadId', 'archived'],
-  'thread.fork': ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom'],
+  'thread.fork': ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId'],
   [ROUTED_HELD_SEND_METHOD]: ['threadId', 'clientRequestId']
 }
 
@@ -337,8 +339,6 @@ export class RemoteAgentCalls {
     if (at !== undefined && at !== 'latest_stable' && !(Number.isSafeInteger(at) && (at as number) >= 1))
       throw new DomainRpcError('invalid_params', "atRunOrdinal must be a run's number (1 or more) or 'latest_stable'.")
     if (params.title !== undefined && (typeof params.title !== 'string' || params.title.length > 256)) throw new DomainRpcError('invalid_params', 'title must be a string of 256 characters at most.')
-    if (params.seedFrom !== undefined && params.seedFrom !== 'checkpoint' && params.seedFrom !== 'current_head')
-      throw new DomainRpcError('invalid_params', "seedFrom must be 'checkpoint' or 'current_head'")
     let forked: Awaited<ReturnType<MmsProfileServices['runEngine']['forkThread']>>
     try {
       forked = await services.runEngine.forkThread({
@@ -346,7 +346,6 @@ export class RemoteAgentCalls {
         atRunOrdinal: (at as number | 'latest_stable' | undefined) ?? 'latest_stable',
         ...(typeof params.title === 'string' ? { title: params.title } : {}),
         clientRequestId: this.requestKey(call, params, 'clientRequestId'),
-        ...(params.seedFrom !== undefined ? { seedFrom: params.seedFrom as 'checkpoint' | 'current_head' } : {}),
         // The fork thread is written with its starter and its narrowed mode, before the fork is committed or shown, so no
         // fork of this agent's (a restart's recovery included) is ever without them. A retry replays the same fork.
         remoteAgent: { node: call.node, agent: { thread: call.mark.thread, title: cleanRemoteSenderTitle(call.mark.title) }, mode }
@@ -460,7 +459,8 @@ export class RemoteAgentCalls {
         title: cleanRemoteSenderTitle(call.mark.title),
         mode,
         ...(bot ? { bot } : {}),
-        ...(chain ? { chain } : {})
+        ...(chain ? { chain } : {}),
+        webhookRooted: call.mark.webhookRooted
       }
     }
   }

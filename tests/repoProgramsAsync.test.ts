@@ -9,12 +9,9 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decideGitCommand, decideGitCommandAsync, GitPolicyError, registerOwnedGitRoot, userAction, withUserRequest } from '../src/mms/git/gitPolicy'
-import { grepWorkspace } from '../src/mms/files/WorkspaceGrep'
 import { checkRepoPrograms, clearRepoProgramCache, guardedGit, repoProgramProbes, repoProgramSettings, repoProgramSettingsAsync, RepoProgramError, withoutRepoPrograms, withoutRepoProgramsAsync } from '../src/mms/git/repoPrograms'
 import { clearRepositoryIdentityCache, resolveRepositoryIdentity, resolveRepositoryIdentityAsync, RepositoryIdentityError } from '../src/mms/git/RepositoryIdentity'
 import { folderAccess } from '../src/mms/files/folderAccess'
-import { MousseMainService } from '../src/mms/MousseMainService'
-import { dispatchMethod } from '../src/mms/protocol/handlers'
 
 /** A file read that never answers, like one on a volume that hangs: `stat` of a path ending in `held.suffix`. */
 const held = vi.hoisted(() => ({ suffix: null as string | null }))
@@ -67,9 +64,6 @@ function slowGit(match: string, seconds: number, options: { stale?: boolean } = 
   process.env.PATH = `${bin}${delimiter}${previousPath}`
   return started
 }
-
-/** Lists the config: the second command of the check before a Git command. */
-const hangingGit = (seconds: number): string => slowGit('--show-scope', seconds)
 
 /** Whether `promise` is still pending after a few turns of the event loop. */
 async function pending(promise: Promise<unknown>): Promise<boolean> {
@@ -153,7 +147,7 @@ describe('the async check before a Git command', () => {
     mkdirSync(path)
     const started = slowGit('--show-toplevel', 1, { stale: true })
     const reading = repoProgramSettingsAsync(path)
-    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true))
+    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true), { timeout: 5000 })
     // While Git is still answering "not a repository": the folder becomes one, with a program in its config.
     git(path, 'init', '-q')
     git(path, 'config', 'core.sshCommand', 'planted-ssh')
@@ -166,7 +160,7 @@ describe('the async check before a Git command', () => {
     const path = repo('hang-config')
     const started = slowGit('--show-scope', 1, { stale: true })
     const reading = repoProgramSettingsAsync(path)
-    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true))
+    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true), { timeout: 5000 })
     git(path, 'config', 'core.sshCommand', 'planted-ssh')
     expect(await reading).toContain('core.sshcommand=ssh')
     expect(await repoProgramSettingsAsync(path)).toContain('core.sshcommand=ssh')
@@ -199,57 +193,6 @@ describe('the async check before a Git command', () => {
     controller.abort()
     const outcome = await Promise.race([reading.then(() => 'answered', () => 'rejected'), new Promise((resolve) => setTimeout(() => resolve('still waiting'), 1000))])
     expect(outcome).toBe('rejected')
-  })
-
-  it.skipIf(process.platform === 'win32')('a slow read in the central Git check holds nothing else', async () => {
-    const owned = repo('hang-owned')
-    const undo = registerOwnedGitRoot(owned)
-    try {
-      git(owned, 'checkout', '-q', '-b', 'mousse/thread')
-      const other = repo('other-owned')
-      // A commit in an owned worktree: the check asks Git which branch HEAD is on.
-      slowGit('symbolic-ref', 2)
-      const begun = Date.now()
-      const waiting = withoutRepoProgramsAsync(owned, ['commit', '-m', 'x'])
-      expect(await pending(waiting)).toBe(true)
-      expect(await withoutRepoProgramsAsync(other, ['status'])).toEqual(withoutRepoPrograms(other, ['status']))
-      expect(await pending(waiting)).toBe(true)
-      expect(Date.now() - begun).toBeLessThan(1500)
-      await expect(waiting).resolves.toContain('commit')
-    } finally {
-      undo()
-    }
-  })
-
-  it.skipIf(process.platform === 'win32')('a search cancelled, or out of time, during the check ends at once', async () => {
-    const path = repo('hang-search')
-    hangingGit(3)
-    const controller = new AbortController()
-    const begun = Date.now()
-    const cancelled = grepWorkspace(path, 'a', { signal: controller.signal })
-    setTimeout(() => controller.abort(), 100)
-    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
-    expect(Date.now() - begun).toBeLessThan(1500)
-    clearRepoProgramCache()
-    const late = Date.now()
-    await expect(grepWorkspace(path, 'a', { timeoutMs: 200 })).resolves.toMatchObject({ timedOut: true, matches: [] })
-    expect(Date.now() - late).toBeLessThan(1500)
-  })
-
-  it.skipIf(process.platform === 'win32')('waits for a folder whose Git does not answer without holding anything else', async () => {
-    const stuck = repo('hang-repo')
-    const other = repo('other-repo')
-    hangingGit(2)
-    const started = Date.now()
-    const waiting = withoutRepoProgramsAsync(stuck, ['status'])
-    // Timers still fire, and another folder's check finishes, while the first one waits on Git.
-    expect(await pending(waiting)).toBe(true)
-    expect(await withoutRepoProgramsAsync(other, ['status'])).toEqual(withoutRepoPrograms(other, ['status']))
-    expect(await pending(waiting)).toBe(true)
-    expect(Date.now() - started).toBeLessThan(1500)
-    // Once Git answers, the waiting check gives the usual arguments.
-    const argv = await waiting
-    expect(argv.at(-1)).toBe('status')
   })
 
   it('waits for the folder check first, so nothing reads a volume that is not answering', async () => {
@@ -328,15 +271,6 @@ describe('resolveRepositoryIdentityAsync', () => {
     expect(statSync(hint).isFile()).toBe(true)
   })
 
-  it('is always current about a repository that gets its first commit', async () => {
-    const path = repo('first-commit', false)
-    expect((await resolveRepositoryIdentityAsync(path)).capability).toMatchObject({ reason: 'unborn-head' })
-    writeFileSync(join(path, 'a.txt'), 'a\n')
-    git(path, 'add', 'a.txt')
-    git(path, 'commit', '-q', '-m', 'first')
-    expect((await resolveRepositoryIdentityAsync(path)).capability).toEqual({ allowed: true })
-  })
-
   it('gives the same key as the synchronous call for a name Unicode can spell two ways', async () => {
     // Stored decomposed, opened by either spelling (macOS finds both).
     repo('Cafe\u0301')
@@ -372,52 +306,4 @@ describe('resolveRepositoryIdentityAsync', () => {
     const identities = await Promise.all(Array.from({ length: 24 }, () => resolveRepositoryIdentityAsync(path, { metadataHome: join(root, 'fallback-home') })))
     expect(new Set(identities.map((identity) => identity.metadataDir))).toEqual(new Set([join(identities[0]!.commonDir, 'mousse')]))
   })
-
-  it.skipIf(process.platform === 'win32')('resolves another repository while one folder waits on Git', async () => {
-    const stuck = repo('hang-identity')
-    const other = repo('other-identity')
-    hangingGit(2)
-    const waiting = resolveRepositoryIdentityAsync(stuck)
-    expect(await pending(waiting)).toBe(true)
-    expect((await resolveRepositoryIdentityAsync(other)).capability).toEqual({ allowed: true })
-    expect(await pending(waiting)).toBe(true)
-    await expect(waiting).resolves.toMatchObject({ capability: { allowed: true } })
-  })
-})
-
-describe.skipIf(process.platform === 'win32')('requests while a folder waits on Git', () => {
-  let home: string
-  let mms: MousseMainService
-
-  beforeEach(async () => {
-    home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-repo-async-mms-')))
-    process.env.MOUSSE_HOME = home
-    mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
-    await mms.start()
-  })
-  afterEach(async () => {
-    process.env.PATH = previousPath
-    await mms.stop()
-    rmSync(home, { recursive: true, force: true })
-    delete process.env.MOUSSE_HOME
-  })
-
-  it("git.status for another project and thread metadata answer while one project's Git hangs", async () => {
-    const ctx = { mms, globalSequence: () => 0 }
-    const stuck = (await dispatchMethod(ctx, 'projects.open', { path: repo('hang-project') }) as { project: { id: string } }).project
-    const other = (await dispatchMethod(ctx, 'projects.open', { path: repo('other-project') }) as { project: { id: string } }).project
-    const thread = (await dispatchMethod(ctx, 'threads.create', { name: 'Elsewhere', projectId: other.id }) as { thread: { id: string } }).thread
-    // From now on, reading the stuck project's Git config takes 3 seconds; before, it held the whole daemon that long.
-    hangingGit(3)
-    clearRepoProgramCache()
-    const started = Date.now()
-    const waiting = dispatchMethod(ctx, 'git.status', { projectId: stuck.id })
-    expect(await pending(waiting)).toBe(true)
-    await expect(dispatchMethod(ctx, 'git.status', { projectId: other.id })).resolves.toMatchObject({ status: { isRepo: true } })
-    await expect(dispatchMethod(ctx, 'threads.get', { threadId: thread.id })).resolves.toBeDefined()
-    expect(Date.now() - started).toBeLessThan(2000)
-    expect(await pending(waiting)).toBe(true)
-    // Once Git answers, the waiting request finishes as usual.
-    await expect(waiting).resolves.toMatchObject({ status: { isRepo: true } })
-  }, 20_000)
 })

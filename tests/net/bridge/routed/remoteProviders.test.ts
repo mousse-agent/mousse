@@ -11,7 +11,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { InstanceSnapshot } from '../../../../src/shared/harness/status'
 import type { ProviderOperationEvent } from '../../../../src/shared/harness/types'
 import type { HarnessGatewayEvent } from '../../../../src/mms/harness/gateway'
-import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { cleanupAll, homeOf, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -46,21 +45,6 @@ function filesUnder(folder: string): Array<{ path: string; bytes: Buffer }> {
 }
 
 describe("Settings → Providers of another computer", () => {
-  it("reads the other computer's own list and turns its providers on or off there, not here", async () => {
-    const listed = vi.spyOn(owner().instances, 'snapshots').mockResolvedValue([snapshot('claude')])
-    const ownerSet = vi.spyOn(owner().instances, 'setEnabled').mockResolvedValue(snapshot('claude', false))
-    const callerSet = vi.spyOn(t.caller.harness!.instances, 'setEnabled')
-
-    const read = await t.dispatch('providers.snapshots', { node: t.node, scope: { kind: 'device' } })
-    expect(read.snapshots.map((entry: InstanceSnapshot) => entry.instanceId)).toEqual(['claude'])
-    expect(listed).toHaveBeenCalledWith({ kind: 'device' })
-
-    const changed = await t.dispatch('providers.instances.setEnabled', { node: t.node, instanceId: 'claude', enabled: false })
-    expect(changed.snapshot.enabled.device).toBe(false)
-    expect(ownerSet).toHaveBeenCalledWith('claude', false)
-    expect(callerSet).not.toHaveBeenCalled()
-  }, 60_000)
-
   it('saves a pasted key on the other computer only; this computer keeps, logs and shows none of it', async () => {
     const key = `sk-routed-${randomUUID()}`
     const saved = vi.spyOn(owner().instances, 'setSecret').mockResolvedValue(snapshot('pi:openai'))
@@ -162,16 +146,6 @@ describe("Settings → Providers of another computer", () => {
       expect(filesUnder(home).filter((file) => file.bytes.includes(Buffer.from(state))).map((file) => file.path)).toEqual([])
     // Nor did it travel as an event this computer keeps for its windows.
     expect(JSON.stringify(t.events)).not.toContain(state)
-  }, 60_000)
-
-  it('starts a sign-in there as one from another computer, which a window there never does', async () => {
-    const signIn = vi.spyOn(owner().instances, 'signIn').mockImplementation(async (instanceId) => ({ operationId: `op-${randomUUID()}`, instanceId, kind: 'sign_in' }))
-    await t.dispatch('providers.instances.signIn', { node: t.node, instanceId: 'codex' })
-    expect(signIn).toHaveBeenLastCalledWith('codex', undefined, { remote: true })
-    // A window of that computer: the person is there.
-    const here = { mms: t.owner, connection: { ...t.connection('owner-window'), binding: { profileId: t.owner.profileId, epoch: 1 } }, globalSequence: () => 0 }
-    await dispatchMethod(here, 'providers.instances.signIn', { instanceId: 'codex' })
-    expect(signIn.mock.calls.at(-1)).toEqual(['codex', undefined])
   }, 60_000)
 
   it("gives a page whose first read came after a sign-in's first step that step, and only once", async () => {
@@ -313,7 +287,6 @@ describe("Settings → Providers of another computer", () => {
       ['providers.instances.add', { driver: 'acp', config: { displayName: 'Some agent', source } }],
       ['providers.instances.configure', { instanceId: 'acp:reg', patch: { source } }],
       ['providers.instances.add', { driver: 'codex', config: { displayName: 'Codex 2', setup: 'existing' } }],
-      ['providers.instances.configure', { instanceId: 'claude', patch: { useOlderSettings: true } }],
       // The user's own home runs the agent on the PATH there, not the copy Mousse installed.
       ['providers.instances.configure', { instanceId: 'grok', patch: { home: 'default' } }],
       ['providers.instances.install', { instanceId: 'acp:reg' }],
@@ -345,7 +318,7 @@ describe("Settings → Providers of another computer", () => {
     try {
       for (const [method, params] of choices) await t.dispatch(method, { node: t.node, ...params })
       expect(added).toHaveBeenCalledTimes(2)
-      expect(configured).toHaveBeenCalledTimes(3)
+      expect(configured).toHaveBeenCalledTimes(2)
       expect(installed).toHaveBeenCalledWith('acp:reg')
       expect(installed).toHaveBeenCalledWith('claude:own')
       expect(updated).toHaveBeenCalledWith('acp:reg')
@@ -416,19 +389,6 @@ describe("Settings → Providers of another computer", () => {
     expect(holding).toEqual([])
   }, 60_000)
 
-  it("tells this computer's windows when the other computer's providers change, so its page reads them again", async () => {
-    vi.spyOn(owner().instances, 'snapshots').mockResolvedValue([snapshot('claude')])
-    // This computer is on the page (it read the list), then two changes happen there.
-    await t.dispatch('providers.snapshots', { node: t.node, scope: { kind: 'device' } })
-    const { cursor } = await events()
-    ownerEmits({ type: 'snapshots', data: { scope: { kind: 'device' }, snapshots: [snapshot('claude', false)] } })
-    ownerEmits({ type: 'snapshots', data: { scope: { kind: 'device' }, snapshots: [snapshot('claude', true)] } })
-    // One notice only: the list itself is read again with the routed read.
-    const read = await events(cursor)
-    expect(read.events).toEqual([{ seq: expect.any(Number), kind: 'changed' }])
-    expect((await events(read.cursor)).events).toEqual([])
-  }, 60_000)
-
   it("reads a Codex entry's model provider from the other computer's own config.toml without its key, and agrees to it there", async () => {
     const offer = { table: 'mine', name: 'Mine', baseUrl: 'https://llm.example.com/v1', host: 'llm.example.com', keyMasked: '•••• 9z8y' }
     const running = { kind: 'custom' as const, table: 'mine', name: 'Mine', host: 'llm.example.com', keyMasked: '•••• 9z8y' }
@@ -481,14 +441,5 @@ describe("Settings → Providers of another computer", () => {
     }
     expect(read).not.toHaveBeenCalled()
     expect(agreed).not.toHaveBeenCalled()
-  }, 60_000)
-
-  it('names the config.toml each Codex setup would read on the other computer, asked of that computer', async () => {
-    const file = { path: '/home/owner/.mousse/harness/codex_codex-2/home/config.toml', shared: false }
-    const asked = vi.spyOn(owner().instances, 'addPreview').mockReturnValue({ settingsFile: file })
-    const config = { displayName: 'Codex', setup: 'managed' }
-    const reply = await t.dispatch('providers.instances.addPreview', { node: t.node, driver: 'codex', config })
-    expect(asked).toHaveBeenCalledWith({ driver: 'codex', config })
-    expect(reply).toEqual({ settingsFile: file })
   }, 60_000)
 })

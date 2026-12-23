@@ -770,14 +770,15 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 /* "Group by status": the threads at work, folded under the list. Its heading reads like "Needs me", and its chevron
    turns down while it is open, like Archived's. It sits outside the list's scroll, pinned above Archived: its auto
-   top margin keeps it at the bottom of the pane when the list is short, and the list above gives up the room when
-   it is long. Open, it takes up to 35vh and only its rows scroll, so its heading stays in view. */
+   top margin keeps it at the bottom of the pane when the list is short. Open, it rests as a peek of its heading and
+   two rows (`--working-rest`, threadsSidebarSectionFocus.ts), whatever the free space, and only its rows scroll, so
+   its heading stays in view. 35vh holds its place until it is measured. */
 .threads-sidebar-working {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  max-height: 35vh;
+  max-height: var(--working-rest, 35vh);
   margin-top: auto;
   padding-top: 4px;
 }
@@ -815,17 +816,17 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   .threads-sidebar-working-chevron { transition: none; }
 }
 
-/* The open Working section and the list share the height (threadsSidebarSectionFocus.ts): the one in use, pointed at
-   or holding the open thread, takes most of it, and the other shrinks to a faded peek of about one row, since it is not
-   what the person is working with. Only a Working section with more threads than it shows at rest takes part. Only the
-   Working section's cap moves; the list takes what is left. */
+/* The open Working section and the list share the height (threadsSidebarSectionFocus.ts): Working grows to show every
+   thread only while the pointer rests on one of them or the keyboard is on one, and the list dims meanwhile; otherwise
+   Working stays a faded peek, dimmed while the list is in use. Only a Working section with more threads than it shows
+   at rest takes part. Only the Working section's cap moves; the list takes what is left. */
 /* The slides are set on the plain sections, not only on a focused sidebar, so they also run on the way back to rest. */
 .threads-sidebar-working {
-  transition: max-height 0.28s ease;
+  transition: max-height 0.18s ease-out;
 }
 
-/* Grown only as far as its rows end (useWorkingCrowded) or the list's peek begins (useWorkingPeek), so the slide
-   aims where it will stop and eases out there instead of hitting a limit mid-slide. */
+/* Grown only as far as its rows end or the list's peek begins (useWorkingRoom), so the slide aims where it will stop
+   and eases out there instead of hitting a limit mid-slide. */
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-working {
   max-height: min(78%, var(--working-full, 78%), var(--working-reach, 78%));
   /* It gives way before the list does (an open Archived also takes room), so the list keeps its peek below. */
@@ -840,14 +841,9 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   min-height: 72px;
 }
 
-/* Shrunk only as far as the list needs (useWorkingPeek), never below a heading and about one row. */
-.threads-sidebar[data-section-focus='list'] .threads-sidebar-working {
-  max-height: var(--working-peek, 116px);
-}
-
 .threads-sidebar-working-scroll,
 .threads-sidebar-scroll {
-  transition: opacity 0.28s ease;
+  transition: opacity 0.18s ease-out;
 }
 
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll,
@@ -855,27 +851,32 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   opacity: 0.65;
 }
 
-/* The shrunk Working peek fades out at its foot. Over a solid built-in pane the fade is a band in the pane's colour
-   laid over its last 36px; a mask would make the GPU keep a copy of the scroller and its mask (see the list's fade
-   below). In a see-through window, over a wallpaper, or under an active user theme, no single colour stands behind
-   it, so the scroller is masked instead. The shrunk list needs no fade of its own: its overflow fade
-   (`data-more-below`) already shows that it scrolls. */
+/* The resting Working peek (`data-working-clipped`: it hides threads) fades out at its foot, over the top of the row
+   after its last whole one. Over a solid built-in pane the fade is a band in the pane's colour laid over its last
+   28px; a mask would make the GPU keep a copy of the scroller and its mask (see the list's fade below). In a
+   see-through window, over a wallpaper, or under an active user theme, no single colour stands behind it, so the
+   scroller is masked instead. The list needs no fade of its own: its overflow fade (`data-more-below`) already shows
+   that it scrolls. */
+.threads-sidebar {
+  --working-fade: 28px;
+}
+
 :is(
   html:not([data-acrylic='true']):not([data-wallpaper]):not([data-user-theme])
-) .threads-sidebar[data-section-focus='list'] .threads-sidebar-working {
+) .threads-sidebar[data-working-clipped] .threads-sidebar-working {
   position: relative;
 }
 
 :is(
   html:not([data-acrylic='true']):not([data-wallpaper]):not([data-user-theme])
-) .threads-sidebar[data-section-focus='list'] .threads-sidebar-working::after {
+) .threads-sidebar[data-working-clipped] .threads-sidebar-working::after {
   content: '';
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
   z-index: 1;
-  height: 36px;
+  height: var(--working-fade);
   background: linear-gradient(to bottom, transparent, var(--pane-backdrop));
   pointer-events: none;
 }
@@ -884,9 +885,9 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   html[data-acrylic='true'],
   html[data-wallpaper],
   html[data-user-theme]
-) .threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll {
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+) .threads-sidebar[data-working-clipped] .threads-sidebar-working-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--working-fade)), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--working-fade)), transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -946,7 +947,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 /* A private thread's lock and the clock of one that archives itself: inline before the title's first word (the base
    stylesheet makes every svg a block, which put each icon on a line of its own). */
-.threads-sidebar-card-title :is(.thread-private-icon, .thread-expiry-icon > svg) {
+.threads-sidebar-card-title :is(.thread-private-icon, .thread-expiry-icon > svg, .thread-muted-icon > svg) {
   display: inline-block;
   margin-right: 4px;
   vertical-align: -0.1em;
@@ -1218,24 +1219,33 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   opacity: 0.7;
 }
 
-/* No projects yet: one muted line, and the one place the words "Add project" appear. */
+/* No projects yet: direct ghost rows to open a folder or clone a repository. */
 .threads-sidebar-empty-projects {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  opacity: 1;
+  gap: 2px;
+  padding: 2px 4px;
 }
 
 .threads-sidebar-inline-action {
-  padding: 2px 0;
-  border-radius: 4px;
-  color: var(--text-primary);
-  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .threads-sidebar-inline-action:hover {
-  text-decoration: underline;
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 /* A project with no threads: one muted "No threads" line; the header's New thread starts one. */
@@ -2127,4 +2137,73 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 .threads-sidebar-pr-popover-line:hover .threads-sidebar-pr-popover-open,
 .threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
   opacity: 1;
+}
+
+/* Bot chats matched while searching in the Threads sidebar. */
+.threads-sidebar-bot-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px var(--ui-gutter, 12px) 10px;
+}
+
+.threads-sidebar-bot-hits-heading {
+  padding: 2px 8px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.threads-sidebar-bot-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--ui-row-radius, 7px);
+  text-align: left;
+  color: var(--text-primary);
+  transition: background 0.12s;
+}
+
+.threads-sidebar-bot-hit:hover {
+  background: color-mix(in srgb, var(--text-secondary) 11%, transparent);
+}
+
+.threads-sidebar-bot-hit:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.threads-sidebar-bot-hit-face {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.threads-sidebar-bot-hit-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.threads-sidebar-bot-hit-name,
+.threads-sidebar-bot-hit-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.threads-sidebar-bot-hit-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.threads-sidebar-bot-hit-snippet {
+  font-size: 11.5px;
+  color: var(--text-secondary);
 }

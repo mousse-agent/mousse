@@ -72,7 +72,10 @@ const latest = () => document.querySelector<HTMLElement>(`[data-message-id="${LA
   openFold: () => latest().querySelector<HTMLElement>('details > summary')!.click(),
   /** The reader scrolls the chat to `top`. */
   scroll: (top: number) => { transcript().scrollTop = top },
-  /** Where the chat is: its scroll, how far from its end, whether the newest reply shows whole, and the cards shown. */
+  /**
+   * Where the chat is: its scroll, how far from its end, whether the newest reply shows whole, the approvals that wait
+   * (the one the needs-you slot draws, and the "N more after this" behind it), and how many it draws.
+   */
   view: () => {
     const lane = transcript()
     const box = lane.getBoundingClientRect()
@@ -82,7 +85,9 @@ const latest = () => document.querySelector<HTMLElement>(`[data-message-id="${LA
       fromEnd: Math.round(lane.scrollHeight - lane.scrollTop - lane.clientHeight),
       clientHeight: lane.clientHeight,
       latestInView: reply.height > 0 && reply.top >= box.top - 1 && reply.bottom <= box.bottom + 1,
-      cards: document.querySelectorAll('[aria-label="Permission request"]').length
+      replyHeight: Math.round(reply.height),
+      cards: document.querySelectorAll('[aria-label="Permission request"]').length + Number(/^(\d+) more/.exec(document.querySelector('.bot-needs-you-more')?.textContent ?? '')?.[1] ?? 0),
+      drawn: document.querySelectorAll('[aria-label="Permission request"]').length
     }
   },
   errors: () => errors,

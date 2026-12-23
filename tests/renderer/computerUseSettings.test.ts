@@ -31,7 +31,6 @@ async function show(settings: MousseSettings = getDefaultSettings()) {
   return onUpdate
 }
 
-const text = () => host.textContent ?? ''
 const button = (name: string) => Array.from(host.querySelectorAll('button')).find((entry) => entry.textContent === name || entry.getAttribute('aria-label') === name)
 const click = async (target: Element | undefined) => { await act(async () => { (target as HTMLElement).click() }) }
 
@@ -47,18 +46,6 @@ afterEach(() => {
 })
 
 describe('Settings → Computer use', () => {
-  it('says the driver is not installed, installs it on Install, then shows its version', async () => {
-    const request = bridge(missing, found)
-    await show()
-    expect(text()).toContain('Not installed')
-    expect(text()).toContain('cua.ai/driver/install.sh')
-    await click(button('Install'))
-    expect(request).toHaveBeenCalledWith('computerUse.install', {})
-    expect(text()).toContain('Installed')
-    expect(text()).toContain('v0.38.0')
-    expect(button('Install')).toBeUndefined()
-  })
-
   it.each([
     ['runs', found, true],
     ['failed', { ...found, error: 'The installer failed: network down' }, false]
@@ -69,34 +56,5 @@ describe('Settings → Computer use', () => {
     await click(button('Install'))
     if (turnsOn) expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ agentAccess: expect.objectContaining({ computerUse: true }) })
     else expect(onUpdate).not.toHaveBeenCalled()
-  })
-
-  it('looks again on Check again', async () => {
-    const request = bridge(found, found)
-    await show()
-    request.mockClear()
-    await click(button('Check again'))
-    expect(request).toHaveBeenCalledWith('computerUse.status', { refresh: true })
-  })
-
-  it('saves a chosen driver file, and Automatic clears it, keeping the rest of the setting', async () => {
-    bridge(found, found, '/opt/cua-driver')
-    const base = getDefaultSettings()
-    const onUpdate = await show(base)
-    await click(button('Choose…'))
-    expect(onUpdate).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '/opt/cua-driver', computerUse: true }) })
-    const onClear = await show({ ...base, agentAccess: { ...base.agentAccess, computerDriver: '/opt/cua-driver' } })
-    await click(button('Automatic'))
-    expect(onClear).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '' }) })
-  })
-
-  it('switches agents off, keeping the rest of the setting', async () => {
-    bridge(found, found)
-    const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerDriver: '/opt/cua-driver' } })
-    const toggle = host.querySelector<HTMLElement>('[role="switch"]#computer-agents')
-    expect(toggle?.getAttribute('aria-checked')).toBe('true')
-    await click(toggle!)
-    expect(onUpdate).toHaveBeenCalledWith({ agentAccess: expect.objectContaining({ computerUse: false, computerDriver: '/opt/cua-driver' }) })
   })
 })

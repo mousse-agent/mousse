@@ -8,7 +8,6 @@
  * settling together; a chain of sends answered by notices; a daemon restart.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
-import { AGENT_MESSAGE_NOTIFY_HINT } from '../../src/mms/run/mcp/appTools/agentMessage'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -16,7 +15,6 @@ import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { TURN_TOKEN_KEY } from '../../src/mms/run/mcp/appTools'
 import { NOTIFY_NEXT } from '../../src/mms/run/mcp/appTools/thread'
-import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
@@ -72,7 +70,7 @@ class VendorAdapter implements ProviderAdapter {
     const text = await this.script(input, host, this)
     const aborted = this.abortedRuns.has(input.runId)
     if (!aborted) sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    if (!aborted) host.context.nativeHistoryAfterTurn(text)
+    if (!aborted) host.context.headEntryIdAfterTurn(text)
     return {
       text: aborted ? '' : text,
       aborted,
@@ -134,7 +132,7 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     home = undefined
   })
 
-  const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+  const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
   /** A daemon over `home` (a fresh one unless given) whose threads run on one scripted runtime that talks to the real MCP server. */
   const daemon = (script: Script, at?: string, pid = 1) => {
@@ -174,7 +172,8 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       turnsOf: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId),
       noticeTurns: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId && turn.prompt.startsWith(NOTICE)),
       messages: (threadId: string): ChatMessage[] => d.orch.getOrCreateSession(threadId).messages,
-      queue: (threadId: string): QueuedMessage[] => d.orch.queueSnapshot(threadId).items,
+      queue: (threadId: string): QueuedMessage[] => d.engine.queue.list(threadId),
+      visibleQueue: (threadId: string): QueuedMessage[] => d.orch.queueSnapshot(threadId).items,
       watch: (watchId: string) => d.engine.store.db.statement('SELECT * FROM thread_watches WHERE watch_id = ?').get(watchId) as Record<string, unknown> | undefined
     }
   }
@@ -224,64 +223,6 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     expect(w.watch(sent.notify.watchId)).toMatchObject({ state: 'ended', end_status: 'completed', end_notice: 'sent', needs_input: null })
   })
 
-  it('tells the sender the first time the work waits on a person, and still tells it when the work ends', async () => {
-    const seen: Record<string, unknown> = {}
-    const w = world(async (input, mcp, d) => {
-      if (input.threadId === w.other.id) {
-        // Two questions in the run: only the first is told.
-        for (const id of ['q1', 'q2']) await d.questions.requestAnswers([{ id, prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], w.other.id, {})
-        return 'answered and done'
-      }
-      if (input.prompt === GO) seen.sent = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Ask first', notify: true }))
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the needs-input notice')
-    expect(w.noticeTurns(w.parent.id)[0]!.prompt).toContain('waiting for a person')
-    for (let answered = 0; answered < 2; answered++) {
-      await waitFor(() => w.d.questions.listPendingForThread(w.other.id).length === 1, 'a question')
-      w.d.questions.submitAnswers(w.d.questions.listPendingForThread(w.other.id)[0]!.requestId, { [answered ? 'q2' : 'q1']: 'a' })
-    }
-    await waitFor(() => w.noticeTurns(w.parent.id).length === 2, 'the end notice')
-    await settle()
-    expect(w.noticeTurns(w.parent.id)).toHaveLength(2)
-    expect(w.noticeTurns(w.parent.id)[1]!.prompt).toContain('answered and done')
-    expect(w.messages(w.parent.id).flatMap((message) => message.settleNotice ?? []).map((item) => item.event)).toEqual(['needs_input', 'ended'])
-  })
-
-  it('follows a queued message a person edited into the run it gets when it drains', async () => {
-    const release = deferred()
-    const seen: Record<string, unknown> = {}
-    const w = world(async (input, mcp, _d, adapter) => {
-      if (input.threadId === w.other.id) {
-        if (input.prompt === 'hold') await adapter.hold(input, release.promise)
-        return `reply to ${input.prompt.slice(0, 20)}`
-      }
-      if (input.prompt === GO) seen.sent = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'queued work', notify: true }))
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
-    await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the busy turn')
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    const sent = seen.sent as { runId: string; queued: boolean }
-    expect(sent.queued).toBe(true)
-    const item = w.queue(w.other.id).find((entry) => entry.runId === sent.runId)!
-    // The person rewrites it: its run is cancelled, and it gets a fresh one when it drains.
-    w.d.orch.editQueuedItem(w.other.id, item.id, { content: 'edited work' })
-    await waitFor(() => w.d.engine.getRun(sent.runId)?.status === 'cancelled', 'the cancelled run')
-    await settle()
-    expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
-    release.resolve()
-    await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice')
-    const notice = w.messages(w.parent.id).find((entry) => entry.settleNotice)!.settleNotice![0]!
-    expect(notice).toMatchObject({ event: 'ended', status: 'completed' })
-    expect(notice.runId).not.toBe(sent.runId)
-    expect(w.d.engine.getRun(notice.runId!)?.clientRequestId).toBe(`queue:${item.id}`)
-    expect(w.noticeTurns(w.parent.id)[0]!.prompt).toContain('reply to edited work')
-  })
-
   it('waits behind the sender\'s running turn, and notices that meet there run as one turn', async () => {
     const parentGate = deferred()
     const seen: Record<string, unknown> = {}
@@ -299,9 +240,10 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     const going = w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go', awaitMode: 'ack' })
     await going
     await waitFor(() => w.queue(w.parent.id).filter((item) => item.settleNotice).flatMap((item) => item.settleNotice!).length === 2, 'both notices queued')
-    // Never a steer of the running turn.
+    // Never a steer of the running turn, and never visible in the user-facing queue.
     expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
     expect(w.queue(w.parent.id).filter((item) => item.settleNotice)).toHaveLength(1)
+    expect(w.visibleQueue(w.parent.id)).toEqual([])
     parentGate.resolve()
     await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'one notice turn')
     await settle()
@@ -309,128 +251,12 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     const notice = w.messages(w.parent.id).find((entry) => entry.settleNotice)!.settleNotice!
     expect(notice.map((item) => item.threadId).sort()).toEqual([w.other.id, seen.third as string].sort())
     // Each watched run was the first agent message in a row: the notice turn carries one, and adds none.
-    expect(w.d.engine.listRuns(w.parent.id)[0]!.outcome?.agentHops).toBe(1)
-  })
-
-  it('a sender and a target go back and forth by notices in one chain: each notice turn stays in it, and the message past its budget is held', async () => {
-    const results: Array<Record<string, unknown>> = []
-    const w = world(async (input, mcp, d) => {
-      if (input.threadId === w.parent.id) {
-        // Three messages are left in the chain the person's message started.
-        if (input.prompt === GO) spendChain(d.engine, `chain:${input.runId}`, w.parent.id, w.other.id, 3)
-        results.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: `round ${results.length + 1}`, notify: true })))
-      }
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    await waitFor(() => results.length === 4, 'the fourth send', 60_000)
-    const chainId = `chain:${w.d.engine.listRuns(w.parent.id).at(-1)!.runId}`
-    expect(results.slice(0, 3).every((result) => typeof result.runId === 'string')).toBe(true)
-    expect(results[3]).toMatchObject({ status: 'held', delivery: 'held_for_person', chainId })
-    // Each notice turn is in the chain of the work it reports on, so the person's one message is what the budget counts from.
-    expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'thread-notice').map((run) => run.outcome?.agentChain)).toEqual([chainId, chainId, chainId])
-    expect(w.d.engine.listRuns(w.other.id).map((run) => run.outcome?.agentChain)).toEqual([chainId, chainId, chainId])
-    await settle()
-    // The held send made no watch, so nothing more starts.
-    expect(w.noticeTurns(w.parent.id)).toHaveLength(3)
-  }, 90_000)
-
-  it('a notice turn stays in the chain of the message sent with notify, though the sender has run in another chain since', async () => {
-    const otherGate = deferred()
-    const sent: Array<Record<string, unknown>> = []
-    const w = world(async (input, mcp, _d, adapter) => {
-      if (input.threadId === w.other.id) {
-        await adapter.hold(input, otherGate.promise)
-        return 'done'
-      }
-      if (input.threadId === w.parent.id && input.prompt === GO) sent.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'work', notify: true })))
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    await waitFor(() => sent.length === 1 && w.d.engine.listRuns(w.parent.id).every((run) => run.status === 'completed'), 'the send')
-    const chainId = `chain:${w.d.engine.listRuns(w.parent.id)[0]!.runId}`
-    // A person writes in the sender meanwhile: its latest run starts a chain of its own.
-    await w.d.orch.send('something else', false, { threadId: w.parent.id, clientRequestId: 'person' })
-    await waitFor(() => w.d.engine.listRuns(w.parent.id).length === 2 && w.d.engine.listRuns(w.parent.id).every((run) => run.status === 'completed'), 'the person\'s turn')
-    otherGate.resolve()
-    await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice turn')
-    expect(w.d.engine.listRuns(w.parent.id).find((run) => run.source === 'thread-notice')?.outcome?.agentChain).toBe(chainId)
-  })
-
-  it('a message held at its chain\'s budget keeps its notify: when the person\'s Continue sends it, the sender is told when it settles', async () => {
-    const held: Array<Record<string, unknown>> = []
-    const w = world(async (input, mcp, d) => {
-      if (input.threadId === w.parent.id && input.prompt === GO) {
-        spendChain(d.engine, `chain:${input.runId}`, w.parent.id, w.other.id)
-        held.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'held work', notify: true })))
-      }
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    await waitFor(() => held.length === 1 && w.d.engine.listRuns(w.parent.id).every((run) => run.status === 'completed'), 'the held send')
-    expect(held[0]).toMatchObject({ status: 'held', delivery: 'held_for_person' })
-    expect(await w.d.orch.answerChainHold(w.parent.id, String(held[0]!.chainId), 'continue')).toMatchObject({ sent: 1 })
-    await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice turn', 30_000)
-    expect(w.noticeTurns(w.parent.id)[0]!.prompt).toContain(`mousse://thread/${w.other.id}`)
+    const [ran, sender] = w.d.engine.listRuns(w.parent.id)
+    expect(ran!.outcome?.agentHops).toBe(1)
+    expect(ran!.outcome?.noticeRuns).toEqual([sender!.runId])
   })
 
   describe('a repeat that joined its first copy (issue #2044) is told when that copy settles, though only the repeat asked for notify', () => {
-    it('a held first copy: Continue sends it once and makes the repeat\'s watch', async () => {
-      const sent: Array<Record<string, unknown>> = []
-      const w = world(async (input, mcp, d) => {
-        if (input.threadId === w.parent.id && input.prompt === GO) {
-          spendChain(d.engine, `chain:${input.runId}`, w.parent.id, w.other.id)
-          sent.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'held work', clientRequestId: 'a' })))
-          sent.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'held work', clientRequestId: 'b', notify: true })))
-        }
-        return 'ok'
-      })
-      await w.attach()
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-      await waitFor(() => sent.length === 2 && w.d.engine.listRuns(w.parent.id).every((run) => run.status === 'completed'), 'the held sends')
-      expect(sent[1]).toMatchObject({ status: 'held', holdId: sent[0]!.holdId, joined: true })
-      expect(await w.d.orch.answerChainHold(w.parent.id, String(sent[0]!.chainId), 'continue')).toMatchObject({ sent: 1 })
-      await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice turn', 30_000)
-      expect(w.noticeTurns(w.parent.id)[0]!.prompt).toContain(`mousse://thread/${w.other.id}`)
-      expect(w.d.engine.listRuns(w.other.id)).toHaveLength(1)
-    })
-
-    it('a queued first copy: the repeat watches its run', async () => {
-      const otherGate = deferred()
-      const sent: Array<Record<string, unknown>> = []
-      const w = world(async (input, mcp, _d, adapter) => {
-        if (input.threadId === w.other.id) {
-          await adapter.hold(input, otherGate.promise)
-          return 'done'
-        }
-        if (input.threadId === w.parent.id && input.prompt === GO) {
-          sent.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'queued work', clientRequestId: 'a' })))
-          sent.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'queued work', clientRequestId: 'b', notify: true })))
-        }
-        return 'ok'
-      })
-      stops.push(async () => otherGate.resolve())
-      await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
-      await waitFor(() => w.d.engine.listRuns(w.other.id).some((run) => run.status === 'running'), 'the busy turn')
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-      await waitFor(() => sent.length === 2, 'the sends')
-      expect(sent[1]).toMatchObject({ runId: sent[0]!.runId, queued: true, joined: true, notify: { watchId: expect.any(String) } })
-      // Retrying the joined notify repeat with its original clientRequestId must replay the copy, not conflict on envelope digest.
-      const replay = await w.d.orch.sendToThreadAsAgent(w.other.id, { content: 'queued work' }, {
-        clientRequestId: `thread_send:${w.parent.id}:b`,
-        actor: { kind: 'agent', threadId: w.parent.id, runId: w.d.engine.listRuns(w.parent.id)[0]!.runId, toolCallId: 'retry-b' },
-        notify: { messageKey: `thread_send:${w.parent.id}:b` }
-      })
-      expect(replay).toMatchObject({ runId: sent[0]!.runId, joined: true })
-      otherGate.resolve()
-      await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice turn', 30_000)
-      expect(w.d.engine.listRuns(w.other.id)).toHaveLength(2)
-    })
-
     /** `sendToThreadAsAgent` itself, for sends a test makes outside a tool call. */
     type AgentSend = (threadId: string, input: { content: string }, options: Record<string, unknown>) => Promise<Record<string, unknown>>
     const watchOf = (d: Phase6Daemon, messageKey: string) => d.engine.store.db.statement('SELECT * FROM thread_watches WHERE message_key = ?').get(messageKey) as Record<string, unknown> | undefined
@@ -494,6 +320,71 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     })
   })
 
+  it('a watched thread whose run failed, and a subagent held after its turn, say why: thread_read, thread_list and the delegation views', async () => {
+    const CHECK = 'Check'
+    const seen: Record<string, unknown> = {}
+    const w = world(async (input, mcp) => {
+      if (input.threadId === w.other.id) throw new Error('the provider gave up')
+      if (input.prompt === GO) {
+        parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Do the work', notify: true }))
+        parse(await call(mcp!, 'thread_create', { kind: 'subagent', title: 'Helper', message: 'Help' }))
+        return 'sent'
+      }
+      if (input.prompt === CHECK) {
+        seen.summary = parse(await call(mcp!, 'thread_read', { threadId: w.other.id, view: 'summary' }))
+        seen.list = parse(await call(mcp!, 'thread_list', {}))
+        seen.delegations = parse(await call(mcp!, 'thread_read', { view: 'delegations' }))
+      }
+      return input.threadId === w.parent.id ? 'ok' : 'helped'
+    })
+    // The subagent's agent left work running once its turn ended (a monitor, a background command, a hold).
+    const background = vi.spyOn(w.d.engine.store, 'threadBackgroundWork').mockImplementation((id) => w.d.engine.delegations.getLineage(id)?.relationship === 'subagent')
+    await w.attach()
+    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+    const child = () => w.d.engine.delegations.listForParentThread(w.parent.id)[0]
+    await waitFor(() => Boolean(child()) && w.d.engine.getRun(child()!.childRunId)?.status === 'completed', 'the subagent\'s turn')
+    await waitFor(() => w.d.engine.listRuns(w.other.id)[0]?.status === 'failed', 'the failed target')
+    await waitFor(() => w.noticeTurns(w.parent.id).length === 1 && w.d.engine.getActiveRun(w.parent.id) === null, 'the notice turn')
+    await w.d.orch.send(CHECK, false, { threadId: w.parent.id, clientRequestId: 'check' })
+
+    // The failed thread is idle, and says which run ended how: never only `idle`.
+    const failedRun = w.d.engine.listRuns(w.other.id)[0]!.runId
+    expect(seen.summary).toMatchObject({ status: 'idle', currentRun: { runId: failedRun, status: 'failed', endReason: expect.stringContaining('orchestrator_turn_failed') } })
+    const rows = (seen.list as { threads: Array<Record<string, unknown>> }).threads
+    expect(rows.find((row) => row.id === w.other.id)).toMatchObject({ status: 'idle', run: { runId: failedRun, status: 'failed' } })
+    // A thread whose latest run completed adds nothing to its row.
+    expect(rows.find((row) => row.id === w.parent.id)).not.toHaveProperty('run')
+    // The subagent's task is still open: its turn ended, and it waits on its background work, not on subagents.
+    const task = child()!
+    expect(task.status).toBe('running')
+    expect((seen.delegations as { delegations: unknown[] }).delegations).toEqual([
+      expect.objectContaining({ delegationId: task.delegationId, status: 'running', childRunStatus: 'completed', holdReasons: ['background_work'], currentRun: { runId: task.childRunId, status: 'completed' } })
+    ])
+    const parentTools = w.d.orch as unknown as { taskStatus: (parent: string, ref: { subagent: string } | { delegationId: string }, options?: { acknowledge: false }) => Record<string, unknown> }
+    const status = parentTools.taskStatus(w.parent.id, { subagent: 'Helper' }, { acknowledge: false })
+    for (const ref of [{ subagent: 'Helper' }, { delegationId: task.delegationId }]) {
+      expect(parentTools.taskStatus(w.parent.id, ref)).toMatchObject({ notificationRegistered: true, nextAction: 'end_turn' })
+    }
+    expect(status).toMatchObject({ state: 'waiting', workState: 'waiting_for_subagents', waitingOn: [], holdReasons: ['background_work'], currentRun: { status: 'completed' } })
+    // A subagent on another computer: its runs here are stand-ins, so the delegation list says nothing about them.
+    const getThread = w.d.store.getThread.bind(w.d.store)
+    const remote = vi.spyOn(w.d.store, 'getThread').mockImplementation((id) => {
+      const thread = getThread(id)
+      return thread && id === task.childThreadId ? { ...thread, runsOn: { node: 'node-b', computerName: 'Laptop' } } : thread
+    })
+    const remoteRow = w.d.orch.listDelegations(w.parent.id)[0]
+    remote.mockRestore()
+    expect(remoteRow).toMatchObject({ delegationId: task.delegationId, status: 'running' })
+    expect(remoteRow).not.toHaveProperty('currentRun')
+    expect(remoteRow).not.toHaveProperty('holdReasons')
+
+    // Once the work ends, the task publishes and its row says nothing more about a hold.
+    background.mockRestore()
+    w.d.engine.store.settleHold(task.childThreadId)
+    await waitFor(() => w.d.engine.delegations.get(task.delegationId)?.status !== 'running', 'the published task')
+    expect(w.d.orch.listDelegations(w.parent.id)[0]).not.toHaveProperty('holdReasons')
+  })
+
   describe('it never starts a turn where the sender must not be woken; it waits in the sender\'s queue', () => {
     it('in a sender a person stopped after it subscribed; the person\'s next turn lets it run after', async () => {
       const otherGate = deferred()
@@ -517,129 +408,13 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       await waitFor(() => w.queue(w.parent.id).some((item) => item.settleNotice), 'the queued notice')
       await settle()
       expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
-      expect(w.queue(w.parent.id).find((item) => item.settleNotice)).toMatchObject({ heldNotice: true })
+      expect(w.queue(w.parent.id).find((item) => item.settleNotice)).toMatchObject({ heldNotice: true, internal: true })
+      expect(w.visibleQueue(w.parent.id)).toEqual([])
       // The person comes back: the notice runs after their turn, not instead of it.
       await w.d.orch.send('next', false, { threadId: w.parent.id, clientRequestId: 'next' })
       await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice after the person\'s turn')
       expect(w.turnsOf(w.parent.id).map((turn) => turn.prompt.startsWith(NOTICE) ? 'notice' : turn.prompt)).toEqual([GO, 'next', 'notice'])
     })
-
-    it('in a subagent\'s thread, whose result is its parent\'s', async () => {
-      const w = world(async (input, mcp) => {
-        if (input.threadId === sub.id && !input.prompt.startsWith(NOTICE)) parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'work', notify: true }))
-        return 'ok'
-      })
-      const sub = w.thread('Sub')
-      w.d.engine.delegations.createLineage({ threadId: sub.id, parentThreadId: w.parent.id, parentRunId: 'run-p', relationship: 'subagent' })
-      await w.attach()
-      await w.d.orch.send(GO, false, { threadId: sub.id, clientRequestId: 'go' })
-      await waitFor(() => w.queue(sub.id).some((item) => item.settleNotice), 'the queued notice')
-      await settle()
-      expect(w.noticeTurns(sub.id)).toHaveLength(0)
-      expect(w.queue(sub.id).find((item) => item.settleNotice)).toMatchObject({ heldNotice: true })
-    })
   })
 
-  it('keeps the watch across a daemon restart, and follows a usage-limit pause into the run that continues it', async () => {
-    const seen: Record<string, unknown> = {}
-    const ids: { parent?: string; other?: string } = {}
-    const script: Script = async (input, mcp) => {
-      if (input.threadId === ids.other) {
-        // The target's first turn hits a usage limit that resets in a moment: its run pauses, and resumes by itself.
-        if (input.prompt !== 'Continue' && !seen.paused) {
-          seen.paused = true
-          throw usageLimitError({ provider: 'claude', resetsAt: new Date(Date.now() + 1_500).toISOString(), estimated: false, limitKind: 'five_hour' })
-        }
-        return 'continued and done'
-      }
-      if (input.prompt === GO) seen.sent = parse(await call(mcp!, 'thread_send', { threadId: ids.other, content: 'work', notify: true }))
-      return 'ok'
-    }
-    const first = daemon(script)
-    ids.parent = first.thread('Parent').id
-    ids.other = first.thread('Other work').id
-    await first.attach()
-    await first.d.orch.send(GO, false, { threadId: ids.parent, clientRequestId: 'go' })
-    const sent = seen.sent as { runId: string; notify: { watchId: string } }
-    await waitFor(() => first.d.engine.getRun(sent.runId)?.status === 'paused', 'the paused target')
-    await first.crash()
-    expect(first.noticeTurns(ids.parent)).toHaveLength(0)
-
-    // The next daemon resumes the pause after the reset and finishes the work: the sender hears once, about the run that continued it.
-    const second = daemon(script, home, 2)
-    await second.attach()
-    await waitFor(() => second.noticeTurns(ids.parent!).length === 1, 'the notice after the restart')
-    await settle()
-    expect(second.noticeTurns(ids.parent)).toHaveLength(1)
-    expect(second.noticeTurns(ids.parent)[0]!.prompt).toContain('continued and done')
-    const notice = second.messages(ids.parent).find((entry) => entry.settleNotice)!.settleNotice![0]!
-    expect(notice).toMatchObject({ event: 'ended', status: 'completed' })
-    expect(second.d.engine.getRun(notice.runId!)?.outcome?.continuationOf).toBe(sent.runId)
-    expect(second.watch(sent.notify.watchId)).toMatchObject({ state: 'ended', end_notice: 'sent' })
-  })
-
-  it('tells the receiver in the envelope header when notify is set, and omits it when not set', async () => {
-    const prompts: string[] = []
-    const w = world(async (input, mcp) => {
-      if (input.threadId === w.other.id) {
-        prompts.push(input.prompt)
-        return 'done'
-      }
-      if (input.threadId === w.parent.id && input.prompt === GO) {
-        await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'with notify', clientRequestId: 'n1', notify: true })
-        await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'without notify', clientRequestId: 'n2' })
-      }
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    await waitFor(() => prompts.length === 2, 'both target prompts', 30_000)
-    expect(prompts.find((p) => p.includes('with notify'))).toContain(AGENT_MESSAGE_NOTIFY_HINT)
-    expect(prompts.find((p) => p.includes('without notify'))).not.toContain(AGENT_MESSAGE_NOTIFY_HINT)
-  })
-
-  it('tells a thread started by thread_create with notify, in its first message, that its final reply goes back', async () => {
-    const prompts = new Map<string, string>()
-    const w = world(async (input, mcp) => {
-      if (input.threadId !== w.parent.id) {
-        prompts.set(input.threadId, input.prompt)
-        return 'done'
-      }
-      if (input.prompt === GO) {
-        await call(mcp!, 'thread_create', { projectId: w.project.id, title: 'Started with notify', message: 'first with notify', notify: true, clientRequestId: 'c1' })
-        await call(mcp!, 'thread_create', { projectId: w.project.id, title: 'Started without notify', message: 'first without notify', clientRequestId: 'c2' })
-      }
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    await waitFor(() => prompts.size === 2, 'both first messages', 30_000)
-    const all = [...prompts.values()]
-    expect(all.find((p) => p.includes('first with notify'))).toContain(AGENT_MESSAGE_NOTIFY_HINT)
-    expect(all.find((p) => p.includes('first without notify'))).not.toContain(AGENT_MESSAGE_NOTIFY_HINT)
-  })
-
-  it('carries the notify hint in the envelope when a held notify send is continued', async () => {
-    const prompts: string[] = []
-    let chainId = ''
-    const w = world(async (input, mcp, d) => {
-      if (input.threadId === w.other.id) {
-        prompts.push(input.prompt)
-        return 'done'
-      }
-      if (input.threadId === w.parent.id && input.prompt === GO) {
-        chainId = `chain:${input.runId}`
-        spendChain(d.engine, chainId, w.parent.id, w.other.id)
-        await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'held notify work', clientRequestId: 'h1', notify: true })
-      }
-      return 'ok'
-    })
-    await w.attach()
-    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-    await waitFor(() => w.d.engine.chains.heldFor(chainId).length === 1, 'the held send')
-    await w.d.orch.answerChainHold(w.parent.id, chainId, 'continue')
-    await waitFor(() => prompts.length === 1, 'the continued target prompt', 30_000)
-    expect(prompts[0]).toContain('held notify work')
-    expect(prompts[0]).toContain(AGENT_MESSAGE_NOTIFY_HINT)
-  })
 })

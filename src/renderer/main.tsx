@@ -3,7 +3,7 @@ import App from './App'
 import { createAppRoot, RootErrorBoundary } from './lib/appRoot'
 import { installWindowErrorReporting } from './services/rendererErrors'
 import { keepShellUnscrolled } from './lib/shellScroll'
-// Settings loads as its own chunk the first time it opens (preloaded once the workspace has painted).
+// Settings loads as its own chunk once the workspace has painted (or earlier on hover, focus, or open).
 import { SettingsPage } from './lib/lazySurfaces'
 import { applyAppearance, useTheme } from './hooks/useTheme'
 import { getDefaultSettings } from '../shared/settings'
@@ -15,9 +15,10 @@ import { PhoneSpeechHost } from './speechRelay/PhoneSpeechHost'
 import { EditorAskHost } from './components/EditorAskPrompt'
 import { AccountAllowHost } from './components/netEngine/AccountAllowHost'
 import { AccessAskHost } from './components/netEngine/AccessAskHost'
-import { InviteAskOpener } from './components/netEngine/ActiveInvites'
+import { InviteAskOpener } from './components/netEngine/inviteAsks'
 import { OnboardingHost } from './components/onboarding/Onboarding'
-import { startFaceFrameStore, warmFaceRendererAfterPaint } from './components/bots/face/faceRenderer'
+import { startFaceFrameStore } from './components/bots/face/faceRenderer'
+import { scheduleFaceRendererWarmup } from './components/bots/face/faceWarmup'
 import { startFacePictures } from './components/bots/face/startFacePictures'
 import './styles/global.css'
 import './styles/compact-shell.css'
@@ -97,8 +98,8 @@ createAppRoot(document.getElementById('root')!).render(
   </React.StrictMode>
 )
 
-// Start compiling the bot face shader once the first frame is painted (seconds on Direct3D 11), so
-// faces are live by the time one shows.
-warmFaceRendererAfterPaint()
+// Start compiling the bot face shader once the first frame is painted on Windows (#1073 cold D3D 11)
+// and macOS; on Linux, defer until bots exist, Chats is selected, or New bot is requested.
+scheduleFaceRendererWarmup()
 // Each bot's face picture (face.png in its files folder) is drawn here, in idle time once the faces draw live.
 startFacePictures()

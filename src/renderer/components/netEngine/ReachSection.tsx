@@ -14,8 +14,8 @@ import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../setting
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { CloudflareReachRow } from './CloudflareSetup'
-import { LanFirewallNotice } from './LanFirewallNotice'
-import { hasFeatures } from './ways'
+import { LanAccessNotice } from './LanAccessNotice'
+import { tunnelUrl } from './ways'
 
 /** What Test says when the helper could not reach its own route (1b §1.5). */
 export const TEST_FAILED = "Couldn't confirm from this network"
@@ -198,7 +198,7 @@ function RouteRows({
           </span>
         }
       />
-      {reach.lan && window.mousse?.platform === 'win32' && <LanFirewallNotice />}
+      {reach.lan && <LanAccessNotice status={status} />}
       <SettingsRow
         title="Tailscale"
         description={
@@ -268,8 +268,8 @@ function RouteRows({
           )
         }
         control={
-          // A code-free link over the tunnel: Let a device in on its Link (a helper that names the way).
-          tunnelNow && hasFeatures(status, 'invite-way') && (
+          // A code-free link over the tunnel: Add a device with its link.
+          tunnelNow && (
             <button
               type="button"
               className="settings-btn"
@@ -310,14 +310,6 @@ function RouteRows({
       )}
     </>
   )
-}
-
-/** A stored tunnel route as its owner typed it: `wss://x/mousse-net/1` reads `https://x`. */
-export function tunnelUrl(route: string): string {
-  const match = /^wss:\/\/([^/]+)(\/.*)?$/.exec(route)
-  if (!match) return route
-  const path = (match[2] ?? '').replace(/\/mousse-net\/1$/, '')
-  return `https://${match[1]}${path}`
 }
 
 /** When the next registration starts, as the row says it: the time of day, to the second. */
@@ -373,6 +365,10 @@ export function relayLine(
       }
   }
 }
+
+/** An own relay's name on its row: "Your relay", or "Your relay 2" and on when there are several. */
+export const ownRelayName = (count: number, index: number): string =>
+  count > 1 && index > 0 ? `Your relay ${index + 1}` : 'Your relay'
 
 /**
  * Your own relay (Phase 3 §B.9): paste the link `mousse-relay init` or `enroll` printed; each relay shows its
@@ -439,13 +435,14 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
           )
         }
       />
-      {relays.list.map((relay) => {
+      {relays.list.map((relay, index) => {
         const state = relayLine(relay)
         return (
           <SettingsRow
             key={relay.id}
             indent
-            title={relay.endpoint}
+            // Named, not addressed: the address is in the tooltip.
+            title={<span title={`Relay ${relay.endpoint}`}>{ownRelayName(relays.list.length, index)}</span>}
             description={
               <span className="engine-row-line">
                 <span
@@ -536,7 +533,7 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
                 <button
                   type="button"
                   className="settings-icon-btn"
-                  aria-label={`Remove relay ${relay.endpoint}`}
+                  aria-label={`Remove ${ownRelayName(relays.list.length, index).toLowerCase()}`}
                   disabled={busy}
                   onClick={() => setRemoving(relay)}
                 >
@@ -555,7 +552,7 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
       {removing && (
         <Modal
           open
-          title={`Remove relay ${removing.endpoint}?`}
+          title={`Remove ${ownRelayName(relays.list.length, relays.list.findIndex((item) => item.id === removing.id)).toLowerCase()}?`}
           onClose={() => setRemoving(undefined)}
         >
           <p

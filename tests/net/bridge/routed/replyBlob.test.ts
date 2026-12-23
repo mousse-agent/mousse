@@ -7,19 +7,16 @@
  * The calls go through a real `RoutedClient` and `EngineClient` over a fake link to a real `EngineHost`, whose held
  * replies are a real `ReplyPages`.
  */
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { ROUTED_METHODS, ROUTED_REPLY_BLOB_VERSION, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { ReplyPages, readPagedReply } from '../../../../src/mms/bridge/routed/pages'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
-import { EngineHost, type HeldReplyRead } from '../../../../src/mms/netEngine/session/host'
-import { acceptHello, fakeLink, helloFirst } from '../../../netEngine/fakeLink'
-import { engineLimits } from '../../../../src/mms/netEngine/limits'
-import { encodeMessage } from '../../../../src/mms/netEngine/session/frame'
-import { Channel, type EngineStream } from '../../../../src/mms/netEngine/session/transport'
-import { cleanupAll, linked } from './routerFixture'
-import { BOT_FILE_BLOB_VERSION } from '../../../../src/shared/bots/personal/remoteFiles'
+import { EngineHost } from '../../../../src/mms/netEngine/session/host'
+import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
+import { Channel } from '../../../../src/mms/netEngine/session/transport'
+import { cleanupAll } from './routerFixture'
 
 afterAll(cleanupAll)
 
@@ -42,8 +39,6 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     ...(options.serves
       ? {
           // As the owner's Bridge serves it: its checks again before each chunk.
@@ -85,7 +80,7 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
     }
   } as never)
   helloFirst(link.outbound)
-  const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const session = new EngineClient(link.outbound, {})
   const routed = new RoutedClient({
     session: () => session,
     changed: () => new Promise(() => undefined),
@@ -98,13 +93,6 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
 }
 
 describe('a paged reply from a computer that reads it whole on the bulk lane', () => {
-  it('comes as one stream, with no page calls, and is the same reply', async () => {
-    const c = computer({ blob: true, serves: true })
-    expect(await c.read()).toEqual(picture)
-    expect(c.dispatched.filter((method) => method === 'routed.page')).toEqual([])
-    expect(c.blobStreams().map((message) => message.header)).toEqual([{ t: 'reply', id: expect.any(String) }])
-  })
-
   it('is read in pages from a computer that does not say it serves that', async () => {
     const c = computer({ blob: false, serves: true })
     expect(await c.read()).toEqual(picture)
@@ -151,39 +139,6 @@ describe('the bulk read of a held reply', () => {
     expect((await c.session.getHeldReply(held.id, held.bytes)).byteLength).toBe(held.bytes)
   })
 
-  it('lets a caller have two under way, refuses a third busy, and frees the room when one ends', () => {
-    const pages = new ReplyPages({ now: () => 0 })
-    const node = 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa' as NodeId
-    const ids = [1, 2, 3].map(() => pages.hold(node, { ok: true, result: 'r'.repeat(70_000) }).id)
-    const first = pages.read(node, ids[0])!
-    pages.read(node, ids[1])
-    expect(() => pages.read(node, ids[2])).toThrow(expect.objectContaining({ code: 'rate_limited' }))
-    // Another computer is not held back by it.
-    const other = pages.hold('nod_other' as NodeId, { ok: true, result: 'o' })
-    expect(pages.read('nod_other' as NodeId, other.id)).toBeDefined()
-    first.release()
-    first.release()
-    expect(pages.read(node, ids[2])).toBeDefined()
-    expect(() => pages.read(node, ids[0])).toThrow(expect.objectContaining({ code: 'rate_limited' }))
-  })
-
-  it('keeps a result let go while it is read whole counted until the read ends', () => {
-    const pages = new ReplyPages({ now: () => 0 })
-    const node = 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa' as NodeId
-    const MIB = 1024 * 1024
-    const first = pages.hold(node, { ok: true, result: 'a'.repeat(20 * MIB) })
-    const read = pages.read(node, first.id)!
-    // A newer result pushes the first out of what is held, but its read still has its bytes: they still count, so a
-    // second 20 MiB does not fit the caller's 32 MiB and is refused busy.
-    expect(() => pages.hold(node, { ok: true, result: 'b'.repeat(20 * MIB) })).toThrow(expect.objectContaining({ code: 'rate_limited' }))
-    expect(read.held()).toBe(false)
-    expect(pages.heldBytes()).toBe(first.bytes)
-    read.release()
-    expect(pages.heldBytes()).toBe(0)
-    const second = pages.hold(node, { ok: true, result: 'b'.repeat(20 * MIB) })
-    expect(pages.heldBytes()).toBe(second.bytes)
-  })
-
   it('is refused by the caller as soon as the owner sends more than it said', async () => {
     const caller = newId('node') as NodeId
     const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
@@ -199,7 +154,7 @@ describe('the bulk read of a held reply', () => {
       })
     })
     helloFirst(link.outbound)
-    const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+    const session = new EngineClient(link.outbound, {})
     // Refused at the second chunk, which goes past 100,000, not at the end: no `done` ever comes, and the read would
     // otherwise wait out its two minutes.
     const started = Date.now()
@@ -225,65 +180,5 @@ describe('the bulk read of a held reply', () => {
     // Any other failure of the bulk read is read in pages.
     await expect(readPagedReply(paged, counted, async () => { throw new NetError('bad_request') })).resolves.toMatchObject({ ok: true })
     expect(paged_).toBe(paged.pages)
-  })
-})
-
-describe('a computer of the user’s', () => {
-  it('says in net.info that it reads a paged reply whole, and hands one over only to a device that may read pages', async () => {
-    const t = await linked()
-    const info = (await t.caller.net.session(t.node).rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 15_000 })) as { replyBlob?: unknown; botFileBlob?: unknown }
-    expect(info.replyBlob).toBe(ROUTED_REPLY_BLOB_VERSION)
-    // And that a bot's file may be read whole (tests/net/bridge/remote/botFileBlob.test.ts).
-    expect(info.botFileBlob).toBe(BOT_FILE_BLOB_VERSION)
-    const bridge = t.owner.bridge as unknown as { heldReply(caller: unknown, id: string): HeldReplyRead | undefined }
-    // The device as the owner's session with it knows it.
-    const peer = (t.owner.net.session(t.callerNode as NodeId) as unknown as { peer: unknown }).peer
-    const held = t.insideOwner.routes.pages.hold(t.callerNode as NodeId, { ok: true, result: 'p'.repeat(100_000) })
-    const read = bridge.heldReply(peer, held.id)!
-    expect(read.bytes.byteLength).toBe(held.bytes)
-    read.check()
-    // A blocked device reads nothing, held or not, and a read under way stops at its next check.
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })
-    expect(() => read.check()).toThrow(expect.objectContaining({ code: 'forbidden' }))
-    read.release()
-    expect(() => bridge.heldReply(peer, held.id)).toThrow(expect.objectContaining({ code: 'forbidden' }))
-  }, 120_000)
-})
-
-describe('a reader that stops taking bytes', () => {
-  it('has its read ended when the caller’s own would give up, and the read released', async () => {
-    vi.useFakeTimers()
-    try {
-      const { blobDeadlineMs } = engineLimits()
-      let data: (bytes: Uint8Array) => void = () => undefined
-      const reset = vi.fn()
-      const stream: EngineStream = {
-        label: 'mousse.blob',
-        write: () => undefined,
-        end: () => undefined,
-        reset,
-        // It never takes more.
-        ready: () => new Promise<void>(() => undefined),
-        onData: (listener) => void (data = listener),
-        onEnd: () => undefined
-      }
-      let accept: (stream: EngineStream) => void = () => undefined
-      const release = vi.fn()
-      new EngineHost({ id: '1', peer: 'node', direction: 'inbound', onStream: (listener: typeof accept) => void (accept = listener), onClose: () => undefined } as never, {
-        caller: () => ({}) as never,
-        name: () => 'Owner',
-        heldReply: () => ({ bytes: new Uint8Array(1024 * 1024), check: () => undefined, release })
-      } as never)
-      acceptHello(accept)
-      accept(stream)
-      data(encodeMessage({ t: 'reply', id: 'r1' }))
-      await vi.advanceTimersByTimeAsync(blobDeadlineMs - 1)
-      expect(reset).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(reset).toHaveBeenCalledWith('deadline_exceeded')
-      expect(release).toHaveBeenCalledOnce()
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })

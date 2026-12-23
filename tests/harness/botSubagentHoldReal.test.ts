@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { systemTempDirs } from '../../src/mms/bots/grants/compile'
-import { CLAUDE_NATIVE_TOOLS } from '../../src/mms/harness/claude/locked'
+import { CLAUDE_NATIVE_TOOLS } from '../../src/mms/harness/claude/botTurn'
 import { CODEX_NATIVE_TOOLS } from '../../src/mms/harness/vendors/codex/botApprovals'
 import { CodexProviderService, codexEnvironment } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import type { CodexConnection } from '../../src/mms/harness/vendors/codex/CodexAppServerClient'
@@ -206,7 +206,7 @@ describe(`a subagent on the other runtime is held as its work is, on the real bi
       results,
       turn: (authority: BotAuthority, cwd: string) => service.chat({
         threadId: `sub-${Math.random().toString(16).slice(2)}`, cwd, model: 'claude-sonnet-4-5', prompt: 'Go.', permissionMode: 'ask', mcp: null, onText: () => undefined,
-        locked: { authority, ownerEntry: true, ledger, cwd, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a subagent of a test bot.' }
+        locked: { authority, ledger, cwd, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a subagent of a test bot.' }
       })
     }
   }

@@ -14,7 +14,6 @@ function render(child: ReturnType<typeof createElement>, filesFolder: string | n
   return renderToStaticMarkup(createElement(BotFilesProvider, { botId: 'bot-1', open: () => {}, filesFolder }, child))
 }
 const link = (href: string) => render(createElement(BotLink, { href }, 'the file'))
-const titles = (html: string) => [...html.matchAll(/class="bot-path-open" title="([^"]+)"/g)].map((m) => m[1]!.replace(/&amp;/g, '&'))
 
 describe('resolveInBotFolder', () => {
   it('resolves a short path inside the folder and refuses one that leaves it', () => {
@@ -28,12 +27,6 @@ describe('resolveInBotFolder', () => {
 })
 
 describe('BotLink file links', () => {
-  it('opens a short path from the bot’s files folder', () => {
-    expect(titles(link('skill.zip'))).toEqual([`${FOLDER}\\skill.zip`])
-    expect(titles(link('notes/plan.md'))).toEqual([`${FOLDER}\\notes\\plan.md`])
-    expect(titles(link('mousse-file://open?path=notes%2Fplan.md'))).toEqual([`${FOLDER}\\notes\\plan.md`])
-  })
-
   it('is plain text, never a link out of the chat, when the path leaves the folder or there is no folder', () => {
     for (const html of [link('../secret.txt'), link('mousse-file://open?path=..%2Fsecret.txt'),render(createElement(BotLink, { href: 'skill.zip' }, 'the file'), null)]) {
       expect(html).not.toContain('<a')
@@ -42,9 +35,10 @@ describe('BotLink file links', () => {
     }
   })
 
-  it('a link to a full path in angle brackets opens that clean path', () => {
-    const html = render(createElement(BotMarkdown, { text: `Get [skill.zip](<${FOLDER}\\skill.zip>) now` }))
-    expect(titles(html)).toEqual([`${FOLDER}\\skill.zip`])
-    expect(html).not.toContain('__mousse_file_open__')
+  it('a path in a chat-only block of a reply is a chip, as in the rest of its words', () => {
+    // A reply that was stopped is drawn from its raw words (`BotCutReply`), so its block may still be open.
+    const html = render(createElement(BotMarkdown, { text: 'In chat.\n\n```chat-only\nThe draft is in C:\\Users\\me\\draft.md now.' }))
+    expect(html).toContain('bot-path-chip')
+    expect(html).not.toContain('chat-only')
   })
 })

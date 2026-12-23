@@ -3,14 +3,13 @@ import { join, resolve } from 'node:path'
 import type { GitFolderHead, GitThreadHead } from '../../shared/types'
 import { volumeKey, waitForFolderAccess } from '../files/folderAccess'
 import { folderBranch } from '../git/gitHead'
-import type { WorktreeRetirementService } from '../lifecycle/WorktreeRetirementService'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 
 /**
  * The branches the sidebar's thread cards name (`git.heads`), without a Git process in steady state: a project's
  * folder and a thread's own worktree are read from Git's files (`gitHead`), and a worktree that is not on disk (being
  * set up, retired by a storage rule) names the branch Mousse recorded for it. Mousse's own changes to a thread's branch
- * (its worktree is made, its branch is renamed) are pushed as `git.headsChanged` (`noteThreadBranchChanged`).
+ * (its worktree is made, its branch is renamed) are announced as `files.changed` with `folder` (`noteThreadBranchChanged`).
  */
 
 const listeners = new Set<(threadId: string) => void>()
@@ -21,10 +20,10 @@ export function onThreadBranchChanged(listener: (threadId: string) => void): () 
   return () => { listeners.delete(listener) }
 }
 
-/** Mousse made the thread's worktree, or renamed its branch: windows read its card's branch again. Never throws. */
+/** Mousse made the thread's worktree, or renamed its branch: whoever shows it reads it again. Never throws. */
 export function noteThreadBranchChanged(threadId: string): void {
   for (const listener of listeners) {
-    try { listener(threadId) } catch { /* A window reads it again on its next focus. */ }
+    try { listener(threadId) } catch { /* The next listener still hears it. */ }
   }
 }
 
@@ -51,11 +50,6 @@ interface Waiter {
 interface Drive { running: number; late: number; queue: Set<Waiter> }
 const drives = new Map<string, Drive>()
 const notAnswering = (volume: string): string => `The drive at ${volume} is not answering.`
-
-/** Number of branch reads waiting for a slot on this path's drive. */
-export function pendingHeadReads(path: string): number {
-  return drives.get(volumeKey(path))?.queue.size ?? 0
-}
 
 /**
  * Runs `work`, which reads files on `path`'s drive, at most {@link PER_DRIVE} at a time per drive. Its budget
@@ -156,7 +150,7 @@ type ThreadLocation = { directory: string; placement?: 'worktree' | 'project-fol
  * Looks up the thread and checks its workspace record around the branch read. Each step occupies a slot on its own
  * drive, with its own budget from when it is admitted. No reads create, register, or restore a worktree.
  */
-export async function threadHead(profileHome: string, locate: () => Promise<ThreadLocation | undefined>, retirement: WorktreeRetirementService, fresh = false): Promise<GitThreadHead> {
+export async function threadHead(profileHome: string, locate: () => Promise<ThreadLocation | undefined>, fresh = false): Promise<GitThreadHead> {
   const error = (reason: string) => ({ error: reason })
   try {
     const known = await onDrive<ThreadLocation | ReturnType<typeof error> | undefined>(profileHome, locate, error, fresh)
@@ -166,8 +160,7 @@ export async function threadHead(profileHome: string, locate: () => Promise<Thre
     const state = await onDrive<{ record?: ThreadWorkspaceMetadata; project: boolean; rebuilding: boolean } | ReturnType<typeof error>>(known.directory, async () => {
       const record = await readWorkspaceRecord(known.directory)
       const project = record ? record.kind === 'project-folder' : (known.placement ?? await readPlacement(known.directory)) === 'project-folder'
-      const rebuilding = !project && record?.lifecycle === 'ready' &&
-        (record.rebuilding === true || await retirement.rebuildUnfinishedAsync(record.threadId, record.worktreePath))
+      const rebuilding = !project && record?.lifecycle === 'ready' && record.rebuilding === true
       return { record, project, rebuilding }
     }, error, fresh)
     if ('error' in state) return state
@@ -197,7 +190,6 @@ export async function threadHead(profileHome: string, locate: () => Promise<Thre
     }, unavailable, fresh, record.worktreePath)
     if (!('folder' in head) || !head.folder) return head
     return await onDrive<GitThreadHead>(known.directory, async () => {
-      if (await retirement.rebuildUnfinishedAsync(record.threadId, record.worktreePath)) return missing
       const current = await readWorkspaceRecord(known.directory)
       if (current?.lifecycle !== 'ready' || current.rebuilding || (current.generation ?? 0) !== recorded.generation || current.worktreePath !== record.worktreePath) return missing
       return head

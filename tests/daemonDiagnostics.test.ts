@@ -1,15 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, daemonStopCauseOf, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause } from '../src/cli/daemonDiagnostics'
+import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, daemonStopCauseOf, installDaemonDiagnostics, isStorageFullError } from '../src/cli/daemonDiagnostics'
 import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { RunStoreError } from '../src/mms/run/db/RunStoreError'
 import { normalizeAppError } from '../src/shared/errors'
 import { logError, logWarn, setDiagSink } from '../src/mms/log/diag'
-import { RotatingFileLog } from '../src/mms/log/rotatingFileLog'
-import { inTurnBoundary, turnBoundaryMark } from '../src/mms/diagnostics/turnBoundary'
-import { turnTimingBegin, turnTimingBind, turnTimingFirstText } from '../src/mms/diagnostics/turnTiming'
 
 const dirs: string[] = []
 function tmp(): string {
@@ -22,41 +19,6 @@ afterEach(() => {
   setDiagSink(null)
   vi.restoreAllMocks()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
-})
-
-describe('RotatingFileLog', () => {
-  it('appends buffered lines on flush', async () => {
-    const path = join(tmp(), 'logs', 'daemon.log')
-    const log = new RotatingFileLog({ path })
-    log.write('one')
-    log.write('two\n')
-    await log.flush()
-    expect(readFileSync(path, 'utf-8')).toBe('one\ntwo\n')
-  })
-
-  it('rotates past the size cap and keeps only 3 files', async () => {
-    const path = join(tmp(), 'daemon.log')
-    const log = new RotatingFileLog({ path, maxBytes: 100, keep: 3 })
-    for (let i = 0; i < 6; i++) {
-      log.write(`entry-${i}-${'x'.repeat(70)}`)
-      await log.flush()
-    }
-    expect(readFileSync(path, 'utf-8')).toContain('entry-5')
-    expect(readFileSync(`${path}.1`, 'utf-8')).toContain('entry-4')
-    expect(readFileSync(`${path}.2`, 'utf-8')).toContain('entry-3')
-    expect(readFileSync(`${path}.3`, 'utf-8')).toContain('entry-2')
-    expect(existsSync(`${path}.4`)).toBe(false)
-  })
-
-  it('accounts for pre-existing file size and rotates in flushSync', () => {
-    const path = join(tmp(), 'daemon.log')
-    writeFileSync(path, 'a'.repeat(90))
-    const log = new RotatingFileLog({ path, maxBytes: 100, keep: 3 })
-    log.write('b'.repeat(30))
-    log.flushSync()
-    expect(readFileSync(`${path}.1`, 'utf-8')).toBe('a'.repeat(90))
-    expect(readFileSync(path, 'utf-8')).toBe(`${'b'.repeat(30)}\n`)
-  })
 })
 
 describe('diag sink', () => {
@@ -124,16 +86,18 @@ describe('process failure handlers', () => {
     expect(isStorageFullError(error)).toBe(reason === 'storage_full')
   })
 
+  // What the next boot carries on depends on why the daemon went down (SPEC §12.9): nothing after a person quit Mousse.
   it.each([
-    ['storage_full', 'storage_full'], ['uncaughtException', 'crash'], ['startup-failed', 'crash'],
-    ['stop-request', 'requested'], ['SIGTERM', 'requested'], ['SIGINT', 'requested'], ['stop-signal', 'requested'], ['electron-quit', 'requested']
-  ] as const)('a shutdown for %s records %s, before anything drains, and never throws', (reason, cause) => {
+    ['gui-quit', 'quit', 'the tray\'s Quit'],
+    ['service-stop', 'quit', '`mousse service stop`'],
+    ['update', 'update', 'the app installing an update'],
+    ['self-update', 'update', 'mousse installing its own update'],
+    ['stop-request', 'requested', 'a stop request that names no reason (an unresponsive service replaced)'],
+    ['SIGTERM', 'requested', 'a signal (a system restart)'],
+    ['electron-before-quit', 'requested', 'the OS ending the Electron service'],
+    ['uncaughtException', 'crash', 'an uncaught failure']
+  ])('a shutdown for %s is recorded as %s (%s)', (reason, cause) => {
     expect(daemonStopCauseOf(reason)).toBe(cause)
-    const noted: string[] = []
-    noteDaemonStopCause({ mms: { noteStopCause: (value) => { noted.push(value) } } }, reason)
-    expect(noted).toEqual([cause])
-    expect(() => noteDaemonStopCause({ mms: { noteStopCause: () => { throw new Error('disk full') } } }, reason)).not.toThrow()
-    expect(() => noteDaemonStopCause({ mms: null }, reason)).not.toThrow()
   })
 
   // One thread's gate left empty by a full disk (#3078): the service restarted every 15 to 60 s, meeting it again each time.
@@ -199,31 +163,5 @@ describe('error references in daemon.log', () => {
     // Once the service's diagnostics are disposed, nothing more is written for it.
     normalizeAppError(new Error('after dispose'))
     expect(readFileSync(join(homeDir, DAEMON_LOG_RELATIVE_PATH), 'utf8')).not.toContain('after dispose')
-  })
-})
-
-describe('turn timings in daemon.log', () => {
-  // The service's standard output goes to mms-startup.log, which stops growing at its size cap; daemon.log keeps these.
-  it('a turn boundary\'s line and a bot reply\'s timing line are written there, not only printed', async () => {
-    const printed: string[] = []
-    vi.spyOn(console, 'info').mockImplementation((line: unknown) => { printed.push(String(line)) })
-    const homeDir = tmp()
-    const diagnostics = installDaemonDiagnostics({ homeDir, shutdown: async () => undefined })
-    try {
-      await inTurnBoundary({ threadId: 'thread-1', runId: 'run-1' }, async () => {
-        turnBoundaryMark('thread-1', 'workspace')
-      })
-      turnTimingBegin('bot-1')
-      turnTimingBind('bot-1', 'thread-1')
-      turnTimingFirstText('thread-1')
-    } finally {
-      diagnostics.dispose()
-    }
-    const lines = readFileSync(join(homeDir, DAEMON_LOG_RELATIVE_PATH), 'utf8').split('\n')
-    const boundary = lines.find((line) => line.includes(' [turn-boundary] '))
-    expect(JSON.parse(boundary!.slice(boundary!.indexOf('{')))).toMatchObject({ threadId: 'thread-1', runId: 'run-1', edge: 'start', phases: { workspace: {} } })
-    expect(lines.find((line) => line.includes(' [turn-timing] '))).toContain('"threadId":"thread-1"')
-    // Still printed, for a service started by hand.
-    expect(printed.filter((line) => line.startsWith('[turn-boundary] ') || line.startsWith('[turn-timing] '))).toHaveLength(2)
   })
 })

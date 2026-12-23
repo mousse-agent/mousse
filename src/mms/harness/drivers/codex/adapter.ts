@@ -25,7 +25,6 @@ import type {
 import { isAuthUnavailableText, isCapacityLimitText, providerStatusError, readProviderStatus, readUsageLimit } from '../../../orchestrator/providerErrors'
 import { isMousseServerTool } from '../../../run/mcp/attachment'
 import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
-import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
 
 /** A Codex run's usage as the turn sink takes it: its tokens, and the requests it made when it made any. */
 function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
@@ -132,27 +131,18 @@ export function codexProviderError(error: CodexTurnFailure): AppError | undefine
 }
 
 /**
- * `steer: 'native'`: `turn/steer` adds the text to the running turn. Checked live against
- * codex-cli 0.162: a steer sent while a shell command ran returned the running turn's id, the
- * command finished normally (exit 0), and the same turn went on to answer with the steer applied.
- * Nothing is cancelled, so reconciler rule 4 may deliver delegation notices into a live run.
- * A person's message is not left to wait for the reply: the service cuts the server turn and starts
- * the next one with it (`drainSteerEntry`'s `cut`). While a command, MCP call or web search runs it
- * waits instead (the hold, docs/design/steer-and-interruptions.md §2.5): Codex reports a tool only
- * when it starts, so the steer also waits out the release window after the last result.
+ * `native` both ways: `turn/steer` adds the text to the running turn (with a `clientUserMessageId`, which the
+ * `userMessage` item it becomes echoes once the turn reads it). Codex cuts the text it is writing for it and waits for a
+ * running command by itself; nothing is cancelled, so reconciler rule 4 may deliver delegation notices into a live run.
  */
 export const CODEX_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'native',
-  steerBoundary: 'start',
-  // Spike S4 (codex app-server 0.167.0): at most 65.7 ms from a result to the next start of the same response,
-  // over 216 pairs; 2 × 65.7 + 100.
-  steerSettleMs: 232,
+  humanSteerMode: 'native',
+  agentNoticeDelivery: 'native_background',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced'
 })
@@ -230,19 +220,13 @@ export class CodexAdapter implements ProviderAdapter {
     const bot = host.bot
     // A bot's turn works in its files folder: what Codex runs there without asking stays the bot's own.
     const cwd = (bot ? bot.workspace?.files ?? bot.workspace?.scratch : undefined) ?? input.cwd ?? service.standaloneWorkspace(input.threadId)
-    // A turn that continues a failed one resumes the Codex thread that failure left, at the history the turn carries now:
-    // nothing is compacted in between, so the thread is the one Codex holds.
-    let history = input.continuesFailedRequest
-      ? input.nativeHistory
-      : host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
-    if (input.continuesFailedRequest) service.commitInterrupted?.(input.threadId, history ?? '')
+    const headEntryId = input.headEntryId ?? null
+    const history = input.priorHistory
+    if (input.continuesFailedRequest) service.commitInterrupted?.(input.threadId, headEntryId)
     const streams = promptStreams(sink)
     // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
     const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
-    // Output, an accepted steer or a tool makes a replay after context overflow unsafe.
-    let progressed = false
     const progress = (): void => {
-      progressed = true
       sink.progress()
       ctl.heartbeat()
     }
@@ -259,38 +243,30 @@ export class CodexAdapter implements ProviderAdapter {
       cwd,
       model: input.model,
       prompt: input.prompt,
+      ...(input.unwritten ? { unwritten: true as const } : {}),
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      headEntryId,
       history,
       // SPEC §15.2/§15.3: the Mousse MCP server in the thread's config, the session instructions as
       // developer instructions.
       mcp: host.bridge?.mcp ?? null,
       developerInstructions: host.bridge?.sessionInstructions || undefined,
-      autoCompactTokens: host.context.compactionTokens,
       ...(host.bridge?.permission?.approvals === 'never' ? { approvals: 'never' as const } : {}),
-      drainSteer: () => ctl.drainSteer(),
       // An attempt that failed or was stopped still spent what it used: one retried after a context overflow included.
       onUnreturnedUsage: (used) => sink.usage(sinkUsage(used)),
-      ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts) => ctl.drainSteerEntry!(opts) } : {}),
       ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-      // The hold (docs/design/steer-and-interruptions.md §2.5): offered only for a turn on it.
-      ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-      ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-      ...(ctl.steerNote ? { steerNote: (token: string) => ctl.steerNote!(token) } : {}),
-      onBoundary: () => sink.boundary?.(),
-      onProviderTurn: () => sink.providerTurn?.(),
+      // Queued messages: `turn/steer` into the open turn, or the next `turn/start`.
+      delivery: ctl.delivery,
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-      steerTaken: (token) => ctl.steerTaken?.(token),
-      returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-      // Called once Codex has the text: its `turn/steer` was answered, or, for a cut, the server accepted the turn
-      // that carries it, so the reply row splits where the interrupt landed.
-      onSteer: (text, token) => {
+      // Called once Codex read a batch (its `userMessage` item started, or the `turn/start` carrying it was accepted),
+      // so the reply row splits there.
+      onSteerRead: () => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
         streams.text.break()
-        sink.steerAccepted(text, token)
       },
       onText: (text) => {
         progress()
@@ -337,21 +313,12 @@ export class CodexAdapter implements ProviderAdapter {
     })
     let result: CodexChatResult
     try {
-      result = await retryContextOverflowOnce(
-        () => service.chat(chatInput()),
-        () => {
-          const recovered = host.context.recoverOverflow()
-          if (!recovered) return false
-          history = recovered.nativeHistory
-          return true
-        },
-        () => !progressed && !input.signal.aborted
-      )
+      result = await service.chat(chatInput())
     } catch (error) {
       // A stopped turn, and one a usage limit ended, keep their Codex thread: the next turn resumes it (the request is in it).
       // A turn that failed otherwise leaves the record as it was.
       const limited = readUsageLimit(error) !== undefined
-      if ((input.signal.aborted || limited) && host.context.nativeHistoryNow) service.commitInterrupted?.(input.threadId, host.context.nativeHistoryNow())
+      if ((input.signal.aborted || limited) && host.context.headEntryIdNow) service.commitInterrupted?.(input.threadId, host.context.headEntryIdNow())
       // A turn that failed otherwise keeps its Codex thread only for a turn that continues it (`continuesFailedRequest`):
       // the next turn of the thread still starts a fresh one, as before.
       else if (!input.signal.aborted && service.failedThreadKept?.(input.threadId)) sink.sessionKept?.()
@@ -400,7 +367,7 @@ export class CodexAdapter implements ProviderAdapter {
       sink.usage(sinkUsage(result.usage))
     } else sink.providerMetrics({ realModelName, totalResponseTimeMs, ...(result.resumeLost ? { resumeLost: true } : {}) })
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(result.text))
+    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(result.text))
     streams.text.complete(result.text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -413,7 +380,6 @@ export class CodexAdapter implements ProviderAdapter {
       usage,
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef: { ...providerRef, sessionId: result.codexThreadId, nativeTurnId: result.turnId },
       drain: { mousseCalls: mousseCalls.size, toolsSettled: [...mousseCalls.values()].every(Boolean) }
     }

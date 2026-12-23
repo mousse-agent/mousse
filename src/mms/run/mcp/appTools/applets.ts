@@ -1,7 +1,9 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { APPLET_SOURCE_LIMIT, type AppletSubmission } from '../../../../shared/applets'
+import { appletWebPictures } from '../../../../shared/appletPictures'
 import { APPLET_APPEARANCE_TOKENS, type AppletAppearance } from '../../../../shared/appletAppearance'
 import { DEFAULT_APPLET_APPEARANCE, LIGHT_APPLET_SURFACES } from '../../../../shared/appletAppearanceStyles'
 import {
@@ -9,30 +11,32 @@ import {
   APPLET_PREVIEW_FRAME_NAMES,
   formatAppletPreview,
   type AppletPreviewFrameName,
+  type AppletPreviewPicture,
   type AppletPreviewRequest
 } from '../../../../shared/appletPreview'
 import { buildAccentCssVars } from '../../../../shared/accentPalette'
 import type { AppearanceSettings } from '../../../../shared/settings'
 import { BOT_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_READ_APPLET_TOOL } from '../../../../shared/bots/personal/manifest'
 import type { AppletPreviewOutcome } from '../../../applets/preview/AppletPreviewService'
+import type { WebPictures } from '../../../webPictures/WebPictures'
 import { refused } from './refusal'
-import { plainSchema, type MousseTool } from './types'
+import { plainSchema, type AppToolTurn, type MousseTool } from './types'
 
 /** `publish_applet`'s arguments, which `preview_applet` takes too. */
 const PUBLISH_APPLET_ARGUMENTS = {
   schemaVersion: Type.Literal(1),
   title: Type.Optional(Type.String({ maxLength: 120, description: 'Required for a new applet; a revision with edits keeps its title when omitted.' })),
   description: Type.Optional(Type.String({ maxLength: 1000, description: 'Required for a new applet; a revision with edits keeps its description when omitted.' })),
-  html: Type.Optional(Type.String()),
-  css: Type.Optional(Type.String()),
-  js: Type.Optional(Type.String()),
+  html: Type.Optional(Type.String({ description: 'Inline HTML. Omitted parts default to empty when creating a new applet.' })),
+  css: Type.Optional(Type.String({ description: 'Inline CSS. Omitted parts default to empty when creating a new applet.' })),
+  js: Type.Optional(Type.String({ description: 'Inline JavaScript. Omitted parts default to empty when creating a new applet.' })),
   htmlPath: Type.Optional(Type.String({ description: "An HTML file in this thread's folder, instead of html." })),
   cssPath: Type.Optional(Type.String({ description: "A CSS file in this thread's folder, instead of css." })),
   jsPath: Type.Optional(Type.String({ description: "A JavaScript file in this thread's folder, instead of js." })),
   data: Type.Optional(Type.Unknown()),
   stateVersion: Type.Optional(Type.Integer({ minimum: 1 })),
-  appletId: Type.Optional(Type.String()),
-  expectedRevision: Type.Optional(Type.String()),
+  appletId: Type.Optional(Type.String({ description: 'For revising a published applet (with expectedRevision). Omit when creating a new applet.' })),
+  expectedRevision: Type.Optional(Type.String({ description: 'For revising a published applet: the current revisionId of appletId (with appletId). Omit when creating a new applet.' })),
   edits: Type.Optional(Type.Array(Type.Object({
     part: Type.Union([Type.Literal('html'), Type.Literal('css'), Type.Literal('js')]),
     old_str: Type.String({ description: 'Text that occurs exactly once in the part.' }),
@@ -40,11 +44,11 @@ const PUBLISH_APPLET_ARGUMENTS = {
   }), { description: 'Revise appletId at expectedRevision: applied in order, all or none. Not with html, css, js or their paths.' }))
 }
 
-/** `publish_applet`: stages an offline HTML/CSS/JS applet for the response (SPEC: applets). */
+/** `publish_applet`: stages an HTML/CSS/JS applet for the response (SPEC: applets). */
 export const PUBLISH_APPLET_TOOL: Tool = {
   name: 'publish_applet',
   description:
-    'Publish a complete offline HTML/CSS/JS illustration or interactive dashboard in this thread. This stages presentation until the response completes; never performs workspace or network actions. Give each part inline (html, css, js) or as a file in this thread\'s folder (htmlPath, cssPath, jsPath); when the page is already on disk, prefer the path over retyping it. A part not given is empty. To revise a published applet, give its appletId and expectedRevision with edits (exact old_str/new_str replacements in its stored parts, read with read_applet) instead of resending the source; fields not given keep their values.',
+    'Publish a complete HTML/CSS/JS illustration or interactive dashboard in this thread. This stages presentation until the response completes; never performs workspace actions. Give each part inline (html, css, js) or as a file in this thread\'s folder (htmlPath, cssPath, jsPath); when the page is already on disk, prefer the path over retyping it. A part not given is empty. To revise a published applet, give its appletId and expectedRevision with edits (exact old_str/new_str replacements in its stored parts, read with read_applet) instead of resending the source; fields not given keep their values.',
   parameters: Type.Object(PUBLISH_APPLET_ARGUMENTS)
 }
 
@@ -80,6 +84,38 @@ export const PREVIEW_APPLET_TOOL: Tool = {
 /** What `preview_applet` renders with; absent when this service cannot render previews. */
 export interface AppletPreviewer {
   preview(request: AppletPreviewRequest, signal?: AbortSignal): Promise<AppletPreviewOutcome>
+}
+
+/** How long a preview waits for its pictures from the web, all together. */
+const PREVIEW_PICTURES_MS = 15_000
+
+/**
+ * The pictures from the web a draft shows, read as they will be once it is published (and kept, so they show at once
+ * then), and why each other one can't be (`missing`). A turn that may not use `web_fetch` reads none here: nobody asked to see it yet.
+ */
+async function previewPictures(submission: AppletSubmission, turn: AppToolTurn, pictures: WebPictures | undefined, signal?: AbortSignal): Promise<{ pictures: AppletPreviewPicture[]; missing: Map<string, string> }> {
+  const found: AppletPreviewPicture[] = []
+  const missing = new Map<string, string>()
+  const addresses = appletWebPictures(submission)
+  if (!addresses.length) return { pictures: found, missing }
+  if (!pictures || !turn.settingsEnabled('web_fetch') || (turn.bot && !turn.bot.appTools.has('web_fetch'))) {
+    for (const address of addresses) missing.set(address, 'Not read for a preview here:')
+    return { pictures: found, missing }
+  }
+  for (const address of addresses) missing.set(address, 'Took too long to load:')
+  const reads = addresses.map((address) => pictures.get({ kind: 'thread', id: turn.threadId }, address).then(
+    (kept) => { found.push({ address, path: kept.path, mimeType: kept.mimeType }); missing.delete(address) },
+    (error: unknown) => { missing.set(address, error instanceof Error ? error.message : 'The picture could not be read.') }
+  ))
+  let stop!: () => void
+  const waited = new Promise<void>((resolve) => { stop = resolve })
+  const timer = setTimeout(stop, PREVIEW_PICTURES_MS)
+  signal?.addEventListener('abort', stop, { once: true })
+  await Promise.race([Promise.all(reads), waited])
+  clearTimeout(timer)
+  signal?.removeEventListener('abort', stop)
+  // Later reads are kept for the published applet; this preview is drawn with what came in time.
+  return { pictures: [...found], missing: new Map(missing) }
 }
 
 /**
@@ -142,11 +178,47 @@ export function appletFromFiles(args: Record<string, unknown>, folder: string | 
 }
 
 /**
+ * Validates creation vs revision arguments before reading files or staging:
+ * - Creation (no `appletId`, `expectedRevision`, or `edits`): reads `*Path` files and fills omitted `html`/`css`/`js`
+ *   with empty strings.
+ * - Revision (`appletId`, `expectedRevision`, or `edits` present): requires both `appletId` and `expectedRevision`,
+ *   rejects `edits` combined with inline parts or paths, and does not default omitted parts to empty strings.
+ */
+export function prepareAppletArgs(
+  args: Record<string, unknown>,
+  folder: string | undefined
+): { args: Record<string, unknown>; mode: 'create' | 'revision' } | { refused: string } {
+  const hasId = args.appletId !== undefined
+  const hasRev = args.expectedRevision !== undefined
+  const hasEdits = args.edits !== undefined
+  if (hasEdits) {
+    if (!hasId || !hasRev)
+      return { refused: 'Revising an applet with edits requires both appletId and expectedRevision. To create a new applet, omit appletId, expectedRevision and edits.' }
+    for (const part of PARTS) {
+      if (args[part] !== undefined) return { refused: `Give edits or ${part}, not both: edits change the stored parts.` }
+      if (args[`${part}Path`] !== undefined) return { refused: `Give edits or ${part}Path, not both: edits change the stored parts.` }
+    }
+    return { args, mode: 'revision' }
+  }
+  if (hasId || hasRev) {
+    if (!hasId || !hasRev)
+      return { refused: 'To revise a published applet, pass both appletId and expectedRevision. To create a new applet, omit both.' }
+    const read = appletFromFiles(args, folder)
+    return 'refused' in read ? read : { args: read.args, mode: 'revision' }
+  }
+  const read = appletFromFiles(args, folder)
+  if ('refused' in read) return read
+  const out: Record<string, unknown> = { ...read.args }
+  for (const part of PARTS) if (out[part] === undefined) out[part] = ''
+  return { args: out, mode: 'create' }
+}
+
+/**
  * The turn stages applets (`AppToolTurn.onPublishApplet`): a thread's turns when applets are on, whatever runtime runs
  * them, a subagent's included (its applet shows in its own thread, docs/plans/tool-api.md §1.5). A personal bot's turn publishes as a thread's does when it
  * holds the tool (its main turns, never a consult: `compileBotThread`); its chat shows them (`replyApplets`).
  */
-export function appletTools(host: { appletPreview?(): AppletPreviewer | undefined; appearance?(): { get(): AppearanceSettings } | undefined } = {}): MousseTool[] {
+export function appletTools(host: { appletPreview?(): AppletPreviewer | undefined; webPictures?(): WebPictures | undefined; appearance?(): { get(): AppearanceSettings } | undefined } = {}): MousseTool[] {
   return [{
     name: PUBLISH_APPLET_TOOL.name,
     description: PUBLISH_APPLET_TOOL.description,
@@ -157,17 +229,24 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
     listed: (listing) => !listing.botRole || (listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_APPLET_TOOL))),
     available: (turn) => (turn.onPublishApplet && (!turn.bot || turn.bot.appTools.has(BOT_APPLET_TOOL)) ? true : 'Applets are off for this turn.'),
     offered: (turn) => Boolean(turn.onPublishApplet) && (!turn.bot || turn.bot.appTools.has(BOT_APPLET_TOOL)),
-    describe: (args) => `Publish applet${typeof args.title === 'string' ? ` ${args.title}` : ''}`,
+    describe: (args) => `${args.appletId !== undefined || args.edits !== undefined ? 'Revise' : 'Publish'} applet${typeof args.title === 'string' ? ` ${args.title}` : ''}`,
     handler: (args, ctx) => {
       const publish = ctx.turn.onPublishApplet
       if (!publish) throw new Error('Unknown tool: publish_applet')
-      // Edits change the stored parts, so no file is read for them; a part or path given beside them is refused later.
-      const read = args.edits !== undefined ? { args } : appletFromFiles(args, ctx.turn.projectPath)
-      if ('refused' in read) return refused('invalid_arguments', read.refused)
+      const prepared = prepareAppletArgs(args, ctx.turn.projectPath)
+      if ('refused' in prepared) return refused('invalid_arguments', prepared.refused)
       try {
-        return { text: JSON.stringify(publish(read.args)) }
+        const raw = publish(prepared.args)
+        const out = raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? {
+              ...raw,
+              operation: prepared.mode,
+              ...(prepared.mode === 'revision' ? { appletId: args.appletId, expectedRevision: args.expectedRevision } : {})
+            }
+          : raw
+        return { text: JSON.stringify(out) }
       } catch (error) {
-        return { text: error instanceof Error ? error.message : 'Invalid applet.', isError: true }
+        return refused('invalid_arguments', error instanceof Error ? error.message : 'Invalid applet.')
       }
     }
   }, {
@@ -188,7 +267,7 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
       try {
         return { text: JSON.stringify(read(args)) }
       } catch (error) {
-        return { text: error instanceof Error ? error.message : 'The applet could not be read.', isError: true }
+        return refused('invalid_arguments', error instanceof Error ? error.message : 'The applet could not be read.')
       }
     }
   }, {
@@ -215,25 +294,27 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
         return refused('invalid_arguments', `screenshot must be one of ${APPLET_PREVIEW_FRAME_NAMES.join(', ')}.`)
       const names = [...new Set([...(frames as AppletPreviewFrameName[]), ...(screenshot ? [screenshot as AppletPreviewFrameName] : [])])]
       // The same reading and checks as publishing, so a draft refused here is refused there with the same words.
-      const read = candidate.edits !== undefined ? { args: candidate } : appletFromFiles(candidate, ctx.turn.projectPath)
-      if ('refused' in read) return refused('invalid_arguments', read.refused)
+      const prepared = prepareAppletArgs(candidate, ctx.turn.projectPath)
+      if ('refused' in prepared) return refused('invalid_arguments', prepared.refused)
       let submission: AppletSubmission
       try {
-        submission = prepare(read.args)
+        submission = prepare(prepared.args)
       } catch (error) {
-        return { text: error instanceof Error ? error.message : 'Invalid applet.', isError: true }
+        return refused('invalid_arguments', error instanceof Error ? error.message : 'Invalid applet.')
       }
       const previewer = host.appletPreview?.()
       if (!previewer) return { text: 'Preview is not available here. Publish without it.' }
       const { appearance, label } = previewAppearance(host.appearance?.()?.get())
+      const { pictures, missing } = await previewPictures(submission, ctx.turn, host.webPictures?.(), ctx.signal)
       const outcome = await previewer.preview({
         source: { html: submission.html, css: submission.css, js: submission.js, ...(submission.data !== undefined ? { data: submission.data } : {}) },
         appearance,
         frames: names,
+        ...(pictures.length ? { pictures } : {}),
         ...(screenshot && ctx.turn.toolImages ? { screenshot: screenshot as AppletPreviewFrameName } : {})
       }, ctx.signal)
       if ('unavailable' in outcome) return { text: outcome.unavailable }
-      const report = formatAppletPreview(outcome.result, { title: submission.title, theme: label })
+      const report = formatAppletPreview(outcome.result, { title: submission.title, theme: label, missing })
       // A model that cannot read images still gets the report, and is told why there is no picture.
       const text = screenshot !== undefined && !ctx.turn.toolImages ? `${report}\nscreenshot: none, this model cannot read images in tool results` : report
       const image = outcome.result.image

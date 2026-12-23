@@ -7,7 +7,11 @@
 import { cardOf, type BotCard } from './cards'
 import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
-/** Where a question stands. `moved_on`: the owner wrote something else first (a chat question); its buttons still answer it. */
+/**
+ * Where a question stands. `moved_on`: the owner wrote something else first (a chat question); it is closed, and nothing
+ * answers it any more. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
+ * the bot named a default).
+ */
 export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' | 'withdrawn'
 
 /**
@@ -71,29 +75,150 @@ export interface BotQuestionRelay {
   questionId: string
   /** The thread's options, by id: a tapped label stands for the option of that label. */
   options: Array<{ id: string; label: string }>
+  /**
+   * A card of two or more questions shown as one bubble (docs/plans/owner-answer-relay.md, "Several questions in one
+   * card"), in the thread's order. The owner answers every one with one Send (`BotQuestionAnswer.card`), and the parts
+   * are what the card is answered and relayed by. `questionId` and `options` above are then its first question's.
+   */
+  parts?: BotRelayPart[]
+}
+
+/** One question of a card a bubble shows (`BotQuestionRelay.parts`), as the thread asked it. */
+export interface BotRelayPart {
+  questionId: string
+  prompt: string
+  /** The thread's options, by id: a tapped label stands for the option of that label. */
+  options: Array<{ id: string; label: string }>
+  /** Its options' labels as buttons when they fit (`buttonLabels`); empty: the bubble lists them as plain text. */
+  choices: string[]
+}
+
+/** The most questions of one thread's card a bot may show its owner as one bubble: as many as a `question_ask` card asks. */
+export const MAX_RELAY_CARD_QUESTIONS = 3
+
+/**
+ * A thread's waiting question as Mousse reads it from its request (`ownerRelayQuestion`): one question, or a card of up to
+ * `MAX_RELAY_CARD_QUESTIONS`, each with its words and options, in the thread's order.
+ */
+export interface ThreadRelayQuestions {
+  threadId: string
+  /** The thread's title now. */
+  title: string
+  requestId: string
+  questions: Array<{ questionId: string; prompt: string; options: Array<{ id: string; label: string }> }>
+}
+
+/**
+ * The thread's option labels when they fit as buttons: one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most
+ * `MAX_QUESTION_CHOICES`, each different. Otherwise none: the bubble lists them as plain text.
+ */
+function buttonLabels(options: ReadonlyArray<{ label: string }>): string[] {
+  const labels = options.map((option) => option.label)
+  const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
+    && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
+    && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
+  return fits ? labels : []
 }
 
 /**
  * A thread question as the bubble asks it: the thread's own words, and its options as choices when they fit as buttons
- * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise none,
- * the bubble lists the options as plain text from `relay.options` (`threadOptionsOf`), and the owner answers in their
- * own words. "Other…" is always offered.
+ * (`buttonLabels`); otherwise none, the bubble lists the options as plain text from `relay.options` (`threadOptionsOf`),
+ * and the owner answers in their own words. "Other…" is always offered.
+ *
+ * A card of two or more questions is one question of the bot's (`relay.parts`): its words are the thread's questions,
+ * numbered, and each question's buttons (or listed options) and "Other…" are drawn under the bubble by number, with one
+ * Send for them all. It has no choices of its own, so neither a tap nor a reply in words answers it.
  */
-export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string }): BotQuestionSpec {
-  const { prompt, ...kept } = relay
-  const labels = relay.options.map((option) => option.label)
-  const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
-    && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
-    && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
-  return { question: prompt, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
+export function threadQuestionSpec(asked: ThreadRelayQuestions): BotQuestionSpec {
+  const [first, ...rest] = asked.questions
+  if (!first) throw new Error('A thread question has at least one question.')
+  const relay: BotQuestionRelay = { threadId: asked.threadId, title: asked.title, requestId: asked.requestId, questionId: first.questionId, options: first.options }
+  if (!rest.length) return { question: first.prompt, choices: buttonLabels(first.options).map((label) => ({ label })), other: true, relay }
+  const parts = asked.questions.map((question) => ({ questionId: question.questionId, prompt: question.prompt, options: question.options, choices: buttonLabels(question.options) }))
+  return { question: cardQuestionText(parts), choices: [], other: false, relay: { ...relay, parts } }
+}
+
+/** A card's words as its bubble shows them (and the chat's search, the bot's memory and an app that draws no card): its questions, numbered. */
+function cardQuestionText(parts: ReadonlyArray<Pick<BotRelayPart, 'prompt'>>): string {
+  return parts.map((part, index) => `${index + 1}. ${part.prompt}`).join('\n\n')
 }
 
 /**
  * The thread's option labels a bubble lists as plain text, exactly as the thread wrote them: those of a thread question
- * whose options are not its buttons. Undefined for any other question.
+ * whose options are not its buttons. Undefined for any other question, and for a card (`cardViewOf` lists its parts').
  */
 export function threadOptionsOf(spec: Pick<BotQuestionSpec, 'choices' | 'relay'>): string[] | undefined {
-  return spec.relay?.options.length && !spec.choices.length ? spec.relay.options.map((option) => option.label) : undefined
+  return spec.relay?.options.length && !spec.relay.parts && !spec.choices.length ? spec.relay.options.map((option) => option.label) : undefined
+}
+
+/**
+ * A card's questions as its bubble draws them under its words, in its order: each one's buttons, or its options listed as
+ * plain text, each label exactly as the thread wrote it, when they can't be buttons. Undefined for any other question.
+ */
+export function cardViewOf(spec: Pick<BotQuestionSpec, 'relay'>): Array<{ choices: string[]; options?: string[] }> | undefined {
+  return spec.relay?.parts?.map((part) => ({ choices: part.choices, ...(part.choices.length ? {} : { options: part.options.map((option) => option.label) }) }))
+}
+
+/** A card's answers as plain text, for an app that draws no card: each question's number and its answers to tap. */
+export function plainCard(spec: Pick<BotQuestionSpec, 'relay'>): string {
+  return (cardViewOf(spec) ?? []).map((part, index) => `${index + 1}. ${(part.choices.length ? part.choices : part.options ?? []).join(' · ')}`).join('\n')
+}
+
+/** One answer of a card, as the owner's window sends it, in the card's order: a button's label, or their own words. */
+export type BotCardAnswer = { choice: string } | { text: string }
+
+/** One answer of a card as kept with the question (`BotQuestionAnswer.card`): the label tapped, or the owner's words exactly as typed. */
+export interface BotCardPartAnswer {
+  questionId: string
+  choice?: string
+  text?: string
+}
+
+/**
+ * Whether `raw` has the shape of a card's answers (`bots.questions.answer` `answers`): one to `MAX_RELAY_CARD_QUESTIONS`
+ * of them, each a label or words, within `maxText` characters together. `cardAnswersOf` checks them against the card.
+ */
+export function cardAnswersShaped(raw: unknown, maxText: number): raw is BotCardAnswer[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_RELAY_CARD_QUESTIONS) return false
+  let total = 0
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+    const keys = Object.keys(entry)
+    const value = (entry as Record<string, unknown>)[keys[0] ?? '']
+    if (keys.length !== 1 || (keys[0] !== 'choice' && keys[0] !== 'text') || typeof value !== 'string') return false
+    if (keys[0] === 'choice' && (!value || value.length > MAX_CHOICE_LABEL_CHARS)) return false
+    total += value.length
+  }
+  return total <= maxText
+}
+
+/**
+ * The owner's answers to a card (`BotQuestionRelay.parts`), checked against it, or why not: exactly one answer per
+ * question in the card's order, each one of that question's buttons or words that are not blank. Words are kept exactly
+ * as typed.
+ */
+export function cardAnswersOf(raw: unknown, parts: readonly BotRelayPart[]): BotCardPartAnswer[] | { problem: string } {
+  if (!Array.isArray(raw) || raw.length !== parts.length) return { problem: `Answer each of the card's ${parts.length} questions.` }
+  const answers: BotCardPartAnswer[] = []
+  for (const [index, part] of parts.entries()) {
+    const entry = raw[index] as Partial<Record<'choice' | 'text', unknown>> | null | undefined
+    if (typeof entry?.choice === 'string' && entry.text === undefined) {
+      if (!part.choices.includes(entry.choice)) return { problem: `Pick one of question ${index + 1}'s answers.` }
+      answers.push({ questionId: part.questionId, choice: entry.choice })
+    } else if (typeof entry?.text === 'string' && entry.choice === undefined) {
+      if (!entry.text.trim()) return { problem: `Answer question ${index + 1}.` }
+      answers.push({ questionId: part.questionId, text: entry.text })
+    } else return { problem: `Answer question ${index + 1}.` }
+  }
+  return answers
+}
+
+/**
+ * The owner's message for a card's answers, as the chat and the bot read it: each answer on its own line, numbered as the
+ * card's questions are. Words are trimmed here only; the answer keeps them exactly as typed (`BotQuestionAnswer.card`).
+ */
+export function cardAnswerText(answers: readonly BotCardPartAnswer[]): string {
+  return answers.map((answer, index) => `${index + 1}. ${answer.choice ?? answer.text?.trim() ?? ''}`).join('\n')
 }
 
 /** Whether work keeps working while this question is open (`question_ask` with `wait: false`). */
@@ -102,13 +227,14 @@ export function keepsWorking(spec: Pick<BotQuestionSpec, 'wait'>): boolean {
 }
 
 /**
- * What happens when the owner doesn't answer, as the bot chose when it asked: Mousse reminds them (`nudge`, the work keeps
- * waiting), or after `afterMs` the bot goes with `default`, one of its choices (`default`, for a minor, reversible
- * choice). Kept in `bot_questions.follow_json`; `{}` (a question from an earlier build) has none.
+ * What happens when the owner doesn't answer, as the bot chose when it asked: the question waits until they answer or skip
+ * it (`nudge`, kept by that name from when Mousse reminded them; nothing follows up any more), or after `afterMs` the
+ * bot goes with `default`, one of its choices (`default`, for a minor, reversible choice). Kept in
+ * `bot_questions.follow_json`; `{}` (a question from an earlier build) has none.
  */
 export interface BotQuestionFollow {
   kind: 'nudge' | 'default'
-  /** From when its bubble is shown to the first nudge, or to the default. */
+  /** From when its bubble is shown to the default. */
   afterMs: number
   /** The choice's label the bot goes with (`default` only). */
   default?: string
@@ -136,11 +262,23 @@ export interface BotQuestionAnswer {
   dueAt?: string
   /** The owner's answer after the bot went with its default (`by: 'default'` only). */
   late?: BotQuestionLateAnswer
+  /**
+   * The owner's answers to a card of a thread's questions (`BotQuestionRelay.parts`), one per question in its order,
+   * written with their message (`answer_message`). Forget drops them with it.
+   */
+  card?: BotCardPartAnswer[]
+  /**
+   * The owner tapped Skip: no answer (`by: 'owner'`, no choice or text), or the bot's default when it named one
+   * (`by: 'default'`). The work that asked carries on without their answer.
+   */
+  skipped?: true
 }
 
 /** A question on a bot's message, as the app draws it: its answers to tap, and where it stands. */
 export interface BotChatQuestion {
   questionId: string
+  /** The question's own words, for the needs-you slot and the composer's "Answering" line. Absent from older services. */
+  words?: string
   choices: BotQuestionChoice[]
   other: boolean
   status: BotQuestionStatus
@@ -161,10 +299,10 @@ export interface BotChatQuestion {
   defaultAt?: string
   /** What the owner answered after the bot went with its default: the label tapped, or the start of what they wrote. */
   late?: string
-  /** This message reminds the owner of the question (a nudge); the question itself is the message it replies to. */
-  nudge?: true
-  /** A later nudge carries the question's answers while it waits: this row (its bubble, or an earlier nudge) shows none. */
-  nudged?: true
+  /** The owner skipped it (`answered`, or `defaulted` with the bot's default). */
+  skipped?: true
+  /** A job asked it (not the chat): typed words that answer it go to that job, with no chat turn. */
+  work?: true
   /** The question is one of the owner's threads' (`BotQuestionSpec.relay`): the bubble names that thread. */
   thread?: {
     threadId: string
@@ -174,6 +312,11 @@ export interface BotChatQuestion {
      * drawn as plain text that keeps every space and line break, never as Markdown.
      */
     options?: string[]
+    /**
+     * A card of several questions (`BotQuestionRelay.parts`), numbered as the bubble's words number them (`cardViewOf`):
+     * each one's buttons, or its options as plain text, and words of the owner's own. One Send answers them all.
+     */
+    card?: Array<{ choices: string[]; options?: string[] }>
   }
 }
 
@@ -183,8 +326,8 @@ export const MAX_QUESTION_CHOICES = 5
 export const MAX_CHOICE_LABEL_CHARS = 40
 export const MAX_CHOICE_DETAIL_CHARS = 120
 
-/** The most questions one `question_ask` call may ask together (`questions`). */
-export const MAX_QUESTIONS_PER_CALL = 10
+/** The most questions one `question_ask` call may ask together (`questions`). A bot hears of it only when a call goes past it. */
+export const MAX_QUESTIONS_PER_CALL = 3
 
 /**
  * What `question_ask` is refused with when it repeats a question the owner has not answered or written about since:
@@ -203,8 +346,8 @@ export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choic
   return JSON.stringify(spec.relay ? [...asked, spec.relay.threadId, spec.relay.requestId, spec.relay.questionId] : asked)
 }
 
-/** `question_ask`'s answer once the question is kept: it shows under the reply. */
-export const QUESTION_ASKED_TEXT = "The owner sees it under your reply, with its buttons. Don't repeat it in your reply; end your turn."
+/** `question_ask`'s answer once the question is kept: it ends the reply, in the same message. */
+export const QUESTION_ASKED_TEXT = "The owner sees it at the end of your reply, in the same message, with its buttons. Don't repeat it in your reply; end your turn."
 
 /** `question_ask`'s answer in work: the question is in the chat now, and the work waits for the answer. */
 export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner sees it in the chat, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'
@@ -217,7 +360,7 @@ export function questionWorkKeepsWorkingText(questionId: string): string {
 /** What every call of work's turn after it asked is refused with: the turn ends, and the answer continues the work. */
 export const QUESTION_END_TURN_TEXT = 'You asked your owner a question. End your turn now; you continue with their answer.'
 
-/** `question_ask` after `permission_ask` in the same turn: a tap there would count as Not now for the permission. */
+/** `question_ask` after `permission_ask` in the same turn: a tap there would only wait behind the permission ask. */
 export const QUESTION_AFTER_ASK_TEXT = 'Ask it once the owner has answered your permission ask. Finish your message now.'
 
 /** `question_ask` where it is never offered (a scheduled run, a consult, a subagent): the question goes in the report. */
@@ -234,26 +377,8 @@ export const QUESTION_WORK_WAITING_TEXT = 'This work waits for your answer to it
 /** The fewest and the most minutes a bot may give its owner before it follows a question up. */
 export const MIN_FOLLOW_UP_MINUTES = 15
 export const MAX_FOLLOW_UP_MINUTES = 24 * 60
-/** When the bot names no time: the first nudge after an hour, a default after half an hour. */
-export const DEFAULT_NUDGE_AFTER_MINUTES = 60
+/** When the bot names no time for its default: half an hour. */
 export const DEFAULT_ANSWER_AFTER_MINUTES = 30
-/** At most this many nudges per question: the first at its time, the next about a day later; then it stays quiet. */
-export const MAX_NUDGES_PER_QUESTION = 2
-export const NUDGE_AGAIN_MS = 24 * 60 * 60_000
-/** A bot's nudges, all its questions together: at most one an hour, and three in any 24 hours. */
-export const NUDGE_SPACING_MS = 60 * 60_000
-export const MAX_NUDGES_PER_DAY = 3
-
-/** A nudge: one fixed line from Mousse (no model call), as a reply to the question's bubble, with its answers again. */
-export const NUDGE_TEXT = 'Still need your answer on this one.'
-
-/**
- * A nudge's notification, which a phone shows with no chat around it: the question it reminds of, cut to fit. Built
- * from the question's bubble when it is shown, never stored, so forgetting the bubble leaves no copy of it.
- */
-export function nudgeNotificationText(question: string): string {
-  return `Still need your answer: ${quoteOf(question, 90)}`
-}
 
 /** "30 minutes", "1 hour", "90 minutes". */
 export function waitLabel(ms: number): string {
@@ -263,9 +388,9 @@ export function waitLabel(ms: number): string {
 }
 
 /**
- * `question_ask`'s follow-up, or why not, in words the bot can act on: `ifNoAnswer` `nudge` (the default) or `default`,
- * `after` in minutes (15 to 1440; an hour for a nudge and half an hour for a default when left out), and `default`, one
- * of the question's choices, which a default needs. A `default` given alone means `ifNoAnswer: 'default'`.
+ * `question_ask`'s follow-up, or why not, in words the bot can act on: `ifNoAnswer` `nudge` (the default: it waits for
+ * the owner) or `default`, `after` in minutes (15 to 1440; half an hour when left out), and `default`, one of the
+ * question's choices, which a default needs. A `default` given alone means `ifNoAnswer: 'default'`.
  */
 export function questionFollowOf(args: Record<string, unknown>, spec: Pick<BotQuestionSpec, 'choices'>): BotQuestionFollow | { problem: string } {
   const named = args.ifNoAnswer
@@ -273,9 +398,9 @@ export function questionFollowOf(args: Record<string, unknown>, spec: Pick<BotQu
   if (args.default !== undefined && typeof args.default !== 'string') return { problem: 'default is the label of one of your choices.' }
   const given = typeof args.default === 'string' ? oneLine(args.default) : ''
   const kind = named ?? (given ? 'default' : 'nudge')
-  if (kind === 'nudge' && given) return { problem: "A default goes with ifNoAnswer 'default'; with 'nudge' your owner is reminded instead." }
+  if (kind === 'nudge' && given) return { problem: "A default goes with ifNoAnswer 'default'; with 'nudge' the question waits for your owner instead." }
   if (args.after !== undefined && (typeof args.after !== 'number' || !Number.isFinite(args.after))) return { problem: 'after is a number of minutes.' }
-  const minutes = typeof args.after === 'number' ? Math.round(args.after) : kind === 'default' ? DEFAULT_ANSWER_AFTER_MINUTES : DEFAULT_NUDGE_AFTER_MINUTES
+  const minutes = typeof args.after === 'number' ? Math.round(args.after) : DEFAULT_ANSWER_AFTER_MINUTES
   if (minutes < MIN_FOLLOW_UP_MINUTES || minutes > MAX_FOLLOW_UP_MINUTES) return { problem: `after is ${MIN_FOLLOW_UP_MINUTES} to ${MAX_FOLLOW_UP_MINUTES} minutes.` }
   if (kind === 'nudge') return { kind, afterMs: minutes * 60_000 }
   if (!given) return { problem: "ifNoAnswer 'default' needs default: the label of the choice you go with if they don't answer." }
@@ -293,15 +418,22 @@ function overdueLine(choice: string, dueClock: string | undefined): string {
  * How work hears that its owner didn't answer and it goes with its own default: the bot's choice, never the owner's
  * words. `dueClock`: the time it was due, when it was applied late.
  */
-export function defaultWorkLine(question: string, choice: string, afterMs: number, dueClock?: string): string {
+export function defaultWorkLine(question: string, choice: string, afterMs: number, dueClock?: string, skipped?: boolean): string {
+  if (skipped) return `Your owner skipped your question "${quoteOf(question, 200)}", so go with "${choice}", as you said you would, and say so in your report.`
   return `Your owner didn't answer your question "${quoteOf(question, 200)}" within ${waitLabel(afterMs)}, so go with "${choice}", as you said you would, and say so in your report.${overdueLine(choice, dueClock)}`
+}
+
+/** How work hears that its owner skipped its question, which named no default: it carries on without the answer. */
+export function skippedWorkLine(question: string): string {
+  return `Your owner skipped your question "${quoteOf(question, 200)}" without answering. Carry on without their answer: decide what you can yourself, say what you assumed in your report, and leave out anything that needs their say.`
 }
 
 /**
  * The chat's input when the owner didn't answer its question in time: a turn of its own, not the owner's (`question:`),
  * that goes with the default and says so in a line.
  */
-export function defaultChatInput(question: string, choice: string, afterMs: number, dueClock?: string): string {
+export function defaultChatInput(question: string, choice: string, afterMs: number, dueClock?: string, skipped?: boolean): string {
+  if (skipped) return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer. They skipped it. Go with "${choice}" now and tell them in one short line, like "Skipped, so I went with ${choice}."`
   return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer within ${waitLabel(afterMs)}. They haven't. Go with "${choice}" now and tell them in one short line, like "No answer, so I went with ${choice}."${overdueLine(choice, dueClock)}`
 }
 
@@ -425,6 +557,13 @@ function choiceActionOf(given: Record<string, unknown>): { restart?: string[]; h
     return { start: line }
   }
   return {}
+}
+
+/** A question a bot asks the people of a chat Group (`BotEngine.askInGroup`): it carries no action and grants nothing. */
+export interface BotGroupQuestion {
+  question: string
+  choices: { label: string; detail?: string }[]
+  other: boolean
 }
 
 /** One question of an `question_ask` call, as Mousse keeps it: what it asks, and what happens if the owner doesn't answer. */

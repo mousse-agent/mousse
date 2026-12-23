@@ -5,11 +5,10 @@ import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threa
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords, RemoteLaunchStop } from '../run/delegation/remoteLaunches'
-import type { RunWaitReply, RunWaitRun } from '../run/runWait'
-import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent } from '../run/types'
+import type { RunWaitReply } from '../run/runWait'
+import type { ThreadEvent } from '../run/types'
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
 import type { GitStatusSnapshot, ThreadActivityState } from '../../shared/types'
-import { archivedAtOf } from '../../shared/archivedAt'
 import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
 
 /**
@@ -35,8 +34,6 @@ import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shar
 
 /** How long a search waits for the computer (reaching it, then its answer) before it is named as not searched. */
 export const SEARCH_MS = 10_000
-/** Without `runs.wait`, how often a wait asks the run's status. */
-export const REMOTE_WAIT_POLL_MS = 4_000
 /**
  * The deadline a kept Stop records (`stop_deadline`), for an older version that reads it. This one keeps the Stop until it
  * is delivered, or that computer is no longer one of the user's computers.
@@ -106,8 +103,6 @@ export interface RemoteUncertain {
 }
 
 export type RemoteWaitResult = RunWaitReply & {
-  /** How the wait learned it: `runs.wait` there, or asking the run's status every few seconds (an older computer). */
-  via: 'wait' | 'poll'
   /** The caller's own run ended (or its call was cancelled) before the wait did. */
   callerEnded?: true
 }
@@ -130,12 +125,10 @@ export interface RemoteLaunchedThreadsDeps {
   /** A note in the launcher's transcript; skipped for a launcher that is gone. */
   note: (launcherThreadId: string, text: string) => void
   now?: () => number
-  sleep?: (ms: number) => Promise<void>
   /** How often kept Stops are tried again (default 5 s). */
   stopPollMs?: number
 }
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms).unref?.())
 
 /**
  * A refusal for a failed call, named for which reason it was: offline, not sharing its threads with this computer,
@@ -221,9 +214,6 @@ export class RemoteLaunchedThreads {
     return this.deps.now?.() ?? Date.now()
   }
 
-  private sleep(ms: number): Promise<void> {
-    return (this.deps.sleep ?? defaultSleep)(ms)
-  }
 
   /** Starts delivering kept Stops (boot, or Bridge coming up). */
   start(): void {
@@ -445,7 +435,7 @@ export class RemoteLaunchedThreads {
    * `thread_read` view `messages`: the rows of one page, built there from `afterIndex` with each text cut to the tool's
    * limit, so only what the tool returns crosses.
    */
-  async messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }> {
+  async messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number; hasMore: boolean }> {
     const { value } = await this.read(target, 'thread.messages', {
       index: page.afterIndex,
       limit: page.limit,
@@ -454,7 +444,9 @@ export class RemoteLaunchedThreads {
     }, 'reading its messages', { known: Boolean(target.record) })
     const raw = isRecord(value) && Array.isArray(value.messages) ? value.messages : []
     const messages = raw.filter(isRecord).map(({ content, ...row }) => ({ ...row, text: typeof content === 'string' ? content : '' }) as unknown as MessageRow)
-    return { messages, total: isRecord(value) && typeof value.total === 'number' ? value.total : messages.length }
+    const total = isRecord(value) && typeof value.total === 'number' ? value.total : messages.length
+    const hasMore = isRecord(value) && typeof value.hasMore === 'boolean' ? value.hasMore : false
+    return { messages, total, hasMore }
   }
 
   /**
@@ -536,8 +528,7 @@ export class RemoteLaunchedThreads {
 
   /**
    * `thread_wait`: waits up to `timeoutMs` for the run (`runId`, else the one active or paused now) to end there, or to
-   * wait on a person there. On a computer that has `runs.wait` it waits there, 40 s at a time; on an older one it asks the
-   * run's status every few seconds. A thread with a run preparing or a message waiting in its queue is never idle.
+   * wait on a person there. The owner waits up to 40 seconds per call.
    *
    * Also the follower a watch on a thread there uses (`notify` across computers): call it until it returns `finished`, or
    * `needs_input` the first time. `known: false`: a thread nothing here launched or sent to (`remoteReachRefusal`).
@@ -546,87 +537,28 @@ export class RemoteLaunchedThreads {
     const until = this.now() + request.timeoutMs
     let runId = request.runId
     let continuedFrom: string | undefined
-    let via: RemoteWaitResult['via'] = 'wait'
     let last: RunWaitReply | undefined
     for (;;) {
-      if (request.signal?.aborted) return { ...(last ?? { status: 'timeout' }), via, callerEnded: true }
-      const left = until - this.now()
-      if (left <= 0) return { ...(last ?? {}), status: 'timeout', via }
+      if (request.signal?.aborted) return { ...(last ?? { status: 'timeout' }), callerEnded: true }
+      // A zero-duration request takes exactly one remote snapshot.
+      const left = Math.max(0, until - this.now())
+      if (last && left === 0) return { ...last, status: 'timeout' }
       let reply: RunWaitReply
       try {
-        const waited = await this.waitOnce(target, { ...(runId ? { runId } : {}), timeoutMs: Math.min(left, ROUTED_RUN_WAIT_MAX_MS), ...(request.signal ? { signal: request.signal } : {}) })
-        via = waited.via
-        reply = waited.reply
+        const result = await this.call(target, 'runs.wait', {
+          threadId: target.remoteThreadId,
+          ...(runId ? { runId } : {}),
+          timeoutMs: Math.min(left, ROUTED_RUN_WAIT_MAX_MS)
+        }, { what: 'the wait', ...(request.signal ? { signal: request.signal } : {}) })
+        reply = this.named(target.node, 'runs.wait', result) as RunWaitReply
       } catch (error) {
-        if (request.signal?.aborted) return { ...(last ?? { status: 'timeout' }), via, callerEnded: true }
+        if (request.signal?.aborted) return { ...(last ?? { status: 'timeout' }), callerEnded: true }
         throw remoteReachRefusal(error, target.computer, 'the wait', { known: request.known ?? true })
       }
       if (reply.continuedFrom) continuedFrom ??= reply.continuedFrom
       if (reply.run?.runId) runId = reply.run.runId
       last = { ...reply, ...(continuedFrom ? { continuedFrom } : {}) }
-      if (reply.status !== 'timeout') return { ...last, via }
-    }
-  }
-
-  /** One wait of at most 40 s: `runs.wait` there, or a poll of its status on a computer without it. */
-  private async waitOnce(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ reply: RunWaitReply; via: RemoteWaitResult['via'] }> {
-    const port = this.deps.port()
-    if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
-    const versions = await this.versions(target.node, request.signal)
-    if (versions?.['runs.wait'] !== undefined) {
-      const result = await this.call(target, 'runs.wait', {
-        threadId: target.remoteThreadId,
-        ...(request.runId ? { runId: request.runId } : {}),
-        timeoutMs: request.timeoutMs
-      }, { what: 'the wait', ...(request.signal ? { signal: request.signal } : {}) })
-      return { reply: this.named(target.node, 'runs.wait', result) as RunWaitReply, via: 'wait' }
-    }
-    return { reply: await this.pollOnce(target, request), via: 'poll' }
-  }
-
-  /**
-   * A wait on a computer that has no `runs.wait`: the run's status every `REMOTE_WAIT_POLL_MS`, until it ends, waits on a
-   * person, or `timeoutMs` passes. The final text is not read here (that computer's messages hold it).
-   */
-  private async pollOnce(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RunWaitReply> {
-    const until = this.now() + request.timeoutMs
-    let runId = request.runId
-    const ask = async (method: string, params: Record<string, unknown>): Promise<unknown> =>
-      this.named(target.node, method, await this.call(target, method, { threadId: target.remoteThreadId, ...params }, { what: 'the wait', ...(request.signal ? { signal: request.signal } : {}) }))
-    for (;;) {
-      let run: RunRecord | undefined
-      if (runId) {
-        const got = await ask('runs.get', { runId })
-        run = isRecord(got) && isRecord(got.run) ? (got.run as unknown as RunRecord) : undefined
-        // A run a pause handed on: the run that continues it answers.
-        if (run && TERMINAL_RUN_STATUSES.has(run.status) && (run.outcome?.pause?.endedBy === 'resume' || run.outcome?.pause?.endedBy === 'resume_now')) {
-          const listed = await ask('runs.list', { limit: 20 })
-          const next = (isRecord(listed) && Array.isArray(listed.runs) ? (listed.runs as RunRecord[]) : []).find((entry) => entry.outcome?.continuationOf === run!.runId)
-          if (next) {
-            runId = next.runId
-            continue
-          }
-        }
-      } else {
-        const listed = await ask('runs.list', { limit: 5 })
-        const runs = isRecord(listed) && Array.isArray(listed.runs) ? (listed.runs as RunRecord[]) : []
-        run = runs.find((entry) => !TERMINAL_RUN_STATUSES.has(entry.status) && entry.status !== 'queued') ?? runs.find((entry) => entry.status === 'queued')
-        if (run && run.status !== 'queued') runId = run.runId
-      }
-      if (run && TERMINAL_RUN_STATUSES.has(run.status)) return { status: 'finished', run: runView(run) }
-      const pending = await ask('orchestrator.pendingQuestions', {})
-      const requests = isRecord(pending) && Array.isArray(pending.pending) ? pending.pending.length : 0
-      if (run && requests > 0) return { status: 'needs_input', run: runView(run), needsInput: { requests } }
-      let queued = 0
-      if (!run) {
-        const queue = await ask('queue.list', {})
-        queued = isRecord(queue) && Array.isArray(queue.items) ? queue.items.length : 0
-        if (queued === 0) return { status: 'idle', ...(requests > 0 ? { needsInput: { requests } } : {}) }
-      }
-      const left = until - this.now()
-      if (left <= 0 || request.signal?.aborted)
-        return run ? { status: 'timeout', run: runView(run), ...(run.status === 'queued' ? { pending: 'preparing' as const } : {}) } : { status: 'timeout', pending: 'queued_message' }
-      await this.sleep(Math.min(REMOTE_WAIT_POLL_MS, left))
+      if (reply.status !== 'timeout') return last
     }
   }
 
@@ -647,9 +579,8 @@ export class RemoteLaunchedThreads {
         threadId: target.remoteThreadId,
         content: outgoingMessageText(input.content, { node: target.node, ...(self ? { self } : {}) }),
         clientRequestId: options.clientRequestId,
-        // A personal bot's message: that computer shows its name and face (one from before it, the agent label).
+        // A personal bot's message: that computer shows its name and face.
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
-        // A computer from before it drops it (`ROUTED_DROPPABLE_KEYS`), and refuses past the limit as it always did.
         ...(options.chain ? { [ROUTED_AGENT_CHAIN_KEY]: options.chain } : {}),
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.clientRequestId, what: 'the message' })
@@ -799,7 +730,7 @@ export class RemoteLaunchedThreads {
    */
   async fork(
     target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'threadId' | 'record'>,
-    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head'; clientRequestId: string },
+    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; clientRequestId: string },
     options: { idem: string; mark: RoutedAgentMark }
   ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
     const what = 'the fork'
@@ -815,7 +746,6 @@ export class RemoteLaunchedThreads {
         sourceThreadId: target.remoteThreadId,
         ...(input.atRunOrdinal !== undefined ? { atRunOrdinal: input.atRunOrdinal } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.seedFrom !== undefined ? { seedFrom: input.seedFrom } : {}),
         clientRequestId: input.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.idem, what })
@@ -877,8 +807,7 @@ export class RemoteLaunchedThreads {
         projectId: typeof thread.projectId === 'string' ? thread.projectId : null,
         startedAt: typeof thread.startedAt === 'string' ? thread.startedAt : null,
         updatedAt: typeof thread.updatedAt === 'string' ? thread.updatedAt : '',
-        // A computer that runs an older Mousse sends it as `settledAt`.
-        archivedAt: archivedAtOf(thread) ?? null,
+        archivedAt: typeof thread.archivedAt === 'string' ? thread.archivedAt : null,
         ...(lineage && typeof lineage.parentThreadId === 'string' ? { parentThreadId: lineage.parentThreadId } : {}),
         subagent: lineage?.relationship === 'subagent',
         startedByAgentHere,
@@ -994,19 +923,6 @@ export class RemoteLaunchedThreads {
     } catch (error) {
       console.warn('a note about a Stop on another computer could not be written', { error: messageOf(error) })
     }
-  }
-}
-
-function runView(run: RunRecord): RunWaitRun {
-  const outcome = run.outcome
-  const pause = outcome?.pause
-  return {
-    runId: run.runId,
-    status: run.status as RunStatus,
-    ...(outcome?.error ? { error: String(outcome.error).slice(0, 1_000) } : {}),
-    ...(outcome?.interruptedBy ? { interruptedBy: outcome.interruptedBy } : {}),
-    ...(outcome?.restartCause ? { restartCause: outcome.restartCause } : {}),
-    ...(run.status === 'paused' && pause ? { pause: { reason: pause.reason, until: pause.until, estimated: pause.estimated } } : {})
   }
 }
 

@@ -1,6 +1,8 @@
 import type { ParsedArgs } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { failureJson, writeOutput } from '../output'
+import { readerMayLeave } from '../cliProcessGuard'
 import { NetError, newId } from '../../shared/net'
 import type {
   BridgeHubLocalMethod,
@@ -8,7 +10,7 @@ import type {
   BridgeHubRequestOptions,
   BridgeEntityRef
 } from '../../shared/bridge'
-import { BRIDGE_HUB_THREAD_EVENT, BridgeDisplayDecoder } from '../../shared/bridge'
+import { qualifyId } from '../../shared/threadRef'
 import type { NodeId as NetNodeId } from '../../shared/net'
 import { validateBridgeHubLocal } from '../../mms/bridge/hub/local'
 import { netCliFailure } from './net'
@@ -54,18 +56,14 @@ export function isBridgeHubCommand(args: Pick<ParsedArgs, 'subcommand' | 'positi
   const [first, ...rest] = args.positional
   return !(first === undefined || ((first === 'on' || first === 'off') && rest.length === 0))
 }
-export interface BridgeHubCliRequest {
-  method: BridgeHubLocalMethod
-  params: BridgeHubLocalParams[BridgeHubLocalMethod]
-  watch?: boolean
-}
+export type BridgeHubCliRequest =
+  | { method: BridgeHubLocalMethod; params: BridgeHubLocalParams[BridgeHubLocalMethod] }
+  /** `bridge attach`: a thread of another computer, by its qualified id, shown until stopped. */
+  | { attach: string }
 export interface BridgeHubCliIO {
   emit(value: unknown, text: string): void
-  watch?(
-    ref: BridgeEntityRef,
-    ready: () => Promise<unknown>,
-    update: (value: unknown) => void
-  ): Promise<void>
+  /** Gives `update` each event about the thread, until stopped; `ready` runs once events are heard. */
+  watch?(threadId: string, ready: () => Promise<unknown>, update: (value: unknown) => void): Promise<void>
   requestChosen?(id: string): void
 }
 export type BridgeHubCliClient = Pick<DaemonClient, 'request'>
@@ -164,8 +162,10 @@ export function prepareBridgeHubCommand(args: ParsedArgs): BridgeHubCliRequest {
     case 'threads':
       params = { target, ...(flag(args, 'project') ? { projectId: flag(args, 'project') } : {}) }
       break
-    case 'get':
     case 'attach':
+      validateBridgeHubLocal('bridge.hub.get', { ref })
+      return { attach: qualifyId(ref.nodeId, ref.entityId) }
+    case 'get':
       params = { ref }
       break
     case 'search':
@@ -227,123 +227,81 @@ export function prepareBridgeHubCommand(args: ParsedArgs): BridgeHubCliRequest {
       break
     }
   }
-  return {
-    method,
-    params: validateBridgeHubLocal(method, params),
-    ...(sub === 'attach' ? { watch: true } : {})
-  }
+  return { method, params: validateBridgeHubLocal(method, params) }
 }
 export async function executeBridgeHubCommand(
   request: BridgeHubCliRequest,
   client: BridgeHubCliClient,
   io: BridgeHubCliIO
 ): Promise<number> {
-  const params = validateBridgeHubLocal(request.method, request.params),
-    id = (
-      params as {
-        options?: BridgeHubRequestOptions
-      }
-    ).options?.id
-  if (id) io.requestChosen?.(id)
-  if (request.watch) {
+  if ('attach' in request) {
     if (!io.watch) return invalid('Attach requires a local event subscription.')
-    const ref = (
-      params as {
-        ref: BridgeEntityRef
-      }
-    ).ref
-    let displayFailed = false
-    try {
-      await io.watch(
-        ref,
-        () => client.request(request.method, params),
-        (value) => io.emit(value, JSON.stringify(value))
-      )
-    } catch (error) {
-      displayFailed = true
-      throw error
-    } finally {
-      try {
-        await client.request('bridge.hub.detach', { ref })
-      } catch (error) {
-        if (!displayFailed) throw error
-      }
-    }
+    const threadId = request.attach
+    // As a window keeps a thread in view; closing the connection lets it go.
+    await io.watch(
+      threadId,
+      async () => {
+        await client.request('threads.focus', { threadId })
+        return client.request('thread.snapshot', { threadId })
+      },
+      (value) => io.emit(value, JSON.stringify(value))
+    )
     return 0
   }
+  const params = validateBridgeHubLocal(request.method, request.params),
+    id = (params as { options?: BridgeHubRequestOptions }).options?.id
+  if (id) io.requestChosen?.(id)
   const result = await client.request(request.method, params)
   const value = id ? { id, result } : result
   io.emit(value, JSON.stringify(value, null, 2))
   return 0
 }
-export interface BridgeHubDisplayConnection {
-  readonly connected: boolean
-  onConnectionEvent(
-    handler: (event: {
-      type: string
-      profileId: string
-      profileEpoch: number
-      data: unknown
-    }) => void
-  ): () => void
-  onConnectionClosed(handler: (error: Error) => void): () => void
-}
-/** One attached local profile binding; incomplete snapshots never reach update. */
-export async function watchBridgeHubDisplay(
-  connection: BridgeHubDisplayConnection,
-  ref: BridgeEntityRef,
+/** What `bridge attach` needs of the daemon connection. */
+export type BridgeThreadEvents = Pick<DaemonClient['client'], 'connected' | 'onEvent' | 'onConnectionClosed' | 'subscribe'>
+/** Shows one thread: the whole of it as `ready` reads it, then every event about it, until `signal` or the daemon ends it. */
+export async function watchBridgeThread(
+  connection: BridgeThreadEvents,
+  threadId: string,
   ready: () => Promise<unknown>,
   update: (value: unknown) => void,
   signal: AbortSignal
 ): Promise<void> {
   if (signal.aborted) return
-  const decoder = new BridgeDisplayDecoder({ ref })
-  let binding: { profileId: string; profileEpoch: number } | undefined
-  let rejectWatch: (error: unknown) => void = () => {}
-  let stop: () => void = () => {}
-  const interrupted = new Promise<void>((resolve, reject) => {
+  if (!connection.connected) throw new NetError('peer_offline')
+  /** Events heard before the snapshot is shown: those it does not hold yet follow it. */
+  let early: Array<{ sequence: number; type: string; data: unknown }> | undefined = []
+  const show = ({ type, data }: { type: string; data: unknown }): void => update({ type, data })
+  const offEvent = connection.onEvent((event, delivery) => {
+    if (event.threadId !== threadId || delivery?.replay) return
+    if (early) early.push(event)
+    else show(event)
+  })
+  let offClosed = (): void => undefined
+  let stop = (): void => undefined
+  const ended = new Promise<void>((resolve, reject) => {
     stop = resolve
-    rejectWatch = reject
-  })
-  void interrupted.catch(() => {})
-  const off = connection.onConnectionEvent((event) => {
-    if (event.type !== BRIDGE_HUB_THREAD_EVENT) return
-    if (
-      binding &&
-      (binding.profileId !== event.profileId || binding.profileEpoch !== event.profileEpoch)
-    ) {
-      decoder.reset()
-      rejectWatch(new NetError('forbidden', 'The local profile binding changed.'))
-      return
-    }
-    const data = event.data as { ref?: BridgeEntityRef } | null
-    if (data?.ref?.nodeId !== ref.nodeId || data.ref.entityId !== ref.entityId) return
-    binding ??= { profileId: event.profileId, profileEpoch: event.profileEpoch }
-    void decoder
-      .accept(data, signal)
-      .then((value) => {
-        if (value) update(value.update)
-      })
-      .catch(rejectWatch)
-  })
-  const offClosed = connection.onConnectionClosed((error) => {
-    decoder.reset()
-    rejectWatch(
-      new NetError('peer_offline', 'The local daemon connection closed.', { cause: error })
+    offClosed = connection.onConnectionClosed((error) =>
+      reject(new NetError('peer_offline', 'The local daemon connection closed.', { cause: error }))
     )
   })
+  void ended.catch(() => undefined)
   signal.addEventListener('abort', stop, { once: true })
-  try {
-    if (!connection.connected) throw new NetError('peer_offline')
+  const started = async (): Promise<void> => {
+    await connection.subscribe(0)
+    const snapshot = await ready()
     if (signal.aborted) return
-    const attached = await Promise.race([ready().then(() => true), interrupted.then(() => false)])
-    if (attached) await interrupted
+    show({ type: 'thread.snapshot', data: snapshot })
+    const revision = (snapshot as { revision?: number } | null)?.revision ?? 0
+    for (const event of early ?? []) if (event.sequence > revision) show(event)
+    early = undefined
+  }
+  try {
+    await Promise.race([started(), ended])
+    await ended
   } finally {
     signal.removeEventListener('abort', stop)
-    off()
+    offEvent()
     offClosed()
-    decoder.close()
-    await decoder.drain()
   }
 }
 export async function runBridgeHubCommand(args: ParsedArgs): Promise<void> {
@@ -354,26 +312,21 @@ export async function runBridgeHubCommand(args: ParsedArgs): Promise<void> {
       homeDir: args.globals.homeDir || undefined,
       requestTimeoutMs: 60000
     })
-    const profile =
-      args.globals.profile ??
-      (
-        await client.request<{
-          defaultProfileId: string
-        }>('profiles.status')
-      ).defaultProfileId
-    await client.request('profiles.bind', { profile })
-    const local = client.client
+    await bindDaemonProfile(client, args.globals.profile)
     process.exitCode = await executeBridgeHubCommand(request, client, {
       emit: (value, text) => writeOutput(args.globals.mode, value, () => text),
       requestChosen: (id) => process.stderr.write(`Request: ${id}\n`),
-      watch: async (ref, ready, update) => {
+      watch: async (threadId, ready, update) => {
         const abort = new AbortController()
         const stop = () => abort.abort()
         process.once('SIGINT', stop)
         process.once('SIGTERM', stop)
+        // Attach prints until stopped: its reader leaving stops it as Ctrl+C does.
+        const readerLeft = readerMayLeave(stop)
         try {
-          await watchBridgeHubDisplay(local, ref, ready, update, abort.signal)
+          await watchBridgeThread(client!.client, threadId, ready, update, abort.signal)
         } finally {
+          readerLeft()
           process.removeListener('SIGINT', stop)
           process.removeListener('SIGTERM', stop)
         }

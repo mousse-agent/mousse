@@ -18,8 +18,7 @@ function earlierOf(value: unknown): { before: string; count: number } | undefine
 
 /**
  * The thread's agents or tasks an `agents.updated` / `tasks.updated` event carries: the list, or undefined when the event
- * has none. A thread of another computer whose list is too large for its stream sends only that it changed
- * (`{ omitted: true, threadId }`, see `ThreadStreamAdapter`); that note is never the list (#3092).
+ * has none (a note that only says the list changed is never the list, #3092).
  */
 export function registryListOf(data: unknown, kind: 'agents' | 'tasks'): unknown[] | undefined {
   if (Array.isArray(data)) return data
@@ -232,10 +231,6 @@ export function bridgeProtocolEvent(
       }
       return true
     }
-    case 'terminal.activated': {
-      if (isSelected) broadcast('pty:activated', event.data)
-      return true
-    }
     case 'pty.data': {
       broadcast('pty:data', event.data)
       return true
@@ -248,17 +243,9 @@ export function bridgeProtocolEvent(
       // optional — UI may refresh list
       return true
     }
-    case 'ui.quick-action-created': {
-      broadcast('quickActions:created', event.data)
-      return true
-    }
     // The profile's quick actions for every project changed: every window reads them again.
     case 'quickActions.updated': {
       broadcast('quickActions:updated', event.data)
-      return true
-    }
-    case 'ui.focus-intent': {
-      // Electron main decides whether to focus a window
       return true
     }
     case 'ui.notify': {
@@ -313,6 +300,11 @@ export function bridgeProtocolEvent(
       if (threadId != null) broadcast('computerUse:setupRequestChanged', { threadId })
       return true
     }
+    case 'computerUse.driver.changed': {
+      // Nothing travels: a window reads `computerUse.status` itself.
+      broadcast('computerUse:driverChanged', {})
+      return true
+    }
     case 'secrets.changed': {
       broadcast('secrets:changed', {})
       return true
@@ -327,14 +319,9 @@ export function bridgeProtocolEvent(
       if (threadId != null) broadcast('actions:updated', { threadId })
       return true
     }
-    // Another view changed what the next commit takes: the Changes tab reads it again.
-    case 'git.selectionChanged': {
-      broadcast('git:selectionChanged', event.data)
-      return true
-    }
-    // Mousse changed these threads' branches: their cards read them again.
-    case 'git.headsChanged': {
-      broadcast('git:headsChanged', event.data)
+    // Something changed in a folder: whatever shows it reads it again (`lib/filesChanged`).
+    case 'files.changed': {
+      broadcast('fs:changed', event.data)
       return true
     }
     case 'scheduled.status': {
@@ -344,13 +331,12 @@ export function bridgeProtocolEvent(
       )
       return true
     }
-    // Storage cleanup could not finish a delete and put the thread back in Archived: the windows say why.
-    case 'threads.deleteReturned': {
-      broadcast('threads:deleteReturned', event.data)
-      return true
-    }
     case 'meetings.activeChanged': {
       broadcast('meetings:activeChanged', undefined)
+      return true
+    }
+    case 'voice.end': {
+      broadcast('speech:voiceEnd', event.data)
       return true
     }
     case 'settings.changed': {
@@ -374,7 +360,7 @@ export function bridgeProtocolEvent(
       if (data?.event) broadcast('providers:operation', data.event)
       return true
     }
-    // A provider's usage reading was kept (`usageReads.ts`): bot headers' usage rings follow it.
+    // A provider's usage reading was kept (`UsageStore`): bot headers' usage rings follow it.
     case 'providers.usage': {
       broadcast('providers:usage', event.data)
       return true
@@ -390,11 +376,6 @@ export function bridgeProtocolEvent(
     }
     case 'bots.changed': {
       broadcast('bots:changed', event.data ?? {})
-      return true
-    }
-    // A chat was created, sent to, answered or settled: the window reads the chats again.
-    case 'chats.changed': {
-      broadcast('chats:changed', null)
       return true
     }
     case 'bots.message': {
@@ -468,17 +449,8 @@ export function bridgeProtocolEvent(
       console.error(`[title] generation failed for ${threadId}: ${err}`)
       return true
     }
-    case 'steer.now': {
-      const data = event.data as { requestId?: unknown; outcome?: unknown } | undefined
-      if (typeof data?.requestId === 'string' && (data.outcome === 'applied' || data.outcome === 'stale'))
-        broadcast('orchestrator:steer-now', { threadId, requestId: data.requestId, outcome: data.outcome })
-      return true
-    }
-    case 'turn.steered': {
-      const text = (event.data as { text?: string })?.text ?? ''
-      broadcast('orchestrator:turn-steered', { threadId, text })
-      return true
-    }
+    // A steer shows in the transcript from the queue (`withPendingSteers`); the event is for protocol clients.
+    case 'turn.steered':
     case 'turn-steered':
     case 'server.shutdown':
       return true
