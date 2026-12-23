@@ -118,6 +118,8 @@ export interface WorkflowRunServiceOptions {
   prepareChildAdmission?: PrepareChildAdmission
   /** Fired after a deferred driver releases its lease and refreshes any parent cursor. */
   onDeferredDriverSettled?: (snapshot: WorkflowRunSnapshot) => void
+  /** A run ended, however it did, child runs included. May tell of one more than once. */
+  onEnded?: (runId: string) => void
 }
 
 const defaultClock: WorkflowClock = {
@@ -165,7 +167,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.policy = options.policy
     this.cancellation = options.cancellation
     this.adapters = options.adapters ?? {}
-    this.store = new WorkflowRunStore({ profileId: options.profileId, profileRoot: options.profileRoot })
+    this.store = new WorkflowRunStore({
+      profileId: options.profileId, profileRoot: options.profileRoot,
+      // Every end of a run is written, whichever way it came.
+      onWritten: ({ runId, state }) => { if (isFinishedRunState(state)) options.onEnded?.(runId) }
+    })
     this.approvals = new ApprovalService({ profileId: options.profileId, profileRoot: options.profileRoot })
     this.artifacts = new FileArtifactStore({ profileId: options.profileId, profileRoot: options.profileRoot })
     this.scripts = new ScriptRunner(options.adapters?.interpreters)

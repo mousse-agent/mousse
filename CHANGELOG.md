@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
+- Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
 - When an agent asks you to do something in a browser tab, the request always shows. Before, it could stay hidden while many tabs were open, and the agent waited without you knowing.
 - The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there. The ones you have now keep the access they had.
 - In Devices you now ask another computer for the access you want. Someone there says yes or no, and you see the answer. You can lower your own access yourself, and only the other computer can raise it again.

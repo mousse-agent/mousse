@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -36,7 +36,9 @@ import {
 } from '../src/shared/browserHostTransport'
 import { NativeBrowserHost } from '../src/main/browser/NativeBrowserHost'
 import { classifyRoutedMethod } from '../src/shared/bridge/routed'
+import type { MousseIntegrationsSettings } from '../src/shared/integrations'
 import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
+import type { WorkflowNode } from '../src/shared/workflows'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -200,57 +202,138 @@ describe('local MMS <-> Electron main browser host transport', () => {
     }
   })
 
-  it("holds a workflow's page while the workflow waits for a person, and frees it when the workflow ends", async () => {
-    const thread = mms.threads.createThread('Workflow', undefined, undefined, { started: true })
-    const tabs: BrowserHostLiveTab[] = []
-    const host = new BrowserHostClient({
-      homeDir: home, endpoint, ownerToken, profileId: defaultProfileId,
-      handler: makeHandler({
-        listTabs: () => [...tabs],
-        openTab: (params) => {
-          tabs.push(makeTab('tab-1', params.threadId, params.url))
-          return tabs[0]!
-        },
-        readPage: ({ tabId, threadId }) => ({ tabId, threadId, documentVersion: 1, url: tabs[0]!.url, title: '', loading: false, text: '' })
+  describe('workflows that use the browser', () => {
+    const BROWSER = ['browser.action', 'browser.observe', 'browser.session']
+    const session: WorkflowNode = { id: 'page', type: 'browser-session', version: 1, config: { url: 'https://example.test/' } }
+    const observe: WorkflowNode = { id: 'look', type: 'browser-observe', version: 1, config: {} }
+    const click: WorkflowNode = { id: 'click', type: 'browser-action', version: 1, config: { action: 'click', x: 512, y: 384 } }
+    const ask: WorkflowNode = { id: 'ask', type: 'ask-user', version: 1, config: { prompt: 'Go on?', answerSchema: { type: 'string' } } }
+    const owner = () => ({ profileId: mms.profileId, deferExecution: true })
+    const get = (runId: string) => mms.platform.workflowRuns.runtime.get(runId, owner())
+    const reaches = (runId: string, state: string) => vi.waitFor(async () => expect((await get(runId)).manifest).toMatchObject({ state }), 5_000)
+    /** What the run was allowed, as it was written when the run was admitted. */
+    const allowed = (runId: string) => {
+      const { allowedCapabilities, allowedTools } = JSON.parse(readFileSync(join(mms.integrationContext.profileRoot, 'workflow-runs', runId, 'policy.json'), 'utf8')) as Record<string, string[]>
+      return [...allowedCapabilities!, ...allowedTools!].filter((name) => name.includes('browser') && name !== 'workflow.browser').sort()
+    }
+    const answer = async (runId: string) => mms.platform.workflowRuns.runtime.answer(runId, owner(), { instanceKey: (await get(runId)).pendingWaits![0]!.instanceKey, data: 'yes' })
+    const turn = (tools: Partial<MousseIntegrationsSettings['tools']>) => {
+      const { integrations } = mms.settings.get()
+      mms.settings.set({ integrations: { ...integrations, tools: { ...integrations.tools, ...tools } } })
+    }
+
+    /** Publishes a workflow of `steps`, one after another, that says it may use the whole browser. */
+    const publish = (...steps: WorkflowNode[]) => {
+      const id = randomUUID(), nodes: WorkflowNode[] = [{ id: 'start', type: 'start', version: 1, config: {} }, ...steps, { id: 'end', type: 'end', version: 1, config: {} }]
+      const { workflowDefinitions } = mms.platform
+      const draft = workflowDefinitions.saveDraft({ bundle: { assets: [], manifest: {
+        schemaVersion: 1, id, name: 'Page', slug: `page-${id.slice(0, 8)}`, inputSchema: { type: 'object' }, outputSchema: {}, entryNodeId: 'start',
+        permissions: { capabilities: [...BROWSER, 'human.input'] }, nodes,
+        edges: nodes.slice(1).map((node, n) => ({ from: nodes[n]!.id, port: n ? 'success' : 'next', to: node.id }))
+      } } })
+      const { head } = workflowDefinitions.publish({ definitionId: id, expectedDraftSemanticHash: draft.semanticHash, expectedHeadRevisionId: null })
+      return { id, revision: head!.revisionId }
+    }
+    const childOf = (workflow: { id: string; revision: string }): WorkflowNode => ({ id: 'child', type: 'subworkflow', version: 1, config: { workflow } })
+
+    let host: BrowserHostClient
+    let inputs: BrowserHostInput[]
+    let threadId: string
+    const run = async (...steps: WorkflowNode[]) => {
+      const { id, revision } = publish(...steps)
+      return (await mms.platform.workflowRuns.start(
+        { profileId: mms.profileId, threadId, definitionId: id, revisionId: revision, requestId: randomUUID(), input: {} },
+        { connectionId: 'window', source: 'gui', permissionMode: 'full' })).manifest.runId
+    }
+    const openTabs = async () => (await mms.browserHost.listTabs()).map((tab) => tab.id)
+    /** A child workflow's step asks first, in any mode. */
+    const runChild = async (child: WorkflowNode, ...steps: WorkflowNode[]) => {
+      const runId = await run(child, ...steps)
+      await reaches(runId, 'waiting-approval')
+      await mms.platform.workflowRuns.runtime.approve(runId, owner(), { approvalId: (await get(runId)).pendingWaits![0]!.approvalId!, approved: true, actorId: 'window' })
+      return runId
+    }
+    const held = () => mms.browserHost.controls.get('tab-1')?.current
+
+    beforeEach(async () => {
+      threadId = mms.threads.createThread('Workflow', undefined, undefined, { started: true }).id
+      const tabs: BrowserHostLiveTab[] = []
+      inputs = []
+      host = new BrowserHostClient({
+        homeDir: home, endpoint, ownerToken, profileId: defaultProfileId,
+        handler: makeHandler({
+          listTabs: () => [...tabs],
+          openTab: (params) => {
+            tabs.push(makeTab(`tab-${tabs.length + 1}`, params.threadId, params.url))
+            return tabs.at(-1)!
+          },
+          readPage: ({ tabId, threadId }) => ({ tabId, threadId, documentVersion: 1, url: 'https://example.test/', title: '', loading: false, text: '' }),
+          sendInput: ({ tabId, threadId, documentVersion, input }) => {
+            inputs.push(input)
+            return { tabId, threadId, documentVersion }
+          }
+        })
       })
-    })
-    const { workflowDefinitions, workflowRuns, workflowTools } = mms.platform
-    // A run's policy gives browser steps no capability today, so the app refuses them: this one may.
-    const prepare = workflowTools.prepare.bind(workflowTools)
-    vi.spyOn(workflowTools, 'prepare').mockImplementation((...run) => {
-      const policy = prepare(...run)
-      return { ...policy, allowedCapabilities: [...policy.allowedCapabilities ?? [], 'browser.session'] }
-    })
-    const id = randomUUID()
-    const draft = workflowDefinitions.saveDraft({ bundle: { assets: [], manifest: {
-      schemaVersion: 1, id, name: 'Page', slug: 'page', inputSchema: { type: 'object' }, outputSchema: {}, entryNodeId: 'start',
-      permissions: { capabilities: ['browser.session', 'human.input'] },
-      nodes: [
-        { id: 'start', type: 'start', version: 1, config: {} },
-        { id: 'page', type: 'browser-session', version: 1, config: { url: 'https://example.test/' } },
-        { id: 'ask', type: 'ask-user', version: 1, config: { prompt: 'Go on?', answerSchema: { type: 'string' } } },
-        { id: 'end', type: 'end', version: 1, config: {} }
-      ],
-      edges: [{ from: 'start', port: 'next', to: 'page' }, { from: 'page', port: 'success', to: 'ask' }, { from: 'ask', port: 'success', to: 'end' }]
-    } } })
-    const published = workflowDefinitions.publish({ definitionId: id, expectedDraftSemanticHash: draft.semanticHash, expectedHeadRevisionId: null })
-    const owner = { profileId: mms.profileId, deferExecution: true }
-    try {
       await host.connect()
       await mms.browserHost.whenReconciled()
-      const { manifest: { runId } } = await workflowRuns.start(
-        { profileId: mms.profileId, threadId: thread.id, definitionId: id, revisionId: published.head!.revisionId, requestId: randomUUID(), input: {} },
-        { connectionId: 'window', source: 'gui', permissionMode: 'full' })
-      const run = () => workflowRuns.runtime.get(runId, owner)
-      await vi.waitFor(async () => expect((await run()).manifest).toMatchObject({ state: 'waiting-input' }), 5_000)
-      const held = () => mms.browserHost.controls.get('tab-1')?.current
+    })
+    afterEach(() => host.disconnect())
+
+    it('open a page, look at it and act on it, their child workflows too', async () => {
+      const runId = await run(session, observe, click)
+      await reaches(runId, 'succeeded')
+      expect(allowed(runId)).toEqual(BROWSER)
+      expect(inputs).toEqual([{ kind: 'click', x: 0.5, y: 0.5 }])
+
+      await reaches(await runChild(childOf(publish(session, observe))), 'succeeded')
+      expect(await openTabs()).toHaveLength(2)
+    })
+
+    it('may do only what their own steps need, whatever they say they may', async () => {
+      const looks = await run(observe, ask)
+      expect(allowed(looks)).toEqual(['browser.observe'])
+      expect(allowed(await run(childOf(publish(session)), ask))).toEqual(['browser.session'])
+      expect(allowed(await run(ask))).toEqual([])
+    })
+
+    it('are refused while their tools are off in Settings, before a run starts and at the step', async () => {
+      const { enabledTools } = mms.settings.get().integrations.tools
+      const waiting = await run(ask, session)
+      await reaches(waiting, 'waiting-input')
+
+      turn({ enabledTools: enabledTools.filter((tool) => tool !== 'browser_act') })
+      await reaches(await run(session, observe), 'succeeded')
+      const off = (tool: string) => ({ code: 'capability_denied', message: `This workflow uses the browser, and ${tool} is off in Settings → Skills & MCP.` })
+      await expect(run(session, observe, click)).rejects.toMatchObject(off('browser_act'))
+      await expect(run(childOf(publish(session, observe, click)))).rejects.toMatchObject(off('browser_act'))
+
+      turn({ enabled: false, enabledTools })
+      await expect(run(session)).rejects.toMatchObject(off('browser_open'))
+      await reaches(await run(ask), 'waiting-input')
+      await answer(waiting)
+      await reaches(waiting, 'unknown-effect')
+      expect((await get(waiting)).manifest.terminalError).toContain(off('browser_open').message)
+      expect(await openTabs()).toEqual(['tab-1'])
+    })
+
+    it.each([
+      ['is done', 'succeeded', answer],
+      ['is cancelled', 'cancelled', (runId: string) => mms.platform.workflowRuns.runtime.cancel(runId, owner())]
+    ])('hold their page while they wait for a person, and free it when the run %s', async (_, state, end) => {
+      const runId = await run(session, ask)
+      await reaches(runId, 'waiting-input')
       expect(held()).toMatchObject({ kind: 'agent', runId })
-      await workflowRuns.runtime.answer(runId, owner, { instanceKey: (await run()).pendingWaits![0]!.instanceKey, data: 'yes' })
-      await vi.waitFor(async () => expect((await run()).manifest).toMatchObject({ state: 'succeeded' }), 5_000)
+      await end(runId)
+      await reaches(runId, state)
       await vi.waitFor(() => expect(held()).toMatchObject({ kind: 'idle' }))
-    } finally {
-      await host.disconnect()
-    }
+    })
+
+    it("free a child workflow's page when the child is done, while its parent goes on", async () => {
+      const runId = await runChild(childOf(publish(session)), ask)
+      await reaches(runId, 'waiting-input')
+      expect(await openTabs()).toEqual(['tab-1'])
+      expect(held()).toMatchObject({ kind: 'idle' })
+    })
   })
 
   it('refuses unauthorized threads and non-web URLs before dispatching to the host', async () => {

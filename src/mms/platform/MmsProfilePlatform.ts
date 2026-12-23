@@ -9,6 +9,7 @@ import { IntegrationCatalog } from '../integrations/catalog/IntegrationCatalog'
 import { SkillLifecycleService } from '../integrations/skills/SkillLifecycleService'
 import { McpLifecycleService } from '../integrations/mcp/McpLifecycleService'
 import { WorkflowRegistry } from '../workflows/registry/WorkflowRegistry'
+import { collectTransitiveWorkflowRecords } from '../workflows/engine/childAdmission'
 import { WorkflowInvocationResolver } from '../workflows/commands/WorkflowInvocationResolver'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { SharedAgentModelLookup } from './SharedAgentModelLookup'
@@ -65,7 +66,7 @@ export class MmsProfilePlatform {
     this.workflowIntegrations = new MmsWorkflowIntegrations(services, async (context) => (await this.workflowRuns.runtime.get(context.runId!, { profileId })).manifest)
     this.workflowTools = new MmsWorkflowTools(services, async (context) => (await this.workflowRuns.runtime.get(context.runId!, { profileId })).manifest)
     this.workflowAgents = new MmsWorkflowAgents(services, async (context) => (await this.workflowRuns.runtime.get(context.runId!, { profileId })).manifest)
-    this.workflowBrowser = new MmsWorkflowBrowser(() => services.agentBrowser)
+    this.workflowBrowser = new MmsWorkflowBrowser(() => services.agentBrowser, () => services.settings.get().integrations.tools)
     this.workflowRuns = new MmsWorkflowCoordinator({ profileId, profileRoot, registry: this.workflowDefinitions,
       // A run started from the Library or the CLI is held to its thread's mode, else the profile default (#338).
       defaultPermissionMode: (threadId) => services.orchestrator.scheduledCreatorCeiling(threadId),
@@ -75,7 +76,7 @@ export class MmsProfilePlatform {
       prepareExecution: async (request, record) => {
         const prepared = await this.workflowIntegrations.prepare(request, record)
         const tools = this.workflowTools.prepare(request, record, prepared.installationPolicy)
-        const base = { ...prepared, installationPolicy: tools }
+        const base = { ...prepared, installationPolicy: this.workflowBrowser.prepare([record, ...collectTransitiveWorkflowRecords(record, this.workflowDefinitions)], tools) }
         return mergeWorkflowAgentPreparation(base, await this.workflowAgents.prepare(request, record))
       },
       prepareChildAdmission: async (request, parent, child) => {

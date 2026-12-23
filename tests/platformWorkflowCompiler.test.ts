@@ -171,7 +171,7 @@ describe('workflow compiler', () => {
     })
     await transport.whenReconciled()
     const browser = new AgentBrowser({ host: transport })
-    const adapter = new MmsWorkflowBrowser(() => browser).adapter
+    const adapter = new MmsWorkflowBrowser(() => browser, () => ({ enabled: true, enabledTools: ['browser_open', 'browser_observe', 'browser_act'] })).adapter
     const base = { context: { profileId: 'p1', threadId: 't1', runId: 'wf-1' } as never, policy: {} as never, signal: new AbortController().signal, idempotencyKey: 'k1' }
 
     const opened = await adapter.invoke({ ...base, nodeType: 'browser-session', config: { url: 'https://example.com' }, input: {} })
