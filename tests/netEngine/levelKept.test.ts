@@ -351,7 +351,7 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
     expect(await byHand(owner, caller, way)).toMatchObject({ ...WORK, blocked: false })
   }, 90_000)
 
-  it('starts from the default when this computer signed out after its owner had lowered it', async () => {
+  it('has no more than its owner gave it last when this computer signed out after that', async () => {
     const { owner, caller } = await two('left')
     await hadFull(owner, caller)
     await give(owner, await letIn(owner, caller, false), VIEW)
@@ -359,7 +359,7 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
-    expect(await byHand(owner, caller, 'it joins this one')).toMatchObject({ ...WORK, blocked: false })
+    expect(await byHand(owner, caller, 'it joins this one')).toMatchObject({ ...VIEW, blocked: false })
   }, 90_000)
 
   it('is still lowered and blocked when this computer signed out, and links the computers of its account by itself again', async () => {
