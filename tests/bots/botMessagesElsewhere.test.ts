@@ -299,16 +299,46 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect(threadTurns()).toEqual([])
   })
 
-  it.each([['a webhook\'s', 'schedule:job-1:webhook:delivery-1', true], ['its schedule\'s', 'schedule:job-1:2026-12-01T00:00:00.000Z', undefined]] as const)(
-    'a message from %s turn starts a turn that is held the same there', async (_whose, clientRequestId, webhookRooted) => {
-      const { runs } = laptop.f
-      const sent = await runs.dispatch({ kind: 'send', threadId: 'desk', clientRequestId, source: 'schedule' })
-      if (sent.status !== 'accepted') throw new Error(sent.reason)
-      runs.markStarting(sent.runId)
-      runs.markRunning(sent.runId)
-      await tell()
-      await flush()
-      expect((threadTurns()[0]!.trigger as { webhookRooted?: true }).webhookRooted).toBe(webhookRooted)
+  /** What thread `desk`'s turn came from, and whether the bot's turn its message starts there is held as a webhook's. */
+  const ORIGINS: Array<[string, Record<string, unknown>, true | undefined]> = [
+    ['a webhook\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:webhook:delivery-1' }, true],
+    ['its schedule\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:2026-12-01T00:00:00.000Z' }, undefined],
+    ['a third computer\'s agent\'s', { source: 'mcp', clientRequestId: 'far-1', actor: { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: 'nod_00000000000000000000000002' } } }, true]
+  ]
+  const deskRuns = async (send: Record<string, unknown>) => {
+    const { runs } = laptop.f
+    const sent = await runs.dispatch({ kind: 'send', threadId: 'desk', ...send } as never)
+    if (sent.status !== 'accepted') throw new Error(sent.status)
+    runs.markStarting(sent.runId)
+    runs.markRunning(sent.runId)
+    return sent.runId
+  }
+  const held = async (requestKey?: string) => {
+    const before = new Set(threadTurns().map((row) => row.id))
+    await tell(requestKey)
+    await flush()
+    const [turn, ...more] = threadTurns().filter((row) => !before.has(row.id))
+    expect(more).toEqual([])
+    return (turn!.trigger as { webhookRooted?: true }).webhookRooted
+  }
+
+  it.each(ORIGINS)('a message from %s turn starts a turn that is held as one', async (_whose, send, rooted) => {
+    await deskRuns(send)
+    expect(await held()).toBe(rooted)
+  })
+
+  it.each([['a webhook request', { occurrenceKey: 'webhook:delivery-1' }, true], ['its schedule', {}, undefined]] as const)(
+    'a thread the bot there set to work for %s is held as that work was, until its person writes to it', async (_what, occurrence, rooted) => {
+      const { bots, store } = pc.f
+      const { scheduleId } = bots.addSchedule(alpha, { when: { kind: 'interval', minutes: 60 }, prompt: 'Look into it.' }, 'owner')
+      const begun = bots.runScheduledOccurrence({ botId: alpha, scheduleId, prompt: 'Look into it.', occurrenceAt: store.now(), ...occurrence })
+      if (begun.kind !== 'started') throw new Error(begun.kind)
+      bots.openJob(alpha, begun.activationId, { threadId: qualifyId(laptop.node, 'desk'), title: 'Desk', sent: 'Look into it.' })
+      const theirs = await deskRuns({ source: 'mcp', clientRequestId: 'far-1', actor: { kind: 'agent', threadId: 'home', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: pc.node } } })
+      expect(await held('k1')).toBe(rooted)
+      laptop.f.runs.markTerminal(theirs, 'completed')
+      await deskRuns({ source: 'gui', clientRequestId: 'gui-1' })
+      expect(await held('k2')).toBeUndefined()
     }
   )
 

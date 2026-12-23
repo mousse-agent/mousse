@@ -1068,10 +1068,10 @@ export class BotChatService {
    * message (`BotEngine.threadMessage` with `tagged`), named by that computer's node and the thread's id there, held to
    * that computer's limit (`from`). Answered once the turn is queued; a retry under the same id is `replayed`.
    */
-  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn & { checkedWriters?: readonly string[] }; webhookRooted?: true }): Promise<{ replayed?: true }> {
+  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn & { checkedWriters?: readonly string[] }; webhookRooted?: true | 'unknown' }): Promise<{ replayed?: true }> {
     const sent = await this.engine.threadMessage(input.botId, qualifyId(input.thread.node, input.thread.threadId), {
       message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, device: input.from,
-      ...(input.webhookRooted ? { webhookRooted: true as const } : {})
+      ...(input.webhookRooted ? { webhookRooted: input.webhookRooted } : {})
     })
     return sent.replayed ? { replayed: true } : {}
   }

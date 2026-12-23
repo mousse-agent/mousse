@@ -152,7 +152,7 @@ const WAYS: Array<[way: string, take: (turn: Turn) => Promise<Ran>, otherwise?: 
     const threadId = qualifyId(LAPTOP, 'job')
     f.bots.openJob(pip, turn.payload.activationId, { threadId, title: 'Fix it', sent: 'Fix it.' })
     await finish(f, turn.payload, 'completed', { text: 'Started a thread.' })
-    await f.bots.threadMessage(pip, threadId, { message: 'Which branch?', title: 'Fix it', requestKey: 'r1', device: { limit: 'full', node: LAPTOP } })
+    await f.bots.threadMessage(pip, threadId, { message: 'Which branch?', title: 'Fix it', requestKey: 'r1', webhookRooted: 'unknown', device: { limit: 'full', node: LAPTOP } })
     return ran(await chatTurn(pip, 'threadmsg:'))
   }],
   ['another bot it messaged', async (turn) => ran(await tellsRex(turn))],

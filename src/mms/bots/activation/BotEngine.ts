@@ -11442,6 +11442,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * What a message of thread `threadId` tells the computer of the bot it goes to: its turn is on a webhook request's
+   * chain, or can't be followed back here (another computer's agent sent it). Absent: it is on none.
+   */
+  private webhookWord(threadId: string): { webhookRooted?: true | 'unknown' } {
+    const known = this.threadWebhookMark(threadId, undefined)
+    const runs = this.host.runs()
+    const run = runs?.getActiveRun(threadId)?.runId
+    if (known.webhookRooted || (runs && run && !rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run))) return known
+    return { webhookRooted: 'unknown' }
+  }
+
+  /** The mark `said` (`webhookWord`) gives here. Unknown there: as the bot's turn that handed out `job`, or marked. */
+  private toldWebhookMark(said: true | 'unknown' | undefined, job: BotJob | undefined): { webhookRooted?: true } {
+    if (said === 'unknown' && job) return this.webhookMark(job.activationId)
+    return said ? { webhookRooted: true } : {}
+  }
+
+  /**
    * Whether outside input started the chain turn `row` belongs to: a webhook request (`webhookRooted`), another bot's
    * message that handed over no saved ask, a start no build names, or work one of those started. Such a turn never names
    * a model for work. Saved asks follow `ownerRooted` instead, where another of the owner's bots' message is theirs.
@@ -12899,10 +12917,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`threadmsg:<thread>:<request>`) that starts with the message framed as data from that thread, with its link, and it
    * wakes an idle bot. The same request again replays. Refused, in words for the thread: a deleted or paused bot, or one
    * that can't run now; or
-   * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages in the last hour since the owner last wrote. `webhookRooted`: the
-   * thread's own computer says a webhook request started that thread's turn.
+   * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages in the last hour since the owner last wrote. `webhookRooted`: what
+   * the thread's own computer, another one (`device`), says of that thread's turn (`webhookWord`).
    */
-  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; webhookRooted?: true; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }> {
+  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; webhookRooted?: true | 'unknown'; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', `${input.tagged ? 'That bot is gone' : 'The bot that started this thread was deleted'}, so nothing was sent. Ask the user with question_ask if you need an answer.`)
     let name = 'The bot'
@@ -12941,7 +12959,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}),
         ...(fromName ? { computer: { name: fromName, ...(fromVersion ? { version: fromVersion } : {}) } } : {}) })
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
-        ...(input.webhookRooted ? { webhookRooted: true as const } : this.threadWebhookMark(threadId, this.store.latestJobOn(botId, threadId))), fromThread, threadMessageNodes: [...threadMessageNodes].sort()
+        ...(input.device ? this.toldWebhookMark(input.webhookRooted, this.store.latestJobOn(botId, threadId)) : this.threadWebhookMark(threadId, this.store.latestJobOn(botId, threadId))), fromThread, threadMessageNodes: [...threadMessageNodes].sort()
       })
       // Kept under the same id prefix for the flood guard. Its own work's message is a notice, out of the owner's sight
       // (`outOfSightRow`); a tagged thread's shows.
@@ -12997,7 +13015,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // deadline; one it took keeps its window and its count.
     const before = this.threadSent(node, botId, messageId)
     if (!before?.accepted) this.threadSent(node, botId, messageId, { messageId, threadId, at: new Date(this.now()).toISOString(), replies: before?.replies ?? [] })
-    const sent = await port.threadMessage(node, botId, { threadId, title: input.title, message: input.message, messageId, ...(input.from?.length ? { from: input.from } : {}), ...this.threadWebhookMark(threadId, undefined) })
+    const sent = await port.threadMessage(node, botId, { threadId, title: input.title, message: input.message, messageId, ...(input.from?.length ? { from: input.from } : {}), ...this.webhookWord(threadId) })
     const kept = this.threadSent(node, botId, messageId)
     if (kept && !kept.accepted) this.threadSent(node, botId, messageId, { ...kept, accepted: true })
     return { bot: botAddressName({ name: bot.name, computer: bot.computer }), replayed: sent.replayed === true }

@@ -421,8 +421,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(UUID.test(p.clientRequestId as string))
       // The other computers whose person wrote the turn: each a node, at most a few, none twice.
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
-      // Said only of a turn on a webhook request's chain.
-      if (p.webhookRooted !== undefined) ok(p.webhookRooted === true)
+      // Said only of a turn on a webhook request's chain, or one that computer can't follow back.
+      if (p.webhookRooted !== undefined) ok(p.webhookRooted === true || p.webhookRooted === 'unknown')
       break
     }
     // A send of a message's files: its id, and each file's size and digest, in order. A file may be a long video: its bytes
@@ -1851,7 +1851,7 @@ export function remoteBotMethods(options: {
           message: p.message as string,
           messageId: p.clientRequestId as string,
           from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) },
-          ...(p.webhookRooted === true ? { webhookRooted: true as const } : {})
+          ...(p.webhookRooted ? { webhookRooted: p.webhookRooted as true | 'unknown' } : {})
         })
       } catch (error) {
         refusal(error)

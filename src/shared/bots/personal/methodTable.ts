@@ -345,7 +345,8 @@ export const BOT_METHODS = {
   // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
   // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
   // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
-  // here as the calling computer is; `webhookRooted`: a webhook request started that turn's chain.
+  // here as the calling computer is; `webhookRooted`: a webhook request started that turn's chain
+  // (`true`), or that computer can't tell (`unknown`).
   'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from', 'webhookRooted']), fromBot: true }, refs: FROM_A_THREAD },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
