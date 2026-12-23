@@ -665,9 +665,31 @@ describe('a stop or a vault at a bad moment', () => {
     await flush()
     expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled' })
     expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
-    // Cancelled as Mousse quit, before it could go on: nobody decided that, so it is asked again.
-    f.store.run("UPDATE bot_activations SET end_reason = 'cancelled' WHERE id = ?", row.id)
-    expect(f.store.groupTurnLost(f.store.activation(row.id)!)).toBe(true)
+    // Cancelled as Mousse quit: nobody decided that.
+    for (const endReason of ['cancelled', 'daemon_restart']) {
+      f.store.run('UPDATE bot_activations SET end_reason = ? WHERE id = ?', endReason, row.id)
+      expect(f.store.groupTurnLost(f.store.activation(row.id)!)).toBe(true)
+    }
+  })
+
+  it.each([['Mousse quit', false], ['its owner stopped it', true]] as const)('asks again for a turn that was about to go on only when nobody decided its end: %s', async (_who, stopped) => {
+    await open({ protects: false })
+    const { row, payload } = await begin()
+    ask(row.id)
+    // Its next dispatch waits to start.
+    await finish(f, payload, 'failed', { outcome: { error: '[provider_turn_cap] Reached maximum number of turns (30)' } })
+    expect(f.runs.getRun(f.store.lastMainDispatch(row.id)!.runId!)?.status).toBe('queued')
+    if (stopped) await f.bots.stop(row.id)
+    await f.restart()
+    const ended = f.store.activation(row.id)!
+    expect(ended).toMatchObject(stopped ? { status: 'cancelled', endReason: 'stopped' } : { status: 'failed', endReason: GROUP_WORDS_LOST })
+    const answered = turns().mention(asking())
+    await flush()
+    const again = f.store.laneActivations(bot, 'chat', ['queued', 'running'])
+    expect(again).toHaveLength(stopped ? 0 : 1)
+    if (stopped) return expect(await answered).toEqual({})
+    await finish(f, (await start(f, again[0]!.id)).payload, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
   })
 
   it('asks the bot again once at most, also when its second answer is lost too', async () => {
