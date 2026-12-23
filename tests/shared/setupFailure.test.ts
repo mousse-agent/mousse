@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { folderNotAnsweringText } from '../../src/mms/files/folderAccess'
-import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../src/shared/setupFailure'
+import { lastMessageFailure, setupFailureDetail, setupFailureFix, setupFailureReason } from '../../src/shared/setupFailure'
 
 // What `git worktree add` prints for such a folder, as the error Mousse records.
 const gitSaid = [
@@ -65,5 +65,14 @@ describe('a folder Git refuses because another account owns it', () => {
     const old = "fatal: unsafe repository ('C:/Users/Pat/O'Brien/Repo' is owned by someone else)"
     expect(setupFailureReason(old)).toBe("Couldn't create the worktree: Git doesn't trust the project's folder.")
     expect(setupFailureFix(setupFailureDetail(old))?.path).toBe("C:/Users/Pat/O'Brien/Repo")
+  })
+})
+
+describe('what a thread row and its links say', () => {
+  it('names the failure until a later message starts, also when the failed one is still kept for Retry', () => {
+    const setupFailure = { reason: 'The folder is gone.', at: '2026-01-01T00:00:00.000Z', retryable: true }
+    expect(lastMessageFailure({ setupFailure })).toBe('The folder is gone.')
+    expect(lastMessageFailure({ setupFailure: { ...setupFailure, passed: true } })).toBeUndefined()
+    expect(lastMessageFailure({})).toBeUndefined()
   })
 })

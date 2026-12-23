@@ -16,6 +16,7 @@ import { ThreadCardBody } from './ThreadsSidebar'
 import { ThreadModelIcon } from './ThreadRowDetails'
 import { threadLinkStatus, type ThreadLinkStatus } from '../../shared/threadAttention'
 import { useThreadRefMenu } from './ThreadRefMenu'
+import { lastMessageFailure } from '../../shared/setupFailure'
 import { threadLink } from '../../shared/threadLink'
 import { threadPullRequestsOf } from '../../shared/pullRequests'
 import { parseQualifiedId } from '../../shared/threadRef'
@@ -80,7 +81,7 @@ export function threadChipState(
     const title = thread.name.trim() || 'Untitled thread'
     const reach = node ? threadComputerState(thread, computer) : 'online'
     if (reach !== 'online') return { kind: reach, title, computer: computerName }
-    return { kind: 'listed', title, status: threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun), archived: thread.archivedAt !== undefined }
+    return { kind: 'listed', title, status: threadLinkStatus(activity, lastPhase, false, lastMessageFailure(thread) !== undefined, thread.lastRun), archived: thread.archivedAt !== undefined }
   }
   if (node) {
     if (unplaced) return { kind: 'unplaced' }
@@ -138,7 +139,7 @@ function ThreadLinkCard({ id, thread, note, anchorRef }: { id: string; thread: T
   const approvals = useThreadsAwaitingApproval()
   const activity = useAppStore((state) => state.threadActivity[thread.id])
   const lastPhase = useAppStore((state) => state.turnStates[thread.id]?.phase)
-  const status = threadLinkStatus(activity, lastPhase, approvals.has(thread.id), thread.setupFailure !== undefined, thread.lastRun)
+  const status = threadLinkStatus(activity, lastPhase, approvals.has(thread.id), lastMessageFailure(thread) !== undefined, thread.lastRun)
   const projectColors = useThreadProjectColors()
   const replyPreviews = useReplyPreviews()
   const { group, hue } = useMemo(() => {

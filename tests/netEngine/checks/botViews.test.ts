@@ -49,8 +49,9 @@ describe('bots read live over an engine pairing', () => {
   }
   /** What the owner's computer still sends a device. */
   const reads = (node: NodeId) => (owner.mms.bridge as unknown as { views: LiveViews }).views.readBy(node)
-  /** The bots the feed shows now: the whole state, or the last change of it. */
-  const listed = (feed: WatchedView): string[] => ((feed.changes.at(-1)?.data as any) ?? feed.full).bots.map((bot: { id: string }) => bot.id)
+  /** The bots the feed shows now: the last batch has all of them, as the whole state or as a change of it. */
+  const listed = ({ last }: WatchedView): string[] =>
+    (last && 'full' in last ? (last.full as any) : (last?.changes.at(-1)?.data as any)).bots.map((bot: { id: string }) => bot.id)
 
   it('reads the bots and a chat with thread sharing off, and what happens in it', async () => {
     const { feed, chat } = await both(callers.devices)

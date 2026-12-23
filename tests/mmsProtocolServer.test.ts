@@ -13,7 +13,7 @@ import { FIRST_SEND_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolEvent
 import { MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS, MMS_PROTOCOL_MAX_COMPLETED_RESPONSE_BYTES, NON_REPLAYED_METHODS, keepsResponseForReplay } from '../src/mms/protocol/replayCache'
 import { ROUTED_METHODS } from '../src/shared/bridge/routed'
 import { parseEnvelope, asChatMode, asChatImages, asStringArray } from '../src/mms/protocol/validators'
-import { scriptTurns } from './net/bridge/hub/fixture'
+import { scriptTurns } from './run/scriptTurns'
 import { qualifyId } from '../src/shared/threadRef'
 
 /** Turns run on a scripted pi adapter that answers with `chatImpl` (or a short default reply). */

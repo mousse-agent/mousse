@@ -158,29 +158,15 @@ async function personRun(farThreadId: string, mode: 'accept_edits' | 'auto' | 'f
   return person.runId
 }
 
-const NETWORKINGS = ['new', 'old'] as const
-/**
- * What the owner knows this computer by: its node on the old networking, which links them here. On the new one (stood in
- * for by a proven pairing) the owner names it by an id of its own, so only its computer id says which one it is.
- */
-function selfThere(networking: (typeof NETWORKINGS)[number]): string {
-  if (networking === 'old') return t.callerNode
-  const engine = t.caller.netEngine
-  const real = engine.computers.bind(engine)
-  vi.spyOn(engine, 'computers').mockImplementation((() => ({ ...real(), computerOf: (node: string) => (node === t.node ? `cmp_${'b'.repeat(26)}` : undefined) })) as never)
-  return t.caller.computer.id()!
-}
-
 describe('the thread tools on a thread launched on another computer (issue #1160)', () => {
-  it.each(NETWORKINGS)('a message names a thread here so that its link opens there, and leaves an id no thread has (%s networking)', async (networking) => {
+  it('a message names a thread here so that its link opens there, and leaves an id no thread has', async () => {
     standInForTurns()
-    const self = selfThere(networking)
     const { thread, tool, launch } = await launcher()
     const { id } = await launch()
     const sent = await tool('thread_send', { threadId: id, content: `See mousse://thread/${thread.id}. Links look like mousse://thread/some-id.` })
     expect(sent.isError, sent.text).toBeUndefined()
     await vi.waitFor(() => expect(turns.length).toBeGreaterThan(0))
-    expect(turns.at(-1)!.input.content).toContain(`See mousse://thread/${self}:${thread.id}. Links look like mousse://thread/some-id.`)
+    expect(turns.at(-1)!.input.content).toContain(`See mousse://thread/${t.caller.computer.id()}:${thread.id}. Links look like mousse://thread/some-id.`)
   }, 120_000)
 
   it('a bot\'s retry under the same request id finds its first message after the bot was renamed (#2010)', async () => {
@@ -554,12 +540,11 @@ describe('what the other computer records of a webhook request that started the 
 describe('archiving a subagent that runs on another computer, and a thread there by its qualified id', () => {
   const archivedThere = (farThreadId: string): boolean => Boolean(t.owner.threads.getThread(farThreadId)?.archivedAt)
 
-  it.each(NETWORKINGS)('a subagent there is told to read its parent by an id that opens there (%s networking)', async (networking) => {
+  it('a subagent there is told to read its parent by an id that opens there', async () => {
     standInForTurns()
-    const self = selfThere(networking)
     const { thread, tool } = await launcher()
     await farSubagent(tool)
-    expect(JSON.stringify(turns.at(-1)!.input)).toContain(`(thread_read ${self}:${thread.id})`)
+    expect(JSON.stringify(turns.at(-1)!.input)).toContain(`(thread_read ${t.caller.computer.id()}:${thread.id})`)
   }, 120_000)
 
   /** The task ends here and the passes take its Stop there, as they do once its run there is over. */
@@ -912,10 +897,14 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
     await t.caller.stop()
     const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true })
     cleanups.push(() => restarted.stop())
-    await restarted.start()
-    await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })
+    // Kept across the restart: read before it starts, as from then on that computer may answer at any moment.
     expect(restarted.threads.getThread(childThreadId)?.archivedAt).toBeTruthy()
     expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ archived: true, state: 'pending' })
+    expect(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt).toBeFalsy()
+    restarted.netEngine.launcher = t.caller.netEngine.launcher
+    await restarted.start()
+    await restarted.netEngine.startHelper()
+    await t.fabric.connect({ ...t.callerComputer, mms: restarted }, t.node)
     // Its own passes send it, once the link is up again.
     await vi.waitFor(() => expect(Boolean(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt)).toBe(true), { timeout: 60_000, interval: 500 })
     // Recorded here once that computer's answer arrives, a moment after it archived the thread.

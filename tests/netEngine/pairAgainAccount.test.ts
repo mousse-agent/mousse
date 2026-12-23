@@ -21,6 +21,7 @@ afterAll(() => fabric.close(), 60_000)
 
 const VIEW = accessPreset('view').fields
 const WORK = accessPreset('work').fields
+const FULL = accessPreset('full').fields
 let grants = 9900
 const signedInHere = new Set<Computer>()
 
@@ -214,6 +215,25 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     await bothWork(desk, attic)
     expect(levelOf(desk, attic)).toMatchObject(chosen)
   })
+
+  it.each([['while the Mousse ID still lets it in', false], ['after this computer signed out', true]] as const)(
+    'its level is over once the account refuses it, %s',
+    async (_when, left) => {
+      const { desk, attic } = await linked(left ? 'refused-left' : 'refused')
+      await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...FULL }, true)
+      await pairByAddress(attic, desk)
+      await bothWork(desk, attic)
+      if (left) await signOutEnds(desk, attic)
+      expect(levelOf(desk, attic)).toMatchObject(FULL)
+      desk.fake!.emit({ ev: 'approval.ended', kind: 'account', request: `account-${attic.endpoint}-${attic.endpoint}`, reason: 'denied' })
+      await eventually(() => expect(levelOf(desk, attic)).toMatchObject(WORK))
+      // Let in by hand later, with nothing picked: the default, not what it had before.
+      if (!left) await signOutEnds(desk, attic)
+      await pairByAddress(desk, attic, null)
+      await bothWork(desk, attic)
+      expect(levelOf(desk, attic)).toMatchObject(WORK)
+    }
+  )
 
   it('the default nobody chose is never kept as a level', async () => {
     const { desk, attic } = await linked('no-level')

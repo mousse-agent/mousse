@@ -559,12 +559,7 @@ export class SshAdd {
    */
   private recordNew(row: EnginePeerRow, identity: string, name: string, journal: EngineSshJournal): EnginePeerRow {
     const { peers } = this.port
-    if (!peers.endedRow(identity)) {
-      // Before the row is that computer's: a stop in between leaves the level kept, and the add takes it up again.
-      const earlier = peers.earlierAccess(identity)
-      if (earlier) peers.carryAccess(earlier, row.localId, true)
-      return peers.advance(row.localId, ['ssh_requested'], { endpoint: identity, name, state: 'ssh_granted', ssh: journal })!
-    }
+    if (!peers.endedRow(identity)) return peers.addedOverSsh(row.localId, { endpoint: identity, name, state: 'ssh_granted', ssh: journal })!
     const { localId, ownEnrollment: _own, ...asked } = row
     const back = peers.add({ ...asked, endpoint: identity, name, state: 'ssh_granted', ssh: journal })
     peers.prune(localId)

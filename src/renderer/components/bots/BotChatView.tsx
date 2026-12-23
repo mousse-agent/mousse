@@ -20,7 +20,7 @@ import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatG
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
 import { providerComputers } from '../../lib/netDevices'
 import { useComputersStore } from '../../lib/computers'
-import { showToast } from '../ui/Toast'
+import { showToast, useToastObstruction } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import type { SpeechAttachments } from '../../readAloud/speechText'
@@ -1505,6 +1505,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     if (!bot.homeThreadId || !showBotOwnBrowser(bot.id, bot.homeThreadId)) showSide('browser')
   }, [showSide, bot.id, bot.homeThreadId])
   const composerArea = useRef<HTMLDivElement>(null)
+  // Toasts sit above the composer instead of over what you type.
+  useToastObstruction(composerArea)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
   const setGrant = chatGrant.set
