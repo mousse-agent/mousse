@@ -4,6 +4,7 @@ import { isDefaultThreadName } from '../../shared/threadTitle'
 import { isQualifiedId } from '../../shared/threadRef'
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
+import { withTakenCopy } from '../lib/sentCopies'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { applyStreamedUpdates, dropSettledLiveText, landTranscriptMessage } from './liveTextStore'
 import { createMessageUpdateBatcher } from './messageUpdateBatcher'
@@ -239,6 +240,10 @@ export function addSideThreadMessage(threadId: string, message: ChatMessage): vo
 
 export function dropSideThreadMessage(threadId: string, id: string): void {
   writeTranscript(threadId, (current) => current.some((message) => message.id === id) ? current.filter((message) => message.id !== id) : current)
+}
+
+export function markSideThreadMessageTaken(threadId: string, id: string): void {
+  writeTranscript(threadId, (current) => withTakenCopy(current, id))
 }
 
 function updateSideThreadMessages(threadId: string, messages: ChatMessage[]): void {

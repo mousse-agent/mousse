@@ -51,7 +51,14 @@ export interface UnansweredSend {
 }
 
 /** The copy of a message on its way from this window, as the queue shows it. */
-export type SendingQueueItem = QueuedMessage & { unanswered?: UnansweredSend }
+export type SendingQueueItem = QueuedMessage & {
+  unanswered?: UnansweredSend
+  /** The service has it: it no longer looks on its way, and leaves the queue as its turn's prompt shows. */
+  taken?: true
+}
+
+/** Whether the queue shows a copy the service has not said it took. */
+export const isOnItsWay = (item: QueuedMessage): boolean => isOptimisticQueueItem(item) && !(item as SendingQueueItem).taken
 
 export const unansweredSendOf = (item: QueuedMessage): UnansweredSend | undefined => (item as SendingQueueItem).unanswered
 

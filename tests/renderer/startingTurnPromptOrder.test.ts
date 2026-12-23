@@ -2,7 +2,8 @@
 /**
  * The person's message always shows above the reply it starts. A queued message the service took for its turn is that
  * turn's prompt from then on: drawn above the Working ("Thinking…") row while the turn is set up and before its prompt
- * is saved, never left under it in the queue. A prompt on its way shows a small clock where its time goes, with no words.
+ * is saved, never left under it in the queue. A prompt the service has not said it took shows a small clock where its
+ * time goes, with no words.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -42,17 +43,15 @@ function order(): string[] {
 describe('a queued message whose turn is starting', () => {
   const earlier = [text('u1', 'user', 'First'), text('a1', 'assistant', 'Done.')]
 
-  it('shows above the Working row while the turn is set up, with a clock and no words', () => {
+  it('shows above the Working row while the turn is set up, with no clock: the service has it', () => {
     act(() => root.render(createElement(MessageList, {
       messages: earlier, status: 'streaming', openingTurn: { runId: 'run-2' },
       openingPrompt: text('opening:q1', 'user', 'Second')
     })))
     expect(order()).toEqual(['u1', 'opening:q1', 'working'])
-    const opening = host.querySelector('[data-prompt-id="opening:q1"]')!
-    expect(opening.querySelector('[aria-label="Sending"]')).not.toBeNull()
-    expect(host.textContent).not.toContain('Sending')
+    expect(host.querySelector('[aria-label="Sending"]')).toBeNull()
 
-    // Its saved prompt arrives: the turn shows it in the same place, with no clock.
+    // Its saved prompt arrives: the turn shows it in the same place.
     act(() => root.render(createElement(MessageList, {
       messages: [...earlier, { ...text('u2', 'user', 'Second'), turnId: 'run-2' } as UIMessage], status: 'streaming', openingTurn: { runId: 'run-2' },
       openingPrompt: null
