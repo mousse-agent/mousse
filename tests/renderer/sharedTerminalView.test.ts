@@ -359,6 +359,12 @@ describe('what a view shows of its shell', () => {
     await flush()
     usedOn(true, 80, 24)
     expect(shows).toEqual(usual)
+    // Its own size is not news: measured again after each answer, it could go back and forth between two.
+    shell.resize.mockClear()
+    fitSize.current = { cols: 79, rows: 24 }
+    usedOn(true, 80, 24)
+    expect(shows).toEqual(usual)
+    fitSize.current = { cols: 80, rows: 24 }
     usedOn(false, 160, 30)
     expect(shows).toEqual({ cols: 160, rows: 30, font: 6.5 })
     // Taller than there is room here; then smaller, as with the phone's keyboard open.
@@ -366,6 +372,8 @@ describe('what a view shows of its shell', () => {
     expect(shows).toEqual({ cols: 45, rows: 40, font: 7.5 })
     usedOn(false, 45, 20)
     expect(shows).toEqual({ cols: 45, rows: 20, font: 13 })
+    // The shell's computer is told what fits here as another screen takes over, and not with each size of that one.
+    expect(shell.resize.mock.calls).toEqual([[80, 24, false]])
     // Its own room is still what it tells, and gets back.
     shell.resize.mockClear()
     fitSize.current = { cols: 100, rows: 30 }
@@ -384,7 +392,7 @@ describe('what a view shows of its shell', () => {
     made.dispose()
   })
 
-  it('draws what a found shell printed at the size it has, and turns to its own at once', async () => {
+  it('draws what a found shell printed at the size it has, turns to its own at once, and back when it does not get the shell', async () => {
     past = { sequence: 1, gap: false, chunks: [{ sequence: 1, data: 'long line' }], here: false, size: { cols: 160, rows: 30 } }
     const made = view(), shell = shellFor('p')
     let refuse = () => {}
@@ -394,11 +402,22 @@ describe('what a view shows of its shell', () => {
     await flush()
     expect(widths).toEqual([160])
     expect(shows).toEqual({ cols: 80, rows: 24, font: 13 })
-    // It did not get the shell: it shows the other screen like any other time.
+    // Refused, or another screen took it since: it shows that one, though nothing more is told.
+    vi.useFakeTimers()
+    const settled = () => act(() => vi.advanceTimersByTimeAsync(500))
     refuse()
-    await flush()
+    await settled()
+    expect(shows).toEqual({ cols: 160, rows: 30, font: 6.5 })
+    // Got, lost and got again: each shows as it is told, and nothing follows from the click later.
+    const use = () => made.wrapper.dispatchEvent(new Event('click'))
+    use()
+    await act(() => vi.advanceTimersByTimeAsync(300))
+    usedOn(true, 80, 24)
     usedOn(false, 160, 30)
     expect(shows).toEqual({ cols: 160, rows: 30, font: 6.5 })
+    usedOn(true, 80, 24)
+    await settled()
+    expect(shows).toEqual({ cols: 80, rows: 24, font: 13 })
     made.dispose()
   })
 

@@ -89,6 +89,8 @@ export interface PtyUse {
   threadId: string
   used?: string
   size: { cols: number; rows: number }
+  /** Another screen is in use than before; else only the size changed. */
+  moved: boolean
 }
 
 /** Whether `screen` is the one in use; nothing when none is. */
@@ -430,15 +432,14 @@ export class PtyManager extends EventEmitter {
 
   private followLast(session: PtySession): void {
     const [used, size = { cols: session.columns, rows: session.rows }] = [...session.sizes].at(-1) ?? []
-    const sized = size.cols !== session.columns || size.rows !== session.rows
-    if (sized) {
+    const moved = used !== session.used
+    if (size.cols !== session.columns || size.rows !== session.rows) {
       session.pty.resize(size.cols, size.rows)
       session.columns = size.cols
       session.rows = size.rows
-    }
-    if (!sized && used === session.used) return
+    } else if (!moved) return
     session.used = used
-    this.emit('used', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId, used, size } satisfies PtyUse)
+    this.emit('used', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId, used, size, moved } satisfies PtyUse)
   }
 
   kill(ptyId: string): void {
