@@ -101,14 +101,16 @@ describe('access under a Plus account grant', () => {
     await eventually(() => expect(shown()?.connection).toBe('disconnected'))
     const { version, lastSeenAt } = shown()!
     expect(lastSeenAt).toBeGreaterThan(0)
+    const away = Date.now()
 
     // Each start of Mousse gives every computer of the Mousse ID a new grant, those that are away too.
     expect(await link(9341, 'a')).toBe(node)
     expect(shown()?.version).toBe(version)
     await fabric.restartEngine(owner)
-    await eventually(() => expect(shown()).toMatchObject({ connection: 'disconnected', version, lastSeenAt: expect.any(Number) }))
-    // The one written down and the one shown before were taken moments apart.
-    expect(Math.abs(shown()!.lastSeenAt! - lastSeenAt!)).toBeLessThan(500)
+    await eventually(() => expect(shown()).toMatchObject({ connection: 'disconnected', version }))
+    // The time on disk is written just before or after the one shown until now: it may be a moment off, never from now.
+    expect(shown()!.lastSeenAt).toBeGreaterThan(lastSeenAt! - 1_000)
+    expect(shown()!.lastSeenAt).toBeLessThanOrEqual(away)
   }, 60_000)
 
   it('signing out disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {
