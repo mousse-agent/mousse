@@ -214,11 +214,15 @@ describe('a bot\'s run and the owner\'s actions', () => {
     expect(await setsTheme(ran(await news(ended(owners))))).toBe('done')
   })
 
-  it.each([['a webhook', true, 'started_by_webhook'], ['the owner', false, 'done']] as const)(
-    'an agent\'s message whose computer says %s started it: that thread and the bot it reports to go by it', async (_who, webhookRooted, outcome) => {
+  it.each([
+    ['whose computer says a webhook started it', { remote: { node: LAPTOP, webhookRooted: true } }, 'started_by_webhook'],
+    ['whose computer says the owner started it', { remote: { node: LAPTOP, webhookRooted: false } }, 'done'],
+    ['of a run that is gone', {}, 'started_by_webhook']
+  ] as const)(
+    'an agent\'s message %s: that thread and the bot it reports to go by it', async (_which, sender, outcome) => {
       const first = await setsToWork(await scheduled('its time'))
       f.runs.markTerminal(first.runId, 'completed')
-      const theirs = await threadRun('job', 'far-1', { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: LAPTOP, webhookRooted } } as unknown as AgentActor)
+      const theirs = await threadRun('job', 'far-1', { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, ...sender } as unknown as AgentActor)
       expect(await setsTheme(theirs)).toBe(outcome)
       expect(await setsTheme(ran(await news(ended(theirs))))).toBe(outcome)
     }

@@ -3119,7 +3119,7 @@ export class OrchestratorService extends EventEmitter {
   private readonly providerBackground = new Set<string>()
   /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
   private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
-  /** By thread, the run each of those tasks started in, kept until a turn it starts begins (`runsBehindContinuation`). */
+  /** By thread, the run each of those tasks started in (`runsBehindContinuation`); a task may report more than once. */
   private readonly providerTaskRuns = new Map<string, Map<string, string>>()
   /** The runtime workflows this daemon follows (`agentWorkflowRuns.ts`): each puts what it read on its call's row. */
   private readonly agentWorkflows = new AgentWorkflowRuns({ apply: (threadId, callId, progress) => this.showAgentWorkflow(threadId, callId, progress) })
@@ -4411,7 +4411,6 @@ export class OrchestratorService extends EventEmitter {
     const runs = this.providerTaskRuns.get(threadId)
     const latest = this.lastRunOf(threadId)
     const behind = (taskIds.length ? taskIds.map((id) => runs?.get(id) ?? latest) : [latest]).filter((run) => run !== undefined)
-    for (const id of taskIds) runs?.delete(id)
     return [...new Set(behind)]
   }
 

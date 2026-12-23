@@ -302,6 +302,8 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     // One it never named is the thread's latest run's.
     const latest = runs()[0]!.runId
     expect(await reported('build-3')).toMatchObject({ carriesOn: [latest], webhookRooted: false })
+    // A task may report more than once.
+    expect(await reported('build-2')).toMatchObject({ carriesOn: [hooked!.runId], webhookRooted: true })
   }, 30_000)
 
   it('a tool call of a second continuation queued behind the first waits for its own run, not the first one', async () => {
