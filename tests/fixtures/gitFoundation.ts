@@ -20,7 +20,7 @@ const copyBaseRepo = committedGitTemplate((repo) => {
 })
 
 export function gitFoundationFixture() {
-  const root = mkdtempSync(join(tmpdir(), 'mousse-foundation-test-'))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-foundation-test-')))
   const repo = join(root, 'primary')
   const home = join(root, 'home')
   const thread = join(root, 'thread')

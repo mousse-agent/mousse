@@ -80,6 +80,7 @@ Some tests are the only place a real boundary is exercised. Shrink their fixture
 - `test` covers the tests in that file whose full name contains the text. Without `test`, the entry covers only the file failing as a whole: it does not load, or its setup or cleanup fails. It never covers a failing test inside the file, so a new failure there still fails the run.
 - `platform` limits an entry to `win32`, `darwin` or `linux`.
 - A test is added only after it was seen failing on the default branch, in the PR that found it.
+- On a Mac, run `node scripts/build-owned-process.mjs` once in a new checkout before you call a terminal test a failure. Without that addon Mousse cannot stop a terminal, and those tests fail.
 - When a listed test passes, `verify.mjs` says so. Remove the entry in that PR.
 - A list that cannot be read counts as empty, and `verify.mjs` says why.
 
