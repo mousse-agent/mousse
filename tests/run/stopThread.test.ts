@@ -618,6 +618,21 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       await waitFor(() => s.run(typed.runId!).status === 'completed', 'the person\'s message to run', 15_000)
       expect(s.childTurns().some((prompt) => prompt.includes('typed to the worker'))).toBe(true)
     })
+
+    it('holds everything a person queued on a subagent whose next turn was still being set up', async () => {
+      const s = await scene()
+      for (const content of ['first', 'second']) await s.d.orch.send(content, false, { threadId: s.childThreadId, source: 'gui', clientRequestId: content, awaitMode: 'ack' })
+      let answer = () => {}
+      const folders = vi.spyOn(s.d.orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve('stopped') }))
+      s.gate.child.resolve()
+      await waitFor(() => folders.mock.calls.length > 0, 'the turn of the first message to be set up')
+      await s.d.orch.stopThread(s.parentId, 'user')
+      answer()
+      await waitFor(() => !s.d.orch.isActiveTurnRunning(s.childThreadId), 'the turn to end')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(s.d.orch.listQueue(s.childThreadId).map((item) => [item.content, item.heldAfterStop])).toEqual([['first', true], ['second', true]])
+      expect(s.childTurns()).toHaveLength(1)
+    })
   })
 
   describe('steers the subagent never read (follow-up from the hold review)', () => {

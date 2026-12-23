@@ -78,7 +78,7 @@ type Evidence = {
     table: { count: string; waited: number; match: ActiveMatch | null; geometry: Geometry | null; turns: number }[]
     innerClosed: { open: boolean; highlights: number }
   }
-  pageErrors: string[]; rendererErrors: string[]
+  narrowed: { steps: number; alive: boolean; errors: string[] }; pageErrors: string[]; rendererErrors: string[]
 }
 
 /** The match is painted inside the transcript's visible area. */
@@ -108,6 +108,9 @@ it('mounts only the turns near the viewport of a long thread and holds the readi
     const tail = [...result.up.tailDrift, ...result.down.tailDrift].map(Math.abs)
     console.info(`turn window: reading-line jump with only a row tail at the top edge: ${tail.length} samples, largest ${Math.max(0, ...tail).toFixed(0)} px`)
 
+    // A transcript made narrower (a panel opened beside it) stays on the page while the reader scrolls back up through
+    // turns it measured at the full width.
+    expect(result.narrowed, `after ${result.narrowed.steps} steps up`).toMatchObject({ alive: true, errors: [] })
     expect(result.rendererErrors).toEqual([])
     expect(result.pageErrors).toEqual([])
 
