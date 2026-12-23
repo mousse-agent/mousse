@@ -89,8 +89,6 @@ export class ThreadSession {
   admissionRunId: string | undefined
   /** A queue drain requested while the turn was still settling; run once admission is cleared. */
   drainAfterSettle = false
-  /** The queued message Send now put first: it starts also while a message kept for Retry holds the queue. */
-  sentNowItemId: string | undefined
   /**
    * The provider instance a running turn is on, when the thread was switched to another one meanwhile. The turn
    * finishes there; once it has settled its process and Mousse credentials end, unless the thread switched back.
@@ -109,9 +107,12 @@ export class ThreadSession {
    * agent. Kept while the thread shows stopped, so its end is not announced to the person who stopped it.
    */
   stoppedBy?: 'person' | 'agent'
+  /** What the thread showed when its turn was admitted, if that was a stopped turn (`OrchestratorService.showStopped`). */
+  stoppedTurnBefore?: import('../../shared/types').TurnState
   /**
-   * Ends the waits of a turn that is still being set up (its worktree, the snapshot it starts from) when a Stop comes
-   * then, so a repository another operation holds cannot keep a stopped thread busy. Cleared once the turn runs.
+   * Ends a turn that has not started when a Stop comes then, the waits of its setup too (its worktree, the snapshot it
+   * starts from), so a repository another operation holds cannot keep a stopped thread busy. Made by the setup, or by a
+   * Stop that comes before it. Cleared once the turn runs, and with the admission.
    */
   setupStop: AbortController | null = null
   /** The wait the windows were last told the queue's pending messages have (`QueuedMessage.waitsFor`). */

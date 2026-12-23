@@ -1394,7 +1394,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       steerTarget?: { runId?: string; retry?: SteerRetry },
       /**
        * A message sent from a control, not the composer (Continue): why it did not go out is told here instead of the
-       * notice above the composer, and its text is never put in the composer.
+       * notice above the composer (nothing when the person cancelled it), and its text is never put in the composer.
        */
       reportUnsent?: (reason: string) => void,
       /**
@@ -1704,12 +1704,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // Its files came back with its text.
         if (letGo) return letGo === 'back' ? 'uncertain' : true
         if (observed) return true
-        // Cancelled while it waited for the window to reconnect: nothing was sent, and nothing is said.
-        const cancelled = isSendCancelled(error)
+        // Cancelled while it waited for the window to reconnect, or stopped before its turn started: nothing ran, and nothing is said.
+        const cancelled = isSendCancelled(error) || errorCodeOf(error) === 'thread_stopped'
         const refusal = boundSendRefusal(error, Boolean(expect)) ?? (targetThreadId ? unconfirmedLine(error) : undefined) ?? sendErrorLine(error)
-        if (reportUnsent && !uncertain && !cancelled) reportUnsent(refusal)
-        // Said already: the thread's own notice has the reason and Retry (`SetupFailureNotice`), and a Stop was the person's.
-        const known = ['folder_not_answering', 'thread_stopped'].includes(String(errorCodeOf(error)))
+        if (reportUnsent && !uncertain) reportUnsent(cancelled ? '' : refusal)
+        // Said already: the thread's own notice has the reason and Retry (`SetupFailureNotice`).
+        const known = errorCodeOf(error) === 'folder_not_answering'
         if (!stillVisible() && uncertain && !targetThreadId) return 'uncertain' as const
         if (!stillVisible() && !uncertain) {
           // Refused while another thread was open: it comes back in its own thread, and that is said here.
