@@ -1009,7 +1009,7 @@ function agentOriginOf(agent: AgentSender | AgentOrigin): AgentOrigin {
     ...(bot && agent.asOwner ? { asOwner: true as const } : {})
   }
   if ('remote' in agent && agent.remote)
-    return { kind: 'agent', from: { node: agent.remote.node, thread: agent.threadId, run: agent.runId, title: agent.remote.title, webhookRooted: agent.remote.webhookRooted }, ...extra }
+    return { kind: 'agent', from: { node: agent.remote.node, ...(agent.remote.computerId ? { computer: agent.remote.computerId } : {}), thread: agent.threadId, run: agent.runId, title: agent.remote.title, webhookRooted: agent.remote.webhookRooted }, ...extra }
   if ('from' in agent && agent.from) return { kind: 'agent', from: { ...agent.from }, ...extra }
   return { kind: 'agent', threadId: agent.threadId ?? '', runId: agent.runId ?? '', ...extra, ...(agent.title ? { title: agent.title } : {}) }
 }

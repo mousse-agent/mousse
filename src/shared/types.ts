@@ -1410,8 +1410,8 @@ export interface AgentOrigin {
   runId?: string
   /**
    * A sender on another of the user's computers: that computer (`node`), the thread and run there by their ids on it,
-   * and the sender's title then. The fields are not named `…Id`, so the routed id rewriting leaves them alone
-   * (`routedIds.ts`, `isRemoteAgentFrom`); on the computer named by `node` they are its own plain ids.
+   * and the sender's title then. The fields are not named `…Id`, so the routed id rewriting leaves them alone but for
+   * `node` (`routedIds.ts`, `qualifyFrom`); on the computer named by `node` they are its own plain ids.
    */
   from?: AgentOriginFrom
   /**
@@ -1464,6 +1464,8 @@ export interface AgentMessageBody {
 /** Who sent an agent message from another computer (`AgentOrigin.from`). */
 export interface AgentOriginFrom {
   node: string
+  /** Its public id, as in `ThreadStartedFrom`. */
+  computer?: ComputerId
   thread: string
   run: string
   title: string
@@ -1703,6 +1705,8 @@ export interface SubagentWorkspaceBinding {
  */
 export interface ThreadStartedFrom {
   node: string
+  /** That device's public id, when it proved one: `node` is this computer's own name for it, which no other computer knows. */
+  computer?: ComputerId
   projectId?: string
   /**
    * Set when an agent on that device started the thread (a routed `threads.create` marked as an agent's): the sender's
@@ -1723,6 +1727,8 @@ export interface ThreadStartedFrom {
 /** The computer a thread's latest routed message came from. */
 export interface ThreadSentFrom {
   node: string
+  /** Its public id, as in `ThreadStartedFrom`. */
+  computer?: ComputerId
 }
 
 /**
