@@ -103,10 +103,14 @@ export interface RunOutcome {
    */
   sentByAgent?: true
   agentHops?: number
-  /** The run that sent it, for a message in no chain of its sender's: a personal bot's (`botSenderHops`). */
+  /** The run on this computer that sent it. */
   sentByRun?: string
-  /** An agent of another computer sent it, whose work that computer says started with a webhook request (`RoutedAgentMark`). */
-  webhookRooted?: true
+  /**
+   * Whether a webhook request started this run's work. Kept as the run starts, from the runs it comes from
+   * (`webhookRootToKeep`), or as another computer said of its agent's message (`RoutedAgentMark`). Absent on a run that
+   * comes from no other, or whose origin could not be read then.
+   */
+  webhookRooted?: boolean
   /** The runs that sent the messages its settle notices are about: notices that waited together may be of several. */
   noticeRuns?: string[]
   /**
@@ -537,8 +541,8 @@ export interface AgentActor {
      * chain here (`chain` stays unset), so it is never sent on as another computer's chain id.
      */
     chain?: string
-    /** That computer says the sender's work started with a webhook request (`RoutedAgentMark.webhookRooted`). */
-    webhookRooted?: true
+    /** Whether a webhook request started the sender's work, as that computer said (`RoutedAgentMark.webhookRooted`). */
+    webhookRooted: boolean
   }
 }
 

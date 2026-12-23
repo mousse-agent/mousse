@@ -62,7 +62,7 @@ describe('the envelope of an agent\'s message from another computer', () => {
 })
 
 describe('the mark the owner takes', () => {
-  const good = { thread: 't', run: 'r', title: 'Planner', hops: 1, mode: 'accept_edits' }
+  const good = { thread: 't', run: 'r', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false }
   it('takes exactly its fields', () => {
     expect(parseRoutedAgentMark(good)).toEqual(good)
     expect(parseRoutedAgentMark({ ...good, webhookRooted: true })).toEqual({ ...good, webhookRooted: true })
@@ -79,7 +79,8 @@ describe('the mark the owner takes', () => {
     ['fractional hops', { ...good, hops: 1.5 }],
     ['a title that is not text', { ...good, title: 3 }],
     ['no mode', { ...good, mode: undefined }],
-    ['a webhook\'s word that is not true', { ...good, webhookRooted: false }]
+    ['no word on a webhook', { ...good, webhookRooted: undefined }],
+    ['a word on a webhook that is not yes or no', { ...good, webhookRooted: 'unknown' }]
   ]
   it.each(refused)('refuses %s', (_why, mark) => {
     expect(() => parseRoutedAgentMark(mark)).toThrow()

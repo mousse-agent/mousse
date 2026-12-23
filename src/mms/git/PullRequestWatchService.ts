@@ -661,13 +661,14 @@ export class PullRequestWatchService extends EventEmitter {
     const intervalMs = changed || state.baseline ? this.minInterval : Math.min(entry.intervalMs * 2, this.maxInterval)
     // One notice for everything that changed (and in `wake` mode, a one-time wake on merge/close before ending).
     const idPrefix = `pr-update:${member.threadId}:${entry.watchRevision}`
-    const notices: Array<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; endAfter?: PullRequestWatchEnd }> = []
+    const notices: Array<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; setByRun?: string; endAfter?: PullRequestWatchEnd }> = []
     if (entry.mode === 'wake') {
       const wakeId = `${idPrefix}:${next.seq}`
       if (changed) {
         notices.push({
           idPrefix,
           delivery: 'wake',
+          setByRun: entry.setByRun,
           label: formatPullRequestWakeLabel(evaluated.changes, detail.identity),
           text: formatPullRequestWakeNotice(evaluated.changes, detail, { wakeId }),
           ids: changeIds(evaluated.changes)
@@ -676,6 +677,7 @@ export class PullRequestWatchService extends EventEmitter {
         notices.push({
           idPrefix,
           delivery: 'wake',
+          setByRun: entry.setByRun,
           label: formatPullRequestWakeLabel([], detail.identity, evaluated.ended),
           text: formatPullRequestWakeEndNotice(evaluated.ended, detail, wakeId),
           ids: [],
@@ -748,7 +750,7 @@ export class PullRequestWatchService extends EventEmitter {
               brief: `Pull request #${entry.pr.number} update`,
               text: delivery.text,
               attention: 'needed',
-              ...(entry.setByRun ? { setByRun: entry.setByRun } : {})
+              ...(delivery.setByRun ? { setByRun: delivery.setByRun } : {})
             },
             `pr-watch:${delivery.deliveryId}`
           )
@@ -840,6 +842,7 @@ export class PullRequestWatchService extends EventEmitter {
     const wake = {
       idPrefix,
       delivery: 'wake' as const,
+      setByRun: entry.setByRun,
       label: formatPullRequestWakeLabel([], entry.pr, reason),
       text: formatPullRequestWakeGaveUpNotice(reason, entry.pr, `${idPrefix}:${entry.state.seq}`),
       ids: [],

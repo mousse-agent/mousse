@@ -625,6 +625,22 @@ describe('PullRequestWatchService', () => {
       expect(h.service.activeAgentWatch('t1')).toBeNull()
     })
 
+    it.each([
+      ['another run asks for the watch', () => h.service.startAgentWatch('t1', undefined, 'run-2')],
+      ['the owner sets it to notices', () => h.watch('notify')]
+    ])('a wake that waits stays the run\'s whose watch saw the change when %s', async (_what, meanwhile) => {
+      h = setup()
+      await h.service.startAgentWatch('t1', undefined, 'run-1')
+      await h.service.tick()
+      h.gh.conversation.push({ id: 'IC_waits', login: 'reviewer', association: 'MEMBER', body: 'waits', createdAt: stamp(T0 + 30_000) })
+      h.sink.failures = 1
+      await h.tick()
+      expect(h.wakes).toHaveLength(0)
+      await meanwhile()
+      await h.tick(31 * MINUTE)
+      expect(h.wakes.map((wake) => wake.payload)).toEqual([expect.objectContaining({ text: expect.stringContaining('waits'), setByRun: 'run-1' })])
+    })
+
     it('ends a wake watch immediately after replaying a terminal merge wake across a restart, with no duplicate wake', async () => {
       h = setup()
       await h.service.startAgentWatch('t1')

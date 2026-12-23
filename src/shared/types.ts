@@ -1470,8 +1470,8 @@ export interface AgentOriginFrom {
   thread: string
   run: string
   title: string
-  /** That computer says a webhook request started the sender's work (`RoutedAgentMark.webhookRooted`). */
-  webhookRooted?: true
+  /** Whether a webhook request started the sender's work, as that computer said (`RoutedAgentMark.webhookRooted`). */
+  webhookRooted?: boolean
 }
 
 /** The category for the unsent draft: it is not yet in the context, so it never shows that usage is known. */

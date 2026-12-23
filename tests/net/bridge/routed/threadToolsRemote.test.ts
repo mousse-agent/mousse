@@ -42,6 +42,7 @@ import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { scheduledReceiptId, webhookOccurrenceKey } from '../../../../src/mms/scheduled/ScheduledJobStore'
 import { enqueueMessage } from '../../../../src/mms/queue/ThreadMessageQueue'
+import { rootedInWebhook, runEngineTreeFacts } from '../../../../src/mms/run/webhookProvenance'
 import { bumpStopGenerations, currentStopGeneration } from '../../../../src/mms/run/stopGeneration'
 import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
 import { cleanups, cleanupAll, holdTurn, homeOf, linked } from './routerFixture'
@@ -99,19 +100,24 @@ function standInForTurns(): void {
     open({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
-/** A thread on the caller with a live run in `mode`, and its agent's tools. */
-async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'ask'; localOnly?: boolean; webhook?: boolean } = {}) {
+/**
+ * A thread on the caller with a live run in `mode`, and its agent's tools. `webhook`: a webhook request started the run;
+ * `bot`: it is a bot's, and whether the bots say a webhook request started it.
+ */
+async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'ask'; localOnly?: boolean; webhook?: boolean; bot?: boolean } = {}) {
   const project = t.caller.projects.openProject(repo.path)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: options.mode ?? 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
   const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, ...(options.webhook
     ? { clientRequestId: scheduledReceiptId(`job-${seq}`, webhookOccurrenceKey('delivery-1')), source: 'schedule' }
-    : { clientRequestId: `launcher-send-${seq}`, source: 'gui' }) })
+    : { clientRequestId: `launcher-send-${seq}`, source: options.bot === undefined ? 'gui' : 'bot' }) })
   if (sent.status !== 'accepted') throw new Error('launcher run not accepted')
+  if (options.bot !== undefined) t.caller.orchestrator.setBotAppTools({ bots: { host: { webhookRun: (runId: string) => (runId === sent.runId ? options.bot : undefined) } } } as never)
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)
   const mode = options.mode ?? 'auto'
-  const real = t.caller.orchestrator.runPermissionMode.bind(t.caller.orchestrator)
-  vi.spyOn(t.caller.orchestrator, 'runPermissionMode').mockImplementation((id) => (id === sent.runId ? mode : real(id)))
+  const { runPermissionMode } = t.caller.orchestrator
+  const before = (vi.isMockFunction(runPermissionMode) && runPermissionMode.getMockImplementation()) || runPermissionMode.bind(t.caller.orchestrator)
+  vi.spyOn(t.caller.orchestrator, 'runPermissionMode').mockImplementation((id) => (id === sent.runId ? mode : before(id)))
   const host = (t.caller.orchestrator as unknown as { mcpToolHost(): AppToolHost }).mcpToolHost()
   const { registry, turns: appTurns, request } = appToolRegistry(t.caller.runEngine, host)
   appTurns.register(appTurn({ threadId: thread.id, runId: sent.runId }))
@@ -159,7 +165,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const { far, id } = await launch()
     const target = remoteOf().reach(thread.id, id)
     if (!target.ok) throw new Error(target.message)
-    const mark = { thread: thread.id, run: runId, title: thread.name, hops: 1, mode: 'auto' }
+    const mark = { thread: thread.id, run: runId, title: thread.name, hops: 1, mode: 'auto', webhookRooted: false }
     const first = await remoteOf().send(target, { content: 'Ship it.' }, { clientRequestId: 'bot-send-1', mark, bot: { id: 'bot-pip', name: 'Pip' } })
     expect(first).toMatchObject({ status: 'sent', runId: expect.any(String), replayed: false })
     // Its name and face are display only: renamed, or sent without them (to a computer before they were taken), the
@@ -406,20 +412,26 @@ async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
 const service = (): RemoteSubagents => (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
 
 describe('what the other computer records of a webhook request that started the sender\'s work', () => {
-  it.each([['a webhook request', true], ['a person', undefined]] as const)('work of a run %s started', async (_who, webhook) => {
+  it.each([['a webhook request', true], ['a person', false]] as const)('work of a run %s started', async (_who, webhook) => {
     const turn = holdTurn(t.owner, 'Built.')
     const { tool, launch } = await launcher({ webhook })
-    const said = (runId: string) => t.owner.runEngine.getRun(runId)!.outcome?.webhookRooted
+    /** What that computer keeps of it, and goes by when the run asks for one of its owner's actions. */
+    const said = (runId: string) => {
+      const kept = t.owner.runEngine.getRun(runId)!.outcome?.webhookRooted
+      expect(rootedInWebhook(runEngineTreeFacts(t.owner.runEngine), runId)).toBe(kept)
+      return kept
+    }
     expect(said((await launch('Start here.')).runId!), 'the first message').toBe(webhook)
     const { far, id } = await launch()
     const next = await tool('thread_send', { threadId: id, content: 'Go on.' })
     expect(said(next.body.runId), 'a message to an idle thread').toBe(webhook)
-    // The same from one of the owner's bots, whose messages carry a mark of their own.
-    const forBot = await launch()
+    // The same from one of the owner's bots, whose messages carry a mark of their own: what the bots say of its run.
+    const pip = await launcher({ bot: webhook })
+    const forBot = await pip.launch()
     const bot = vi.spyOn(t.caller.orchestrator as unknown as Loose, 'botSenderOf').mockReturnValue({ botId: 'bot-1', name: 'Alpha', activationId: 'activation-1' } as never)
-    const fromBot = await tool('thread_send', { threadId: forBot.id, content: 'Hi.' })
+    const fromBot = await pip.tool('thread_send', { threadId: forBot.id, content: 'Hi.' })
     bot.mockRestore()
-    expect(t.owner.runEngine.getRun(fromBot.body.runId)!.outcome?.webhookRooted, 'a bot\'s message').toBe(webhook)
+    expect(said(fromBot.body.runId), 'a bot\'s message').toBe(webhook)
     await turn.entered
     const queued = await tool('thread_send', { threadId: id, content: 'And then this.' })
     expect(queued.body.delivery, JSON.stringify(queued.body)).toBe('queued')

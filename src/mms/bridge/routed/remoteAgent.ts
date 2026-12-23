@@ -63,8 +63,8 @@ export function parseRoutedAgentMark(value: unknown): RoutedAgentMark & { mode: 
   if (typeof value.title !== 'string' || value.title.length > 4 * ROUTED_AGENT_TITLE_MAX) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.title is not valid.`)
   if (!Number.isSafeInteger(value.hops) || (value.hops as number) < 1 || (value.hops as number) > 1000) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.hops is not valid.`)
   if (typeof value.mode !== 'string' || value.mode.length > 32) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.mode is not valid.`)
-  if (value.webhookRooted !== undefined && value.webhookRooted !== true) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.webhookRooted is not valid.`)
-  return { thread: id('thread'), run: id('run'), title: value.title, hops: value.hops as number, mode: isPermissionMode(value.mode) ? value.mode : 'ask', ...(value.webhookRooted ? { webhookRooted: true } : {}) }
+  if (typeof value.webhookRooted !== 'boolean') throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.webhookRooted is not valid.`)
+  return { thread: id('thread'), run: id('run'), title: value.title, hops: value.hops as number, mode: isPermissionMode(value.mode) ? value.mode : 'ask', webhookRooted: value.webhookRooted }
 }
 
 const LOOK_KEYS = ['colour', 'accessory', 'kind', 'eyes', 'eyeColour'] as const
@@ -460,7 +460,7 @@ export class RemoteAgentCalls {
         mode,
         ...(bot ? { bot } : {}),
         ...(chain ? { chain } : {}),
-        ...(call.mark.webhookRooted ? { webhookRooted: true } : {})
+        webhookRooted: call.mark.webhookRooted
       }
     }
   }

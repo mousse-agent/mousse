@@ -92,13 +92,13 @@ function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
       run: String(value.run ?? ''),
       title: String(value.title ?? ''),
       hops: Number.isSafeInteger(value.hops) ? value.hops! : 1,
-      // A mark that cannot be read narrows to the strictest mode.
+      // A mark that cannot be read narrows to the strictest mode, and its work counts as a webhook's.
       mode: isPermissionMode(value.mode) ? value.mode : 'ask',
-      ...(value.webhookRooted === true ? { webhookRooted: true as const } : {}),
+      webhookRooted: value.webhookRooted !== false,
       ...(value.inheritDefault === true ? { inheritDefault: true as const } : {})
     }
   } catch {
-    return { thread: '', run: '', title: '', hops: 1, mode: 'ask' }
+    return { thread: '', run: '', title: '', hops: 1, mode: 'ask', webhookRooted: true }
   }
 }
 

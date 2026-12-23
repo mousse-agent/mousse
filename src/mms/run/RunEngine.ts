@@ -14,6 +14,7 @@ import { chainAllowsContinuation, continuationPrompt, RESTART_CONTINUATION_CAP, 
 import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
+import { runEngineTreeFacts, webhookRootToKeep } from './webhookProvenance'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
 import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, putTakeaway, TAKEAWAY_KIND } from './delegation/forkedSubagent'
@@ -127,7 +128,7 @@ export type RunCommand =
        * remembered as an agent's, with the count of agent messages in a row, exactly as a send with an `actor`, but
        * writes no event and waits behind a pause like any agent's message (the queue holds such an item while a pause lasts).
        */
-      agentOrigin?: { hops: number; chain?: string; runId?: string; webhookRooted?: true }
+      agentOrigin?: { hops: number; chain?: string; runId?: string; webhookRooted?: boolean }
       /**
        * The run delivers settle notices (SPEC §15.1): it carries the count of agent messages in a row of the runs the
        * notices are about and adds none of its own. It is not an agent's message.
@@ -581,6 +582,8 @@ export class RunEngine extends EventEmitter {
   /** A cause noted before the boot opened this daemon's epoch, recorded once it does. */
   private pendingEndingCause: DaemonEndCause | null = null
   readonly inbox: Inbox
+  /** The bots' word on whether a webhook request started a bot's run (`BotToolHost.webhookRun`); set once the bots are open. */
+  botWebhook?: (runId: string) => boolean | undefined
   /** Every thread's queued and steered messages (`queue_messages`). */
   readonly queue: MessageQueue
   readonly delegations: Delegations
@@ -712,11 +715,12 @@ un_time_limits). */
         this.store.db
           .statement('UPDATE runs SET stop_generation = ? WHERE run_id = ?')
           .run(currentStopGeneration(this.store, run.threadId), run.runId)
+      const webhookRooted = webhookRootToKeep(runEngineTreeFacts(this), run.runId)
       return this.store.casRunStatus({
         runId: run.runId,
         expectedEpoch,
         status: 'starting',
-        patch: { startedAt: this.now(), activeAttemptId: attemptId }
+        patch: { startedAt: this.now(), activeAttemptId: attemptId, ...(webhookRooted !== undefined ? { outcome: { ...run.outcome, webhookRooted } } : {}) }
       })
     })
   }
@@ -2867,14 +2871,16 @@ un_time_limits). */
             ? command.noticeChain ?? (latest && chainIdOf(store, latest.runId))
             : inheritedAgentChain(store, command.threadId, command.source, continuationOf)
       const senderRun = command.actor ? (command.actor.remote ? undefined : command.actor.runId) : command.agentOrigin?.runId
+      const toldRooted = command.actor?.remote?.webhookRooted ?? command.agentOrigin?.webhookRooted
       if (!command.actor && !command.agentOrigin && latest && isFollowUpSource(command.source)) this.chains.renew(chainIdOf(store, latest.runId))
       const outcome: RunOutcome = {
         ...(continuationOf ? { continuationOf, ...(resuming ? { resumedFromPause: command.source === 'resume' ? 'auto' as const : 'user' as const } : {}) } : {}),
         // Remembered with the run, so a message an agent sent is still known as one when it starts later.
         ...(command.actor ? { sentByAgent: true as const, agentHops: command.actor.hops ?? 1 } : command.agentOrigin ? { sentByAgent: true as const, agentHops: command.agentOrigin.hops } : {}),
         ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
-        ...(chain ? { agentChain: chain } : senderRun ? { sentByRun: senderRun } : {}),
-        ...(command.actor?.remote?.webhookRooted || command.agentOrigin?.webhookRooted ? { webhookRooted: true as const } : {}),
+        ...(chain ? { agentChain: chain } : {}),
+        ...(senderRun ? { sentByRun: senderRun } : {}),
+        ...(toldRooted !== undefined ? { webhookRooted: toldRooted } : {}),
         ...(command.noticeRuns?.length ? { noticeRuns: command.noticeRuns } : {}),
         ...(command.sentByOwner && !command.actor && !command.agentOrigin ? { sentByOwner: true as const } : {})
       }

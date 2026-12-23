@@ -299,14 +299,15 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect(threadTurns()).toEqual([])
   })
 
-  /** An agent of computer `node`; `webhookRooted`: that computer says a webhook request started its work (`RoutedAgentMark`). */
-  const agentOf = (node: string, webhookRooted?: true) =>
-    ({ kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node, ...(webhookRooted ? { webhookRooted } : {}) } })
+  /** An agent of computer `node`; `webhookRooted`: whether that computer says a webhook request started its work (`RoutedAgentMark`). */
+  const agentOf = (node: string, webhookRooted: boolean) =>
+    ({ kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node, webhookRooted } })
   /** What thread `desk`'s turn came from, and whether the bot's turn its message starts there is held as a webhook's. */
   const ORIGINS: Array<[string, Record<string, unknown>, true | undefined]> = [
     ['a webhook\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:webhook:delivery-1' }, true],
     ['its schedule\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:2026-12-01T00:00:00.000Z' }, undefined],
-    ['a third computer\'s agent\'s', { source: 'mcp', clientRequestId: 'far-1', actor: agentOf('nod_00000000000000000000000002') }, true]
+    ['a third computer\'s webhook\'s', { source: 'mcp', clientRequestId: 'far-1', actor: agentOf('nod_00000000000000000000000002', true) }, true],
+    ['a third computer\'s person\'s', { source: 'mcp', clientRequestId: 'far-1', actor: agentOf('nod_00000000000000000000000002', false) }, undefined]
   ]
   const deskRuns = async (send: Record<string, unknown>) => {
     const { runs } = laptop.f
@@ -330,7 +331,7 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect(await held()).toBe(rooted)
   })
 
-  it.each([['a webhook request', { occurrenceKey: 'webhook:delivery-1' }, true], ['its schedule', {}, undefined]] as const)(
+  it.each([['a webhook request', { occurrenceKey: 'webhook:delivery-1' }, true], ['its schedule', {}, false]] as const)(
     'a thread the bot there set to work for %s is held as each message to it says', async (_what, occurrence, rooted) => {
       const { bots, store } = pc.f
       const { scheduleId } = bots.addSchedule(alpha, { when: { kind: 'interval', minutes: 60 }, prompt: 'Look into it.' }, 'owner')
@@ -343,11 +344,10 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
         laptop.f.runs.markTerminal(run, 'completed')
         return said
       }
-      expect(await says('k1', { source: 'mcp', actor: agentOf(pc.node, rooted) })).toBe(rooted)
-      // The job stays the turn's that opened it: more work of the bot's, another computer's agent and the person each say their own.
-      expect(await says('k2', { source: 'mcp', actor: agentOf(pc.node, rooted ? undefined : true) })).toBe(rooted ? undefined : true)
-      expect(await says('k3', { source: 'mcp', actor: agentOf('nod_00000000000000000000000002', true) })).toBe(true)
-      expect(await says('k4', { source: 'gui' })).toBeUndefined()
+      // The job stays the turn's that opened it: more work of the bot's, a third computer's agents and the person each say their own.
+      for (const [node, said] of [[pc.node, rooted], [pc.node, !rooted], ['nod_00000000000000000000000002', rooted], ['nod_00000000000000000000000002', !rooted]] as const)
+        expect(await says(`${node}:${said}`, { source: 'mcp', actor: agentOf(node, said) }), `${node} says ${said}`).toBe(said || undefined)
+      expect(await says('person', { source: 'gui' })).toBeUndefined()
     }
   )
 

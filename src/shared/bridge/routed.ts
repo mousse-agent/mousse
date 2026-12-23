@@ -159,7 +159,7 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 /**
  * On the seven rows below (and on `threads.archive` from `ROUTED_AGENT_ARCHIVE_SINCE`), set only by the calling computer's
  * daemon for an agent's call:
- * `{ thread, run, title, hops, mode, webhookRooted? }`, the sending thread and run by their ids there, its title, the count
+ * `{ thread, run, title, hops, mode, webhookRooted }`, the sending thread and run by their ids there, its title, the count
  * of agent messages in a row this one is, the mode the sender runs in, and whether a webhook request started its work.
  * The owner handles a marked call as an agent's, never as a person's: run source `mcp`, the narrowest mode, its own limits,
  * an envelope it builds, and an audit row with actor `agent` (`bridge/routed/remoteAgent.ts`). A window never sets it
@@ -253,8 +253,8 @@ export interface RoutedAgentMark {
   hops: number
   /** The mode the sender runs in. The owner narrows it further and never widens anything by it. */
   mode: string
-  /** The sender's work started with a webhook request (`rootedInWebhook`), so what this call starts did too. */
-  webhookRooted?: true
+  /** Whether a webhook request started the sender's work (`rootedInWebhook`), so whether it started what this call starts. */
+  webhookRooted: boolean
 }
 
 /**

@@ -6,7 +6,8 @@
  * Also what a run leaves to wake its thread later (a wake-up, a background command, an open secret request, each through
  * its tool and its real service; a pull request watch is in tests/pullRequestWatchTools.test.ts and
  * tests/pullRequestWatchService.test.ts), and notices that reach the thread together: the turn is that run's work,
- * whoever wrote in the thread in between.
+ * whoever wrote in the thread in between, and so is what it sends on. A run keeps it as it starts, so it holds when what
+ * it comes from can no longer be read.
  */
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -186,18 +187,56 @@ describe('a run whose tree a webhook started', () => {
     }
   })
 
-  it('a turn told that several threads are done is a webhook\'s work when any one was sent by one', async () => {
+  it('a turn told that several threads are done, and what it sends on, is a webhook\'s work when any one was sent by one', async () => {
     const w = world()
     const [owners, hooks] = [await w.owner('a'), await w.webhook('b')]
     const told = async (noticeRuns: string[]) => {
-      const sent = await fx!.engine.dispatch({ kind: 'send', threadId: 'hook', clientRequestId: noticeRuns.join(), source: 'queue', noticeHops: 1, noticeChain: `chain:${noticeRuns[0]}`, noticeRuns })
+      const key = noticeRuns.join()
+      const chain = `chain:${noticeRuns[0]}`
+      const sent = await fx!.engine.dispatch({ kind: 'send', threadId: 'hook', clientRequestId: key, source: 'queue', noticeHops: 1, noticeChain: chain, noticeRuns })
       if (sent.status !== 'accepted') throw new Error(sent.reason)
-      const outcome = await setsTheme(w, w.running('hook', sent.runId))
+      const outcomes = [await setsTheme(w, w.running('hook', sent.runId))]
+      // Its message is in the chain of the first notice.
+      const next = await w.started('other', { clientRequestId: `on:${key}`, source: 'mcp', actor: { kind: 'agent', threadId: 'hook', runId: sent.runId, toolCallId: `mcp:${key}`, hops: 2, chain } })
+      outcomes.push(await setsTheme(w, next, 'other'))
+      w.finish(next)
       w.finish(sent.runId)
-      return outcome
+      return outcomes
     }
-    expect(await told([owners])).toBe('done')
-    expect(await told([owners, hooks])).toBe('started_by_webhook')
-    expect(await told([hooks, owners])).toBe('started_by_webhook')
+    expect(await told([owners])).toEqual(['done', 'done'])
+    expect(await told([owners, hooks])).toEqual(['started_by_webhook', 'started_by_webhook'])
+    expect(await told([hooks, owners])).toEqual(['started_by_webhook', 'started_by_webhook'])
+  })
+
+  /** The turn of a wake-up run `run` of `hook` set, once `run` is over. */
+  const wokenFor = (w: World, run: string, key: string) => {
+    w.later.post('hook', { kind: 'thread_wake', wakeId: key, label: 'At 10:00', brief: 'Look again.', text: 'Look again.', attention: 'needed', setByRun: run }, key)
+    w.finish(run)
+    return w.woken()
+  }
+
+  it.each([['a webhook request', true, 'started_by_webhook'], ['its owner', false, 'done']] as const)(
+    'what a bot started for %s stays so once the bot is gone', async (_who, webhook, outcome) => {
+      const w = world()
+      fx!.engine.botWebhook = () => webhook
+      const bots = await w.started('bot', { clientRequestId: 'bot-1', source: 'bot' })
+      const run = await w.started('hook', { clientRequestId: 'send-1', source: 'mcp', actor: { kind: 'agent', threadId: 'bot', runId: bots, toolCallId: 'mcp:send-1', hops: 1 } })
+      // The bots know nothing of its runs any more.
+      fx!.engine.botWebhook = () => undefined
+      const woken = wokenFor(w, run, 'wake-1')
+      expect(await setsTheme(w, woken)).toBe(outcome)
+      // A message of the bot's that starts now can't be told, so it counts as a webhook's.
+      const late = await w.started('late', { clientRequestId: 'bot-2', source: 'bot' })
+      expect(fx!.engine.getRun(late)!.outcome?.webhookRooted).toBeUndefined()
+      expect(await setsTheme(w, late, 'late')).toBe('started_by_webhook')
+    }
+  )
+
+  it.each([['webhook', 'started_by_webhook'], ['owner', 'done']] as const)('a thread that keeps waking itself stays the %s\'s however long it goes on', async (by, outcome) => {
+    const w = world()
+    let run = await w[by]()
+    expect(fx!.engine.getRun(run)!.outcome?.webhookRooted, 'the first run comes from no other').toBeUndefined()
+    for (let turn = 0; turn < 70; turn++) run = wokenFor(w, run, `wake-${turn}`)
+    expect(await setsTheme(w, run)).toBe(outcome)
   })
 })

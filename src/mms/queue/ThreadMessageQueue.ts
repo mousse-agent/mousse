@@ -271,7 +271,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
-      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title, ...(from.webhookRooted === true ? { webhookRooted: true } : {}) }, ...hops, ...words, ...(bot ? { bot } : {}) }
+      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title, ...(typeof from.webhookRooted === 'boolean' ? { webhookRooted: from.webhookRooted } : {}) }, ...hops, ...words, ...(bot ? { bot } : {}) }
     }
     if (typeof agent.threadId !== 'string' || !agent.threadId || typeof agent.runId !== 'string' || !agent.runId) return undefined
     return {
