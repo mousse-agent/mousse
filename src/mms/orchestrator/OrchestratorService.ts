@@ -1437,6 +1437,8 @@ function durableSendInput(input: OrchestratorSendInput): OrchestratorSendInput {
 
 /** The thread folder's copy of a message whose worktree could not be set up, for Retry (`OrchestratorService.retrySetup`). */
 const SETUP_RETRY_FILE = 'setup-retry.json'
+/** What Retry sends its message as (`OrchestratorService.retrySetup`): when it must wait, it goes ahead of the queue. */
+const SETUP_RETRY_SOURCE = 'setup-retry'
 /** How long a bot's or agent's `thread_create` / `thread_send` waits for the thread's worktree to be set up. */
 const SETUP_WAIT_MS = 45_000
 /** How long a setup's outcome is kept for a waiter that asks after it ended. */
@@ -12594,6 +12596,7 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       console.warn('a setup retry could not be told', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
+    const failure = this.threadStore.getThread(threadId)?.setupFailure
     this.threadStore.setThreadSetupFailure(threadId, undefined)
     const input: OrchestratorSendRequest = {
       content: kept.content,
@@ -12601,7 +12604,16 @@ export class OrchestratorService extends EventEmitter {
       ...(Array.isArray(kept.images) && kept.images.length ? { images: kept.images as OrchestratorSendRequest['images'] } : {})
     }
     // Pressed by the person: their message now. Answered once the send is committed, not when the reply ends.
-    return await this.send(input, false, { threadId, source: 'setup-retry', awaitMode: 'ack', ...sender })
+    try {
+      return await this.send(input, false, { threadId, source: SETUP_RETRY_SOURCE, awaitMode: 'ack', ...sender })
+    } catch (error) {
+      // Refused before it was a turn (its provider is turned off): it stays kept for Retry, with the reason shown before.
+      if (failure && !existsSync(file)) {
+        writeSetupRetry(file, kept)
+        this.threadStore.setThreadSetupFailure(threadId, failure)
+      }
+      throw error
+    }
   }
 
   /**
@@ -16831,6 +16843,7 @@ export class OrchestratorService extends EventEmitter {
         // A message from another computer that waits is still that computer's: blocking it removes the item.
         ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}),
         ...(opts?.localSender ? { localSender: true } : {}),
+        ...(opts?.source === SETUP_RETRY_SOURCE ? { atFront: true } : {}),
         ...(opts?.bindDelivery ? { atFront: true, continuationOfRunId: opts.continuationOfRunId } : {}),
         ...(steerRunId ? { steerRunId } : {})
       })
@@ -17535,6 +17548,7 @@ export class OrchestratorService extends EventEmitter {
         runId: opts?.runId,
         permissionMode: opts?.permissionMode,
         origin,
+        ...(opts?.source === SETUP_RETRY_SOURCE ? { atFront: true } : {}),
         ...(approvalContinuation ? { atFront: true, continuationOfRunId: continued } : {}),
         ...(internal ? { internal: true } : {}),
         ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {})
@@ -17711,8 +17725,8 @@ export class OrchestratorService extends EventEmitter {
         if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(checkoutDir, error)
         throw error
       }
-      // A scheduled run that got past the check leaves a person's message kept for Retry alone.
-      if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+      // A turn nobody sent (a schedule, a wake) that got past the check leaves a person's message kept for Retry alone.
+      if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
       else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
       let gitBacked = false
       try {
@@ -17752,8 +17766,8 @@ export class OrchestratorService extends EventEmitter {
             throw error
           }
           session.projectCwd = session.workspace.projectPath
-          // A scheduled run that got set up leaves a person's message kept for Retry alone.
-          if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+          // A turn nobody sent (a schedule, a wake) that got set up leaves a person's message kept for Retry alone.
+          if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
           else this.clearSetupFailure(session.threadId, threadDir)
         } else {
           session.workspace = null

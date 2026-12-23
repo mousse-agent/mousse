@@ -12,6 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { folderAccess, type FolderAccessDeps } from '../../src/mms/files/folderAccess'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import type { DelegationToolHost } from '../../src/mms/run/mcp/appTools/delegation'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
+import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { Reconciler } from '../../src/mms/run/Reconciler'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { ListsSource } from '../../src/mms/bridge/live/lists'
@@ -70,7 +73,8 @@ function world(worktree: boolean) {
     await steps[input.prompt]?.(delegation!)
     return `reply to ${input.prompt}`
   })
-  const d = daemon = phase6Daemon(home, [pi])
+  const instances = new ProviderInstanceService()
+  const d = daemon = phase6Daemon(home, [pi], { instances })
   const project = d.projects.openProject(repo)
   const thread = d.store.createThread('T', project.id, repo)
   if (!worktree) d.store.setThreadWorktreeEnabled(thread.id, false)
@@ -83,7 +87,7 @@ function world(worktree: boolean) {
   let requests = 0
   const call = (method: string, params: Record<string, unknown>): Promise<unknown> => dispatchMethod(ctx, method, params)
   return {
-    d, pi, steps, project, thread, repo, call,
+    d, pi, steps, project, thread, repo, call, instances,
     /** A message as a window sends it: the answer says only that it was taken. */
     send: (content: string) => call('orchestrator.send', { threadId: thread.id, content, clientRequestId: `send-${requests += 1}`, await: 'ack' }),
     fork: () => call('thread.fork', { sourceThreadId: thread.id, clientRequestId: `fork-${requests += 1}` }),
@@ -212,6 +216,52 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(w.prompts()).toEqual([])
     expect(d.store.getThread(w.thread.id)?.setupFailure).toMatchObject({ retryable: true })
     await d.orch.retrySetup(w.thread.id)
+    await waitFor(() => w.prompts().length === 2, 'both messages')
+    expect(w.prompts().map((prompt) => /first|waited/.exec(prompt)?.[0])).toEqual(['first', 'waited'])
+  })
+
+  it('a finished subagent wakes the thread and leaves the message kept for Retry', async () => {
+    const w = world(worktree)
+    w.die()
+    await w.send('first')
+    await waitFor(() => w.runs()[0] === 'failed', 'the failure')
+    w.back()
+    w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'the subagent is done' } })
+    new Reconciler({ store: w.d.engine.store, outbox: w.d.engine.outbox, tools: w.d.engine.tools, capabilitiesFor: (id) => w.d.orch.capabilitiesForThread(id) }).runOnce()
+    await waitFor(() => w.runs()[1] === 'completed', 'the wake')
+    expect(w.failure()).toMatchObject({ retryable: true })
+    await w.call('orchestrator.retrySetup', { threadId: w.thread.id })
+    await waitFor(() => w.prompts().at(-1)?.includes('first') === true, 'the retry')
+    expect(w.failure()).toBeUndefined()
+  })
+
+  it('a Retry that is refused keeps the message for the next one', async () => {
+    const w = world(worktree)
+    w.die()
+    await w.send('first')
+    await waitFor(() => w.runs()[0] === 'failed', 'the failure')
+    const failure = w.failure()
+    w.back()
+    w.instances.setEntry('pi:openai', { driver: 'pi', enabled: false })
+    expect(await refusal(w.call('orchestrator.retrySetup', { threadId: w.thread.id }))).toMatch(/disabled|turned off/i)
+    expect(w.failure()).toEqual(failure)
+    w.instances.setEntry('pi:openai', { driver: 'pi', enabled: true })
+    await w.call('orchestrator.retrySetup', { threadId: w.thread.id })
+    await waitFor(() => w.prompts().length === 1, 'the retry')
+    expect(w.prompts()[0]).toMatch(/first/)
+  })
+
+  it('a Retry on a busy thread runs ahead of what waits in the queue', async () => {
+    const w = world(worktree)
+    w.die()
+    await w.send('first')
+    await w.send('waited')
+    await waitFor(() => w.runs()[0] === 'failed', 'the failure')
+    w.back()
+    const lease = tryAcquireExecutionLease(w.d.store.getThreadDir(w.thread.id)!, { source: 'git-operation' })!
+    await w.call('orchestrator.retrySetup', { threadId: w.thread.id })
+    await waitFor(() => w.d.orch.listQueue(w.thread.id).length === 2, 'the retry in the queue')
+    releaseExecutionLeaseHandle(lease)
     await waitFor(() => w.prompts().length === 2, 'both messages')
     expect(w.prompts().map((prompt) => /first|waited/.exec(prompt)?.[0])).toEqual(['first', 'waited'])
   })
