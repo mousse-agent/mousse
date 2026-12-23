@@ -78,3 +78,17 @@ describe('Group question messages', () => {
     for (const text of ['Hello.', '> quoted\n\nI agree.', 'Which?\n1. A\n2. B']) expect(botWordsAlone(text)).toBe(text)
   })
 })
+
+it('is still read as a question once a forgotten password was taken out of it', () => {
+  const cut = (text: string) => text.replaceAll('hunter2', '[removed at your request]').replaceAll('letmein', '[removed at your request]')
+  const label = (text: string) => ({ label: cut(text), detail: cut(`${'d'.repeat(110)} hunter2`) })
+  const made = groupQuestionOf({
+    question: cut(`${'q'.repeat(590)} hunter2`),
+    choices: [label('Use this account with hunter2'), label('hunter2'), label('letmein'), { label: 'Neither 🙂' }],
+    other: false
+  })
+  expect(made.choices.map((choice) => choice.label)).toEqual(['Use this account with [removed at your…', '[removed at your request]', 'Neither 🙂'])
+  expect(readGroupQuestion(groupQuestionText(made))?.question).toEqual(made)
+  // Made again from the bot's record, it is the same question.
+  expect(groupQuestionOf(made)).toEqual(made)
+})

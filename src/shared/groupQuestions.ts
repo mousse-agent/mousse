@@ -53,12 +53,31 @@ const quoted = (question: string, words: string) => `> ${question}\n\n${words}`
 const howToAnswer = ({ choices, other }: GroupQuestion) =>
   `To answer, mention me with ${choices.length ? `one of these${other ? ' or your own words' : ''}` : 'your own words'}.`
 
-/** What a bot asks, in the shape its message can carry: one line each. How often it was asked is only Mousse's to say. */
-export const groupQuestionOf = ({ question, choices, other }: GroupQuestion): GroupQuestion => ({
-  question: oneLine(question).replace(TIMES, ''),
-  choices: choices.map(({ label, detail }) => ({ label: oneLine(label), ...(detail && oneLine(detail) ? { detail: oneLine(detail) } : {}) })),
-  other
-})
+/** One line of at most `max`, as `isLine` counts it. */
+const lineOf = (text: string, max: number): string => {
+  const line = oneLine(text)
+  if (line.length <= max) return line
+  let kept = ''
+  for (const point of line) {
+    if (kept.length + point.length >= max) break
+    kept += point
+  }
+  return `${kept.trimEnd()}…`
+}
+
+/**
+ * What a bot asks, in the shape its message can carry: one line each, no longer than is read (`readGroupQuestion`), and
+ * each choice once. Taking a forgotten password out can make a line longer, or two choices the same. How often it was
+ * asked is only Mousse's to say.
+ */
+export function groupQuestionOf({ question, choices, other }: GroupQuestion): GroupQuestion {
+  const lines = choices.map(({ label, detail }) => ({ label: lineOf(label, MAX_CHOICE_LABEL_CHARS), ...(detail && oneLine(detail) ? { detail: lineOf(detail, MAX_CHOICE_DETAIL_CHARS) } : {}) }))
+  return {
+    question: lineOf(oneLine(question).replace(TIMES, ''), MAX_QUESTION_CHARS),
+    choices: lines.filter(({ label }, i) => lines.findIndex((line) => line.label === label) === i),
+    other
+  }
+}
 
 /** How many questions of a channel are remembered. */
 export const ASKED = 256
