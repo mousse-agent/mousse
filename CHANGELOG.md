@@ -102,6 +102,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
 - Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
 - A link to a thread on another of your computers now shows as that thread's name while you write, not as a long address.
+- The three dots under Working now say "Waiting…" until the agent starts its reply. "Thinking…" shows only while it thinks.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
 - A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
