@@ -10,7 +10,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, Thread } from '../../src/shared/types'
 
@@ -271,8 +271,15 @@ describe("a queued send another computer's thread never answers for", () => {
   const row = () => [...host.querySelectorAll<HTMLElement>('.queued-message')].find((item) => item.textContent?.includes('resume'))
   const rowButton = (label: string) => row()!.querySelector<HTMLButtonElement>(`button[aria-label^="${label}"]`)!
   const sentId = (call = 0) => (send.mock.calls[call] as [string, { requestId: string }])[1].requestId
-  /** Real turns of the event loop: the send hashes the message off this thread. */
-  const flush = async () => { for (let i = 0; i < 12; i++) await act(async () => { await new Promise((resolve) => setImmediate(resolve)) }) }
+  let digest: MockInstance<SubtleCrypto['digest']>
+  beforeEach(() => { digest = vi.spyOn(crypto.subtle, 'digest') })
+  /** Real turns of the event loop. The send hashes the message off this thread, which takes any time on a busy machine. */
+  const flush = async () => {
+    for (let i = 0; i < 12; i++) await act(async () => {
+      await Promise.allSettled(digest.mock.results.map((result) => result.value))
+      await new Promise((resolve) => setImmediate(resolve))
+    })
+  }
   const pass = async (ms: number, step = 5_000) => {
     for (let left = ms; left > 0; left -= step) await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(step, left)) })
     await flush()
@@ -296,7 +303,7 @@ describe("a queued send another computer's thread never answers for", () => {
     expect(send).toHaveBeenCalledOnce()
     expect(row()).toBeTruthy()
   }
-  afterEach(() => { vi.useRealTimers() })
+  afterEach(() => { vi.useRealTimers(); digest.mockRestore() })
 
   // The computer stays connected all along and answers nothing for 20 minutes, then answers again.
   it.each([
