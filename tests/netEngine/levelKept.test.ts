@@ -265,6 +265,18 @@ describe('a computer of the Mousse ID that comes back', () => {
     expect(saved(owner!, anew)).toMatchObject(WORK)
   }, 90_000)
 
+  it('starts from the default when its request to the account was refused', async () => {
+    const [owner, caller] = await Promise.all([computer(fabric, 'id-refused-owner'), computer(fabric, 'id-refused-caller')])
+    const first = await listed(owner!, caller!, 'f')
+    await give(owner!, first, FULL)
+    const request = `account-${caller!.endpoint}-${caller!.endpoint}`
+    owner!.fake!.emit({ ev: 'approval.ended', kind: 'account', request, reason: 'denied' })
+    await eventually(() => expect(['connected', 'accepted']).not.toContain(peersOf(owner!).get(first)?.state))
+    const second = await listed(owner!, caller!, '0')
+    expect(second).not.toBe(first)
+    expect(saved(owner!, second)).toMatchObject(WORK)
+  }, 90_000)
+
   it('starts from the default when it was removed, blocked or not, however it comes back', async () => {
     const [owner, caller] = await Promise.all([computer(fabric, 'id-gone-owner'), computer(fabric, 'id-gone-caller')])
     const first = await listed(owner!, caller!, 'c')

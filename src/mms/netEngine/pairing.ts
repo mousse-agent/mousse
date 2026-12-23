@@ -2358,7 +2358,8 @@ export class EnginePairing {
   /**
    * The account lets this device in no more: its row goes. A computer this one also calls is forgotten by the helper
    * first, and the row says so until it is (`forgetting`): a record left behind would go on calling a computer the
-   * account linked, and keep the account from linking the two again. `keepAccess` as in `EnginePeerStore.prune`.
+   * account linked, and keep the account from linking the two again. `keepAccess` as for `EnginePeerStore.prune`: not
+   * when this owner answered Block, or an owner of the account refused the device.
    */
   async dropAccountRow(row: EnginePeerRow, keepAccess = false): Promise<void> {
     const { peers } = this.port
