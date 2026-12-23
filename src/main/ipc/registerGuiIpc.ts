@@ -2628,16 +2628,10 @@ export function registerGuiIpc(
     },
     log: (line) => console.warn(line)
   })
-  const answerQuestions = async (requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown): Promise<QuestionAnswerOutcome> => {
-    const res = await answerSender.send({ requestId, answers, threadId, attachments })
-    const busy = activityTrackerFor().getBusyThreadId()
-    if (res.ok && busy) setThreadActivity(busy, 'processing')
-    return res
-  }
   registerHandler(
     'orchestrator:answerQuestions',
     async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown) => {
-      const outcome = await answerQuestions(requestId, answers, threadId)
+      const outcome = await answerSender.send({ requestId, answers, threadId })
       // Not through (still being sent, or refused on the way): the request still waits, so the caller keeps its prompt,
       // as it does for any call that fails.
       if (!outcome.ok && (outcome.reason === 'not_sent' || outcome.reason === 'failed')) throw new Error(outcome.message ?? 'The answer was not sent.')
@@ -2648,7 +2642,7 @@ export function registerGuiIpc(
   // the card says who decided what (SPEC §17.4).
   registerHandler(
     'orchestrator:answerQuestionsDetailed',
-    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown) => answerQuestions(requestId, answers, threadId, attachments)
+    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown) => answerSender.send({ requestId, answers, threadId, attachments })
   )
   registerHandler('orchestrator:dismissQuestions', async (_e, requestId: string, threadId?: unknown) => {
     // Dismissed: an answer to it that has not gone through yet is never sent later.
