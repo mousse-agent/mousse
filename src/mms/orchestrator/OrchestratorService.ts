@@ -99,7 +99,7 @@ import { EventEmitter } from 'events'
 import { v4 as uuidv4 } from 'uuid'
 import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
-import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
+import { CARRIES_ON_SOURCES, isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
 import { childBusy, childHoldReasons, currentRun, deleteRunResults, readRunResultText } from '../run/delegation/hold'
 import { SettleNotices, type PlannedSettleNotice } from './settleNotices'
 import { decideUsageLimit, usageLimitOf, type UsageLimitDecision } from '../run/pausePolicy'
@@ -182,7 +182,7 @@ import { harnessAppError, isProviderTurnCap, isRetriesExhausted, PROVIDER_TURN_C
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
 import { planWakeNotice, type NoticeContext } from '../run/delegation/notice'
 import { acknowledgeRows } from '../run/terminal'
-import { cancelQueuedWakes, deliverAtToolBoundary, pendingWakeEffects, releaseToolBoundary, wakeThreads } from '../run/delegation/wake'
+import { cancelQueuedWakes, deliverAtToolBoundary, markSetupFailed, pendingWakeEffects, redeliverAfterSetup, releaseToolBoundary, setupFailedLast, wakeThreads } from '../run/delegation/wake'
 import { isBotParentRow, withoutBotParentRows } from '../run/delegation/botPort'
 import { taskCheckpoint } from '../run/delegation/checkpoint'
 import { forkedReviewPreamble, remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
@@ -305,7 +305,7 @@ import {
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
-import { inboxCauses, rootedInWebhook, runEngineTreeFacts } from '../run/webhookProvenance'
+import { inboxCauses, rootedInWebhook, runEngineTreeFacts, runLineage, startingRows } from '../run/webhookProvenance'
 import { allowsOrchestrationActions, buildModeChangeNotice, chatModeEquals, getChatModeLabel, getLastUserChatMode, normalizeChatMode } from '../../shared/chatMode'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
@@ -1437,6 +1437,8 @@ function durableSendInput(input: OrchestratorSendInput): OrchestratorSendInput {
 
 /** The thread folder's copy of a message whose worktree could not be set up, for Retry (`OrchestratorService.retrySetup`). */
 const SETUP_RETRY_FILE = 'setup-retry.json'
+/** What Retry sends its message as (`OrchestratorService.retrySetup`): when it must wait, it goes ahead of the queue. */
+const SETUP_RETRY_SOURCE = 'setup-retry'
 /** How long a bot's or agent's `thread_create` / `thread_send` waits for the thread's worktree to be set up. */
 const SETUP_WAIT_MS = 45_000
 /** How long a setup's outcome is kept for a waiter that asks after it ended. */
@@ -4783,18 +4785,22 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A subagent result could not be delivered after every attempt (`restoreUndeliveredRows`): the
-   * thread gets a visible notice, so the result is never silently lost. The result itself is intact
-   * and readable with `task_status`.
+   * A subagent result or a note could not be delivered after every attempt (`restoreUndeliveredRows`): the
+   * thread gets a visible notice, so it is never silently lost. A result itself is intact and readable with
+   * `task_status`; what failed because the thread's folder could not be set up comes with a later turn (`redeliverAfterSetup`).
    */
   private noteUndeliveredResult(event: ThreadEvent): void {
     try {
-      const { delegationId, attempts } = event.payload as { delegationId?: string | null; attempts?: number }
+      const { inboxId, delegationId, attempts } = event.payload as { inboxId?: string; delegationId?: string | null; attempts?: number }
+      const row = inboxId ? this.runEngine.inbox.get(inboxId) : null
+      const comesLater = row !== null && setupFailedLast(row) && !this.isSubagentThread(event.threadId)
       const delegation = delegationId ? this.runEngine.delegations.get(delegationId) : null
       const title = delegation ? this.titleOf(delegation.childThreadId) : undefined
       const session = this.getOrCreateSession(event.threadId)
       this.sessionAls.run(session, () => this.addSystemMessage(
-        `The result of ${title ? `subagent "${title}"` : 'a subagent'} could not be delivered after ${attempts ?? 'several'} attempts. Read it with thread_wait${delegationId ? ` (delegationId ${delegationId})` : ''}.`
+        `${delegationId ? `The result of ${title ? `subagent "${title}"` : 'a subagent'}` : 'A note to this thread'} could not be delivered after ${attempts ?? 'several'} attempts.` +
+          (comesLater ? " It is delivered once this thread's folder can be used again and a message runs here." : '') +
+          (delegationId ? ` Read it with thread_wait (delegationId ${delegationId}).` : '')
       ))
     } catch (error) {
       console.warn('undelivered result notice could not be written', { threadId: event.threadId, error: error instanceof Error ? error.message : String(error) })
@@ -8539,7 +8545,8 @@ export class OrchestratorService extends EventEmitter {
    * lets the calling computer's agents change. Either way the Stop ends everything below the thread too, so every thread
    * there where a person's work runs must be one `reaches` lets them change. Anything else, such as a person's turn, is
    * left as it is. Leaving it is no failure: the answer says what was stopped. Only a run the engine would stop (running
-   * or paused) is aimed at, so a Stop that stops nothing touches nothing (a goal, a compaction).
+   * or paused) is aimed at, so a Stop that stops nothing touches nothing (a goal, a compaction). A Stop that names no run,
+   * of a subagent's thread whose last turn has ended, ends the background work that turn left, as on one computer.
    */
   async stopForRemoteAgent(
     threadId: string,
@@ -8549,14 +8556,25 @@ export class OrchestratorService extends EventEmitter {
     const remote = options.actor.remote
     if (!remote) throw new Error('stopForRemoteAgent needs an agent on another computer.')
     const engine = this.runEngine
-    const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
-    if (!run || run.threadId !== threadId || !(run.status === 'paused' || engine.getActiveRun(threadId)?.runId === run.runId)) return { stopped: false, left: 'run_not_active' }
+    const live = runId ? engine.getRun(runId) : engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
+    const stoppable = live?.threadId === threadId && (live.status === 'paused' || engine.getActiveRun(threadId)?.runId === live.runId)
+    const run = stoppable ? live : runId ? undefined : this.endedRunWithWork(threadId, remote.node)
+    if (!run) return { stopped: false, left: 'run_not_active' }
     const reaches = options.reaches ?? (() => false)
-    const mayStopThread = this.runStartedByAgentOf(run, remote.node) || (options.anyRun === true && reaches(threadId))
-    if (!mayStopThread || !this.reachesBelow(engine, threadId, reaches))
+    const mayStopThread = this.runComesFromAgentOf(run, remote.node) || (options.anyRun === true && reaches(threadId))
+    if (!mayStopThread || !this.reachesBelow(engine, threadId, remote.node, reaches))
       return { stopped: false, runId: run.runId, left: 'not_started_by_this_computer' }
-    const result = await this.stopThread(threadId, 'agent', { runId: run.runId, clientRequestId: options.clientRequestId, actor: options.actor })
-    return { stopped: result.status === 'stopped', runId: run.runId }
+    const result = await this.stopThread(threadId, 'agent', { ...(stoppable ? { runId: run.runId } : {}), clientRequestId: options.clientRequestId, actor: options.actor })
+    return { stopped: stoppable ? result.status === 'stopped' : result.ok, runId: run.runId }
+  }
+
+  /** The last turn of a subagent of an agent on computer `node`, when it ended and left work running in the background. */
+  private endedRunWithWork(threadId: string, node: string): RunRecord | undefined {
+    const started = this.threadStore?.getThread(threadId)?.startedFrom
+    if (started?.node !== node || !started.agent?.subagent) return undefined
+    const work = this.backgroundWork(threadId)
+    if (!work.busy && !work.items.length) return undefined
+    return this.runEngine.listRuns(threadId, { limit: 50 }).find((run) => run.status !== 'queued')
   }
 
   /**
@@ -8564,10 +8582,30 @@ export class OrchestratorService extends EventEmitter {
    * run that is not an agent's, and that a Stop ends: running or paused) is one `reaches` lets the agent change. Work an
    * agent started there is part of what the Stop is for.
    */
-  private reachesBelow(engine: RunEngine, threadId: string, reaches: (threadId: string) => boolean): boolean {
+  private reachesBelow(engine: RunEngine, threadId: string, node: string, reaches: (threadId: string) => boolean): boolean {
     const subtree = engine.subtreeDepths(threadId)
     return engine.store.listNonTerminalRuns().every((run) =>
-      run.threadId === threadId || !subtree.has(run.threadId) || run.status === 'queued' || run.outcome?.sentByAgent === true || reaches(run.threadId))
+      run.threadId === threadId || !subtree.has(run.threadId) || run.status === 'queued' || run.outcome?.sentByAgent === true || reaches(run.threadId) || this.runComesFromAgentOf(run, node))
+  }
+
+  /**
+   * Whether the run is the work of an agent on computer `node`: its message started it, or started what the run comes from
+   * (the turn that gave a subagent its task, or whose subagent's result woke this one), or was the last message in the
+   * thread before a turn that work there started by itself (a monitor's notice, a provider's own continuation).
+   */
+  private runComesFromAgentOf(run: RunRecord, node: string): boolean {
+    const engine = this.runEngine
+    const lineage = runLineage(runEngineTreeFacts(engine), run.runId).flatMap(({ runId }) => engine.getRun(runId) ?? [])
+    if (lineage.some((from) => this.runStartedByAgentOf(from, node))) return true
+    // A late steer that was started to deliver notices is one more notice; one without them is somebody's message,
+    // whatever joined it since.
+    const carriesOn = (turn: RunRecord): boolean =>
+      CARRIES_ON_SOURCES.has(turn.source) || (turn.source === 'steer-late' && startingRows(engine, turn.runId).length > 0)
+    const first = lineage.at(-1) ?? run
+    if (!carriesOn(first)) return false
+    // Any other turn in between, such as a person's goal, is where the work comes from.
+    const sent = engine.listRuns(first.threadId, { limit: 200 }).find((earlier) => earlier.ordinal < first.ordinal && !carriesOn(earlier))
+    return sent !== undefined && this.runStartedByAgentOf(sent, node)
   }
 
   /** Whether an agent's message from computer `node` started the run: the run is an agent's and records that computer. */
@@ -12594,6 +12632,7 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       console.warn('a setup retry could not be told', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
+    const failure = this.threadStore.getThread(threadId)?.setupFailure
     this.threadStore.setThreadSetupFailure(threadId, undefined)
     const input: OrchestratorSendRequest = {
       content: kept.content,
@@ -12601,7 +12640,16 @@ export class OrchestratorService extends EventEmitter {
       ...(Array.isArray(kept.images) && kept.images.length ? { images: kept.images as OrchestratorSendRequest['images'] } : {})
     }
     // Pressed by the person: their message now. Answered once the send is committed, not when the reply ends.
-    return await this.send(input, false, { threadId, source: 'setup-retry', awaitMode: 'ack', ...sender })
+    try {
+      return await this.send(input, false, { threadId, source: SETUP_RETRY_SOURCE, awaitMode: 'ack', ...sender })
+    } catch (error) {
+      // Refused before it was a turn (its provider is turned off): it stays kept for Retry, with the reason shown before.
+      if (failure && !existsSync(file)) {
+        writeSetupRetry(file, kept)
+        this.threadStore.setThreadSetupFailure(threadId, failure)
+      }
+      throw error
+    }
   }
 
   /**
@@ -16831,6 +16879,7 @@ export class OrchestratorService extends EventEmitter {
         // A message from another computer that waits is still that computer's: blocking it removes the item.
         ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}),
         ...(opts?.localSender ? { localSender: true } : {}),
+        ...(opts?.source === SETUP_RETRY_SOURCE ? { atFront: true } : {}),
         ...(opts?.bindDelivery ? { atFront: true, continuationOfRunId: opts.continuationOfRunId } : {}),
         ...(steerRunId ? { steerRunId } : {})
       })
@@ -17485,9 +17534,11 @@ export class OrchestratorService extends EventEmitter {
       const staysQueued = Boolean(queueItemId) && (!displayUserMessage || Boolean(opts?.fromInbox || opts?.settleNotice?.length || opts?.backgroundNotice?.length))
       const kept = this.recordSetupFailure(session.threadId, threadDir, request, error, {
         runId: opts?.runId,
-        // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
-        retryable: !staysQueued && !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId)
+        // A scheduled occurrence keeps no copy for Retry (the job's next run is its retry), nor does a wake: its notices
+        // are delivered again.
+        retryable: !staysQueued && !opts?.schedule && opts?.source !== 'wake' && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId)
       })
+      if (opts?.source === 'wake' && opts.runId) markSetupFailed(this.runEngine.store, this.runEngine.outbox, opts.runId)
       // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed.
       if (kept && queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
     }
@@ -17535,6 +17586,7 @@ export class OrchestratorService extends EventEmitter {
         runId: opts?.runId,
         permissionMode: opts?.permissionMode,
         origin,
+        ...(opts?.source === SETUP_RETRY_SOURCE ? { atFront: true } : {}),
         ...(approvalContinuation ? { atFront: true, continuationOfRunId: continued } : {}),
         ...(internal ? { internal: true } : {}),
         ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {})
@@ -17711,8 +17763,8 @@ export class OrchestratorService extends EventEmitter {
         if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(checkoutDir, error)
         throw error
       }
-      // A scheduled run that got past the check leaves a person's message kept for Retry alone.
-      if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+      // A turn nobody sent (a schedule, a wake) that got past the check leaves a person's message kept for Retry alone.
+      if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
       else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
       let gitBacked = false
       try {
@@ -17752,8 +17804,8 @@ export class OrchestratorService extends EventEmitter {
             throw error
           }
           session.projectCwd = session.workspace.projectPath
-          // A scheduled run that got set up leaves a person's message kept for Retry alone.
-          if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+          // A turn nobody sent (a schedule, a wake) that got set up leaves a person's message kept for Retry alone.
+          if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
           else this.clearSetupFailure(session.threadId, threadDir)
         } else {
           session.workspace = null
@@ -17769,6 +17821,8 @@ export class OrchestratorService extends EventEmitter {
 
     turnBoundaryMark(session.threadId, 'workspace')
     this.noteSetupOutcome(session.threadId, opts?.runId, true)
+    // Not in a subagent's thread: its task has told the parent already, and the turn would answer the parent's next task.
+    if (!this.isSubagentThread(session.threadId)) redeliverAfterSetup(this.runEngine.store, session.threadId)
     // Messages queued while the turn was set up.
     this.refreshSessionQueueFromDisk(session)
 

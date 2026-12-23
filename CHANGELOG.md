@@ -7,6 +7,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
+- A message that waits for Retry because its folder could not be set up is no longer lost when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
+- A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
+- An edited message that cannot be sent is now kept in the composer, with its pictures and files.
+- When Mousse restarts or closes just as it stops an agent, that agent no longer stays behind on your computer, frozen and using memory.
 - Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
 - The messages waiting in the queue now run after every turn that ends, also one sent from your phone, one whose phone lost its connection, and a workflow that failed to start.
 - After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
@@ -14,6 +18,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
 - A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
 - A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
+- On Linux, a Mousse you start from another app's terminal now opens itself. Before, when that app was an AppImage, that app could open instead.
 - A message another agent sends to a thread now shows as one small line you can click to read, not as a big message in your chat. While it waits it stays apart from your own queued messages.
 - Commands that Claude's subagents run in the background no longer fill the chat with "finished" rows and the line that Claude did not respond. The thread still shows Waiting while the subagents work.
 - Threads, pictures and files on another of your computers open and send again when the two connect through Mousse's relay. Before, that computer answered "refused this request" a minute after connecting, whatever you had allowed. Update both computers.
@@ -43,7 +48,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
+- A subagent on another computer now really stops when you stop it, also when only its background work or its own subagents are still running, and its answer is no longer lost when that computer misses one request.
 - An agent that waits for news about a pull request is now woken when Mousse stops watching it, for example because it can no longer be read. Before, it kept waiting and nothing told it.
+- Cloning a repository now shows what Git is doing, how far along it is, the size and the speed, on this computer or another one. You can cancel it, a slow clone is no longer cut off after a minute, and if it fails Mousse says why and what to do next.
 - Mousse no longer stops when an agent's question runs out of time while the database fails, or when another program holds the automations list at that moment.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.

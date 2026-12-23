@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { withoutForeignAppImageMounts } from '../../cli/appImageMounts'
+import { APP_IMAGE_VARIABLES, withoutForeignAppImageMounts } from '../../cli/appImageMounts'
 
 /** Variables a running Claude Code session sets for the commands it starts. */
 export const CLAUDE_SESSION_MARKERS = [
@@ -25,8 +25,6 @@ const SESSION_SIGN_IN = [
   'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
   'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR'
 ]
-/** What an AppImage tells the program inside it about itself. */
-const APP_IMAGE = ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']
 /** What describes the program that started Mousse (a shell, its terminal window, npm), not the person's setup. */
 const STARTER = ['INIT_CWD', 'SHLVL', 'OLDPWD', '_', 'CHROME_DESKTOP', 'ORIGINAL_XDG_CURRENT_DESKTOP', 'AI_AGENT']
 /** What the agent library sets on Mousse itself when it loads (compared in capitals). */
@@ -36,7 +34,7 @@ const OTHER_TERMINAL = [
   'TERM', 'COLORTERM', 'COLORFGBG', 'TERMINFO', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'TERM_SESSION_ID', 'LC_TERMINAL', 'LC_TERMINAL_VERSION',
   'VTE_VERSION', 'WINDOWID', 'TMUX', 'TMUX_PANE', 'STY', 'WT_SESSION', 'WT_PROFILE_ID'
 ]
-const DROPPED = new Set([...CLAUDE_SESSION_MARKERS, ...SESSION_SIGN_IN, ...APP_IMAGE, ...STARTER, ...AGENT_LIBRARY, ...OTHER_TERMINAL])
+const DROPPED = new Set([...CLAUDE_SESSION_MARKERS, ...SESSION_SIGN_IN, ...APP_IMAGE_VARIABLES, ...STARTER, ...AGENT_LIBRARY, ...OTHER_TERMINAL])
 const DROPPED_PREFIX = /^(?:VSCODE_|ELECTRON_|MOUSSE_|npm_|ITERM_|KITTY_|KONSOLE_|WEZTERM_|GHOSTTY_|ALACRITTY_)/iu
 
 /**

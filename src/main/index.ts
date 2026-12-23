@@ -4,6 +4,7 @@ import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
 
+import { forgetForeignAppImage } from '../cli/appImageMounts'
 import { detectCliMode, stripCliModeArgs } from '../cli/cliLaunch'
 import { configureElectronContext, configureWindowlessElectron, finishElectronCli } from '../cli/electronContext'
 import { guardCliProcess } from '../cli/cliProcessGuard'
@@ -103,6 +104,8 @@ function electronCliArgv(): string[] {
   return stripCliModeArgs(raw)
 }
 
+// Before anything reads them: the AppImage variables of another app that started this one are not its own.
+forgetForeignAppImage()
 // `$MOUSSE_HOME/bin/mousse-helper` on a Linux AppImage install runs the AppImage file with `--net-helper`: this process
 // becomes the network helper before anything else runs. It goes on only when that failed, to exit.
 const helperStartFailed = startNetHelperInstead(app)

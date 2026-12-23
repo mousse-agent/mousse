@@ -28,8 +28,9 @@ import { readOnlyOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRe
  *   `threads.backgroundWork`: a background command or monitor its agent left will wake it), then end the stand-in with
  *   the status of the last turn there and the last answer, so the task publishes and the parent hears exactly as for a
  *   local subagent;
- * - `stopping`: the task ended here first (a Stop, a cancel, the time limit): tell the run there to stop. The row stays
- *   until that computer took the Stop, also across restarts; the subagent's row shows the Stop as requested meanwhile.
+ * - `stopping`: the task ended here first (a Stop, a cancel, the time limit): tell the run there to stop, or the thread
+ *   once that run is over and only the work it left goes on. The row stays until that computer took the Stop, also across
+ *   restarts; the subagent's row shows the Stop as requested meanwhile, and says so when that computer left it running.
  *
  * Besides the tasks, it keeps each subagent's thread there expiring with its root thread here (`remote_expiry`, issue
  * #685): the expiry is set there right after the thread is made, and every later change or removal is sent until that
@@ -95,7 +96,11 @@ const EXPIRY_SOONEST_MS = 90_000
  * before it is left open: past it, a person there is taken to be working in it.
  */
 export const REMOTE_ARCHIVE_WAIT_MS = 2 * 60_000
-
+/**
+ * How often in a row the answer of a finished task may fail to be read, while its computer answers the other reads,
+ * before the task ends without it and says so.
+ */
+const ANSWER_READS = 5
 
 function codeOf(error: unknown): string {
   return error instanceof DomainRpcError ? error.code : 'remote_error'
@@ -103,6 +108,8 @@ function codeOf(error: unknown): string {
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+/** Not reached, or no answer that says what happened: asked again on a later pass. */
+const isTransient = (error: unknown): boolean => !(error instanceof DomainRpcError) || REMOTE_START_TRANSIENT.has(error.code)
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** The far run's status as the stand-in's terminal status. */
@@ -139,8 +146,8 @@ export class RemoteSubagents {
   private readonly inFlight = new Set<string>()
   /** Per stand-in, the archive change on its way there: each one waits for the one before it (`inArchiveOrder`). */
   private readonly archiveQueue = new Map<string, Promise<unknown>>()
-  /** Tasks whose run there ended while the thread there still works for them (`workAfterRun`). */
-  private readonly waitingThere = new Set<string>()
+  /** How often in a row the answer of an ended task could not be read (`ANSWER_READS`), by delegation id. */
+  private readonly answerReads = new Map<string, number>()
 
   constructor(private readonly deps: RemoteSubagentsDeps) {}
 
@@ -256,12 +263,19 @@ export class RemoteSubagents {
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = undefined
-      this.passing = this.pass().finally(() => {
-        this.passing = undefined
-        const next = this.again ? 0 : this.deps.pollMs ?? 4_000
-        this.again = false
-        if (this.records.hasOpen() || this.expiry.hasPending() || this.archives.hasPending()) this.schedule(next)
-      })
+      this.passing = this.pass()
+        .then(() => this.records.hasOpen() || this.expiry.hasPending() || this.archives.hasPending())
+        .catch((error: unknown) => {
+          // A read of the database failed: what is open is followed on, or its end would never be heard.
+          console.warn('a pass over the subagents on other computers failed; it runs again', { error: messageOf(error) })
+          return true
+        })
+        .then((open) => {
+          this.passing = undefined
+          const next = this.again ? 0 : this.deps.pollMs ?? 4_000
+          this.again = false
+          if (open) this.schedule(next)
+        })
     }, ms)
     this.timer.unref?.()
   }
@@ -274,7 +288,7 @@ export class RemoteSubagents {
     return this.deps.engine.remoteArchive
   }
 
-  /** One pass over every open task, then every expiry still to send. Never throws. */
+  /** One pass over every open task, then every expiry still to send. Throws only when the database cannot be read or written. */
   async pass(): Promise<void> {
     for (const listed of this.records.listOpen()) {
       if (this.closed) return
@@ -460,7 +474,7 @@ export class RemoteSubagents {
     this.records.update(record.delegationId, { state })
     if (state === 'done') {
       this.seen.delete(record.delegationId)
-      this.waitingThere.delete(record.delegationId)
+      this.answerReads.delete(record.delegationId)
     }
     this.deps.changed(record.childThreadId)
   }
@@ -621,7 +635,6 @@ export class RemoteSubagents {
     const after = await this.workAfterRun(record, run)
     if (after === 'retry') return
     if (after === 'busy' || after.status === 'paused') {
-      this.waitingThere.add(record.delegationId)
       if (await this.pastLimitWhileWaiting(record)) return
       if (after !== 'busy') {
         this.notifyUsageLimit(record, after)
@@ -629,10 +642,21 @@ export class RemoteSubagents {
       }
       return this.stillWorking(record, 'running', stamp)
     }
-    this.waitingThere.delete(record.delegationId)
     const final = String(after.status) as RunStatus
     // The text after the task's own message: the last answer, of whichever turn gave it.
-    const text = await this.resultText(record, run)
+    let text: string | undefined
+    try {
+      text = await this.resultText(record, run)
+    } catch (error) {
+      const reads = (this.answerReads.get(record.delegationId) ?? 0) + 1
+      if (isTransient(error) && reads < ANSWER_READS) {
+        // Its end is known and its answer is not: the task stays open until both are, or the answer would be lost.
+        this.answerReads.set(record.delegationId, reads)
+        this.records.update(record.delegationId, { ...stamp, lastError: messageOf(error) })
+        return
+      }
+      text = `[The task ended, but its answer could not be read from ${name} (${messageOf(error)}). Read it in its thread there: ${qualifyId(record.node, record.remoteThreadId!)}.]`
+    }
     const outcome = isRecord(after.outcome) ? after.outcome : {}
     const ended: RunOutcome = {
       ...(typeof outcome.error === 'string' ? { error: `On ${name}: ${outcome.error}` } : {}),
@@ -707,7 +731,7 @@ export class RemoteSubagents {
     try {
       work = await this.call(record, 'threads.backgroundWork', { threadId: record.remoteThreadId })
     } catch (error) {
-      if (!(error instanceof DomainRpcError) || REMOTE_START_TRANSIENT.has(error.code)) {
+      if (isTransient(error)) {
         this.records.update(record.delegationId, { lastError: messageOf(error) })
         return 'retry'
       }
@@ -745,8 +769,12 @@ export class RemoteSubagents {
         if (!TERMINAL_RUN_STATUSES.has(String(newest.status) as RunStatus)) return 'busy'
         return newest
       }
-    } catch {
-      /* the task's own run stands */
+    } catch (error) {
+      if (!busy && isTransient(error)) {
+        this.records.update(record.delegationId, { lastError: messageOf(error) })
+        return 'retry'
+      }
+      /* refused: the task's own run stands */
     }
     return busy ? 'busy' : run
   }
@@ -772,16 +800,14 @@ export class RemoteSubagents {
     return { node, ...(self ? { self } : {}) }
   }
 
-  /** The far run's final message, with where its work is when it had a worktree there. */
+  /**
+   * The far run's final message, with where its work is when it had a worktree there. Throws when that computer did not
+   * give the message; a workspace it refuses to name is left out.
+   */
   private async resultText(record: RemoteSubagentRecord, run: Record<string, unknown>): Promise<string | undefined> {
-    let text: string | undefined
-    try {
-      // Named as a window here reads that thread: its links open here, and a parent that sends one back names it there.
-      const snapshot = qualifyRoutedResult('thread.snapshot', await this.call(record, 'thread.snapshot', { threadId: record.remoteThreadId, transcript: true }), this.context(record.node))
-      text = finalAssistantText(isRecord(snapshot) ? snapshot.messages : undefined, typeof run.userMessageId === 'string' ? run.userMessageId : null)
-    } catch {
-      /* the status still ends the task; the text can be read on that computer */
-    }
+    // Named as a window here reads that thread: its links open here, and a parent that sends one back names it there.
+    const snapshot = qualifyRoutedResult('thread.snapshot', await this.call(record, 'thread.snapshot', { threadId: record.remoteThreadId, transcript: true }), this.context(record.node))
+    const text = finalAssistantText(isRecord(snapshot) ? snapshot.messages : undefined, typeof run.userMessageId === 'string' ? run.userMessageId : null)
     if (!record.worktree) return text
     try {
       const status = await this.call(record, 'workspace.getStatus', { threadId: record.remoteThreadId })
@@ -790,25 +816,34 @@ export class RemoteSubagents {
         const head = typeof metadata.headSha === 'string' ? ` at ${metadata.headSha.slice(0, 12)}` : ''
         return `${text ?? ''}\n\n[The work is on branch ${metadata.branch}${head} on ${this.computerName(record.node)}.]`.trim()
       }
-    } catch {
+    } catch (error) {
+      // Not read this time: tried again like the message, and at last left out.
+      if (isTransient(error) && (this.answerReads.get(record.delegationId) ?? 0) + 1 < ANSWER_READS) throw error
       /* no workspace to name */
     }
     return text
   }
 
-  /** Tells the far run (or thread) to stop; `done` once that computer accepted it. */
+  /**
+   * Tells the far run to stop, then the thread when that run is over: what it left running there (its background work, a
+   * turn that work started) is the task's too, whether or not this computer had read the run's end. `done` once that
+   * computer answered; when it left the work running (a person there works in the thread), the row says so.
+   */
   private async stopThere(record: RemoteSubagentRecord): Promise<void> {
     if (!record.remoteThreadId) return this.setState(record, 'done')
-    // A task whose run there ended and that waits on its background work: the run is over, so the Stop is the thread's,
-    // which ends what it left running there.
-    const thread = this.waitingThere.has(record.delegationId)
+    const stop = (runId?: string): Promise<unknown> => this.call(record, 'orchestrator.abort', {
+      threadId: record.remoteThreadId,
+      ...(runId ? { runId } : {}),
+      clientRequestId: `remote-subagent:${record.delegationId}:stop${runId ? '' : '-thread'}`,
+      ...this.markOf(record)
+    })
+    const leftBecause = (answer: unknown): unknown => isRecord(answer) && answer.stopped === false ? answer.left : undefined
     try {
-      await this.call(record, 'orchestrator.abort', {
-        threadId: record.remoteThreadId,
-        ...(record.remoteRunId && !thread ? { runId: record.remoteRunId } : {}),
-        clientRequestId: `remote-subagent:${record.delegationId}:stop`,
-        ...this.markOf(record)
-      })
+      let left = record.remoteRunId ? leftBecause(await stop(record.remoteRunId)) : 'run_not_active'
+      // A later task on the same thread is its own: only the run named above was this task's.
+      if (left === 'run_not_active' && !this.hasLaterTask(record)) left = leftBecause(await stop())
+      if (left === 'not_started_by_this_computer')
+        this.records.update(record.delegationId, { lastError: `${this.computerName(record.node)} did not stop it: someone there is working in its thread, or in one below it.` })
       this.setState(record, 'done')
     } catch (error) {
       const code = codeOf(error)
@@ -816,5 +851,11 @@ export class RemoteSubagents {
       if (code === 'run_not_found' || code === 'thread_not_found') return this.setState(record, 'done')
       this.records.update(record.delegationId, { lastError: messageOf(error) })
     }
+  }
+
+  /** Whether the parent gave the subagent another task after this one, which now works in the same thread there. */
+  private hasLaterTask(record: RemoteSubagentRecord): boolean {
+    const tasks = this.records.listForChildThread(record.childThreadId)
+    return tasks.slice(tasks.findIndex((task) => task.delegationId === record.delegationId) + 1).some((task) => task.state !== 'done')
   }
 }

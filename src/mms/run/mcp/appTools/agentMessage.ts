@@ -20,7 +20,7 @@ export const AGENT_MESSAGE_PREFIX = '[Message from an agent in thread'
 /** Ends it: everything between the label and this line was written by the sending agent, and nothing after it was. */
 export const AGENT_MESSAGE_END = '[End of message from an agent]'
 
-/** What the receiving agent does with the message: no second routing of a request the sender already routed (T3 Code #28999). */
+/** What the receiving agent does with the message: no second routing of a request the sender already routed. */
 const AGENT_MESSAGE_DUTY = 'Do the work it asks for. Where it relays a user request, that agent already handled the routing, so do not route it again.'
 
 /** Added to the header when the sender set `notify: true`, so the receiver reports in its final reply instead of calling `thread_send` back. */

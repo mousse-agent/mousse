@@ -35,7 +35,7 @@ import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError,
 import { capDaemonStartupOutput } from '../startupLog'
 import { installElectronDaemonQuit } from '../electronDaemonLifetime'
 import { resolveDaemonHostInvocation } from '../daemonHost'
-import { dropForeignAppImageMounts } from '../appImageMounts'
+import { dropForeignAppImageMounts, forgetForeignAppImage } from '../appImageMounts'
 import { MmsProtocolServer } from '../../mms/protocol'
 import { prepareMemoryMonitor } from '../../mms/diagnostics/startMemoryMonitor'
 import { remoteUpdatesFor } from '../../mms/updates/remoteUpdates'
@@ -355,6 +355,7 @@ async function runForeground(homeFlag?: string): Promise<void> {
   // Started by the app, whose startup log takes stdout and stderr for the daemon's whole life: keep it bounded.
   capDaemonStartupOutput()
   // Before anything starts a program: the app that started the service may quit and take its mount with it.
+  forgetForeignAppImage()
   dropForeignAppImageMounts()
   // The window client that started this daemon chose its owner token (`DAEMON_OWNER_TOKEN_ENV`).
   // Dropped here so nothing the daemon starts inherits it.
