@@ -240,7 +240,7 @@ fi
       'ssh',
       [...b.sshArgs, 'mousse-owner', '~/.zed_server/zed-remote-server proxy --identifier test'],
       {
-        env: { PATH: process.env.PATH, HOME: b.userHome },
+        env: { PATH: b.path, HOME: b.userHome },
         stdio: ['pipe', 'pipe', 'pipe']
       }
     )
