@@ -44,6 +44,8 @@ interface Terminal {
   reader?: LiveReader
   /** The newest output handed to the windows: anything at or before it is not delivered again. */
   last: number
+  /** Whether the terminal is used on this computer, as its owner said last; nothing when it is used nowhere. */
+  here?: unknown
   exited: boolean
   /** The newest input number taken for this terminal. Every call takes the next, so numbers never repeat and never go back. */
   seq: number
@@ -184,13 +186,16 @@ export class AttachedTerminals {
     term.reader = this.options.client.follow(
       term.node,
       { kind: 'terminal', ...ownerOf(term), ptyId: term.ptyId },
-      { apply: (batch) => this.take(term, batch), changed: over }
+      { apply: (batch, live) => this.take(term, batch, live), changed: over }
     )
     over()
   }
 
-  private take(term: Terminal, batch: LiveBatch): void {
-    if ('full' in batch) return this.takeAll(term, batch.full)
+  private take(term: Terminal, batch: LiveBatch, live: boolean): void {
+    // What programs asked while this computer was away they ask no more: an answer now would be typed into the shell.
+    const past = !live && term.last > 0
+    if ('full' in batch) return this.takeAll(term, batch.full, past)
+    if (past) this.push(term, 'pty.used', { here: false })
     let chunks: string[] = []
     let sequence = term.last
     let end: Json | undefined
@@ -205,6 +210,8 @@ export class AttachedTerminals {
         sequence = data.sequence
         chunks.push(data.data)
       } else if (type === 'pty.used') {
+        term.here = data.here
+        if (past) continue
         // In its place in the output: the screen in use answers what programs ask from there on.
         deliver()
         this.push(term, 'pty.used', { here: data.here })
@@ -212,16 +219,17 @@ export class AttachedTerminals {
     }
     deliver()
     if (end) this.ended(term, typeof end.exitCode === 'number' ? end.exitCode : null, typeof end.signal === 'string' ? end.signal : null)
+    else if (past) this.push(term, 'pty.used', { here: term.here })
   }
 
   /** The whole terminal: windows get what came after the last chunk they were given. */
-  private takeAll(term: Terminal, value: unknown): void {
+  private takeAll(term: Terminal, value: unknown, past: boolean): void {
     if (!isRecord(value) || typeof value.sequence !== 'number' || typeof value.scrollback !== 'string')
       throw new NetError('internal', 'The other computer sent an unreadable terminal.')
     const { sequence, scrollback } = value
     const missing = sequence - term.last
-    // What was asked while this computer was away is the other screen's to answer.
-    if (value.here === false) this.push(term, 'pty.used', { here: false })
+    term.here = value.here
+    if (past || value.here === false) this.push(term, 'pty.used', { here: false })
     if (missing > 0) {
       const lengths = Array.isArray(value.chunks) ? (value.chunks as number[]).slice(-missing) : []
       const at = scrollback.length - lengths.reduce((sum, length) => sum + length, 0)
@@ -229,7 +237,7 @@ export class AttachedTerminals {
       else this.output(term, { data: scrollback, sequence, replay: true })
     }
     if (value.alive === false) this.ended(term, null, null)
-    else if (value.here !== false) this.push(term, 'pty.used', { here: value.here })
+    else this.push(term, 'pty.used', { here: value.here })
   }
 
   /** The chunks after the last one windows were given, up to number `sequence`: `data` is all of them, `pieces` the length of each. */

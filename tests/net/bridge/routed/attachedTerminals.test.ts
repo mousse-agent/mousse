@@ -180,15 +180,16 @@ describe('output', () => {
     expect(h.types()).not.toContain('pty.exit')
   })
 
-  it('says in its place in the output whether the terminal is used on this computer, also after a long absence', async () => {
+  it('says in its place in the output whether the terminal is used on this computer, and answers nothing that was asked while it was away', async () => {
     const h = harness(undefined, { limits: { maxChanges: 5 } })
     const said = () => h.all.splice(0).map(({ type, data }) => type === 'pty.used' ? data.here : data.data)
-    const missed = async (used?: string) => {
+    const missed = async (used: string | undefined, ...chunks: string[]) => {
       h.there.drop()
       h.shell.use(used)
-      h.shell.print('1', '2', '3', '4', '5', '6')
+      h.shell.print(...chunks)
       await h.there.connect()
-      await vi.waitFor(() => expect(h.all).toHaveLength(2))
+      await vi.waitFor(() => expect(h.all.at(-1)!.data).toHaveProperty('here'))
+      await h.live()
       return said()
     }
     h.shell.use('reader')
@@ -201,10 +202,18 @@ describe('output', () => {
     h.shell.use('reader')
     await vi.waitFor(() => expect(h.all).toHaveLength(4))
     expect(said()).toEqual(['one', false, 'twothree', true])
-    // What was asked meanwhile is the phone's to answer, and not this computer's when it has the terminal again.
-    expect(await missed('phone')).toEqual([false, '123456'])
-    expect(await missed('reader')).toEqual(['123456', true])
-    expect(await missed()).toEqual(['123456', undefined])
+    // Away for a short time it gets the changes, for a long one the whole terminal.
+    for (const chunks of [['1', '2', '3'], ['1', '2', '3', '4', '5', '6']]) {
+      expect(await missed('reader', ...chunks)).toEqual([false, chunks.join(''), true])
+      expect(await missed('phone', ...chunks)).toEqual([false, chunks.join(''), false])
+      expect(await missed(undefined, ...chunks)).toEqual([false, chunks.join(''), undefined])
+    }
+    // Found while the phone uses it.
+    const found = harness()
+    found.shell.use('phone')
+    found.shell.print('old')
+    await found.attached()
+    expect(found.all.map(({ data }) => data.here ?? data.data)).toEqual([false, 'old', false])
   })
 
   it('fills in what it missed from the whole terminal when that is more than was kept of the changes', async () => {
