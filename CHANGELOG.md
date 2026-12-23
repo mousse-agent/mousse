@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
 - A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
+- Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
 - Archiving or removing a profile no longer fails because another of your computers waits on one of its agents. When it is refused because work there did not end in time, the profile opens again by itself once that work ends.

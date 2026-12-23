@@ -432,7 +432,8 @@ describe('what the other computer records of a webhook request that started the 
     const fromBot = await pip.tool('thread_send', { threadId: forBot.id, content: 'Hi.' })
     bot.mockRestore()
     expect(said(fromBot.body.runId), 'a bot\'s message').toBe(webhook)
-    await turn.entered
+    // A run takes a note only once its turn has started, and another thread's may start first.
+    await turn.holds(next.body.runId)
     const queued = await tool('thread_send', { threadId: id, content: 'And then this.' })
     expect(queued.body.delivery, JSON.stringify(queued.body)).toBe('queued')
     expect(said(queued.body.runId), 'a message that waits').toBe(webhook)
@@ -442,8 +443,6 @@ describe('what the other computer records of a webhook request that started the 
     const late = await (t.owner.orchestrator as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(kept)
     expect(said(late), 'a note kept with no run').toBe(webhook)
     expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)
-    // The turn that entered may be another thread's; a note only joins the run it names once that one runs.
-    await vi.waitFor(() => expect(t.owner.runEngine.getActiveRun(far)?.runId).toBe(next.body.runId), { timeout: 20_000 })
     const note = await tool('thread_send', { intent: 'note', threadId: id, runId: next.body.runId, content: 'Faster.' })
     expect(note.isError, note.text).toBeFalsy()
     turn.release()
