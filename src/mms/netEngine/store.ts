@@ -1549,16 +1549,19 @@ export class DeviceRegistry {
     })
   }
 
-  /** Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. */
-  private dropRows(localId: NodeId, keepPolicy = false): void {
+  /**
+   * Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. `stays`: its row
+   * goes on, under a new grant or as `ended`, so what belongs to the device stays: its access, and when it was last seen.
+   */
+  private dropRows(localId: NodeId, stays = false): void {
     const database = this.db.database
     const has = (table: string): boolean =>
       !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
     const streams = new Set<string>()
-    if (!keepPolicy && has('net_node_policy'))
+    if (!stays && has('net_node_policy'))
       database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
-    // What the pairing said of itself (its version, whether it updates itself).
-    if (has(ENGINE_PRESENCE_TABLE))
+    // When it was last seen, and what it said of itself (its version, whether it updates itself).
+    if (!stays && has(ENGINE_PRESENCE_TABLE))
       database.prepare(`DELETE FROM ${ENGINE_PRESENCE_TABLE} WHERE node=?`).run(localId)
     if (has('net_rpc_aliases'))
       database.prepare('DELETE FROM net_rpc_aliases WHERE caller=?').run(localId)

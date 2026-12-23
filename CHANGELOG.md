@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The Devices page has a new look. Each device has its own card, a phone looks like a phone, every way the two connect has its own row, and changes move smoothly.
 - The Mousse relay now shows in Devices whether it runs directly (QUIC) or over TCP, and how fast it is. Diagnostics explains a poor connection in plain words, with a report you can copy for your agent.
 - Your Mousse ID now opens in a window of its own, with how much relay data you used, your devices, your picture and username, which you can now change there, and Sign out.
+- Devices still says when a computer from your Mousse ID was last seen after Mousse restarts. Before, that was lost if the computer was away.
 - "You can use it" is gone from Devices. The other computer decides what you may do on it, and when it gives you no access an Ask button asks for it.
 - Add a device now ends the links and codes it made by itself when you leave the page, so they no longer pile up.
 - Devices go by their real names. Before, one from your Mousse ID could stay "Windows x64" or "Android arm64".
