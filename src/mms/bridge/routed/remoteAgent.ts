@@ -447,6 +447,7 @@ export class RemoteAgentCalls {
   }
 
   private actor(call: RemoteAgentCall, mode: PermissionMode, hops: number, bot?: { id: string; name: string; look: KnownBotLook }, chain?: string): AgentActor {
+    const computerId = this.deps.services.netEngine?.computers()?.computerOf(call.node)
     return {
       kind: 'agent',
       threadId: call.mark.thread,
@@ -456,6 +457,7 @@ export class RemoteAgentCalls {
       remote: {
         node: call.node,
         computer: cleanRemoteSenderTitle(this.deps.deviceName(call.node)) || 'another computer',
+        ...(computerId ? { computerId } : {}),
         title: cleanRemoteSenderTitle(call.mark.title),
         mode,
         ...(bot ? { bot } : {}),

@@ -1,10 +1,15 @@
-import { isToastShown, showToast } from '../components/ui/Toast'
-import { localOnlyRefusal, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
+import { isToastShown, showToast, type ToastTone } from '../components/ui/Toast'
+import { isComputerUnreached, localOnlyRefusal, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { isSessionClosing, readableError } from './errorText'
 
 /** The toast line for a failed action: "Could not archive · <the error's first line>". */
 export function failureLine(verb: string, error: unknown): string {
   return `Could not ${verb} · ${readableError(error, 'Something went wrong')}`
+}
+
+/** The tone of a failed action's toast. A computer that is simply off is no fault of Mousse: its toast offers no Report. */
+export function failureTone(error: unknown): ToastTone {
+  return isComputerUnreached(error) ? 'paused' : 'error'
 }
 
 /** One toast per computer and refused method: a newer one takes the place of the one on screen. */
@@ -55,7 +60,7 @@ export async function runWithToast(verb: string, run: () => Promise<unknown>, op
     if (refusal) localOnlyShown.set(localOnlyKey(refusal), Date.now())
     showToast({
       message: failureLine(verb, error),
-      tone: 'error',
+      tone: failureTone(error),
       ...(refusal ? { key: localOnlyKey(refusal) } : {}),
       ...(options.retry ? { action: { label: 'Retry', run: () => void runWithToast(verb, run, options) } } : {})
     })

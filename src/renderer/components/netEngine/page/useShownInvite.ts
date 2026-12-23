@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { NetEngineDirectInvite, NetEngineStatus, NetEngineWay } from '../../../../shared/netEngine/local'
 import { errorText } from '../../devices/useDaemonCall'
 import { useShownInvitation } from '../inviteAsks'
@@ -54,20 +54,20 @@ export const useOnlyShown = (): ReadonlySet<string> =>
     () => onlyShown
   )
 
-/** While it is mounted the Add page is open; `asking` are the invitations devices ask on when it goes. */
-export function useAddPageOpen(asking: () => ReadonlySet<string | undefined>): void {
-  const latest = useRef(asking)
-  latest.current = asking
+/**
+ * While it is mounted the Add page is open. `asked`: the invitations devices ask on, kept by what stays when the page
+ * goes: the first device to ask closes the page before the page itself hears of it.
+ */
+export function useAddPageOpen(asked: RefObject<ReadonlySet<string | undefined>>): void {
   useEffect(() => {
     pages += 1
     return () => {
       pages -= 1
       if (pages) return
-      const kept = latest.current()
-      for (const invitation of onlyShown) if (!kept.has(invitation)) end(invitation)
+      for (const invitation of onlyShown) if (!asked.current.has(invitation)) end(invitation)
       setOnlyShown(new Set())
     }
-  }, [])
+  }, [asked])
 }
 
 const open = (expiresAt: number | undefined) => expiresAt === undefined || toMs(expiresAt) > Date.now()

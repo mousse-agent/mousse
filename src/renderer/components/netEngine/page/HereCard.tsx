@@ -7,7 +7,8 @@ import { Switch } from '../../settings/SettingsRow'
 import { Select } from '../../ui/Select'
 import { useShownInvitation } from '../inviteAsks'
 import { accessChange, accessChoice, accessName, accessOptions, before, type AccessChoice } from './accessWords'
-import { answerCall, answerFields, DEFAULT_ANSWER, type AskAnswer, type DeviceAsk } from './asks'
+import { accessPresetOf, type AccessPresetFields } from '../../../../shared/net/accessPresets'
+import { answerCall, answerFields, firstAnswer, type AskAnswer, type DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
 import { DeviceIcon } from './marks'
 import { usePage, type PageCall } from './pageApi'
@@ -19,6 +20,12 @@ import { shortVersion } from './versions'
 export type HerePage = 'home' | 'bots' | 'advanced'
 
 const SELECT = 'dp-select'
+
+/** What a device let in with the switch may do here: what was chosen for it before, else Work on threads. */
+const letAccess = (policy: DeviceView['policy']): AccessPresetFields => {
+  const fields = answerFields('work')
+  return policy ? { ...fields, ...before(policy, fields) } : fields
+}
 
 /** What a device's agents may change here, in the order shown. */
 const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
@@ -127,7 +134,7 @@ function HomePage({
   const cannotLet = view.inside === 'never' && (other?.offer !== 'let' || !!other.blocked)
   const flip = (next: boolean) => {
     if (view.inside === 'never') {
-      void page.change(`${name} can use ${here}`, { method: 'netEngine.access.let', params: { node, access: answerFields('work') } })
+      void page.change(`${name} can use ${here}`, { method: 'netEngine.access.let', params: { node, access: letAccess(policy) } })
       return
     }
     const call = (blocked: boolean): PageCall => ({ method: 'bridge.policy', params: { node, blocked } })
@@ -334,7 +341,9 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
   const page = usePage()
   // It is asked right here: no notification for it.
   useShownInvitation(ask.invitation)
-  const [answer, setAnswer] = useState<AskAnswer>(DEFAULT_ANSWER)
+  const [answer, setAnswer] = useState<AskAnswer>(firstAnswer(ask))
+  const kept: AccessChoice = (ask.access && accessPresetOf(ask.access)) ?? 'custom'
+  const shown = answer === 'keep' ? kept : answer
   const [waiting, setWaiting] = useState(false)
   const send = async (yes: boolean) => {
     setWaiting(true)
@@ -353,10 +362,10 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
             align="end"
             className={SELECT}
             ariaLabel="Access"
-            value={answer}
-            options={accessOptions(phone, answer).filter((option) => option.value !== 'custom')}
+            value={shown}
+            options={accessOptions(phone, kept).filter((option) => option.value !== 'custom' || (ask.access && kept === 'custom'))}
             disabled={busy}
-            onChange={(access) => access !== 'custom' && setAnswer(access)}
+            onChange={(access) => setAnswer(access === 'custom' || (ask.access && access === kept) ? 'keep' : access)}
           />
         </Line>
         <div className="dp-actions end">

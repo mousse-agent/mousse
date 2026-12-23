@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import {
   DEFAULT_SCAN_INTERVAL_MS,
   groupedId,
@@ -56,6 +56,7 @@ export function AddDevice({
   initialLink,
   initialWay,
   mine,
+  asked,
   onOpen,
   signIn,
   onBack
@@ -69,6 +70,8 @@ export function AddDevice({
   initialWay?: NetEngineWay
   /** The devices the Mousse ID brought, which need no adding. */
   mine: readonly DeviceView[]
+  /** The invitations devices ask on right now. */
+  asked: RefObject<ReadonlySet<string | undefined>>
   onOpen: (node: string) => void
   /** The Mousse ID card, for someone who isn't signed in. */
   signIn?: ReactNode
@@ -82,7 +85,7 @@ export function AddDevice({
   const [more, setMore] = useState(false)
   const [there, setThere] = useState<There>({ step: 'form' })
   const [text, setText] = useState('')
-  useAddPageOpen(() => new Set(status.approvals.map((approval) => ('invitation' in approval ? approval.invitation : undefined))))
+  useAddPageOpen(asked)
   const take = useInviteKeeper(status.invites)
   const ways = useWaysIn(ready, status)
   const usable = (ways.list ?? []).filter((item) => item.state === 'ready').map((item) => item.way)

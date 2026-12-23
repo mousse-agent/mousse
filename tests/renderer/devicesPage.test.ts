@@ -16,7 +16,7 @@ const { AccountAllowHost } = await import('../../src/renderer/components/netEngi
 afterEach(unmount)
 
 const page = () => mount(createElement(EngineDevicesSection))
-const pill = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button[data-device-node]')].find((item) => text(item) === name)
+const pill = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button[data-device-node]')].find((item) => text(item.querySelector('span')) === name)
 /** What a yes gives: the preset's fields. Its bots are picked later. */
 const given = (preset: 'view' | 'work' | 'full') => ({ ...accessPreset(preset).fields })
 
@@ -24,9 +24,9 @@ const invite: NetEngineInvite = { invitation: 'inv-link', kind: 'link', way: 'la
 const asking = (request: string, name: string, id: string, extra: Partial<NetEngineApproval> = {}): NetEngineApproval =>
   ({ request, invitation: 'inv-link', name, device: id, identity: 'ff', state: 'connected', ...extra }) as NetEngineApproval
 
-describe('You can use it', () => {
+describe('asking for access', () => {
   const card = () => document.querySelector('[aria-label="What you can do on Studio"]')!
-  const toggle = () => part('You can use Studio') as HTMLButtonElement
+  const ask = () => button('Ask Studio for access')!
 
   it.each<[string, Record<string, unknown>, boolean, string]>([
     ['a computer of the Mousse ID', { fromAccount: true, other: { offer: 'ask' } }, true, 'Someone may have to say yes on Studio.'],
@@ -36,13 +36,13 @@ describe('You can use it', () => {
     ['one that wasn’t reached', { fromAccount: true, other: { offer: 'ask', asked: 'away' } }, true, 'Couldn’t reach Studio. Open Mousse on it and try again.'],
     ['one nobody answered on', { fromAccount: true, other: { offer: 'ask', asked: 'expired' } }, true, 'No one said yes on Studio.'],
     ['one that stopped letting this one in', { fromAccount: true, outEnded: 'there', other: { offer: 'ask' } }, true, 'Studio doesn’t let this computer in right now.']
-  ])('off, says what holds for %s, and asks only where it can', async (_, extra, can, line) => {
+  ])('says what holds for %s, and asks only where it can', async (_, extra, can, line) => {
     const seen = { node: 'n1', name: 'Studio', self: false, revoked: false, caps: [], kind: 'computer', platform: 'linux', state: 'open', source: 'engine', routes: [] }
     const d = daemon({ devices: [device({ node: 'n1', direction: 'in', ...extra })] }, { 'bridge.nodes': () => ({ nodes: [seen] }) })
     await page()
     expect(text(card())).toContain(line)
-    expect(toggle().disabled).toBe(!can)
-    await click(toggle())
+    expect(ask().disabled).toBe(!can)
+    await click(ask())
     expect(d.called('netEngine.access.ask')).toEqual(can ? [{ node: 'n1' }] : [])
   })
 })
@@ -60,7 +60,7 @@ describe('a device asks to be let in', () => {
     await choose('Access', 'Full control')
     await click(pill('Desktop'))
     expect(text()).toContain('1111 2222 3333 4444')
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r-desk', yes: true, access: given('work') }])
   })
 
@@ -80,7 +80,7 @@ describe('a device asks to be let in', () => {
     await page()
     await click(pill('Laptop'))
     expect(button('Allow')).toBeUndefined()
-    await click(button('Cancel', document.querySelector('.dp-pair')))
+    await click(button('Cancel', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-link' }])
   })
 
@@ -107,8 +107,56 @@ describe('a device asks to be let in', () => {
     })
     await page()
     await choose('Access', 'View and chat')
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: given('view') }])
+  })
+})
+
+describe('a device that was here before', () => {
+  const custom = { ...given('work'), terminal: true }
+
+  it.each([
+    ['Full control', given('full')],
+    ['Custom', custom]
+  ] as const)('asks with the level it had, %s, and a yes that picks nothing leaves it to that', async (label, access) => {
+    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access } as never)
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+    await page()
+    expect(text()).toContain(`It keeps “${label}”.`)
+    await click(pill('Laptop'))
+    expect(text(document.querySelector('.dp-duo'))).toContain(label)
+    await click(button('Allow', document.querySelector('.dp-duo')))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true }])
+  })
+
+  it('gets another level when one is picked', async () => {
+    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access: given('full') } as never)
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+    await page()
+    await click(pill('Laptop'))
+    await choose('Access', 'View and chat')
+    await click(button('Allow', document.querySelector('.dp-duo')))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true, access: given('view') }])
+  })
+
+  it('keeps its level too when it asks over its own connection, which has to be told', async () => {
+    const d = daemon({
+      devices: [device({ node: 'n1', direction: 'out', other: { offer: 'let' } })],
+      accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', access: custom }]
+    })
+    await page()
+    await click(button('Allow', document.querySelector('.dp-duo')))
+    expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: custom }])
+  })
+
+  it('is said when it can do less here than before, until its owner reads it or gives it back', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' }), device({ node: 'n2', name: 'Laptop', hadAccess: given('full') })] })
+    await page()
+    expect(text()).toContain('Laptop can do less here than before')
+    await click(button('OK'))
+    expect(d.called('netEngine.accessNotice.dismiss')).toEqual([{ node: 'n2' }])
+    await click(button('Give back “Full control”'))
+    expect(d.called('bridge.policy')).toEqual([{ node: 'n2', ...given('full'), running: 'ask' }])
   })
 })
 
@@ -125,7 +173,7 @@ describe('before the first device', () => {
     expect(d.called('netEngine.account.unblock')).toEqual([{ id: 'p1' }])
     await click(button('Keep'))
     expect(d.called('netEngine.removeEverywhere.answer')).toEqual([{ identity: 'x1', host: 'h3', grant: 12, yes: false }])
-    expect(button('Sign out')).toBeTruthy()
+    expect(button('Manage Mousse ID')).toBeTruthy()
   })
 })
 
@@ -173,19 +221,6 @@ describe('Remove', () => {
     await click(button('Remove', part('Remove Pixel')))
     expect(e.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
   })
-
-  it('turning off one of two directions ends that one alone; turning off the only one is a Remove', async () => {
-    const d = daemon({ devices: [device({ node: 'n1' })] })
-    await page()
-    await click(part('You can use Studio'))
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', direction: 'out' }])
-    unmount()
-    const e = daemon({ devices: [device({ node: 'n1', direction: 'out' })] })
-    await page()
-    await click(part('You can use Studio'))
-    expect(e.called('netEngine.remove')).toEqual([])
-    expect(part('Remove Studio')).toBeTruthy()
-  })
 })
 
 describe('the ways to a device', () => {
@@ -219,12 +254,11 @@ describe('the ways to a device', () => {
     ]
     const d = daemon({ devices })
     await page()
-    await click([...document.querySelectorAll<HTMLElement>('button')].find((item) => /more way/.test(item.textContent ?? '')))
     await click(document.querySelector<HTMLElement>('[data-way="tailnet"] button'))
     expect(button('Change address')).toBeUndefined()
     await click(document.querySelector<HTMLElement>('[data-way="public"] button'))
     await click(button('Change address'))
-    const input = document.querySelector<HTMLInputElement>('.dp-box input')!
+    const input = document.querySelector<HTMLInputElement>('.dp-pop input')!
     expect(input.value).toBe('203.0.113.7:47100')
     await type(input, '203.0.113.8')
     await click(button('Save'))
@@ -237,7 +271,6 @@ describe('the ways to a device', () => {
     ]
     const d = daemon({ devices: devices() })
     await page()
-    await click([...document.querySelectorAll<HTMLElement>('button')].find((item) => /more way/.test(item.textContent ?? '')))
     await click(document.querySelector<HTMLElement>('[data-way="relay"] button'))
     await click(button('Turn off'))
     expect(d.called('netEngine.way.set')).toEqual([{ node: 'n1', way: 'relay', on: false }])
@@ -286,7 +319,7 @@ describe('Add a device', () => {
     await add()
     await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071')] })
     expect(text()).toContain('Let Laptop use this computer?')
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     await d.change({ approvals: [], devices: [device({ node: 'n1' }), device({ node: 'n9', name: 'Laptop' })] })
     expect(pill('Laptop')?.getAttribute('aria-pressed')).toBe('true')
   })
@@ -298,22 +331,46 @@ describe('Add a device', () => {
     expect(there()).toContain('Not connected yet')
     expect(there()).not.toMatch(/Computer|You can use it|asked first/)
     await d.change({ devices: [device({ node: 'n9', name: 'Pixel', direction: 'in', deviceKind: 'phone' })] })
-    expect(there()).toContain('Nothing to use on a phone.')
+    expect(there()).toMatch(/^PixelPhone/)
   })
 
-  it('ends the codes it only showed once a device is in, and keeps one that was copied', async () => {
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => undefined } })
+  describe('what it made only to show it', () => {
     const code: NetEngineInvite = { invitation: 'inv-code', kind: 'ip', way: 'lan', expiresAt: soon() }
-    // The first device: the page shows a code by itself, before anything was asked for.
-    const d = daemon({ devices: [] })
-    await page()
-    await click(button('Copy link'))
-    await click(button('Computer'))
-    await d.change({ invites: [invite, code] })
-    await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { invitation: 'inv-other' })] })
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
-    await d.change({ approvals: [], devices: [device({ node: 'n9', name: 'Laptop' })] })
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-code' }])
+    const cancelled = (d: ReturnType<typeof daemon>) => d.called('netEngine.invite.cancel').map((params) => params?.invitation)
+
+    it('ends when the page goes, but not what was copied, and is no open link of the list meanwhile', async () => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => undefined } })
+      const d = daemon({ devices: [device({ node: 'n1' })], invites: [] })
+      await add()
+      await click(button('Copy link'))
+      await click(button('Type it instead'))
+      await d.change({ invites: [invite, code] })
+      expect(button('1 open link')).toBeTruthy()
+      expect(cancelled(d)).toEqual([])
+      await click(button('Back'))
+      expect(cancelled(d)).toEqual(['inv-code'])
+    })
+
+    // Nothing is paired yet, so the page goes in the very moment someone asks: the link they came on must live on.
+    it('stays when the first device asks on it', async () => {
+      const d = daemon({ devices: [], invites: [] })
+      await page()
+      await d.change({ invites: [invite] })
+      await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071')] })
+      expect(text()).toContain('Let Laptop use this computer?')
+      expect(cancelled(d)).toEqual([])
+    })
+
+    it('ends even when it was only made after the page went', async () => {
+      let made: (value: unknown) => void = () => undefined
+      const d = daemon({ devices: [device({ node: 'n1' })], invites: [] }, { 'netEngine.invite': () => new Promise((resolve) => (made = resolve)) })
+      await add()
+      await click(button('Back'))
+      expect(cancelled(d)).toEqual([])
+      await act(async () => made({ invitation: 'inv-late', uri: LINK, expiresAt: soon() }))
+      await flush()
+      expect(cancelled(d)).toEqual(['inv-late'])
+    })
   })
 
   it('a pasted link pairs only with the id shown for it, once that id is known', async () => {

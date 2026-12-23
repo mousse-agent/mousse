@@ -18,7 +18,7 @@ import { hostLabel } from './plusRows'
 import { useEngineStatus } from './useEngineStatus'
 import { plusWhenOn } from './usePlusAccount'
 import { AddDevice } from './page/AddDevice'
-import { DEFAULT_ANSWER, deviceAsks, type DeviceAsk } from './page/asks'
+import { deviceAsks, firstAnswer, type DeviceAsk } from './page/asks'
 import { runFix } from './page/Between'
 import { DevicePills, type Pill } from './page/DevicePills'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -87,6 +87,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const { act, busy } = requests
 
   const asks = useMemo(() => deviceAsks(status), [status])
+  const askedOn = useRef<ReadonlySet<string | undefined>>(new Set())
+  askedOn.current = new Set(asks.map((ask) => ask.invitation))
   const editorAsks = useEditorAskStore((state) => state.asks)
   const answerEditor = useEditorAskStore((state) => state.answer)
   const [selected, setSelected] = useState<string>()
@@ -196,7 +198,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
   const answer = (ask: DeviceAsk, yes: boolean) => {
     if (yes) follow()
-    void sendAnswer(page, ask, yes && DEFAULT_ANSWER)
+    void sendAnswer(page, ask, yes && firstAnswer(ask))
   }
   const fix = (view: DeviceView) => runFix(page, view)
   // The pairing a device was opened by may since be kept under another one of the same device.
@@ -310,6 +312,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             initialLink={link}
             initialWay={way}
             mine={views.filter((item) => item.fromAccount)}
+            asked={askedOn}
             onOpen={show}
             signIn={status!.plus?.configured ? <EnginePlusGroup status={status!} read={read} /> : undefined}
             onBack={() => {
