@@ -385,7 +385,6 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
               providers: choices.imageProviders,
               pick: choices.image ?? null,
               ...(choices.imagesMissing ? { missing: choices.imagesMissing } : {}),
-              ...(choices.images ? { usage: choices.images } : {}),
               onPick: (image) => void state.saveImage(image)
             }
           } : {})}

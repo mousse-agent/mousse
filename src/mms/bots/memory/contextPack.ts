@@ -158,6 +158,8 @@ export interface BotContextPackOptions {
    * none of the owner's chat, saved memory or the shared chat context. It sees only what its own message brings.
    */
   scopedTurn?: (botId: string, activationId: string) => boolean
+  /** Whether such a turn may use its memory there now (`BotEngine.groupMemoryOn`). */
+  groupMemory?: (activationId: string) => boolean
   asksFirstEnabled?: () => boolean
   /** Alternate changelog for context-pack fixtures; production uses BOT_CHANGELOG. */
   changelog?: readonly BotChangelogEntry[]
@@ -355,6 +357,13 @@ export const GROUP_TURN_PACK =
   'This turn answers a person who mentioned you in a chat Group. You see only their message and the recent ' +
   "messages of that channel it brings: none of your owner's chat or your saved memory, and nothing here is saved. " +
   'Answer for everyone in that channel to read.'
+
+/** What a Group turn is told instead, where its owner switched its memory on for that Group. */
+export const GROUP_MEMORY_TURN_PACK =
+  'This turn answers a person who mentioned you in a chat Group. You see only their message and the recent ' +
+  "messages of that channel it brings: none of your owner's chat. Your owner let you use memory here: group_memory_read " +
+  'gives what you saved in your memory, to read only, and your notes of this Group; group_memory_save keeps a note for this ' +
+  'Group alone. Everyone in that channel reads your answer: use of your memory only what the question needs.'
 
 export function createBotContextProvider(options: BotContextPackOptions): BotContextProvider & {
   /** Moves the verbatim window when it passed its budget; true when it moved. */
@@ -643,8 +652,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * `epoch`: the base of a chat epoch, which says that later turns' updates win; `held` is told which situation facts it
    * holds, so later turns send only the ones that change; `inFlightOut` which rows it left out for another turn.
    */
+  const groupPack = (activationId: string): string => options.groupMemory?.(activationId) ? GROUP_MEMORY_TURN_PACK : GROUP_TURN_PACK
+
   const chatPack = (botId: string, activationId: string, epoch = false, held?: (facts: Record<string, string>) => void, compact = false, inFlightOut?: (seqs: number[]) => void): string => {
-    if (options.scopedTurn?.(botId, activationId)) return GROUP_TURN_PACK
+    if (options.scopedTurn?.(botId, activationId)) return groupPack(activationId)
     if (!epoch) moveWindow(botId)
     const { core, runNotes } = memoryBlocks(botId)
     const chat = summary(botId)
@@ -892,8 +903,12 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   const chatContext = (input: BotChatContextInput): BotChatContext => {
     const { botId, activationId } = input
-    // Never an epoch: a Group turn neither reads nor moves the owner's conversation.
-    if (options.scopedTurn?.(botId, activationId)) return { text: GROUP_TURN_PACK, fresh: true, epochId: `g:${activationId}` }
+    // Never an epoch: a Group turn neither reads nor moves the owner's conversation. It clears the notices' thread and
+    // leaves its own words there, so the next notice starts over instead of going on from them.
+    if (options.scopedTurn?.(botId, activationId)) {
+      endChatEpoch(botId, 'cleared', 'notices')
+      return { text: groupPack(activationId), fresh: true, epochId: `g:${activationId}` }
+    }
     const key = `pack:${activationId}`
     const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number; compact?: true }>(botId, key)
     // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds. One frozen

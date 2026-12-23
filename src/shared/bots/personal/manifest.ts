@@ -4,7 +4,7 @@ import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/to
 import { foldersOf, workspaceOf, type BotBudget, type BotManifest, type BotPermissionLine } from './definition'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
 import { BOT_OFFER_TOOL } from './offers'
-import { BOT_MEMORY_TOOLS } from './memory'
+import { BOT_MEMORY_TOOLS, GROUP_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
 import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant } from '../../toolAliases'
@@ -105,10 +105,9 @@ export const BOT_RUNNING_TOOL = 'running_list'
 export const BOT_FILE_TOOLS: readonly string[] = ['files_read', 'files_list', 'files_write']
 
 /**
- * Making a picture (#1088): offered only to a bot whose owner picked a model in Runs on's Images row, in chat and in
- * work. The pick is the consent, so it is no permission: it is never in a grant, never asked for, and About never lists
- * it. It runs no command, reads no file and opens no page: Mousse calls the picked model and saves the picture in the
- * bot's files folder.
+ * Making a picture (#1088): every bot has it, in chat and in work, and it is no permission: it is never in a grant,
+ * never asked for, and About never lists it. It runs no command, reads no file and opens no page: Mousse asks one of the
+ * owner's accounts for the picture (`BotImageMaker`) and saves it in the bot's files folder.
  */
 export const BOT_IMAGE_TOOL = 'make_image'
 
@@ -152,8 +151,8 @@ export const BOT_QUESTION_WITHDRAW_TOOL = 'question_withdraw'
 
 /**
  * Attaching a small card to the turn's next message (`show_card`, issue #1123): facts, a checklist, progress or a
- * gallery of pictures, drawn by the app from fixed components. It grants nothing, so it is
- * always on and never grantable. A bot's main turns get it in both lanes; never a consult or a subagent.
+ * gallery of pictures, drawn by the app from fixed components, or a still layout of its own in HTML. It grants nothing,
+ * so it is always on and never grantable. A bot's main turns get it in both lanes; never a consult or a subagent.
  */
 export const BOT_CARD_TOOL = 'show_card'
 
@@ -382,7 +381,7 @@ export function isBotDefaultSwitch(id: string): boolean {
 /**
  * Every Mousse app tool a bot's turn can ever be offered (what `compileBotThread` may add to a turn): the grantable
  * tools, each group permission's tools in place of the permission, the skill tools, consult, the front desk's work and reminder
- * tools, and `make_image` with an Images row. A bot's thread lists only these, so its runtime never shows the model a tool no bot can hold.
+ * tools, and `make_image`. A bot's thread lists only these, so its runtime never shows the model a tool no bot can hold.
  */
 const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   'schedule_done',
@@ -404,6 +403,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   'work_wait',
   ...BOT_SUBAGENT_TOOLS,
   ...BOT_MEMORY_TOOLS,
+  ...GROUP_MEMORY_TOOLS,
   ...BOT_ITEM_TOOLS,
   BOT_MCP_LIST_TOOL,
   BOT_PROFILE_TOOL,
@@ -489,11 +489,11 @@ const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
 
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions) and `automation_enable`. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions), a Group's memory and `automation_enable`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || (GROUP_MEMORY_TOOLS as readonly string[]).includes(name) || name === BOT_AUTOMATION_ENABLE_TOOL
 }
 
 /**

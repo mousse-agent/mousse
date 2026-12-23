@@ -311,6 +311,7 @@ export const GIT_ACCESS = {
   'git.status': 'read',
   // Git's files; one `symbolic-ref` only for a layout they do not tell.
   'git.heads': 'read',
+  'files.follow': 'read',
   'git.diff': 'read',
   'review.files': 'owned',
   'review.file': 'owned',

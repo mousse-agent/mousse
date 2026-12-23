@@ -7,7 +7,7 @@ import { imageTypeOfBytes } from '../../shared/replyImages'
  * picture's colour in its box before any of it comes. Only bytes already known to be a PNG, JPEG, GIF or WebP by their
  * first bytes are ever handed in (never SVG, which libvips could also read), each at most `PICTURE_MAX_PIXELS` large;
  * Sharp runs its work off the main thread, one picture at a time inside libvips, with its cache off. Where Sharp can't
- * be loaded (a build without it for this system), nothing is made and the originals are read as before.
+ * be loaded (a build without it for this system) or used safely, nothing is made and the originals are read as before.
  */
 
 /** The most pixels a picture may have to be drawn smaller or have its colour read; a larger one goes as it is. */
@@ -33,11 +33,31 @@ type SharpModule = ((input: string | Buffer, options?: Record<string, unknown>) 
 
 let loaded: SharpModule | null | undefined
 
-/** Sharp, loaded the first time a picture needs it; null where it can't be loaded. Tests replace it. */
+/**
+ * Makes one object of the system's GObject before Sharp runs inside Electron on Linux. Electron has the system's
+ * libgobject loaded, so Sharp's calls to `g_object_ref` and `g_object_unref` go there and not to the glib Sharp brings.
+ * In newer versions of glib (2.88 and 2.90 were seen to), `g_object_unref` calls through a pointer that is only set
+ * once the process has made its first GObject. GTK makes one when there is a display; without one the service would
+ * crash on its first picture (#3797). Throws when that can't be done. The object is kept for as long as the process runs.
+ */
+function startSystemGObject(load: NodeJS.Require): void {
+  if (process.platform !== 'linux' || !process.versions.electron) return
+  const gobject = (load('koffi') as typeof import('koffi')).load('libgobject-2.0.so.0')
+  const type = gobject.func('size_t g_object_get_type()')() as number | bigint
+  const made: unknown = gobject.func('void *g_object_new_with_properties(size_t type, unsigned int count, void *names, void *values)')(type, 0, null, null)
+  if (!made) throw new Error('The system GObject library made no object.')
+}
+
+/**
+ * Sharp, loaded the first time a picture needs it; null where it can't be loaded or would crash the process
+ * (`startSystemGObject`). Everything that uses Sharp gets it here. Tests replace it.
+ */
 export function sharpModule(): SharpModule | null {
   if (loaded !== undefined) return loaded
   try {
-    const sharp = createRequire(import.meta.url)('sharp') as SharpModule
+    const load = createRequire(import.meta.url)
+    startSystemGObject(load)
+    const sharp = load('sharp') as SharpModule
     sharp.cache(false)
     sharp.concurrency(1)
     loaded = sharp

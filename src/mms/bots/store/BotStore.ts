@@ -1283,13 +1283,17 @@ function jobOf(row: Row): BotJob {
 }
 type Param = string | number | null
 
+/** The `bot_messages` rows that are no chat Group's: neither a mention nor what its turn said (`isGroupTurnKey`). */
+export const NOT_OF_GROUP = String.raw`id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE '\'
+  AND NOT EXISTS (SELECT 1 FROM bot_activations mention WHERE mention.id = bot_messages.activation_id AND mention.idempotency_key LIKE 'botmsg:group-%')`
+
 /**
  * The chat rows the owner sees: every one but an event's line (`outOfSightRow`): a thread's message to the bot, kept
  * for its guard, and the lines older versions posted for a wake-up or a thread's notice. Those events are the bot's to
  * act on, not the owner's to read; only what the bot says shows. A message held while the owner types (`held`) shows
- * once it posts.
+ * once it posts. What a chat Group's turn was asked and said stays in that Group (`NOT_OF_GROUP`).
  */
-const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL`
+const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND ${NOT_OF_GROUP}`
 
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
@@ -1733,6 +1737,24 @@ export class BotStore {
   /** Drops what the bot's work no longer waits for: every kept list of work that isn't parked for the sandbox now. */
   dropSandboxNeeds(botId: string): void {
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
+  }
+
+  /**
+   * That a Group turn used its memory, and every choice of its owner's that let it: kept as long as the turn itself, through a
+   * restart and a cleared history (`cursor:`, which `BotMemoryStore.wipe` keeps), and never moved with the bot.
+   */
+  markGroupMemory(botId: string, activationId: string, choice: string): void {
+    const marked = this.groupMemoryMarks(botId, activationId)
+    if (marked.includes(choice)) return
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', botId, `cursor:group-memory:${activationId}`, JSON.stringify([...marked, choice]))
+  }
+
+  /** Throws when what was kept can't be read. */
+  groupMemoryMarks(botId: string, activationId: string): string[] {
+    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `cursor:group-memory:${activationId}`)
+    const marks: unknown = row ? JSON.parse(String(row.value)) : []
+    if (!Array.isArray(marks) || marks.some((mark) => typeof mark !== 'string')) throw new Error('Unreadable Group memory mark')
+    return marks
   }
 
   // -- Grants ----------------------------------------------------------------------------------

@@ -6,7 +6,7 @@ import type { BotManifest, BotThreadSpec } from '../../../shared/bots/personal/d
 import { BOT_OFFER_TOOL } from '../../../shared/bots/personal/offers'
 import { BOT_APP_TOOLS, BOT_EXTENSION_PANEL_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_ATTACH_TOOL, BOT_CARD_TOOL, BOT_FILE_TOOLS, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_THEME_TOOLS, BOT_VOICE_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, BOT_OWNER_NAME_TOOL, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
-import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
+import { BOT_MEMORY_TOOLS, GROUP_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
 import type { BindPolicy, HarnessCaps, HarnessError } from '../../../shared/harness/types'
@@ -152,7 +152,7 @@ export interface CompileInput {
      * `create_quick_action`. Absent: none (a consult; a subagent never has them).
      */
     owner?: boolean
-    /** `make_image` (#1088): the owner picked a model in Runs on's Images row. Chat and work alike; never a consult or a subagent. */
+    /** `make_image` (#1088): a main turn, chat or work, makes pictures; it needs no permission. Never a consult or a subagent. */
     images?: boolean
     /** `publish_applet`, `read_applet` and `preview_applet`: a main turn, chat or work, publishes and reads applets; they need no permission. Never a consult. */
     applets?: boolean
@@ -237,6 +237,8 @@ export interface GroupTurnTools {
   web: boolean
   folders: boolean
   app(pair: BotManifest['mcp'][number]): boolean
+  /** The owner's choice that lets it use its memory in that Group (`groupMemoryTools`): never a private chat's memory tools. */
+  memory?: string
 }
 
 const WEB_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
@@ -364,6 +366,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     // A run's turn splits its job among subagents, at any depth, on models from the same list the chat picks work's from.
     ...(shared?.subagents && !own?.frontDesk ? [...BOT_SUBAGENT_TOOLS, 'model_list'] : []),
     ...(input.inGroup?.folders ? GROUP_FOLDER_TOOLS : []),
+    ...(input.inGroup?.memory ? GROUP_MEMORY_TOOLS : []),
     // The catalogue's own tools: they reach nothing themselves, and every tool called through them is held to this list.
     ...(own?.catalogue ? [BOT_CATALOGUE_TOOL, ...(own.catalogue === 'use_tool' ? [BOT_USE_TOOL] : [])] : [])
   ])].sort()

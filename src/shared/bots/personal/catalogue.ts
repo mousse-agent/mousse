@@ -153,7 +153,7 @@ const MEMORY_GUIDANCE = 'memory_list lists your saved entries; memory_forget rem
 
 const SHOWING_GUIDANCE = [
   'When a chart, a comparison, a calculator or a small dashboard says more than words, publish an applet with publish_applet beside a short answer: it shows under your message. Simple answers stay words.',
-  'make_image makes a picture, when your owner picked an image model for you: put the line it gives you in your reply to show it, and say in a few words what you made.',
+  'make_image makes a picture: put the line it gives you in your reply to show it, and say in a few words what you made.',
   'Attach only files your owner requested or primary deliverables with files_attach (full path), once, in final form: each shows under your next message, and any file outside your files folder is copied into it first. Keep workspace source references as links, and skip intermediate, incidental, or unchanged duplicate files.',
   APPLET_GENERATION_GUIDANCE.trim()
 ].join('\n')
@@ -297,7 +297,7 @@ const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: str
   showing: {
     tools: ['show_card'],
     line: 'cards, applets, pictures and files under your message',
-    guidance: 'When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, a few pictures), show_card puts one under your message. Use it rather than asking first. Simple answers stay words.'
+    guidance: 'When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, a few pictures, or a layout of your own in HTML), show_card puts one under your message. Use it rather than asking first. Simple answers stay words.'
   },
   mcp: {
     guidance: 'A server that needs a sign-in works only while the owner is signed in to it.'

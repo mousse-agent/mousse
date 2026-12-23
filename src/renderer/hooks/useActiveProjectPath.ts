@@ -6,6 +6,7 @@ import { useAppStore } from '../stores/appStore'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useComputer } from '../lib/computers'
 import { errorText } from '../lib/errorText'
+import { onFilesChanged } from '../lib/filesChanged'
 
 interface ResolvedWorkspace {
   path: string | null
@@ -125,7 +126,7 @@ let freshLookups = 0
 const nextFresh = (): number => ++freshLookups
 
 /**
- * The fresh-lookup number of each thread's last worktree change (`git.headsChanged`): every surface showing the thread
+ * The fresh-lookup number of each thread's last worktree change (`files.changed` with `folder`): every surface showing the thread
  * looks it up again with the same number, so they share one lookup.
  */
 const changedAt = new Map<string, number>()
@@ -141,7 +142,7 @@ function subscribeChanges(listener: () => void): () => void {
  * with its worktree's generation. On a revisit, or while a thread is being opened, the Git section draws that
  * folder's Git state on the first paint until the thread's own lookup answers; nothing that sends a request uses it
  * (`useActiveProjectLocation` gives only the live lookup). A thread's entry is dropped when Mousse says its
- * worktree changed (`git.headsChanged`: made, rebuilt, restored, renamed), and every entry when the window's link to
+ * worktree changed (made, rebuilt, restored, renamed), and every entry when the window's link to
  * its service changes (the app's connection, or the window's own event connection reopening: a reconnect may have
  * missed those), so a rebuilt worktree's older generation is never shown.
  * A stopgap until the service sends each thread's placement: local threads stop using it then, and it is deleted once
@@ -198,11 +199,10 @@ function dropAllLocations(): void {
 function listenForChanges(): void {
   if (stopListening || typeof window === 'undefined') return
   stopListening = [
-    window.mousse?.git?.onHeadsChanged?.((event) => {
-      for (const threadId of event?.threadIds ?? []) {
-        changedAt.set(threadId, nextFresh())
-        for (const [scope, known] of knownLocations) if (known.threadId === threadId) knownLocations.delete(scope)
-      }
+    onFilesChanged(({ threadId, changed }) => {
+      if (!threadId || !changed.includes('folder')) return
+      changedAt.set(threadId, nextFresh())
+      for (const [scope, known] of knownLocations) if (known.threadId === threadId) knownLocations.delete(scope)
       notifyLocations()
       for (const notify of changeListeners) notify()
     }),
