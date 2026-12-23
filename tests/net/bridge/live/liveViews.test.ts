@@ -3,7 +3,7 @@
  * (`docs/plans/live-views.md`, rules 1 to 5, 7, 8 and 10): changes in any order, a connection that drops or moves to
  * another path, a restart, access taken and given back, and a device slower than the changes.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { LiveBatch, LivePosition } from '../../../../src/shared/bridge/live'
 import { LiveReader, type LiveState } from '../../../../src/shared/bridge/liveReader'
 import { NetError, type NodeId } from '../../../../src/shared/net'
@@ -125,12 +125,18 @@ class Device {
   }
 }
 
+/** How long a dropped device may take to come back here. */
+const BACK_MS = 60
+
 function setup(devices: number) {
   const owner = new Owner()
   const refused = new Set<NodeId>()
+  const left: NodeId[] = []
   const make = () =>
     new LiveViews({
-      source: () => ({ source: owner, limits: { maxChanges: 6 } })
+      source: () => ({ source: owner, limits: { maxChanges: 6 } }),
+      left: (_subject, reader) => void left.push(reader),
+      backMs: BACK_MS
     })
   const world = { views: make() }
   const inbound = new Set<EngineConnection>()
@@ -154,7 +160,9 @@ function setup(devices: number) {
   return {
     owner,
     refused,
+    left,
     readers,
+    leaves: (node: NodeId) => world.views.leaves({ kind: 'lists' }, node),
     recheck: () => world.views.recheck(true),
     /** The computer noticed that `node` is gone: it writes nothing for it any more. */
     gone: (node: NodeId) => !world.views.readBy(node).length,
@@ -306,6 +314,51 @@ describe('live views', () => {
     expect(owner.fullStates - before).toBe(fullStates)
     expect(device!.shown).toEqual(owner.full(device!.node))
     device!.reader.close()
+  })
+
+  it('takes a device to have left what it lets go of, and after a dropped connection only when it does not come back', async () => {
+    const world = setup(2)
+    const [first, second] = world.readers
+    for (const device of [first!, second!]) device.reader.start()
+    await until(() => world.readers.every((device) => device.reader.state === 'live'))
+    first!.setOnline(false)
+    await until(() => world.gone(first!.node))
+    first!.setOnline(true)
+    await until(() => first!.reader.state === 'live')
+    await new Promise((resolve) => setTimeout(resolve, 2 * BACK_MS))
+    expect(world.left).toEqual([])
+    second!.setOnline(false)
+    await until(() => world.gone(second!.node))
+    expect(world.left).toEqual([])
+    first!.reader.close()
+    await vi.waitFor(() => expect(world.left).toEqual([second!.node, first!.node]))
+  })
+
+  it('gives a device whose connection drops twice the whole time to come back the second time', async () => {
+    const world = setup(1)
+    const [device] = world.readers
+    device!.reader.start()
+    const live = () => until(() => device!.reader.state === 'live')
+    const drop = () => { device!.setOnline(false); return until(() => world.gone(device!.node)) }
+    await live()
+    await drop()
+    device!.setOnline(true)
+    await live()
+    await new Promise((resolve) => setTimeout(resolve, 0.6 * BACK_MS))
+    await drop()
+    const dropped = performance.now()
+    await vi.waitFor(() => expect(world.left).toEqual([device!.node]), { interval: 1 })
+    expect(performance.now() - dropped).toBeGreaterThan(0.9 * BACK_MS)
+  })
+
+  it('takes a device to have left what it acted on and does not read, unless it soon does', async () => {
+    const world = setup(2)
+    const [reads, late] = world.readers
+    for (const { node } of world.readers) world.leaves(node)
+    reads!.reader.start()
+    await vi.waitFor(() => expect(world.left).toEqual([late!.node]))
+    await new Promise((resolve) => setTimeout(resolve, BACK_MS))
+    expect(world.left).toEqual([late!.node])
   })
 
   it('says nothing of a row that came and went while the device was away', async () => {

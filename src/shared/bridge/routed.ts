@@ -928,6 +928,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     owned: { ptyId: 'pty' }
   }),
   // Input and resizes are numbered and kept out of the ledger: a resend of the same number is not applied twice.
+  // Version 2 of a resize: `use`, a person uses the terminal on the caller's screen, so it has that screen's size.
   'pty.write': write('thread', ['threadId', 'ptyId', 'seq', 'data'], KEYS, {
     terminal: true,
     sequenced: true,
@@ -935,12 +936,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId', 'seq', 'data'],
     owned: { ptyId: 'pty' }
   }),
-  'pty.resize': write('thread', ['threadId', 'ptyId', 'seq', 'cols', 'rows'], KEYS, {
+  'pty.resize': write('thread', ['threadId', 'ptyId', 'seq', 'cols', 'rows', 'use'], KEYS, {
     terminal: true,
     sequenced: true,
     durable: false,
     required: ['ptyId', 'seq'],
-    owned: { ptyId: 'pty' }
+    owned: { ptyId: 'pty' },
+    version: 2,
+    since: { use: 2 }
   }),
   // A thread's browser: the device's hold of it, and the numbered input of that hold. Neither is kept in the ledger: a
   // hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
@@ -966,12 +969,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['botId', 'ptyId', 'seq', 'data'],
     owned: { ptyId: 'pty' }
   }),
-  'pty.bot.resize': write('bot', ['botId', 'ptyId', 'seq', 'cols', 'rows'], KEYS, {
+  'pty.bot.resize': write('bot', ['botId', 'ptyId', 'seq', 'cols', 'rows', 'use'], KEYS, {
     terminal: true,
     sequenced: true,
     durable: false,
     required: ['botId', 'ptyId', 'seq'],
-    owned: { ptyId: 'pty' }
+    owned: { ptyId: 'pty' },
+    version: 2,
+    since: { use: 2 }
   }),
 
   // ---------------------------------------------------------------- projects and the computer

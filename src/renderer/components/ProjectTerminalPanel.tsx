@@ -248,7 +248,7 @@ export function ProjectTerminalPanel() {
         ptyId,
         ...(started ? { size: started.size } : {}),
         write: (data) => window.mousse.pty.write(ptyId, data, threadId),
-        resize: (cols, rows) => window.mousse.pty.resize(ptyId, cols, rows, threadId),
+        resize: (cols, rows, use) => window.mousse.pty.resize(ptyId, cols, rows, use, threadId),
         outputSince: (afterSequence) => window.mousse.pty.outputSince(ptyId, afterSequence, threadId),
         onExit: () => {
           // What it printed stays on screen until the tab closes or starts another shell.

@@ -236,7 +236,7 @@ async function start(id: string): Promise<void> {
       ptyId,
       size,
       write: (data) => window.mousse.pty.bot.write(ref, ptyId, data),
-      resize: (cols, rows) => window.mousse.pty.bot.resize(ref, ptyId, cols, rows),
+      resize: (cols, rows, use) => window.mousse.pty.bot.resize(ref, ptyId, cols, rows, use),
       outputSince: (afterSequence) => window.mousse.pty.bot.outputSince(ref, ptyId, afterSequence),
       onOutput: () => typeOnce(id),
       onExit: () => {

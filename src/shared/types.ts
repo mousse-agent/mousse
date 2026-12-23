@@ -1568,6 +1568,8 @@ export interface PtyOutput {
   gap: boolean
   chunks: Array<{ sequence: number; data: string }>
   scrollback?: string
+  /** Whether the asker's screen is the one of the terminal's screens in use; absent when none is. */
+  here?: boolean
 }
 
 /**
