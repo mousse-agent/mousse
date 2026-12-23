@@ -1,6 +1,8 @@
 import type { NodeId } from '../../../shared/net'
+import { accessPreset, type AccessPresetFields, type AccessPresetId } from '../../../shared/net/accessPresets'
 import { NetError } from '../../../shared/net/errors'
 import { isAgentReach, type BridgeNodePolicy } from '../../../shared/net/local'
+import { covers, narrower } from '../../../shared/netEngine/deviceAccess'
 import type { NetEngineDevice } from '../../../shared/netEngine/local'
 import { isPermissionMode } from '../../../shared/permissionMode'
 import {
@@ -24,7 +26,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { NodePolicy, NodePolicyChange, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
-import { removeDevice, setDevicePolicy } from './deviceRuns'
+import { pairingsOf, removeDevice, setDevicePolicy } from './deviceRuns'
 import { withRealName } from '../deviceNicknames'
 
 /** What the host reads and changes: the same owner functions this computer's own Devices page calls. */
@@ -42,9 +44,11 @@ export interface DevicesHostPorts {
   /**
    * `bridge.policy` for one device. `check` runs in the owner operation itself, after any wait for the helper or for
    * an earlier change, right before the save: throwing refuses the change there. `running`: what becomes of the turns
-   * the device runs here (`Running`).
+   * the device runs here (`Running`). `itself`: the device's own change, only ever of less.
    */
-  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: Running): Promise<unknown>
+  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: Running, itself?: true): Promise<unknown>
+  /** Every pairing with the device `node` is one of, which a change of its access is made for. */
+  pairings(node: NodeId): NodeId[]
   /**
    * Removes the device (the whole pairing); `running` as above. `finished: false`: the removal started and is not done
    * yet.
@@ -186,6 +190,31 @@ export class DevicesHost {
     return run
   }
 
+  /**
+   * `bridge.access.lower`: a computer takes away some of what it may do here itself, in turn with the other changes. Held
+   * to less than it has in every setting, right before the save: one that would give it anything changes nothing, and
+   * only this computer's owner raises it again.
+   */
+  lower(caller: NodeId, level: 'none' | AccessPresetId, running?: Running): Promise<void> {
+    const wanted = level === 'none' ? undefined : accessPreset(level).fields
+    const check = (): void => {
+      this.admit(caller)
+      const less = this.ports.pairings(caller).every((node) => {
+        const policy = this.ports.policy.get(node)
+        const has = policy as AccessPresetFields
+        return node === caller ? !policy.blocked && (!wanted || narrower(has, wanted)) : !wanted || covers(has, wanted)
+      })
+      if (!less) throw refused('bad_request', "That isn't less than it may do there now.", { reason: 'not_lower' })
+    }
+    const run = this.chain.then(async () => {
+      check()
+      await this.ports.setPolicy(caller, wanted ?? { blocked: true }, check, running, true).catch((error) => { throw asRefusal(error) })
+      this.ports.changed()
+    })
+    this.chain = run.catch(() => undefined)
+    return run
+  }
+
   private async writeNow(caller: NodeId, method: string, params: Record<string, unknown>): Promise<RemoteDevicesReceipt> {
     const operation = parseOperation(method, params)
     const revision = params.revision
@@ -319,7 +348,8 @@ export function devicesHostPorts(
         return false
       }
     },
-    setPolicy: (device, change, check, running) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check } }),
+    setPolicy: (device, change, check, running, itself) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check, itself } }),
+    pairings: (node) => pairingsOf(services, node),
     remove: async (device, running) => {
       try {
         await removeDevice(services, { node: device, running, fromComputer: true, remove: (ask) => services.netEngine.removeDevice(device, ask) })

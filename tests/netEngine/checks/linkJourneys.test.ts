@@ -1,7 +1,7 @@
 /**
  * What an owner does with two of their computers, start to end, with two services that each run a helper of their own:
- * remove and pair again, remove while the other one is off, end one direction, turn a way off. Each journey ends by
- * reading what BOTH computers list, and what both helpers still let in and dial.
+ * remove and pair again, remove while the other one is off, let the other one in no more, turn a way off. Each journey
+ * ends by reading what BOTH computers list, and what both helpers still let in and dial.
  *
  * `MOUSSE_NET_HELPER=<mousse-helper>` runs it over the real helper; without it the fake one answers.
  */
@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
 import { linkState } from '../../../src/shared/netEngine/deviceState'
 import { approveAll, eventually as waitFor, inviteWay, REAL_HELPER, type Computer } from './harness'
-import { computer, fabricOf, sleep } from '../linkStateKit'
+import { computer, fabricOf, sleep, stopsLettingIn } from '../linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -76,8 +76,7 @@ describe('journeys of two computers', () => {
       })
     }
   }
-  const remove = (on: Computer, node: NodeId, direction?: 'in' | 'out') =>
-    on.dispatch('netEngine.remove', { node, ...(direction ? { direction } : {}) }, true)
+  const remove = (on: Computer, node: NodeId) => on.dispatch('netEngine.remove', { node }, true)
 
   it('is connected both ways on both computers within moments of Allow', async () => {
     const [a, b] = await Promise.all([computer(fabric, 'allow-a'), computer(fabric, 'allow-b')])
@@ -194,30 +193,23 @@ describe('journeys of two computers', () => {
     90_000
   )
 
-  it.each(['in', 'out'] as const)(
-    'ends one direction (%s), restarts both, and the other one still works',
-    async (direction) => {
-      const { a, b, bOnA } = await paired(`one-${direction}`)
-      await remove(a, bOnA, direction)
-      // Who is left using the other, and who only lets it in. An owner's own access to give stays when the other
-      // computer stops using it.
-      const [user, host] = direction === 'in' ? [a, b] : [b, a]
-      const settled = async () => {
-        const node = user.mms.netEngine.status().devices[0]!.node as NodeId
-        await fabric.connect(user, node)
-        const gives = direction === 'in' ? { listed: ['connected out'], letsIn: 0 } : { listed: ['connected both'], letsIn: 1 }
-        expect(await sees(user, host)).toEqual({ ...gives, ended: [], dials: 1 })
-        expect(await sees(host, user)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, dials: 0 })
-        expect(user.mms.netEngine.status().devices[0]?.inUnused).toBe(direction === 'in' ? undefined : true)
-      }
-      await eventually(settled)
-      await Promise.all([fabric.restartEngine(a), fabric.restartEngine(b)])
-      const node = user.mms.netEngine.status().devices[0]!.node as NodeId
-      await works(user, node)
-      await eventually(settled)
-    },
-    90_000
-  )
+  it('lets the other one in no more, restarts both, and still uses it', async () => {
+    const { a, b, bOnA } = await paired('one-in')
+    await stopsLettingIn(a, bOnA)
+    const settled = async () => {
+      const node = a.mms.netEngine.status().devices[0]!.node as NodeId
+      await fabric.connect(a, node)
+      expect(await sees(a, b)).toEqual({ listed: ['connected out'], ended: [], letsIn: 0, dials: 1 })
+      expect(await sees(b, a)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, dials: 0 })
+      // What each may do on the other: the one left using it, all it had; the other way, nothing until it asks.
+      expect(a.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'work' })
+      expect(b.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'none' })
+    }
+    await eventually(settled)
+    await Promise.all([fabric.restartEngine(a), fabric.restartEngine(b)])
+    await works(a, a.mms.netEngine.status().devices[0]!.node as NodeId)
+    await eventually(settled)
+  }, 90_000)
 
   /**
    * `b` uses `a` over Tailscale and nothing else: the same network is a way neither can turn off. With the real helper

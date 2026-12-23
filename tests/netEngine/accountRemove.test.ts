@@ -8,10 +8,10 @@ import { NetError } from '../../src/shared/net'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
 import { MANAGED_BY_ACCOUNT_TEXT } from '../../src/mms/netEngine/account'
 
-type Row = { localId: string; endpoint: string; grant: string; state: string; name: string }
+type Row = { localId: string; endpoint: string; grant: string; state: string; name: string; source?: 'account' }
 
 function setup(options: { fromAccount: boolean; refuse: string }) {
-  const rows = new Map<string, Row>([['n1', { localId: 'n1', endpoint: 'ab'.repeat(32), grant: '7', state: 'connected', name: 'Android' }]])
+  const rows = new Map<string, Row>([['n1', { localId: 'n1', endpoint: 'ab'.repeat(32), grant: '7', state: 'connected', name: 'Android', ...(options.fromAccount ? { source: 'account' as const } : {}) }]])
   const sent: string[] = []
   const peers = {
     get: (node: string) => rows.get(node),
@@ -43,7 +43,6 @@ function setup(options: { fromAccount: boolean; refuse: string }) {
     peers,
     helper: () => helper,
     teardown: () => undefined,
-    fromAccount: () => options.fromAccount,
     changed: () => undefined
   } as never)
   return { pairing, rows, sent }

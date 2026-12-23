@@ -706,6 +706,12 @@ export class FakeNetwork {
       if (conn.a.identity === from && conn.b.identity === to) this.down(conn, 'path_lost')
   }
 
+  /** Cuts only the connection `from` dialled to `to` last. */
+  cutNewest(from: string, to: string): void {
+    const newest = [...this.conns].filter((conn) => conn.a.identity === from && conn.b.identity === to).at(-1)
+    if (newest) this.down(newest, 'path_lost')
+  }
+
   private down(conn: Conn, reason: string): void {
     if (!conn.up) return
     conn.up = false

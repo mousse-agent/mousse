@@ -167,22 +167,20 @@ describe('Also allow on (account trust §16)', () => {
   })
 })
 
-describe('the two switches in the Mousse ID window', () => {
-  const ON = { ...status({}, { state: 'active', phones: [], acceptShared: true }), automaticComputers: true }
+describe('the switch in the Mousse ID window', () => {
+  const ON = status({}, { state: 'active', phones: [], acceptShared: true })
   const toggle = (name: string) => document.querySelector<HTMLElement>(`[role="switch"][aria-label="${name}"]`)
 
-  // Each one lets other devices in here without asking, so turning one off must turn off that one.
-  it.each([
-    ['One yes for a phone counts everywhere', 'netEngine.account.acceptShared'],
-    ['My computers connect by themselves', 'netEngine.account.automaticComputers']
-  ])('%s: off is sent for that one alone', async (name, method) => {
+  it('one yes for a phone counts everywhere: off is sent, and it is the only one', async () => {
+    const name = 'One yes for a phone counts everywhere'
     current = ON
     await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
     await click(button('Manage Mousse ID'))
     await click([...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent === 'Devices'))
     await click(button('Advanced'))
+    expect(document.querySelectorAll('[role="switch"]')).toHaveLength(1)
     expect(toggle(name)?.getAttribute('aria-checked')).toBe('true')
     await click(toggle(name))
-    expect(calls).toEqual([[method, { on: false }]])
+    expect(calls).toEqual([['netEngine.account.acceptShared', { on: false }]])
   })
 })

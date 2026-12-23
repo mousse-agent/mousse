@@ -126,8 +126,8 @@ async function two(name: string): Promise<{ desk: Computer; attic: Computer }> {
   return { desk, attic }
 }
 
-/** Both link the account's computers by themselves, and use each other. */
-async function linked(name: string): Promise<{ desk: Computer; attic: Computer }> {
+/** The account links both by itself. `given`: each owner let the other one work here, so each uses the other. */
+async function linked(name: string, given = true): Promise<{ desk: Computer; attic: Computer }> {
   const pair = await two(name)
   const { desk, attic } = pair
   lets(desk, attic, true)
@@ -138,6 +138,9 @@ async function linked(name: string): Promise<{ desk: Computer; attic: Computer }
   })
   fabric.network.dial(desk.fake!, attic.endpoint)
   fabric.network.dial(attic.fake!, desk.endpoint)
+  if (!given) return pair
+  for (const [on, other] of [[desk, attic], [attic, desk]] as const)
+    await on.dispatch('bridge.policy', { node: nodeOf(on, other), ...WORK, blocked: false }, true)
   await bothWork(desk, attic)
   return pair
 }
@@ -263,82 +266,56 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     }
   )
 
-  it('the default nobody chose is never kept as a level', async () => {
-    const { desk, attic } = await linked('no-level')
+  it('the access nobody gave stays none, until its owner lets it in by hand: then it is the default', async () => {
+    const { desk, attic } = await linked('no-level', false)
+    await eventually(() => expect(attic.mms.netEngine.online(nodeOf(attic, desk))).toBe(true))
+    await eventually(() => expect(device(attic, nodeOf(attic, desk))?.access.there).toMatchObject({ kind: 'level', level: 'none' }))
+    await expect(opens(attic, desk)).rejects.toMatchObject({ code: 'computer_forbidden' })
     await pairByAddress(attic, desk)
-    await bothWork(desk, attic)
-    expect(peersOf(desk).hasAccess(nodeOf(desk, attic))).toBe(false)
+    await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeUndefined())
+    expect(device(desk, nodeOf(desk, attic))?.access.here).toMatchObject({ level: 'none' })
     await signOutEnds(desk, attic)
-    await pairByAddress(attic, desk)
-    await onlyUses(desk, attic)
-    expect(peersOf(desk).hasAccess(nodeOf(desk, attic))).toBe(false)
-    expect(peersOf(desk).earlierAccess(attic.endpoint)).toBeUndefined()
+    await pairByAddress(desk, attic, null)
+    await bothWork(desk, attic)
+    expect(levelOf(desk, attic)).toMatchObject({ ...WORK, blocked: false })
   })
 
-  it.each([['the account ends it', true], ['its owner removes it', false]] as const)(
-    'when this computer uses it no more and %s, it is let in no more (chosen level kept: %s)',
-    async (how, kept) => {
-      const { desk, attic } = await linked(kept ? 'left' : 'removed')
-      await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...WORK, terminal: true }, true)
-      await pairByAddress(attic, desk)
-      await bothWork(desk, attic)
-      await desk.dispatch('netEngine.remove', { node: nodeOf(desk, attic), direction: 'out' }, true)
-      await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ ways: 'in' }))
-      if (kept) signOut(desk, attic)
-      else await desk.dispatch('netEngine.remove', { node: nodeOf(desk, attic) }, true)
-      await eventually(() => {
-        expect(rowFor(desk, attic)).toBeUndefined()
-        expect(grantOf(desk, attic)).toBeUndefined()
-      })
-      const earlier = peersOf(desk).earlierAccess(attic.endpoint)
-      if (kept) expect(peersOf(desk).savedAccess(earlier!)).toMatchObject({ ...WORK, terminal: true })
-      else expect(earlier).toBeUndefined()
-    }
-  )
-
-  it('“My computers connect by themselves” turned off here ends it as well', async () => {
-    const { desk, attic } = await linked('auto-off')
+  it('removed here, what was paired by hand ends: the Mousse ID links the two still, and it may do nothing here', async () => {
+    const { desk, attic } = await linked('removed')
+    await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...FULL }, true)
     await pairByAddress(attic, desk)
     await bothWork(desk, attic)
-    await desk.mms.netEngine.setAutomaticComputers(false)
-    signIn(desk, attic)
-    await onlyUses(desk, attic)
+    const node = nodeOf(desk, attic)
+    expect(device(desk, node)?.onAccount).toBe(true)
+    await desk.dispatch('netEngine.remove', { node }, true)
+    // The helper holds no record of it any more, so the account's list lets it in by itself again.
+    lets(desk, attic, true)
+    await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account', state: 'connected' }))
+    expect(nodeOf(desk, attic)).not.toBe(node)
+    expect(device(desk, nodeOf(desk, attic))?.access.here).toEqual({ level: 'none', kept: 'work', change: 'now' })
   })
 
-  it('an owner who stopped it keeps it out, whatever the account does later', async () => {
+  it('an owner who took its access away keeps it out, whatever the account does later', async () => {
     const { desk, attic } = await linked('stopped')
     await pairByAddress(attic, desk)
     await bothWork(desk, attic)
-    await desk.dispatch('netEngine.remove', { node: nodeOf(desk, attic), direction: 'in' }, true)
-    await onlyUses(desk, attic)
+    await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), blocked: true }, true)
     signOut(desk, attic)
-    await sleep(500)
     await onlyUses(desk, attic)
-  })
-
-  it('a computer that was not using this one does not start to', async () => {
-    const { desk, attic } = await linked('unused')
-    await attic.dispatch('netEngine.remove', { node: nodeOf(attic, desk), direction: 'out' }, true)
-    await eventually(() => expect(device(desk, nodeOf(desk, attic))?.inUnused).toBe(true))
-    await pairByAddress(attic, desk)
-    await sleep(700)
-    expect(await opens(desk, attic)).toBeTruthy()
-    expect(rowFor(attic, desk)).toMatchObject({ state: 'connected', ways: 'in' })
-    // It may still, once its owner turns that on.
-    expect(rowFor(desk, attic)?.ways).toBeUndefined()
-    await attic.dispatch('netEngine.access.ask', { node: nodeOf(attic, desk) }, true)
-    await bothWork(desk, attic)
+    signIn(desk, attic)
+    lets(desk, attic, true)
+    await sleep(500)
+    expect(levelOf(desk, attic)?.blocked).toBe(true)
+    await expect(opens(attic, desk)).rejects.toBeDefined()
   })
 })
 
-describe('typing the address and code of a computer this one only lets in', { timeout: 60_000 }, () => {
+describe('typing the address and code of a computer the Mousse ID let in by its owner’s yes', { timeout: 60_000 }, () => {
   it('uses it from then on, and goes on letting it in until this computer signs out', async () => {
     const { desk, attic } = await two('allowed')
-    await desk.mms.netEngine.setAutomaticComputers(false)
-    signIn(desk, attic)
     lets(desk, attic, false)
     lets(attic, desk, true)
-    await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account', ways: 'in' }))
+    await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account' }))
     await eventually(() => expect(rowFor(attic, desk)?.computerBinding).toBeDefined())
     fabric.network.dial(attic.fake!, desk.endpoint)
     await eventually(() => expect(attic.mms.netEngine.online(nodeOf(attic, desk))).toBe(true))
@@ -348,13 +325,11 @@ describe('typing the address and code of a computer this one only lets in', { ti
   })
 })
 
-describe('reading the code of a computer this one only lets in, without “Also let”', { timeout: 60_000 }, () => {
+describe('reading the code of such a computer, without “Also let”', { timeout: 60_000 }, () => {
   it('takes nothing away either', async () => {
     const { desk, attic } = await two('read')
-    for (const on of [desk, attic]) await on.mms.netEngine.setAutomaticComputers(false)
-    signIn(desk, attic)
     lets(desk, attic, false)
-    await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account', ways: 'in' }))
+    await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account' }))
     await fabric.pair(attic, desk, { back: false })
     await bothWork(desk, attic)
     await signOutEnds(desk, attic)

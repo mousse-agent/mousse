@@ -207,7 +207,9 @@ describe('bot access with duplicate pairings for one computer', () => {
     owner.mms.net.runtime().policy.set(auto.localId, { maxPermissionMode: 'accept_edits', blocked: false })
     owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [manual.localId] })
 
-    await owner.mms.netEngine.setAutomaticComputers(false)
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    owner.fake!.emit({ ev: 'account' })
+    await vi.waitFor(() => expect(owner.mms.netEngine.status().devices.map((device) => device.node)).toEqual([manual.localId]), 10_000)
     expect(owner.mms.botDeviceAccess.get(botId).access).toEqual({ mode: 'chosen', nodes: [manual.localId] })
     expect(owner.mms.botReach!.canReach(botId, manual.localId)).toBe(true)
   }, 120_000)

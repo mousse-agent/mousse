@@ -283,7 +283,7 @@ export class MousseMainService extends MmsProfileServices {
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
-    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal))
+    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal), async (profileId, change) => setDevicePolicy(await profile(profileId), change))
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)

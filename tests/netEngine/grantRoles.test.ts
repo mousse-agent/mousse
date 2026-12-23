@@ -6,6 +6,7 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import { accessPreset, type AccessPresetId } from '../../src/shared/net/accessPresets'
+import type { AccessLevel } from '../../src/shared/netEngine/deviceAccess'
 import { Fabric, REAL_HELPER, connectedBothWays, eventually, inviteWay, rowFor, type Computer } from './checks/harness'
 
 /** The role of the grant `caller` holds on `host`, as `host`'s helper lists it. */
@@ -71,12 +72,12 @@ describe('what a device may do here', () => {
         () => 'answered',
         (error: { code?: string }) => error.code
       )
-    const said = () => laptop.mms.netEngine.status().devices.find((device) => device.node === there)!.accessSaid ?? 0
-    const change = async (fields: Record<string, unknown>) => {
-      const before = said()
+    const change = async (fields: Record<string, unknown>, level: AccessLevel) => {
       await host.dispatch('bridge.policy', { node, ...fields }, true)
       // The laptop hears of it over that same connection, so its page shows the new access at once.
-      await eventually(() => expect(said()).toBeGreaterThan(before))
+      await eventually(() =>
+        expect(laptop.mms.netEngine.status().devices.find((device) => device.node === there)!.access.there).toMatchObject({ kind: 'level', level })
+      )
       // Long enough for a helper that cuts the connection to have said so.
       await new Promise((resolve) => setTimeout(resolve, 100))
       expect(client().connection === connection && connection.isOpen()).toBe(true)
@@ -89,14 +90,14 @@ describe('what a device may do here', () => {
       read: await call('routed.threads.list')
     })
     expect(await may()).toEqual({ terminal: true, work: true, read: 'answered' })
-    await change(accessPreset('work').fields)
+    await change(accessPreset('work').fields, 'work')
     expect(await may()).toEqual({ terminal: false, work: true, read: 'answered' })
-    await change({ blocked: true })
+    await change({ blocked: true }, 'none')
     expect(await call('routed.threads.list')).toBe('policy_denied')
-    await change({ blocked: false })
-    await change(accessPreset('view').fields)
+    await change({ blocked: false }, 'work')
+    await change(accessPreset('view').fields, 'view')
     expect(await may()).toEqual({ terminal: false, work: false, read: 'answered' })
-    await change(accessPreset('full').fields)
+    await change(accessPreset('full').fields, 'full')
     expect(await may()).toEqual({ terminal: true, work: true, read: 'answered' })
     expect(await roleOf(host, laptop)).toBe('work')
   }, 120_000)
