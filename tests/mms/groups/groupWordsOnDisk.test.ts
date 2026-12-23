@@ -471,6 +471,51 @@ describe('a stop or a vault at a bad moment', () => {
     expect(await turns().mention(asking())).toEqual({ reply: fails ? 'The code is hunter2.' : 'The code is [removed].' })
   })
 
+  describe('a password forgotten while its answer is on its way', () => {
+    const forget = () => f.store.cutGroupWords(bot, (text) => text.replaceAll('hunter2', '[removed]'))
+    const SAID = 'The code is hunter2.'
+
+    it('is not in what a turn that went on past its runtime’s cap had said before', async () => {
+      await open()
+      const { row, payload } = await begin()
+      await finish(f, payload, 'failed', { outcome: { error: '[provider_turn_cap] Reached maximum number of turns (30)' }, text: SAID })
+      const next = await start(f, row.id, 2)
+      forget()
+      await finish(f, next.payload, 'completed', { text: '' })
+      expect(await turns().mention(asking())).toEqual({ reply: 'The code is [removed].' })
+    })
+
+    it.each([['before', true], ['after', false]] as const)('is not in an answer that came %s the end of its run was known, and is not saved yet', async (_when, first) => {
+      await open()
+      const { row, payload } = await begin()
+      f.runs.markTerminal(payload.runId, 'completed')
+      if (first) f.bots.settle(payload, { text: SAID })
+      const settled = f.bots.settleRun(payload.runId)
+      if (!first) f.bots.settle(payload, { text: SAID })
+      // Nothing of it is in the record yet.
+      expect(f.store.activation(row.id)!.result).toBeFalsy()
+      forget()
+      await settled
+      await flush()
+      expect(await turns().mention(asking())).toEqual({ reply: 'The code is [removed].' })
+      expect(f.store.activation(row.id)!.result).toBe('The code is [removed].')
+    })
+
+    it('is not in a question the turn asks after that, and the words of a later turn are its own', async () => {
+      await open()
+      const { row, payload } = await begin()
+      forget()
+      const asks = questionAsksOf({ question: 'Is it hunter2?', choices: ['Yes', 'No'] })
+      if ('problem' in asks) throw new Error(asks.problem)
+      expect(f.bots.askOwner(bot, row.id, asks)).toMatchObject({ asked: true })
+      await finish(f, payload, 'completed', { text: '' })
+      expect(turns().said!(asking())).toMatchObject({ question: { question: 'Is it [removed]?' } })
+      const later = await begin('2')
+      await finish(f, later.payload, 'completed', { text: SAID })
+      expect(turns().said!(asking('2'))).toEqual({ replies: [SAID] })
+    })
+  })
+
   it('knows that a turn said nothing, also when that could not be saved at first', async () => {
     await open()
     const { payload } = await begin()

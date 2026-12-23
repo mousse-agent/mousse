@@ -1331,7 +1331,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // again on every read of the turn (`ownerBotTrusted`).
     host.store.ownerBotTrust = (row) => this.ownerBotTrusted(row)
     host.store.groupWordsOwed = (activationId) => this.groupWordsOwed(activationId)
-    host.store.cutUnsavedGroupWords = (botId, cut) => this.cutUnsavedWords(botId, cut)
     this.ownerAsks = new OwnerAsks(host.store)
     this.ownerReplies = new OwnerReplies(host.store, (botId) => this.botName(botId))
     this.fileAccess = new BotFileAccess({ store: host.store, profileHome: host.profileHome, ...(host.platform ? { platform: host.platform as NodeJS.Platform } : {}) })
@@ -10856,15 +10855,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch (error) {
       this.unsavedWords.set(key, { text })
       console.warn("a Group turn's answer could not be saved", { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-    }
-  }
-
-  /** Takes what an owner had the bot forget out of the answers that wait to be saved. Returns what undoes that. */
-  private cutUnsavedWords(botId: string, cut: (text: string) => string): () => void {
-    const before = [...this.unsavedWords].filter(([key, { text }]) => text !== undefined && this.store.activation(key.slice(0, key.lastIndexOf(':')))?.botId === botId)
-    for (const [key, { text }] of before) this.unsavedWords.set(key, { text: cut(text!) })
-    return () => {
-      for (const [key, words] of before) this.unsavedWords.set(key, words)
     }
   }
 

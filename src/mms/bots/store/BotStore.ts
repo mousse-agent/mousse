@@ -2136,7 +2136,7 @@ export class BotStore {
       ended ? 1 : 0, ended ? this.now() : null,
       id, ...from
     ) > 0
-    if (moved && group) this.keepWords(group, resultPlace(id), patch.result!)
+    if (moved && group) this.keepWords(group, resultPlace(id), this.forgetful(group, id, patch.result!))
     // None now: nor the words of an earlier one.
     const without = moved && patch.result !== undefined && !patch.result ? this.ofGroup(id) : undefined
     if (without) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', without, resultPlace(id))
@@ -2149,7 +2149,7 @@ export class BotStore {
     if (group && this.wordsAt(group, resultPlace(id))) return
     this.db.transaction(() => {
       const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
-      if (set && group) this.keepWords(group, resultPlace(id), text)
+      if (set && group) this.keepWords(group, resultPlace(id), this.forgetful(group, id, text))
     })
   }
 
@@ -2299,7 +2299,7 @@ export class BotStore {
   insertDispatch(row: Pick<BotDispatchRow, 'activationId' | 'n' | 'kind' | 'clientRequestId' | 'threadId' | 'prompt' | 'policyDigest'> & { mainN?: number; send?: BotDispatchRow['send'] }): void {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     const group = this.ofGroup(row.activationId)
-    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), prompt.text)
+    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), this.forgetful(group, row.activationId, prompt.text))
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
       row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
@@ -2893,7 +2893,7 @@ export class BotStore {
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
       row.cards?.length ? JSON.stringify(row.cards) : null
     ) > 0
-    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), row.text)
+    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), this.forgetful(row.botId, row.activationId, row.text))
     return inserted
   }
 
@@ -2948,6 +2948,21 @@ export class BotStore {
     return row && isGroupTurnKey(String(row.idempotency_key)) ? String(row.bot_id) : undefined
   }
 
+  /**
+   * What owners had bots forget since Mousse started, and the last turn there was then. An answer of such a turn may
+   * still be on its way, in whichever step of its end: it is cut where it is kept (`forgetful`), as no step can miss that.
+   * A later turn's words are its own: a password may be a word like "done".
+   */
+  private readonly forgotten: { botId: string; cut: (text: string) => string; upTo: number }[] = []
+
+  /** Words of Group turn `turn` without what was forgotten since it began. */
+  private forgetful(botId: string, turn: string | null | undefined, text: string, json = false): string {
+    const cuts = this.forgotten.filter((one) => one.botId === botId)
+    if (!cuts.length || !turn) return text
+    const began = Number(this.get('SELECT rowid AS n FROM bot_activations WHERE id = ?', turn)?.n ?? 0)
+    return cuts.reduce((words, { cut, upTo }) => (began > upTo ? words : json ? cutJson(words, cut) : cut(words)), text)
+  }
+
   private keepWords(botId: string, place: string, text: string): void {
     this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', botId, place, JSON.stringify({ words: this.words.seal(place, text) }))
   }
@@ -2997,7 +3012,8 @@ export class BotStore {
   /** A value of `bot_memory_state` that holds words of activation `activationId`: sealed whole for a Group's turn. */
   stateToWrite(activationId: string, key: string, value: unknown): string {
     const plain = JSON.stringify(value)
-    return this.ofGroup(activationId) ? JSON.stringify({ words: this.words.seal(key, plain) }) : plain
+    const group = this.ofGroup(activationId)
+    return group ? JSON.stringify({ words: this.words.seal(key, this.forgetful(group, activationId, plain, true)) }) : plain
   }
 
   /** What `stateToWrite` kept. Throws while it can't be read; undefined when a restart lost it. */
@@ -3047,8 +3063,6 @@ export class BotStore {
    * `GroupBotBridge.forget`). Returns what takes its part back, run when that transaction fails later.
    */
   onGroupWordsCut?: (botId: string, cut: (text: string) => string) => () => void
-  /** The same for the answers the engine still has to save (`BotEngine.cutUnsavedWords`). */
-  cutUnsavedGroupWords?: (botId: string, cut: (text: string) => string) => () => void
 
   /** Runs `cut` over the Group words kept of the bot, for a password its owner had it forget. Those that can't be read now are given up. */
   cutGroupWords(botId: string, cut: (text: string) => string): void {
@@ -3070,10 +3084,11 @@ export class BotStore {
       const text = place.startsWith(GROUP_WORDS_PREFIX) ? cut(opened.text) : cutJson(opened.text, cut)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
-    for (const told of [this.cutUnsavedGroupWords, this.onGroupWordsCut]) {
-      const undo = told?.(botId, cut)
-      if (undo) this.db.onRollback(undo)
-    }
+    const forgotten = { botId, cut, upTo: Number(this.get('SELECT max(rowid) AS last FROM bot_activations')?.last ?? 0) }
+    this.forgotten.push(forgotten)
+    this.db.onRollback(() => this.forgotten.splice(this.forgotten.indexOf(forgotten), 1))
+    const undo = this.onGroupWordsCut?.(botId, cut)
+    if (undo) this.db.onRollback(undo)
   }
 
   /** Takes a lost Group turn away with its mention's row, so that the mention can be taken again under its key. */
