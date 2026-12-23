@@ -253,6 +253,30 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(w.prompts().join('\n').split('the subagent is done')).toHaveLength(2)
   })
 
+  it('a note given up on while the folder was away arrives with the next message', async () => {
+    const w = world(worktree)
+    w.die()
+    const { engine } = w.d
+    engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'the tests passed' } })
+    // Each pass is a minute later, past the wait between two attempts.
+    let minutes = 0
+    const reconciler = new Reconciler({ store: engine.store, outbox: engine.outbox, tools: engine.tools, capabilitiesFor: (id) => w.d.orch.capabilitiesForThread(id), now: () => new Date(Date.now() + 60_000 * minutes).toISOString() })
+    const rows = () => engine.inbox.listForThread(w.thread.id)
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      minutes += 1
+      reconciler.runOnce()
+      await waitFor(() => w.runs().length === attempt && w.runs().at(-1) === 'failed', `attempt ${attempt}`)
+    }
+    minutes += 1
+    reconciler.runOnce()
+    expect(rows()).toMatchObject([{ status: 'delivered', payload: { deliveryFailed: true } }])
+    expect(w.d.orch.getMessages(w.thread.id).map((message) => message.content)).toContain("A note to this thread could not be delivered after 4 attempts. It is delivered once this thread's folder can be used again and a message runs here.")
+    w.back()
+    await w.send('first')
+    await waitFor(() => { reconciler.runOnce(); return rows().every((row) => row.status === 'acknowledged') }, 'the note')
+    expect(w.prompts().join('\n').split('the tests passed')).toHaveLength(2)
+  })
+
   it('a Retry that is refused keeps the message for the next one', async () => {
     const w = world(worktree)
     w.die()

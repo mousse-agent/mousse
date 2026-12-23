@@ -182,7 +182,7 @@ import { harnessAppError, isProviderTurnCap, isRetriesExhausted, PROVIDER_TURN_C
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
 import { planWakeNotice, type NoticeContext } from '../run/delegation/notice'
 import { acknowledgeRows } from '../run/terminal'
-import { cancelQueuedWakes, deliverAtToolBoundary, pendingWakeEffects, releaseToolBoundary, wakeThreads } from '../run/delegation/wake'
+import { cancelQueuedWakes, deliverAtToolBoundary, markSetupFailed, pendingWakeEffects, redeliverAfterSetup, releaseToolBoundary, wakeThreads } from '../run/delegation/wake'
 import { isBotParentRow, withoutBotParentRows } from '../run/delegation/botPort'
 import { taskCheckpoint } from '../run/delegation/checkpoint'
 import { forkedReviewPreamble, remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
@@ -4785,18 +4785,21 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A subagent result could not be delivered after every attempt (`restoreUndeliveredRows`): the
-   * thread gets a visible notice, so the result is never silently lost. The result itself is intact
-   * and readable with `task_status`.
+   * A subagent result or a note could not be delivered after every attempt (`restoreUndeliveredRows`): the
+   * thread gets a visible notice, so it is never silently lost. A result itself is intact and readable with
+   * `task_status`; what failed because the thread's folder could not be set up comes with a later turn (`redeliverAfterSetup`).
    */
   private noteUndeliveredResult(event: ThreadEvent): void {
     try {
-      const { delegationId, attempts } = event.payload as { delegationId?: string | null; attempts?: number }
+      const { inboxId, delegationId, attempts } = event.payload as { inboxId?: string; delegationId?: string | null; attempts?: number }
+      const setupFailed = (inboxId ? this.runEngine.inbox.get(inboxId)?.payload as { setupFailed?: unknown } | null : null)?.setupFailed === true
       const delegation = delegationId ? this.runEngine.delegations.get(delegationId) : null
       const title = delegation ? this.titleOf(delegation.childThreadId) : undefined
       const session = this.getOrCreateSession(event.threadId)
       this.sessionAls.run(session, () => this.addSystemMessage(
-        `The result of ${title ? `subagent "${title}"` : 'a subagent'} could not be delivered after ${attempts ?? 'several'} attempts. Read it with thread_wait${delegationId ? ` (delegationId ${delegationId})` : ''}.`
+        `${delegationId ? `The result of ${title ? `subagent "${title}"` : 'a subagent'}` : 'A note to this thread'} could not be delivered after ${attempts ?? 'several'} attempts.` +
+          (setupFailed ? " It is delivered once this thread's folder can be used again and a message runs here." : '') +
+          (delegationId ? ` Read it with thread_wait (delegationId ${delegationId}).` : '')
       ))
     } catch (error) {
       console.warn('undelivered result notice could not be written', { threadId: event.threadId, error: error instanceof Error ? error.message : String(error) })
@@ -17502,6 +17505,7 @@ export class OrchestratorService extends EventEmitter {
         // are delivered again.
         retryable: !staysQueued && !opts?.schedule && opts?.source !== 'wake' && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId)
       })
+      if (opts?.source === 'wake' && opts.runId) markSetupFailed(this.runEngine.store, this.runEngine.outbox, opts.runId)
       // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed.
       if (kept && queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
     }
@@ -17784,6 +17788,7 @@ export class OrchestratorService extends EventEmitter {
 
     turnBoundaryMark(session.threadId, 'workspace')
     this.noteSetupOutcome(session.threadId, opts?.runId, true)
+    redeliverAfterSetup(this.runEngine.store, session.threadId)
     // Messages queued while the turn was set up.
     this.refreshSessionQueueFromDisk(session)
 
