@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
+- A message to a thread whose folder is on a disk that stopped answering now fails within half a minute instead of hanging. It says which folder on which computer, and keeps your message for Retry. Fork says the same.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
 - Archiving or removing a profile no longer fails because another of your computers waits on one of its agents. When it is refused because work there did not end in time, the profile opens again by itself once that work ends.
