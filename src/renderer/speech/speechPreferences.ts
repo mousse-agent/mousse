@@ -1,12 +1,14 @@
 import { create } from 'zustand'
 import { COHERE_LANGUAGES, findLocalSttModel } from '../../shared/dictation'
 import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
-import { findLocalTtsModel, resolveProviderTtsVoice, type ReadAloudSelection } from '../../shared/readAloud'
+import type { ReadAloudSelection } from '../../shared/readAloud'
+import { voiceOf } from '../../shared/voiceModels'
 import { isSpeechSpeed } from '../../shared/settings'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
 import { setLocalDictationOptions, setLocalDictationVocabulary } from '../dictation/localEngine'
 import type { PostProcessOptions } from '../dictation/postProcess'
 import { profilePreferenceKey } from '../lib/profilePreferences'
+import { voiceAbility } from '../speechModels/voiceAbility'
 import { useAppStore } from '../stores/appStore'
 
 export { SPEECH_SPEEDS }
@@ -141,11 +143,8 @@ export function readAloudVoiceKey(selection: ReadAloudSelection): string {
 
 /** The voice read aloud uses with `selection`: the saved choice when the model still has it, else the default. */
 export function voiceFor(preferences: SpeechPreferences, selection: ReadAloudSelection): string | undefined {
-  const saved = preferences.voices[readAloudVoiceKey(selection)]
-  if (selection.source === 'provider') return resolveProviderTtsVoice(selection.providerId, selection.modelId, saved)
-  const model = findLocalTtsModel(selection.modelId)
-  if (!model) return undefined
-  return saved && model.voices.some((voice) => voice.id === saved) ? saved : model.defaultVoice
+  const { speak } = voiceAbility(selection)
+  return speak && voiceOf(speak, preferences.voices[readAloudVoiceKey(selection)])
 }
 
 function load(profileId: string): SpeechPreferences {

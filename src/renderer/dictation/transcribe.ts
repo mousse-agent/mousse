@@ -1,8 +1,7 @@
 import type { DictationSelection } from '../../shared/dictation'
 import { currentSpeechPreferences, dictationPostProcessOptions } from '../speech/speechPreferences'
-import { transcribeWithLocalModel } from './localEngine'
+import { listen } from './listen'
 import { postProcessTranscript } from './postProcess'
-import { transcribeWithProvider } from './providerEngine'
 
 /**
  * The finished transcript after this computer's clean-up: credits, fillers (when on) and
@@ -27,9 +26,6 @@ export async function transcribeRecording(
   { postProcess = true }: { postProcess?: boolean } = {}
 ): Promise<string> {
   signal?.throwIfAborted()
-  const text =
-    selection.source === 'local'
-      ? await transcribeWithLocalModel(selection.modelId, recording, onPartial, signal)
-      : await transcribeWithProvider(selection.providerId, selection.modelId, recording)
+  const text = await listen(selection, recording, onPartial, signal)
   return postProcess ? postProcessDictation(text, selection) : text
 }

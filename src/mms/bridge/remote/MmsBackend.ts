@@ -602,7 +602,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
-          const item = s.orchestrator.enqueueAndDrain(threadId, input, 'remote', caller)
+          const item = s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', sentFrom: caller })
           return {
             ok: true,
             item: queueRow(item),

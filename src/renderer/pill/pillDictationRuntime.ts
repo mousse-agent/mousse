@@ -1,6 +1,5 @@
 import { useDictationStore } from '../dictation/dictationStore'
-import { startLiveTranscription } from '../dictation/liveTranscription'
-import { warmLocalEngine } from '../dictation/localEngine'
+import { listenLive, prepareToListen } from '../dictation/listen'
 import { finishMicrophone, openMicrophone, type Microphone } from '../dictation/microphone'
 import { postProcessDictation, transcribeRecording } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
@@ -73,15 +72,12 @@ export async function openDictationCapture(
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Unavailable', 'NotSupportedError')
     // Load the model while the user speaks rather than after they stop.
-    if (selection.source === 'local') warmLocalEngine(selection.modelId)
+    if (selection.source !== 'remote') prepareToListen(selection)
     const { dictationIsolateVoice } = currentSpeechPreferences()
     device = await openMicrophone({ reduceNoise: false, isolateVoice: dictationIsolateVoice })
     const { levels, stream } = device
-    if (selection.source === 'local') {
-      const live = await startLiveTranscription(selection.modelId, stream).catch((error: unknown) => {
-        console.warn('[dictation] Live transcription is unavailable; transcribing after the stop.', error)
-        return null
-      })
+    if (selection.source !== 'remote') {
+      const live = await listenLive(selection, stream)
       if (live) {
         const microphone = device
         let cancelled = false

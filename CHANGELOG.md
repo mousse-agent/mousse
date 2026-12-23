@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
+- A message that waits for Retry because its folder could not be set up is no longer lost when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
 - A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
 - An edited message that cannot be sent is now kept in the composer, with its pictures and files.
 - When Mousse restarts or closes just as it stops an agent, that agent no longer stays behind on your computer, frozen and using memory.
@@ -15,11 +17,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
 - A queued message you stop before its turn has started goes back into the queue and waits for you there. Before, it was gone.
-- Stopping a message before its turn has started no longer shows an error, in the app and on your phone.
 - Stopping a message before its turn has started no longer marks the reply before it as interrupted.
 - After a Stop, a waiting message you send with Send now is no longer held again when the turn it was to join fails to start.
-- A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
+- A message you send from your phone after a Stop now runs right away, and what waited in the queue follows. Before, it waited with the rest until you started something on the computer.
 - A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
+- When you stop a bot in a Group, it no longer answers that same message again after Mousse restarts.
 - On Linux, a Mousse you start from another app's terminal now opens itself. Before, when that app was an AppImage, that app could open instead.
 - A message another agent sends to a thread now shows as one small line you can click to read, not as a big message in your chat. While it waits it stays apart from your own queued messages.
 - Commands that Claude's subagents run in the background no longer fill the chat with "finished" rows and the line that Claude did not respond. The thread still shows Waiting while the subagents work.
@@ -103,6 +105,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
 - Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
 - A link to a thread on another of your computers now shows as that thread's name while you write, not as a long address.
+- The three dots under Working now say "Waiting…" until the agent starts its reply. "Thinking…" shows only while it thinks.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
 - A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
