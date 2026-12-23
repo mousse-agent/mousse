@@ -4,6 +4,7 @@ import { mousseGitEnv } from './gitEnv'
 import { assertGitAllowed, type UserAction } from './gitPolicy'
 import { repoProgramEnv, withoutRepoProgramsAsync } from './repoPrograms'
 import { gitEnvFor, gitFile } from './gitExecutable'
+import { runFollowed, type GitLine } from './gitProcess'
 import { execFileGitAsync, withGitDiskAdmission } from './gitSpawn'
 
 export interface ExecutableResult {
@@ -18,6 +19,13 @@ export type ExecutableRunner = (
     cwd?: string
     /** Added to the process environment. */ env?: Record<string, string>
     /** Longer than the default minute, for a download. */ timeoutMs?: number
+    /**
+     * Any of the next three makes it a followed command, for a download of any length: it has no total time limit, and
+     * a stop ends everything it started.
+     */
+    /** Stops the command when it prints nothing for this long. */ silenceMs?: number
+    /** Stops the command when this aborts. */ signal?: AbortSignal
+    /** Gets every line the command prints, as it arrives. */ onLine?: (line: GitLine) => void
     /** The user's request, for a command that changes something (a pull request, a branch on GitHub, a clone). */
     userRequested?: UserAction
   }
@@ -30,6 +38,20 @@ export const execRunner: ExecutableRunner = async (executable, args, options) =>
   const timeout = options?.timeoutMs ?? 60_000
   const maxBuffer = 1024 * 1024
   const env = { ...process.env, ...options?.env }
+  if (options?.signal || options?.onLine || options?.silenceMs !== undefined) {
+    const { silenceMs, signal, onLine } = options
+    const follow = async (file: string, argv: readonly string[], childEnv: NodeJS.ProcessEnv): Promise<ExecutableResult> => {
+      const run = await runFollowed(file, argv, { cwd, env: childEnv, silenceMs, signal, onLine, failsAtExit: true })
+      if (run.ok) return { stdout: run.stdout, stderr: '' }
+      const message = run.cancelled ? 'The command was cancelled.' : run.stalled ? 'The command stopped answering.' : `Command failed: ${basename(executable)}`
+      throw Object.assign(new Error(message), { code: run.code, cancelled: run.cancelled, stalled: run.stalled, stdout: run.stdout, stderr: run.output })
+    }
+    if (executable !== 'git') return follow(executable, args, mousseGitEnv(env))
+    return withGitDiskAdmission(cwd, async () => {
+      const argv = await withoutRepoProgramsAsync(cwd, args, { userRequested: options.userRequested, signal })
+      return follow(gitFile(), argv, gitEnvFor(repoProgramEnv(env)))
+    }, signal)
+  }
   if (executable === 'git') return withGitDiskAdmission(cwd, async () => {
     const argv = await withoutRepoProgramsAsync(cwd, args, { userRequested: options?.userRequested })
     return execFileGitAsync(gitFile(), argv, { cwd, env: gitEnvFor(repoProgramEnv(env)), windowsHide: true, timeout, maxBuffer })

@@ -4,7 +4,6 @@ import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
-import type { ComputerFailureKind } from '../../bridge/computerErrors'
 import type { BotLane, BuiltInBot } from './definition'
 import type { BotFileAsk } from './fileAccess'
 import type { BotServerAsk } from './localServers'
@@ -209,6 +208,8 @@ export interface BotChatMessage {
   questions?: BotChatQuestion[]
   /** A bot's explicit browser human-handoff request (`browser_request_human`). Absent from older services. */
   browserAsk?: BotBrowserAskCard
+  /** The owner's message, said while a question of the bot's was open: the bot reads it once that question is gone. */
+  waitsForAnswer?: true
   /** The owner's message answered a question (by a tap or in their own words): which one. */
   answers?: { questionId: string; tapped: boolean }
   /**
@@ -241,6 +242,28 @@ export function waitsOnOwner(message: Pick<BotChatMessage, 'author' | 'question'
   const questions = message.questions ?? (message.question ? [message.question] : [])
   return questions.some((question) => question.status === 'open') || message.ask?.status === 'open' ||
     message.action?.status === 'open' || message.browserAsk?.status === 'open'
+}
+
+/**
+ * The card the bot's chat itself stands at, which holds what the owner says until it is answered on screen: a question
+ * the chat asked, or a permission ask or browser step its turn for one of the owner's `messages` stopped at. A question
+ * of its work or of a thread, and a held action, wait beside the chat and hold nothing. `open`: every message that waits
+ * on the owner (`waitsOnOwner`).
+ */
+export function chatCard(open: readonly BotChatMessage[], messages: readonly BotChatMessage[]): BotChatMessage | undefined {
+  return open.find((message) => {
+    const questions = message.questions ?? (message.question ? [message.question] : [])
+    if (questions.some((question) => question.status === 'open' && !question.work && !question.thread)) return true
+    if (message.ask?.status !== 'open' && message.browserAsk?.status !== 'open') return false
+    return message.activationId !== undefined && messages.some((other) => other.author === 'owner' && other.activationId === message.activationId)
+  })
+}
+
+/** Whether the owner's `message` waits for `card` (`chatCard`) to be answered before the bot reads it. */
+export function waitsForCard(message: BotChatMessage, card: BotChatMessage | undefined): boolean {
+  if (message.author !== 'owner') return false
+  return message.waitsForAnswer === true || (card !== undefined && (card.ask?.status === 'open' || card.browserAsk?.status === 'open') &&
+    message.seq > card.seq && message.activationId !== card.activationId)
 }
 
 /**
@@ -360,11 +383,10 @@ export interface BotSummary {
    * The computer it lives on, when that is another of the owner's computers: the viewing computer adds it to the bots
    * it lists from there (`bots.remote.list`), whose ids are qualified (`<node>:<botId>`). `offline`: that computer
    * can't be reached now, and the row and chat are its last copy. `level`: `full` where that computer lets this one set
-   * its bots up (About, the menu's setup items), absent where it lets this one only use them. `levelProblem`: that level
-   * could not be read from that computer, and why (`unknown` when the error names no problem a window tells apart);
-   * setup stays greyed and says so. Absent for this computer's own bots.
+   * its bots up (About, the menu's setup items), absent where it lets this one only use them. Absent for this computer's
+   * own bots.
    */
-  lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerFailureKind | 'unknown' }
+  lives?: { node: string; name: string; level?: 'full'; offline?: true }
 }
 
 /**

@@ -51,14 +51,6 @@ export function nightlyDecision({ previous, aheadBy, force }) {
   return { build: false, reason: `no new commits since ${previous}` };
 }
 
-/** The commit status the owner's Mac posts once it ran the Mac checks for a commit (docs/releases.md). */
-export const OWN_MAC_STATUS = 'Mac checks (own Mac)';
-
-/** Whether our own Mac already passed the Mac checks, from a commit's combined status (the latest one per context). */
-export function ownMacPassed(combined) {
-  return combined.statuses.some(({ context, state }) => context === OWN_MAC_STATUS && state === 'success');
-}
-
 function gh(...args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 }
@@ -80,16 +72,6 @@ function output(values) {
   for (const [key, value] of Object.entries(values)) process.stdout.write(`${key}=${value ?? ''}\n`);
 }
 
-function readOwnMac() {
-  try {
-    return ownMacPassed(JSON.parse(gh('api', `repos/${process.env.GH_REPO}/commits/${process.env.GITHUB_SHA}/status?per_page=100`)));
-  } catch (error) {
-    // Unknown is not passed: GitHub's Macs run the checks.
-    console.error(`Could not read the commit's statuses: ${error.message}`);
-    return false;
-  }
-}
-
 function resolveNightly() {
   const base = packageVersion();
   // A nightly sorts before its stable version, so one built after that release would go backwards.
@@ -104,9 +86,7 @@ function resolveNightly() {
   const decision = nightlyDecision({ previous, aheadBy, force: process.env.FORCE === 'true' });
   const version = nightlyVersion(base, new Date(), process.env.GITHUB_RUN_NUMBER);
   console.error(decision.build ? `Building ${version}: ${decision.reason}.` : `Skipping: ${decision.reason}.`);
-  const ownMac = decision.build && readOwnMac();
-  if (ownMac) console.error(`The Mac checks already passed on our own Mac (${OWN_MAC_STATUS}).`);
-  output({ build: decision.build, version, previous, 'own-mac': ownMac });
+  output({ build: decision.build, version, previous });
 }
 
 function resolveStable() {

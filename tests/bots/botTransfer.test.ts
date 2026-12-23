@@ -39,7 +39,7 @@ const cleanups: Array<() => void> = []
 function archivedThreadsStay(f: BotFixture): void {
   const ensure = f.host.threads.ensureExecutionThread
   f.host.threads.ensureExecutionThread = (key, ...rest) => {
-    if (f.archived.includes(`thread:${key}`)) throw new Error('Execution thread identity or state changed')
+    if (f.archived.includes(`thread:${key}`)) throw Object.assign(new Error('Execution thread identity or state changed'), { code: 'execution_thread_archived' })
     return ensure(key, ...rest)
   }
   f.host.threads.restoreArchived = (key) => {
@@ -650,7 +650,7 @@ describe('BotRouter.transfer orchestration', () => {
           { node: NODE_C, name: 'Studio', level: 'full' }
         ],
         levelOn: (node) => (node === NODE_B || node === NODE_C ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       marks,
@@ -752,7 +752,7 @@ describe('BotRouter.transfer orchestration', () => {
         // Studio is online but turned bot access off: no bot feed (`offline` in the registry) and no level.
         computers: () => [{ node: NODE_B, name: 'Laptop', level: 'full' }, { node: NODE_C, name: 'Studio', offline: true }],
         levelOn: (node) => (node === NODE_B ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       online: () => true,

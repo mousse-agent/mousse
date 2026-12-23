@@ -183,6 +183,7 @@ const VOICE_STATE_TEXT: Record<VoiceSessionState, string> = {
   hearing: 'Listening',
   thinking: 'Thinking…',
   speaking: 'Speaking',
+  'needs-you': 'Needs you',
   muted: 'Muted',
   ended: 'Ended'
 }

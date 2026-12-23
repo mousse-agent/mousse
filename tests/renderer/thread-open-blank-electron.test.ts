@@ -8,10 +8,10 @@ import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
 
-type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean; promptFolded: boolean }
+type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean; promptFolded: boolean; promptInNote: boolean }
 type ShortStage = { bottom: number | null; top: number | null; width: number | null; distEnd: number; unfilled: boolean }
 type Reopened = { left: number; windowed: boolean; samples: { top: number | null; distEnd: number }[] }
-type Evidence = { opens: Record<string, View[]>; reopened: Record<'windowed' | 'short' | 'loading' | 'strict' | 'strictShort', Reopened>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; panelOpenClose: View[]; panelOpenCloseQueued: View[]; subagentPanelResize: View[]; shortEarlier: { initial: ShortStage; afterMid: ShortStage; afterFull: ShortStage; plainShort: ShortStage }; pageErrors: string[]; rendererErrors: string[] }
+type Evidence = { opens: Record<string, View[]>; reopened: Record<'windowed' | 'short' | 'loading' | 'strict' | 'strictShort', Reopened>; newestPart: View[]; newestPartOpening: View[]; longPrompt: View[]; subagent: View[]; panelOpenClose: View[]; panelOpenCloseQueued: View[]; subagentPanelResize: View[]; shortEarlier: { initial: ShortStage; afterMid: ShortStage; afterFull: ShortStage; plainShort: ShortStage }; pageErrors: string[]; rendererErrors: string[] }
 
 it('shows the end of a running thread when it opens, never a blank view', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-thread-open-blank-'))
@@ -32,8 +32,9 @@ it('shows the end of a running thread when it opens, never a blank view', async 
     expect(await exited, output).toBe(0)
     const result = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Evidence
     for (const samples of Object.values(result.opens)) expect(samples[0]!.windowed).toBe(true)
-    expect(result.subagent.at(-1)?.promptFolded).toBe(true)
-    for (const [name, samples] of Object.entries({ ...result.opens, newestPart: result.newestPart, newestPartOpening: result.newestPartOpening, subagent: result.subagent, subagentPanelResize: result.subagentPanelResize, panelOpenClose: result.panelOpenClose, panelOpenCloseQueued: result.panelOpenCloseQueued })) {
+    expect(result.longPrompt.at(-1)?.promptFolded).toBe(true)
+    expect(result.subagent.at(-1)?.promptInNote).toBe(true)
+    for (const [name, samples] of Object.entries({ ...result.opens, newestPart: result.newestPart, newestPartOpening: result.newestPartOpening, longPrompt: result.longPrompt, subagent: result.subagent, subagentPanelResize: result.subagentPanelResize, panelOpenClose: result.panelOpenClose, panelOpenCloseQueued: result.panelOpenCloseQueued })) {
       // Every frame after the first paint: the reply in progress is on screen, near the bottom, and no empty space
       // stands in for the content.
       for (const sample of samples.slice(1)) {

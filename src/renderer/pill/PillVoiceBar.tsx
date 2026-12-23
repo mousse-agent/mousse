@@ -16,6 +16,7 @@ const STATE_TEXT: Record<VoiceSessionState, string> = {
   hearing: 'Listening',
   thinking: 'Thinking…',
   speaking: 'Speaking',
+  'needs-you': 'Needs you',
   muted: 'Muted',
   ended: 'Ended'
 }
@@ -27,6 +28,7 @@ const FACE: Record<VoiceSessionState, BotFaceState> = {
   hearing: 'listening',
   thinking: 'thinking',
   speaking: 'speaking',
+  'needs-you': 'listening',
   muted: 'paused',
   ended: 'idle'
 }

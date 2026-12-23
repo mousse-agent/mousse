@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, realpathSync } from 'node:fs'
 import { basename, delimiter, dirname, extname, join } from 'node:path'
 import type { InstanceBinary } from '../../shared/harness/status'
 import { resolveNpm } from './agents/install'
+import { realPathOf } from './driver'
 import { cliLaunch, type CliLaunch } from './cliConfig'
 import { resolveCommand, searchFolders, withEnforced, type InstanceEnv } from './env'
 import { runHarness } from './spawn'
@@ -9,6 +10,23 @@ import { terminalLines } from '../terminals/terminalText'
 
 /** An update by the CLI's own installer can download a whole release; npm and brew may build. */
 export const OWNER_UPDATE_TIMEOUT_MS = 10 * 60_000
+
+/**
+ * Whether an update leaves alone the file a running chat runs. On Linux and macOS a CLI's own installer
+ * can keep each version in its own file and point the link on PATH at the new one (Claude Code's
+ * `~/.local/bin/claude` -> `~/.local/share/claude/versions/2.1.300`): a running process keeps its file,
+ * and the next one starts the new version. Anything else may be replaced in place under a running chat
+ * (a package manager's folder), and on Windows a running program cannot be replaced at all.
+ */
+export function keepsRunningCopies(
+  binary: Pick<InstanceBinary, 'path' | 'version' | 'owner'> | undefined,
+  platform: NodeJS.Platform = process.platform,
+  realpath: (path: string) => string | undefined = realPathOf
+): boolean {
+  if (platform === 'win32' || binary?.owner !== 'standalone' || !binary.path || !binary.version) return false
+  const target = realpath(binary.path)
+  return target !== undefined && target !== binary.path && target.split(/[\\/]/).includes(binary.version)
+}
 
 /** The program name without a Windows extension (`claude.exe` -> `claude`). */
 function stem(path: string): string {

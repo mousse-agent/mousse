@@ -16,8 +16,8 @@ export type MmsEvent =
   | { channel: 'protocol:event'; data: ProtocolEventRequest }
   /**
    * An event about one thread that a request handler raised, as the protocol server pushed it to its
-   * subscribers, whichever window or computer asked. In-daemon watchers (the private stream another
-   * computer reads) follow the thread through it.
+   * subscribers, whichever window or computer asked. The live view another device follows the thread
+   * by hears it here.
    */
   | { channel: 'thread:event'; data: ProtocolEventRequest }
 

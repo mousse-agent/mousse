@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import { constants, open, realpath, type FileHandle } from 'node:fs/promises'
-import { isAbsolute, join, resolve, win32 } from 'node:path'
+import { basename, isAbsolute, join, resolve, win32 } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import type { FileGrepMatch, FileGrepResponse } from '../../shared/types'
 import { SKIP_DIR_NAMES, resolveWithinRoot } from './pathGuard'
@@ -10,6 +10,8 @@ import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { timeGitChild } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from '../git/gitExecutable'
 import { spawnGit as spawnGitOffLoop } from '../git/gitSpawn'
+import { REPOSITORY_LOCK_FILENAME } from '../git/RepositoryLease'
+import { MMS_LOCK_FILENAME } from '../ownership/MmsOwnerLease'
 
 export interface GrepWorkspaceOptions {
   /** Regular expressions run in `git grep` only; elsewhere the query is searched literally. */
@@ -524,7 +526,8 @@ async function grepByScan(
   const files = snapshot.files
 
   const scanFile = async (path: string): Promise<ScanFileResult> => {
-    if (!isContainedRelative(root, path)) return EMPTY_SCAN
+    // Opening a lock file here would drop the lock this process holds on it (`OsLock`).
+    if (!isContainedRelative(root, path) || [MMS_LOCK_FILENAME, REPOSITORY_LOCK_FILENAME].includes(basename(path))) return EMPTY_SCAN
     const absolute = join(root, path)
     // The index lists links that stay inside the root; check again right before reading.
     if (!(await isPhysicallyWithin(rootReal, absolute))) return EMPTY_SCAN

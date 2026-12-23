@@ -58,7 +58,8 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
     tone: 'error',
     label: "This thread's message didn't start",
     title: error ?? (again ? `Failed again. ${line}` : line),
-    ...(fix ? { detail: fix.command } : failure.detail ? { detail: failure.detail } : {}),
+    // Without Git's words, the reason is all there is: which folder it is and what to do about it.
+    ...(fix ? { detail: fix.command } : failure.detail ? { detail: failure.detail } : { wrap: true }),
     tooltip: error ? `${error}\n${tooltip}` : tooltip,
     actions,
     ...(error ? { onDismiss: onDismissError } : {})

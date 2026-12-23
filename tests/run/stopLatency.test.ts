@@ -121,7 +121,7 @@ describe('Stop latency', () => {
     expect(w.adapter.turns[2]!.prompt).toContain('queued before the Stop')
   })
 
-  it('leaves a message sent with Queue queued behind a stopped turn, as before', async () => {
+  it('runs a message sent with Queue after the Stop once the stopped turn has ended: the Stop does not hold it', async () => {
     const w = world()
     await w.d.orch.send(HOLD, false, { threadId: w.thread.id, clientRequestId: 'hold', awaitMode: 'ack' })
     await waitFor(() => w.adapter.holding, 'the turn to reach the provider')
@@ -129,8 +129,8 @@ describe('Stop latency', () => {
     const queued = await w.d.orch.send('queue this', false, { threadId: w.thread.id, clientRequestId: 'queued', forceQueue: true, awaitMode: 'ack' })
     expect(queued.queued).toBe(true)
     w.adapter.release()
-    await waitFor(() => !w.running(), 'the stopped turn to end')
-    expect(w.adapter.turns).toHaveLength(1)
-    expect(w.pending()).toEqual(['queue this'])
+    await waitFor(() => w.adapter.turns.length === 2 && !w.running(), 'the queued message to run')
+    expect(w.adapter.turns[1]!.prompt).toContain('queue this')
+    expect(w.pending()).toEqual([])
   })
 })
