@@ -11431,32 +11431,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The mark (`webhookMark`) for a turn that thread `threadId` brings news or a message to: by its run `ended`, or the
-   * one it is in now. A run that can't be followed back is not marked: an agent of another computer may have sent it.
-   * For a thread with no run here, one of another computer, the bot's turn that handed it `job` says.
+   * one it is in now. For a thread with no run here, one of another computer, the bot's turn that handed it `job` says.
    */
   private threadWebhookMark(threadId: string, job: BotJob | undefined, ended?: string): { webhookRooted?: true } {
     const runs = this.host.runs()
     const run = ended ?? runs?.getActiveRun(threadId)?.runId
     if (!runs || !run || !runs.getRun(run)) return this.webhookMark(job?.activationId)
-    return rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run, false) ? { webhookRooted: true } : {}
+    return rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run) ? { webhookRooted: true } : {}
   }
 
-  /**
-   * What a message of thread `threadId` tells the computer of the bot it goes to: its turn is on a webhook request's
-   * chain, or can't be followed back here (another computer's agent sent it). Absent: it is on none.
-   */
-  private webhookWord(threadId: string): { webhookRooted?: true | 'unknown' } {
-    const known = this.threadWebhookMark(threadId, undefined)
+  /** What a message of thread `threadId` tells the computer of the bot it goes to: whether its turn is held as a webhook's here. */
+  private webhookWord(threadId: string): { webhookRooted?: true } {
     const runs = this.host.runs()
     const run = runs?.getActiveRun(threadId)?.runId
-    if (known.webhookRooted || (runs && run && !rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run))) return known
-    return { webhookRooted: 'unknown' }
-  }
-
-  /** The mark `said` (`webhookWord`) gives here. Unknown there: as the bot's turn that handed out `job`, or marked. */
-  private toldWebhookMark(said: true | 'unknown' | undefined, job: BotJob | undefined): { webhookRooted?: true } {
-    if (said === 'unknown' && job) return this.webhookMark(job.activationId)
-    return said ? { webhookRooted: true } : {}
+    return runs && run && !rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run) ? {} : { webhookRooted: true }
   }
 
   /**
@@ -12920,7 +12908,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages in the last hour since the owner last wrote. `webhookRooted`: what
    * the thread's own computer, another one (`device`), says of that thread's turn (`webhookWord`).
    */
-  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; webhookRooted?: true | 'unknown'; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }> {
+  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; webhookRooted?: true; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', `${input.tagged ? 'That bot is gone' : 'The bot that started this thread was deleted'}, so nothing was sent. Ask the user with question_ask if you need an answer.`)
     let name = 'The bot'
@@ -12959,7 +12947,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}),
         ...(fromName ? { computer: { name: fromName, ...(fromVersion ? { version: fromVersion } : {}) } } : {}) })
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
-        ...(input.device ? this.toldWebhookMark(input.webhookRooted, this.store.latestJobOn(botId, threadId)) : this.threadWebhookMark(threadId, this.store.latestJobOn(botId, threadId))), fromThread, threadMessageNodes: [...threadMessageNodes].sort()
+        ...(input.device ? (input.webhookRooted ? { webhookRooted: true as const } : {}) : this.threadWebhookMark(threadId, this.store.latestJobOn(botId, threadId))), fromThread, threadMessageNodes: [...threadMessageNodes].sort()
       })
       // Kept under the same id prefix for the flood guard. Its own work's message is a notice, out of the owner's sight
       // (`outOfSightRow`); a tagged thread's shows.

@@ -833,6 +833,24 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       else showToast({ tone: 'error', message: lostImagesLine(count) })
     })
   }, [addComposerFiles])
+  // Whether a queued message's own row is in the shown thread's transcript: the steer it was (the same id), or the prompt
+  // of the turn it started. Looked for in what is loaded, then in the thread read again, then in earlier pages.
+  const arrivedInThread = useCallback(async (threadId: string, item: QueuedMessage): Promise<boolean> => {
+    const isItsRow = (message: ChatMessage) => message.id === item.id || message.queueItemId === item.id
+    const loaded = () => pane.getState().activeThreadId === threadId && pane.getState().messages.some(isItsRow)
+    if (loaded()) return true
+    await window.mousse.threads.select(threadId)
+    if (loaded()) return true
+    let { earlier, oldest }: { earlier?: { before: string }; oldest?: string } =
+      { earlier: pane.getState().earlierByThread[threadId], oldest: pane.getState().messages[0]?.timestamp }
+    for (let page = 0; page < 5 && earlier && oldest && oldest > item.enqueuedAt; page += 1) {
+      const read = await window.mousse.threads.loadEarlier(threadId, earlier.before)
+      if (read.messages.some(isItsRow)) return true
+      earlier = read.earlier
+      oldest = read.messages[0]?.timestamp
+    }
+    return false
+  }, [pane])
   // The transcript's last prompt: the queue keeps a message that starts its turn until that turn's prompt shows.
   let lastUserMessage: (typeof messages)[number] | undefined
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -848,6 +866,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     turnSettingUp: turnState?.phase === 'queued',
     replyTakesSteer,
     optimisticItems: optimisticQueueItems,
+    arrivedInThread,
     onQueueObserved,
     hold: compactionHold,
     onDraftToComposer: onQueueDraftToComposer,
@@ -858,7 +877,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const queueItemsRef = useRef(queue.items)
   queueItemsRef.current = queue.items
   // The notice about the moved edit goes once the composer is empty again (sent or cleared).
-  const { draftMoved: queueDraftMoved, dismissDraftMoved } = queue
+  const { draftMoved: queueDraftMoved, dismissDraftMoved, keepAnswered: keepAnsweredItem } = queue
   useEffect(() => { if (queueDraftMoved && !input.trim()) dismissDraftMoved() }, [queueDraftMoved, input, dismissDraftMoved])
 
   const [renderQuestions, setRenderQuestions] = useState(false)
@@ -1524,18 +1543,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (stillVisible() && result.steerRefused) setSendError(STEER_QUEUED)
         else if (stillVisible() && result.steerUncertain) setSendError(STEER_SEND_NOW_UNCONFIRMED)
         // A queue push can replace the copy before the send answers. Reconcile it even after navigation.
-        if (optimisticQueueId) {
-          setOptimisticQueueItems((current) => current.flatMap((item) =>
-            item.id !== optimisticQueueId ? [item] : !pendingQueue?.observed && result.queued && result.queueItem ? [result.queueItem] : []
-          ))
-        }
+        if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         // A queued message is shown in the queue. A replay of a delivered Steer already has its own transcript row.
-        if (optimisticMessageId && (result.queued || (request.steer && result.accepted && result.steerApplied))) {
-          pane.getState().dropMessage(targetThreadId, optimisticMessageId)
-          if (result.queueItem && !pendingQueue?.observed) {
-            const held = result.queueItem
-            setOptimisticQueueItems((items) => [...items.filter((item) => item.id !== held.id), held])
-          }
+        const leavesTranscript = optimisticMessageId && (result.queued || (request.steer && result.accepted && result.steerApplied))
+        if (leavesTranscript) pane.getState().dropMessage(targetThreadId, optimisticMessageId)
+        // No update has listed it, and none may come: the queue shows it until that computer says what became of it. The
+        // pictures sent stay with it, as the answer may name them only.
+        if ((optimisticQueueId || leavesTranscript) && result.queued && result.queueItem && !pendingQueue?.observed) {
+          keepAnsweredItem(images?.length ? { ...result.queueItem, images } : result.queueItem)
         }
         if (!stillVisible()) return
         if (result.error) {
@@ -1663,7 +1678,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         stopWatchingAdmission?.()
       }
     },
-    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, pane]
+    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, keepAnsweredItem, pane]
   )
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
