@@ -68,10 +68,13 @@ function loseKey(fabric: Fabric, computer: Computer, losses: number, next: strin
   return { launches: () => launches, fake: () => current }
 }
 
-/** The endpoint folder as a real helper leaves it: its identity record and the owner's listener settings. */
+/**
+ * The endpoint folder as a real helper leaves it: its identity record and the owner's listener settings. A real
+ * helper's own record stays: it could not start again on another.
+ */
 function endpointWithSettings(computer: Computer, extra: Record<string, unknown> = {}): void {
   const endpoint = endpointFolder(computer)
-  writeIdentity(endpoint, computer.endpoint)
+  if (!existsSync(join(endpoint, 'identity.json'))) writeIdentity(endpoint, computer.endpoint)
   writeFileSync(join(endpoint, 'routes.json'), JSON.stringify({ lan: false }))
   for (const [name, value] of Object.entries(extra)) writeFileSync(join(endpoint, name), JSON.stringify(value))
 }
