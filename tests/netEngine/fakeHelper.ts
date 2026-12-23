@@ -253,7 +253,7 @@ export class FakeNetwork {
    */
   readonly hostNames = new Map<string, string>()
   /** Pair with IP provisional grants by host, then device: stored with the grant table, so a helper restart keeps them. */
-  readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>>()
+  readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean; conn?: number }>>()
   /** Pair with IP: provisional grants commit only when a test says (`directCommit`), not at once. */
   holdCommits = false
   /**
@@ -418,14 +418,34 @@ export class FakeNetwork {
     let held = this.grants.get(host)
     if (!held) this.grants.set(host, (held = new Map()))
     const had = held.get(caller)
-    if (grant === undefined && had !== undefined) return { grant: had, already: true }
+    // A grant made by hand takes the place of an automatic computer link's, as at the helper (`add_grant_as`).
+    const link = this.accountGrants.has(String(had)) && this.computerBindings.has(String(had))
+    if (grant === undefined && had !== undefined && !link) return { grant: had, already: true }
     const given = grant ?? this.nextGrant++
     held.set(caller, given)
     if (role && role !== 'owner') this.roles.set(String(given), { role, revision: 1 })
     if (ways) this.grantWays.set(String(given), [...ways])
     // As `PAIRED`: the caller records the role it was given, and keeps it until its app says another.
     this.peer(caller, host, role ?? 'owner')
+    if (grant === undefined && link) this.redial(caller, host)
     return { grant: given, already: false }
+  }
+
+  /**
+   * Another grant took the place of `caller`'s at `host`: its connections under the old one close, and its helper dials
+   * again. The one it paired on (`pairedOn`, by the caller's number) goes on under the new grant, never announced again.
+   */
+  redial(caller: string, host: string, pairedOn?: number): void {
+    const open = [...this.conns].filter((conn) => conn.a.identity === caller && conn.b.identity === host)
+    const old = open.filter((conn) => pairedOn === undefined || conn.id[caller] !== pairedOn)
+    for (const conn of old) this.down(conn, 'grant_revoked')
+    const from = this.helpers.get(caller)
+    if (old.length && old.length === open.length && from?.alive)
+      try {
+        this.dial(from, host)
+      } catch {
+        // Out of reach now, or not to be dialled: its app dials when it needs to.
+      }
   }
 
   /**
@@ -743,9 +763,9 @@ export class FakeNetwork {
     }
     // The dialler calls: served under the grant the dialled side holds for it, named with its role (unless the
     // network plays helpers that do not name it). Its first stream commits a provisional grant (`provisionalUnnamed`).
-    const commits = this.provisionalUnnamed !== undefined && this.provisional.get(to.identity)?.has(from.identity)
+    const commits = this.provisionalUnnamed === undefined ? undefined : this.provisional.get(to.identity)?.get(from.identity)
     if (commits && this.provisionalUnnamed === 'commit-first') to.directCommit(from)
-    const grant = this.grants.get(to.identity)?.get(from.identity)
+    const grant = commits?.grant ?? this.grants.get(to.identity)?.get(from.identity)
     to.incoming(
       theirs,
       conn.id[to.identity]!,
@@ -991,7 +1011,7 @@ export class FakeHelper {
   >()
   /** Pair with IP grants enrolled here and not committed yet, by the device's identity. */
   /** Pair with IP grants enrolled here and not committed, by the device's identity (kept on the network, as the grant table is). */
-  private get directProvisional(): Map<string, { grant: number; invitation: string; role?: string; repair: boolean }> {
+  private get directProvisional(): Map<string, { grant: number; invitation: string; role?: string; repair: boolean; conn?: number }> {
     let held = this.network.provisional.get(this.identity)
     if (!held) this.network.provisional.set(this.identity, (held = new Map()))
     return held
@@ -1152,6 +1172,8 @@ export class FakeHelper {
     if (!known.owner.includes(route)) known.owner.push(route)
     known.approved.add(route)
     const conn = this.network.dial(joiner, this.identity, [route])
+    const held = this.directProvisional.get(joiner.identity)
+    if (held) held.conn = conn
     request.reply({ flow: request.flow, ...done, already: false, conn })
     if (!this.network.holdCommits && !this.network.provisionalUnnamed) setImmediate(() => this.directCommit(joiner))
   }
@@ -1161,7 +1183,10 @@ export class FakeHelper {
     const held = this.directProvisional.get(joiner.identity)
     if (!held) return
     this.directProvisional.delete(joiner.identity)
-    if (held.repair) this.network.grant(this.identity, joiner.identity, held.grant, held.role)
+    if (held.repair) {
+      this.network.grant(this.identity, joiner.identity, held.grant, held.role)
+      this.network.redial(joiner.identity, this.identity, held.conn)
+    }
     this.network.receipts.set(String(held.grant), held.invitation)
     this.event({ ev: 'grant.committed', grant: held.grant, identity: joiner.identity })
   }

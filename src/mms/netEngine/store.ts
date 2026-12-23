@@ -17,7 +17,7 @@ import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay, type NetEngineEn
 export const computerReservation = (of: string): string => `account:computer:${of}`
 /** The key the level picked for the phone `identity`, or its block, is kept under until its row exists. */
 export const accountReservation = (identity: string): string => `account:${identity}`
-/** What `accountGrant` says for a phone: the account binds only computers. */
+/** What `accountGrant` says for a phone, or a computer its owner let in on the account: it binds only automatic links. */
 export const ACCOUNT_PHONE = 'phone'
 
 /**
@@ -188,6 +188,11 @@ export interface EnginePeerRow {
    * that grant, never this computer.
    */
   accountGrant?: string
+  /**
+   * It may use this computer only because the Mousse ID account let it in: this pairing was made by hand here to use it,
+   * and lets it in at the same access. That ends with the account (`accountLeft`); this computer's use of it stays.
+   */
+  accountOnly?: boolean
   /** The ways the owner turned off for the device, each with what brings it back. */
   waysOff?: EngineWaysOff
   /**
@@ -303,6 +308,7 @@ export type EnginePeerChange = Partial<
   arrival?: 'scan' | 'link' | null
   confirmed?: string | null
   source?: 'ssh' | 'account' | null
+  computerBinding?: null
   approved?: string[] | null
   share?: string[] | null
   offered?: string[] | null
@@ -319,6 +325,7 @@ export type EnginePeerChange = Partial<
   inUnused?: true | null
   forgetting?: true | null
   accountGrant?: string | null
+  accountOnly?: true | null
   waysOff?: EngineWaysOff | null
   deviceKind?: EnginePeerRow['deviceKind']
   botsPicked?: true | null
@@ -345,6 +352,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   arrival: 'arrival',
   confirmed: 'confirmed',
   source: 'source',
+  computerBinding: 'computer_binding',
   approved: 'approved',
   share: 'share',
   offered: 'offered',
@@ -361,6 +369,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   inUnused: 'in_unused',
   forgetting: 'forgetting',
   accountGrant: 'account_grant',
+  accountOnly: 'account_only',
   waysOff: 'ways_off',
   deviceKind: 'device_kind',
   botsPicked: 'bots_picked',
@@ -412,6 +421,7 @@ const ADDED_COLUMNS = [
   'in_unused',
   'forgetting',
   'account_grant',
+  'account_only',
   'ways_off',
   'reach',
   'typed',
@@ -1627,6 +1637,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.in_unused === 'true' ? { inUnused: true } : {}),
     ...(row.forgetting === 'true' ? { forgetting: true } : {}),
     ...(typeof row.account_grant === 'string' ? { accountGrant: row.account_grant } : {}),
+    ...(row.account_only === 'true' ? { accountOnly: true } : {}),
     ...(waysOff ? { waysOff } : {}),
     ...(ended ? { ended } : {}),
     ...(typeof row.telling === 'string' ? { telling: Number(row.telling) } : {}),
