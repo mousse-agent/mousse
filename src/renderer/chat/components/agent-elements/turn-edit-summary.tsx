@@ -7,7 +7,6 @@ import { Collapse } from "../../../components/ui/Collapse";
 import { useAppStore } from "../../../stores/appStore";
 import { pathPlatform } from "../../../utils/filesBrowse";
 import { isQualifiedId } from "../../../../shared/threadRef";
-import { openThread } from "../../../lib/openThread";
 import { openTurnInChanges } from "../../../components/changes/openChanges";
 import { FileExtIcon } from "./icons/file-ext-icon";
 import { useGoneFiles, useRecordedTurn, type PresenceQuery, type RecordedTurn } from "./turn-recorded-files";
@@ -330,13 +329,7 @@ export function TurnEditSummary({ messages, turnId, threadId: shownThreadId }: {
     removed += file.removed;
   }
   const countLabel = `${files.length} file${files.length === 1 ? "" : "s"} changed`;
-  const review = async (file?: string) => {
-    if (threadId && useAppStore.getState().activeThreadId !== threadId) {
-      await openThread(threadId);
-      if (useAppStore.getState().activeThreadId !== threadId) return;
-    }
-    await openTurnInChanges(threadId, turnId, file);
-  };
+  const review = (file?: string) => openTurnInChanges(threadId, turnId, file);
   const toggleLabel = open ? "Hide changed files" : "Show changed files";
 
   return (

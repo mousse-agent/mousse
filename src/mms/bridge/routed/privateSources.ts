@@ -74,14 +74,14 @@ export class PrivateSources {
   constructor(
     private readonly services: MmsProfileServices,
     /** The device's permission limit is read each time a request is shown, so a change applies at once. */
-    private readonly policy: Pick<SqliteNodePolicy, 'get'> & Partial<Pick<SqliteNodePolicy, 'list' | 'onChange'>>
+    private readonly policy: Pick<SqliteNodePolicy, 'get'> & Partial<Pick<SqliteNodePolicy, 'saved' | 'list' | 'onChange'>>
   ) {
     this.threads = new MmsRemoteBackend(services)
     this.models = new ModelListRevision({ harness: services.harness, settings: services.settings })
-    const { list, onChange } = policy
+    const { saved, list, onChange } = policy
     this.devices =
-      list && onChange
-        ? new DevicesRevision(new DevicesHost(devicesHostPorts(services, { get: (node) => policy.get(node), list: () => list.call(policy) })), {
+      saved && list && onChange
+        ? new DevicesRevision(new DevicesHost(devicesHostPorts(services, { saved: (node) => saved.call(policy, node), list: () => list.call(policy) })), {
             policy: { onChange: (listener) => onChange.call(policy, listener) },
             events: services.events
           })
@@ -104,9 +104,10 @@ export class PrivateSources {
   onThread(
     key: string,
     listener: (event: ThreadSourceEvent) => void,
-    onError?: (error: unknown) => void
+    onError?: (error: unknown) => void,
+    isRead?: () => boolean
   ): () => void {
-    return this.sourceFor(key).watch(listener, onError)
+    return this.sourceFor(key).watch(listener, onError, isRead)
   }
 
   private boundaryOf(key: string): SnapshotBoundary {
@@ -128,7 +129,8 @@ export class PrivateSources {
     snapshot(): unknown
     watch(
       listener: (event: ThreadSourceEvent) => void,
-      onError?: (error: unknown) => void
+      onError?: (error: unknown) => void,
+      isRead?: () => boolean
     ): () => void
   } {
     const spec = parsePrivateKey(key)
@@ -142,7 +144,7 @@ export class PrivateSources {
         })
         return {
           snapshot: () => source.snapshot(spec.subject),
-          watch: (listener, onError) => source.onThread(spec.subject, listener, onError)
+          watch: (listener, onError, isRead) => source.onThread(spec.subject, listener, onError, isRead)
         }
       }
       case 'lists': {

@@ -49,6 +49,7 @@ export function groupFolderMissing(group: ProjectGroup | undefined): boolean {
 /** Use the checkout of the last chat started by the user, including archived chats. */
 export function newThreadCheckout(group: ProjectGroup, threads: readonly Thread[]): Project | undefined {
   const available = group.members.filter((project) => !project.offline && !project.notShared)
+  if (available.length < 2) return available[0]
   const byId = new Map(available.map((project) => [project.id, project]))
   let preferred: Project | undefined
   let newest = ''

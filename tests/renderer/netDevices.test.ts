@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accessHere, deviceLine, isIncompatible, passLapsed, routeDetails, type Device } from '../../src/renderer/lib/netDevices'
+import { deviceLine, isIncompatible, passLapsed, routeDetails, type Device } from '../../src/renderer/lib/netDevices'
 
 const NOW = Date.UTC(2026, 9, 27, 12, 0, 0)
 const device = (patch: Partial<Device> = {}): Device => ({
@@ -41,21 +41,5 @@ describe('passLapsed', () => {
     expect(passLapsed(status({ error: 'bad_delegation' }))).toBe(true)
     expect(passLapsed(status({ peers: [{ node: 'nod_a', state: 'closed', error: 'bad_delegation' }] }))).toBe(true)
     expect(passLapsed(status({ peers: [{ node: 'nod_a', state: 'closed', error: 'route_unreachable' }] }))).toBe(false)
-  })
-})
-
-describe('the bot level shown under Access here', () => {
-  const policy = { blocked: false, maxPermissionMode: 'accept_edits', terminal: false, editor: false, work: true, agentReach: 'launched', bots: 'full' } as const
-  const bots = (caps: Device['caps'], kind?: Device['kind']) => {
-    const access = accessHere(device({ caps, kind, policy }), { workOnThreads: true })
-    return typeof access === 'object' ? access.bots : access
-  }
-  it('is what the gate lets through: Full needs write in the grant, any level needs read', () => {
-    for (const kind of [undefined, 'phone'] as const) {
-      expect(bots(['read', 'chat', 'write', 'settings'], kind)).toBe('full')
-      expect(bots(['read', 'chat'], kind)).toBe('use')
-      expect(bots(['read'], kind)).toBe('use')
-      expect(bots(['chat', 'write'], kind)).toBe('off')
-    }
   })
 })

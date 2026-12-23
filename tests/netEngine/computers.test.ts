@@ -56,6 +56,25 @@ describe('own enrollments', () => {
     expect(new EnginePeerStore(database(dir)).all().map((r) => r.ownEnrollment)).toEqual(first)
   })
 
+  it('an upgraded phone is still a phone, and only one whose bots the owner had answered about has them picked', () => {
+    const dir = profile()
+    const old = database(dir)
+    old.database.exec(OLD_TABLE)
+    const rows = [['nod_00000000000000000000000001', 'saved'], ['nod_00000000000000000000000002', 'pending'], ['nod_00000000000000000000000003', null]] as const
+    for (const [id, phone] of rows)
+      old.database
+        .prepare("INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,paired_at,phone_bots) VALUES(?,?,?,?,?,'connected',1,?)")
+        .run(id, `endpoint-${id}`, 'f', `grant-${id}`, 'old', phone)
+    old.close()
+    const read = () => {
+      const peers = new EnginePeerStore(database(dir))
+      return rows.map(([id]) => peers.get(id as NodeId)).map((row) => [row?.deviceKind, row?.botsPicked])
+    }
+    const expected = [['phone', true], ['phone', undefined], [undefined, undefined]]
+    expect(read()).toEqual(expected)
+    expect(read()).toEqual(expected)
+  })
+
   it('a new row gets its own, never another row’s', () => {
     const peers = new EnginePeerStore(database(profile()))
     const a = peers.add(row('a'.repeat(64)))

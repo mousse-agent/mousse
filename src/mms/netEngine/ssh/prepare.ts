@@ -1,4 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
+import { isServingState, type EnginePeerState } from '../store'
 import type { SshRequest, SshRequestStore } from './requests'
 
 /** What A sends in session 2 (1b §3.4 step 4). */
@@ -41,6 +42,8 @@ export interface PrepareEngine {
   /** Step 5: `grant.add {identity, name, receipt: request_id}` (idempotent by identity). */
   grantAdd(request: PrepareRequest): Promise<string>
   setRowGrant(key: string, grant: string): void
+  /** The grant of a row kept as it is serves A over SSH too, unless this computer's owner turned that way off. */
+  allowSsh?(key: string): Promise<void>
   /** Step 6: an own row moves to `ssh_granted`. */
   granted(key: string): void
   /** Whether the helper still holds the grant `grantId` live. */
@@ -154,8 +157,7 @@ async function prepareLocked(port: PreparePort, request: PrepareRequest): Promis
     /** A's row is still the one this request writes to, not one a removal has taken. */
     const ours = (key: string) => {
       const state = engine.rowState(key)
-      if (state !== 'ssh_granting' && state !== 'ssh_granted' && state !== 'connected')
-        throw removed()
+      if (state === undefined || !isServingState(state as EnginePeerState)) throw removed()
     }
 
     if (record.state === 'done') {
@@ -177,10 +179,15 @@ async function prepareLocked(port: PreparePort, request: PrepareRequest): Promis
     let key = record.rowKey
     if (!record.row) {
       const row = engine.rowFor(request.joiner)
-      if (row?.state === 'removing')
+      if (row?.state === 'removing') {
+        // Turned away with nothing done: the removal, which ends every request it finds, is not of this one. A repeat of
+        // the request the pairing being removed was made with ends with it.
+        if (row.requestId !== request.requestId) port.requests.drop(request.requestId)
         throw new NetError('conflict', 'Busy; try again.', { details: { reason: 'busy' } })
-      if (row && row.requestId !== request.requestId) {
+      }
+      if (row && row.requestId !== request.requestId && row.grant && (await engine.grantLive(row.grant))) {
         // Any other live row is never overwritten: it is kept, with its grant.
+        await engine.allowSsh?.(row.key)
         record = port.requests.update(request.requestId, {
           row: 'existing',
           rowKey: row.key,
@@ -188,7 +195,8 @@ async function prepareLocked(port: PreparePort, request: PrepareRequest): Promis
         })
         return done(port, engine, record, selector, true)
       }
-      if (row && row.requestId === request.requestId) key = row.key
+      // One row per computer: a row of A without a grant that serves (this computer only used it) takes this one's.
+      if (row) key = row.key
       else {
         key = engine.writeOwnRow(request)
         // A crash here leaves the row unrecorded on the request: the repeat finds it by its request id.

@@ -168,6 +168,17 @@ describe('DesktopUpdater', () => {
     updater.dispose()
   })
 
+  it('a nightly is up to date when the newest nightly has no files for this computer', async () => {
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    // What electron-updater 6.8.9 reports when that release has no nightly-mac.yml and no latest-mac.yml.
+    const noFeed = Object.assign(new Error('Cannot find latest-mac.yml in the latest release artifacts'), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' })
+    backend.releases = { stable: '0.2.0', nightly: noFeed }
+    await updater.check(true)
+    expect(updater.getState().phase).toBe('up-to-date')
+    expect(updater.getState().error).toBeUndefined()
+    updater.dispose()
+  })
+
   it('checks on focus only when the last check is old enough', async () => {
     const { backend, updater } = setup()
     updater.noteFocus()

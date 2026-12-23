@@ -156,6 +156,8 @@ const ERROR_DETAIL_KEYS = new Set(['supportId', 'operation', 'operationId', 'req
   'resetAt', 'scope',
   // What the person's Archive would stop (`thread_busy`): each one's kind and words, a wake-up's time, a queue's count.
   'blockers', 'at',
+  // Which threads of a device still run (`work_running`), as the answer names them.
+  'runs',
   // The computer a call to another computer failed on (`mms/bridge/routed/computerErrors.ts`): its node and name, when
   // it was last seen, which side needs a Mousse update, and the action it did not have.
   'node', 'name', 'lastSeen', 'needsUpdate', 'method',

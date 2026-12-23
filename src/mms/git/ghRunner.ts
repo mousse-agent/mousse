@@ -47,7 +47,10 @@ export const execRunner: ExecutableRunner = async (executable, args, options) =>
       throw Object.assign(new Error(message), { code: run.code, cancelled: run.cancelled, stalled: run.stalled, stdout: run.stdout, stderr: run.output })
     }
     if (executable !== 'git') return follow(executable, args, mousseGitEnv(env))
-    return withGitDiskAdmission(cwd, async () => follow(gitFile(), await withoutRepoProgramsAsync(cwd, args, { userRequested: options.userRequested, signal }), gitEnvFor(repoProgramEnv(env))), signal)
+    return withGitDiskAdmission(cwd, async () => {
+      const argv = await withoutRepoProgramsAsync(cwd, args, { userRequested: options.userRequested, signal })
+      return follow(gitFile(), argv, gitEnvFor(repoProgramEnv(env)))
+    }, signal)
   }
   if (executable === 'git') return withGitDiskAdmission(cwd, async () => {
     const argv = await withoutRepoProgramsAsync(cwd, args, { userRequested: options?.userRequested })

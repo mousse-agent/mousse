@@ -82,15 +82,17 @@ const event = async (patch: Partial<GitOperationEvent> & Pick<GitOperationEvent,
 const progress = (value: CloneProgress) => event({ phase: 'progress', progress: value })
 const fail = async (error: Record<string, unknown>) => { await act(async () => { clones.at(-1)!.reject(error) }); await settle() }
 
-const addToMachine = (node: string, online = true) => async () => {
+const addToMachine = (node: string, online = true, initialNode?: string) => async () => {
   const from = node ? project('here', '/dev/here') : project(`${MAC}:there`, '/dev/there', MAC)
   await act(async () => root.render(createElement('div', null, createElement(AddToMachineDialog, {
     project: from,
     projects: useAppStore.getState().projects,
-    devices: [{ node: MAC, name: 'Mac mini', caps: ['read', 'chat', 'write'], kind: 'computer', self: false, revoked: false, state: online ? 'open' : 'offline' }] as never,
+    // Opened for one computer, another comes before it in the list.
+    devices: [...(initialNode ? [{ node: 'nod_first', name: 'First', caps: ['read', 'chat', 'write'], kind: 'computer', self: false, revoked: false, state: 'open' }] : []), { node: MAC, name: 'Mac mini', caps: ['read', 'chat', 'write'], kind: 'computer', self: false, revoked: false, state: online ? 'open' : 'offline' }] as never,
     places: { source: from, here: Boolean(node), computers: new Map(node ? [] : [[MAC, 'yes' as const]]), unlisted: 'no' as const },
     lists: { service: 'answered', byNode: { [MAC]: !online ? { kind: 'failed', revision: 1, failure: 'error' } : { kind: 'ready', revision: 1, live: true, projects: useAppStore.getState().projects.filter((entry) => entry.node === MAC) } } } as never,
     ...(node ? {} : { here: 'This Mac' }),
+    ...(initialNode ? { initialNode } : {}),
     onAdded,
     onClose: () => undefined
   }), createElement(ToastHost))))
@@ -122,6 +124,7 @@ const press = {
 
 describe.each([
   ['Add to machine, on another computer', addToMachine(MAC), press.add, MAC],
+  ['Add to machine, opened for another computer from the project menu', addToMachine(MAC, true, MAC), press.add, MAC],
   ['Add to machine, on this computer', addToMachine(''), press.add, ''],
   ['New project, on another computer', newProject(MAC), press.make, MAC],
   ['New project, on this computer', newProject(''), press.make, '']

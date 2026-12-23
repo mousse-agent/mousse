@@ -25,6 +25,7 @@ import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
 import { defaultThreadWorktreePath } from '../../src/mms/worktree/worktreeLayout'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { AgentActor } from '../../src/mms/run/types'
+import { rootedInWebhook, runEngineTreeFacts } from '../../src/mms/run/webhookProvenance'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type Script } from './phase6Fixture'
 
@@ -363,6 +364,25 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(() => r.answerApprovalAsAgent(other.id, pending, { permission: 'allow' }, { clientRequestId: `approval_respond:${reader.chat.id}:a1`, actor: reader.actor })).toThrow(/only in its own turns/)
     expect(reader.orch.questions.listPendingForThread(other.id)).toHaveLength(1)
     expect(r.queueSnapshot(other.id).items).toHaveLength(0)
+  })
+
+  it('the runs its messages start, sent or queued, remember the bot\'s run that sent them, so they are a webhook\'s when that run is', async () => {
+    const w = world()
+    const made = await w.create('c1')
+    const sent = await w.send(made.threadId, 's1')
+    const s = service(w)
+    s.queueCommandAsAgent(made.threadId, { op: 'enqueue', content: 'Then run the tests.', mode: 'agent', expectedRevision: s.queueSnapshot(made.threadId).revision }, { clientRequestId: `queue_enqueue:${w.chat.id}:q1`, actor: w.actor })
+    await waitFor(() => w.d.engine.store.listRuns(made.threadId).filter((run) => run.status === 'completed').length === 3, 'three runs')
+    const runs = w.d.engine.store.listRuns(made.threadId).map((run) => run.runId)
+    expect(runs).toEqual(expect.arrayContaining([(made.firstMessage as { runId: string }).runId, sent.runId]))
+    const started = (webhook: boolean | undefined) => {
+      const facts = runEngineTreeFacts(w.d.engine, (runId) => (runId === w.actor.runId ? webhook : undefined))
+      // The bot's run is the bots' to know: this service has only its id.
+      return runs.map((runId) => rootedInWebhook({ ...facts, run: (id) => (id === w.actor.runId ? { threadId: w.chat.id, source: 'bot', status: 'running' } : facts.run(id)) }, runId))
+    }
+    expect(started(true)).toEqual([true, true, true])
+    expect(started(false)).toEqual([false, false, false])
+    expect(started(undefined)).toEqual([true, true, true])
   })
 
   it('the jobs it makes from a turn its owner\'s other device started run no wider than that device, and from a turn that may not act, in Ask', async () => {

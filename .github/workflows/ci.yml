@@ -11,14 +11,20 @@ on:
       full-suite:
         type: boolean
         default: false
+      # The nightly runs these checks once per platform: linux (which covers the shared code), windows or mac.
+      # Empty runs them all, as every other caller and event does.
+      platform:
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 # github.workflow is the caller's name when called, so a nightly run is never
-# cancelled by a push to master.
+# cancelled by a push to master. The nightly's calls each have a group of their own, or they
+# would cancel each other, and those of another nightly that runs at the same time.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ inputs.platform && format('{0}-{1}', github.run_id, inputs.platform) || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,6 +34,7 @@ env:
 jobs:
   workflow-tools:
     name: Workflow tools
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -42,6 +49,7 @@ jobs:
 
   static:
     name: Static checks
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -63,6 +71,7 @@ jobs:
 
   build:
     name: Build
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -83,7 +92,7 @@ jobs:
   # runners so it finishes in about a fifth of the time.
   application:
     name: Full test suite
-    if: github.event_name == 'workflow_dispatch' || inputs.full-suite
+    if: (github.event_name == 'workflow_dispatch' || inputs.full-suite) && (!inputs.platform || inputs.platform == 'linux')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -143,10 +152,11 @@ jobs:
     # Read aloud's voice engine (native/voice-engine) ships in the Linux and macOS packages too;
     # this builds and tests it there so a broken build shows up before a nightly does.
     name: Voice engine (${{ matrix.os }})
+    if: inputs.platform != 'windows'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'mac' && '["macos-15"]' || '["ubuntu-24.04", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -177,6 +187,7 @@ jobs:
     # The checks whose code differs on macOS and has no other macOS run here: listing a bot's folder through its handle,
     # and the real system clipboard.
     name: macOS focused checks
+    if: ${{ !inputs.platform || inputs.platform == 'mac' }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -196,6 +207,7 @@ jobs:
 
   windows:
     name: Windows focused checks
+    if: ${{ !inputs.platform || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
