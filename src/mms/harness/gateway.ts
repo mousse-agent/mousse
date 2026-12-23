@@ -2415,22 +2415,17 @@ export class Harness implements HarnessGateway {
   }
 
   /**
-   * The thread was deleted for good (issue #683): each instance its runs recorded (`refs`; a ref from before instances
-   * is mapped by its provider) forgets it and removes what its agent kept of the sessions they name
+   * The thread was deleted for good (issue #683): each instance its runs recorded (`refs`) forgets it and removes what its agent kept of the sessions they name
    * (`DriverRuntime.forgetThread`). Throws, naming each instance, when one could not. One whose runtime cannot be built
    * (removed since, or this build cannot run it) is skipped, and logged: nothing here can reach what it kept.
    */
   async forgetDeletedThread(threadId: string, refs: readonly ProviderRef[]): Promise<void> {
     const sessions = new Map<string, Set<string>>()
     for (const ref of refs) {
-      let instanceId = ref.instanceId
-      if (!instanceId) {
-        try { instanceId = this.instanceMap.instanceIdOf({ llmProvider: ref.provider }) } catch { continue }
-      }
-      if (!instanceId) continue
-      const ids = sessions.get(instanceId) ?? new Set<string>()
+      if (!ref.instanceId) continue
+      const ids = sessions.get(ref.instanceId) ?? new Set<string>()
       if (ref.sessionId) ids.add(ref.sessionId)
-      sessions.set(instanceId, ids)
+      sessions.set(ref.instanceId, ids)
     }
     const left: string[] = []
     let code: string | undefined

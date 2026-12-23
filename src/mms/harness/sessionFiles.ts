@@ -1,6 +1,7 @@
-import { lstat, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { removeOwnedEntry } from '../data/removeOwnedEntry'
+import { sessionFileOf } from './vendors/claude/sessionCuts'
 
 /**
  * The files an agent CLI keeps of a session in its own home, found by the session's id and removed when the thread it
@@ -12,26 +13,12 @@ import { removeOwnedEntry } from '../data/removeOwnedEntry'
 /** A session id as the CLIs name files by it: letters, digits, `-` and `_`, so it never names another folder. */
 export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
-const gone = (error: unknown): boolean => {
-  const code = (error as NodeJS.ErrnoException | null)?.code
-  return code === 'ENOENT' || code === 'ENOTDIR'
-}
-
 async function names(folder: string): Promise<string[]> {
   try {
     return await readdir(folder)
   } catch (error) {
-    if (gone(error)) return []
-    throw error
-  }
-}
-
-async function present(path: string): Promise<boolean> {
-  try {
-    await lstat(path)
-    return true
-  } catch (error) {
-    if (gone(error)) return false
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return []
     throw error
   }
 }
@@ -53,17 +40,11 @@ async function removeInside(owner: string, paths: readonly string[], what: strin
 export async function removeClaudeSessions(home: string, sessionIds: readonly string[]): Promise<void> {
   const ids = [...new Set(sessionIds)].filter((id) => SESSION_ID.test(id))
   if (!ids.length) return
-  const projects = await names(join(home, 'projects'))
   const paths: string[] = []
   for (const id of ids) {
-    // A session's transcript is in one project folder: the one of the folder it ran in.
-    for (const project of projects) {
-      const folder = join(home, 'projects', project)
-      if (!(await present(join(folder, `${id}.jsonl`)))) continue
-      // The transcript last: a next try finds the folder by it.
-      paths.push(join(folder, id), join(folder, `${id}.jsonl`))
-      break
-    }
+    const transcript = sessionFileOf(home, id)
+    // The transcript last: a next try finds its folder by it.
+    if (transcript) paths.push(join(dirname(transcript), id), transcript)
     paths.push(join(home, 'session-env', id), join(home, 'file-history', id))
   }
   await removeInside(home, paths, 'A Claude Code session')

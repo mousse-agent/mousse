@@ -549,11 +549,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   })
 }
 
-/** Codex has no such request method: an older one answers `-32601`, or `-32600` from its request parser (`unknown variant`). */
-function unknownCodexMethod(error: unknown): boolean {
-  return error instanceof CodexRpcError && (error.code === -32601 || (error.code === -32600 && /\bunknown variant\b/i.test(error.message)))
-}
-
 /** `thread/delete` of an ephemeral thread the app-server still holds: it was never written, so nothing is on disk. */
 function notPersistedCodexThread(error: unknown): boolean {
   return error instanceof CodexRpcError && error.code === -32600 && /\bnot persisted\b/i.test(error.message)
@@ -2586,12 +2581,12 @@ export class CodexProviderService {
         if (this.loaded.has(id)) await this.unloadThread(conn, id).catch(() => undefined)
         await conn.request('thread/delete', { threadId: id })
       } catch (error) {
-        // Gone already, or never written (an incognito chat's ephemeral thread): nothing of it is on disk.
+        // Gone already, or never written (an ephemeral thread): nothing of it is on disk.
         if (missingCodexThread(error) || notPersistedCodexThread(error)) continue
-        // Codex answered and refused: one too old for `thread/delete`, or a refusal that does not clear by trying again.
-        // Its session files still go; what Codex records of the thread stays. A connection that failed throws instead.
+        // Codex answered and refused (one too old for `thread/delete`, say), which trying again does not clear. Its
+        // session files still go; what Codex records of the thread stays. A connection that failed throws instead.
         if (!(error instanceof CodexRpcError)) throw error
-        if (!unknownCodexMethod(error)) console.warn('[codex] Codex did not delete a deleted thread\'s Codex thread; its session files go without it', { error: error.message })
+        console.warn('[codex] Codex did not delete a deleted thread\'s Codex thread; its session files go without it', { error: error.message })
         byPath.push(id)
       }
     }

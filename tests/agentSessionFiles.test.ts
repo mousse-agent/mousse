@@ -59,6 +59,7 @@ function claudeSession(project: string, sessionId: string): string[] {
 function claudeService(sessions: Record<string, object>) {
   const home = folder('claude-service-')
   const directory = join(home, 'providers', 'claude-subscription')
+  write(join(directory, 'settings.json'), JSON.stringify({ loginPolicy: 'cli' }))
   for (const [threadId, session] of Object.entries(sessions)) write(savedSessionFile(directory, threadId), JSON.stringify({ threadId, session }))
   const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), { modelCatalog: () => NO_CATALOG })
   return { service, saved: (threadId: string) => existsSync(savedSessionFile(directory, threadId)) }
@@ -127,7 +128,7 @@ describe('Pi', () => {
 })
 
 describe('a deleted thread\'s agent sessions', () => {
-  const purgeDone = (services: MmsProfileServices): Promise<void> => services.storageCleanup.deletesSettled()
+  const purgeDone = (services: MmsProfileServices): Promise<void> => services.deletesSettled()
   /** A run of `threadId` on Claude Code, as the run engine records it, its attempt naming `sessionId`. */
   const ranOn = (services: MmsProfileServices, threadId: string, sessionId: string): void => {
     const store = services.runEngine.store
