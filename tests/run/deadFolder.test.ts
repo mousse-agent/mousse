@@ -5,7 +5,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -333,6 +333,35 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(await sent).toMatchObject({ code: 'thread_stopped' })
     await waitFor(() => w.runs()[0] === 'cancelled', 'the Stop')
     expect(Date.now() - at).toBeLessThan(1_000)
+    expect(w.failure()).toBeUndefined()
+  })
+})
+
+describe.each([['a worktree', true], ['the project folder', false]])('a project folder that is gone, for a thread that has worked in %s (#2849)', (_, worktree) => {
+  it.each([['sent directly', false], ['waiting in the queue', true]])('says so for a message %s and keeps it for Retry, which sends it once', async (_name, queued) => {
+    const w = world(worktree)
+    let finish = (): void => undefined
+    w.steps['at work'] = async () => {
+      if (!queued) return
+      await new Promise<void>((resolve) => { finish = resolve })
+      renameSync(w.repo, `${w.repo}-away`)
+    }
+    await w.send('at work')
+    await waitFor(() => w.prompts().length === 1, 'the turn at work')
+    if (!queued) {
+      await waitFor(() => w.runs()[0] === 'completed', 'the first turn')
+      renameSync(w.repo, `${w.repo}-away`)
+    }
+    await w.send('next')
+    finish()
+    await waitFor(() => w.runs()[1] === 'failed', 'the failure')
+    expect(w.failure()).toMatchObject({ reason: expect.stringContaining("This project's folder can't be found"), retryable: true })
+    expect(w.d.orch.listQueue(w.thread.id)).toEqual([])
+    renameSync(`${w.repo}-away`, w.repo)
+    await w.call('orchestrator.retrySetup', { threadId: w.thread.id })
+    await waitFor(() => w.runs()[2] === 'completed', 'the retry')
+    await new Promise((resolve) => { setTimeout(resolve, 300) })
+    expect(w.prompts().filter((prompt) => prompt.includes('next'))).toHaveLength(1)
     expect(w.failure()).toBeUndefined()
   })
 })
