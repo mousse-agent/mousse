@@ -330,9 +330,24 @@ describe('live views', () => {
     await until(() => world.gone(second!.node))
     expect(world.left).toEqual([])
     first!.reader.close()
-    await until(() => world.gone(first!.node))
-    expect(world.left).toEqual([first!.node])
-    await vi.waitFor(() => expect(world.left).toEqual([first!.node, second!.node]))
+    await vi.waitFor(() => expect(world.left).toEqual([second!.node, first!.node]))
+  })
+
+  it('gives a device whose connection drops twice the whole time to come back the second time', async () => {
+    const world = setup(1)
+    const [device] = world.readers
+    device!.reader.start()
+    const live = () => until(() => device!.reader.state === 'live')
+    const drop = () => { device!.setOnline(false); return until(() => world.gone(device!.node)) }
+    await live()
+    await drop()
+    device!.setOnline(true)
+    await live()
+    await new Promise((resolve) => setTimeout(resolve, 0.6 * BACK_MS))
+    await drop()
+    const dropped = performance.now()
+    await vi.waitFor(() => expect(world.left).toEqual([device!.node]), { interval: 1 })
+    expect(performance.now() - dropped).toBeGreaterThan(0.9 * BACK_MS)
   })
 
   it('says nothing of a row that came and went while the device was away', async () => {

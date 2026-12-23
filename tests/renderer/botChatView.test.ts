@@ -1876,7 +1876,7 @@ describe('the Terminal view of the side panel', () => {
       pty: {
         onData: (cb: typeof output) => { output = cb; return () => { output = undefined } },
         onExit: () => () => {},
-        onSize: () => () => {},
+        onUsed: () => () => {},
         bot: {
           create: vi.fn(async (ref: Ref, agentId: string) => { created.push({ ref, agentId }); return answer(ref) }),
           kill: vi.fn(async (ref: Ref, ptyId: string) => { killed.push({ ref, ptyId }); refuseKill?.() }),

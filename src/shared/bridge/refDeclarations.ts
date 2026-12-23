@@ -252,7 +252,7 @@ export const EVENTS_READ_ELSEWHERE = [
   'git.operation',
   'pty.data',
   'pty.exit',
-  'pty.size',
+  'pty.used',
   'bots.message',
   'bots.changed',
   'bots.activity',
@@ -279,11 +279,11 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'turn.state': KEYS,
   'connection.failed': KEYS,
   'thread.metadata': { keys: 'routed', threads: ['thread.id'], ...threadRow('thread') },
-  // A Git action's progress, and a terminal's output, end and size: by the action's or the terminal's own id.
+  // A Git action's progress, and a terminal's output, end and use: by the action's or the terminal's own id.
   'git.operation': 'none',
   'pty.data': 'none',
   'pty.exit': 'none',
-  'pty.size': 'none',
+  'pty.used': 'none',
   'bots.message': BOT_EVENT_REFS['bots.message'],
   'bots.changed': BOT_EVENT_REFS['bots.changed'],
   'bots.activity': BOT_EVENT_REFS['bots.activity'],

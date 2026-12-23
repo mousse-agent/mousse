@@ -82,7 +82,7 @@ beforeEach(() => {
     pty: {
       onData: (cb: typeof output) => { output = cb; return () => { output = undefined } },
       onExit: (cb: typeof exited) => { exited = cb; return () => { exited = undefined } },
-      onSize: () => () => {},
+      onUsed: () => () => {},
       bot: {
         create: vi.fn(async (ref: Ref) => { created.push(ref); return { ptyId: `pty-${++next}`, folder: '/home/me/bots/files/inbox' } }),
         outputSince: vi.fn(async () => ({ sequence: 0, gap: false, chunks: [] })),

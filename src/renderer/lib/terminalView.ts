@@ -129,8 +129,10 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   let unroute: (() => void) | undefined
   /** The size this view last gave the shell. */
   let told: TerminalSize | undefined
-  /** Another screen (a phone, another window) gave the shell a size since. */
+  /** Another screen of the shell (a phone, another computer) was used since. */
   let taken = false
+  /** A program was told of a mouse button that went down here, and hears of its release too. */
+  let pressed = false
   /** How many writes of old output are still being drawn. */
   let replaying = 0
   live++
@@ -141,7 +143,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
     // While another screen is used, that one answers programs: a second answer would be taken for typing. What a person
     // types here comes after `use`.
     // Typing into a terminal that has exited fails on every key; that is expected, not an error.
-    if (!replaying && !taken) void shell?.write(data).catch(() => {})
+    if (!replaying && (!taken || pressed)) void shell?.write(data).catch(() => {})
   })
   terminal.attachCustomKeyEventHandler((event) => handleTerminalKey(event, terminal, window.mousse.platform))
   terminal.parser.registerOscHandler(52, (data) => {
@@ -163,12 +165,20 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   // this one changes nothing, so the two never resize it in turn. A click counts once it is over, and only takes the size
   // back: a program told of the button before the new size and of its release after it reads the two as a drag.
   const use = (): void => {
-    if (!taken) return
-    taken = false
-    told = undefined
-    view.fit()
+    if (taken) usedNow(undefined)
   }
   for (const event of ['click', 'wheel', 'keydown', 'beforeinput', 'paste', 'drop']) wrapper.addEventListener(event, use, true)
+  wrapper.addEventListener('mousedown', () => {
+    pressed = !taken
+    // After the terminal has told the program.
+    window.addEventListener('mouseup', () => setTimeout(() => { pressed = false }), { capture: true, once: true })
+  }, true)
+  /** `here`: this computer is the one the shell is used on; nothing when it is used on none, and this view then has it. */
+  const usedNow = (here: boolean | undefined): void => {
+    taken = here === false
+    if (here === undefined) told = undefined
+    view.fit()
+  }
 
   const view: TerminalView = {
     wrapper,
@@ -192,9 +202,8 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
     fit() {
       const size = propose()
       // The shell already has this size: telling it again is needless work on both ends.
-      if (!size || !shell || (told && told.cols === size.cols && told.rows === size.rows)) return
+      if (!size || !shell || taken || (told && told.cols === size.cols && told.rows === size.rows)) return
       told = size
-      taken = false
       // The terminal may already have exited; a failed resize needs no report.
       void shell.resize(size.cols, size.rows).catch(() => {})
     },
@@ -205,6 +214,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       shell = next
       told = next.size
       taken = false
+      let heard = false
       /** What arrived before the output so far was read; none once it is shown. */
       let early: PtyChunk[] | undefined = []
       let ended = false
@@ -232,13 +242,15 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       unroute = routePty(next.ptyId, {
         data: (chunk) => { if (early) early.push(chunk); else showChunk(chunk) },
         exit: () => { if (early) ended = true; else next.onExit() },
-        size: (now) => { taken = !told || told.cols !== now.cols || told.rows !== now.rows }
+        used: (here) => { heard = true; usedNow(here) }
       })
       void next.outputSince(0).catch(() => undefined).then((past) => {
         if (shell !== next || !early) return
         const data = past?.scrollback ?? past?.chunks.map((chunk) => chunk.data).join('') ?? ''
         if (data && next.size) show(data)
         else if (data) replay(data)
+        // A view that is not laid out yet did not take the shell from the screen it is used on.
+        if (!heard && !told && past?.here === false) taken = true
         shown = past?.sequence ?? 0
         const waiting = early
         early = undefined
@@ -281,7 +293,7 @@ interface PtyChunk {
 interface PtySink {
   data(chunk: PtyChunk): void
   exit(): void
-  size(size: TerminalSize): void
+  used(here: boolean | undefined): void
 }
 
 const sinks = new Map<string, PtySink>()
@@ -293,8 +305,8 @@ function routePty(ptyId: string, sink: PtySink): () => void {
   if (!unlisten) {
     const offData = window.mousse.pty.onData((chunk) => sinks.get(chunk.ptyId)?.data(chunk))
     const offExit = window.mousse.pty.onExit(({ ptyId: id }) => sinks.get(id)?.exit())
-    const offSize = window.mousse.pty.onSize(({ ptyId: id, cols, rows }) => sinks.get(id)?.size({ cols, rows }))
-    unlisten = () => { offData(); offExit(); offSize(); unlisten = undefined }
+    const offUsed = window.mousse.pty.onUsed(({ ptyId: id, here }) => sinks.get(id)?.used(here))
+    unlisten = () => { offData(); offExit(); offUsed(); unlisten = undefined }
   }
   return () => {
     if (sinks.get(ptyId) !== sink) return

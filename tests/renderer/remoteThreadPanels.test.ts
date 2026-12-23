@@ -51,7 +51,7 @@ function bridge(getStatus: () => Promise<unknown>, extra: Record<string, unknown
     },
     workspace: { getStatus },
     fs: { listDir, listDrives: async () => ({ home: '/home/me', drives: [] }) },
-    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, outputSince: async () => ({ sequence: 0, gap: false, chunks: [] }), kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined, onSize: () => () => undefined },
+    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, outputSince: async () => ({ sequence: 0, gap: false, chunks: [] }), kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined, onUsed: () => () => undefined },
     ...extra
   }
   return { listDir, create }

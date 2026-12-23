@@ -756,11 +756,11 @@ const api = {
       ipcRenderer.on('pty:exit', handler)
       return () => ipcRenderer.removeListener('pty:exit', handler)
     },
-    /** The size a terminal's shell has from now on: that of the screen used last, here or on another device. */
-    onSize: (cb: (payload: { ptyId: string; cols: number; rows: number }) => void): (() => void) => {
+    /** Another screen of a terminal is used from now on. `here`: this computer's windows; absent when none is. */
+    onUsed: (cb: (payload: { ptyId: string; here?: boolean }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
-      ipcRenderer.on('pty:size', handler)
-      return () => ipcRenderer.removeListener('pty:size', handler)
+      ipcRenderer.on('pty:used', handler)
+      return () => ipcRenderer.removeListener('pty:used', handler)
     },
     /**
      * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers

@@ -239,8 +239,8 @@ export function bridgeProtocolEvent(
       broadcast('pty:exit', event.data)
       return true
     }
-    case 'pty.size': {
-      broadcast('pty:size', event.data)
+    case 'pty.used': {
+      broadcast('pty:used', event.data)
       return true
     }
     case 'pty.created': {

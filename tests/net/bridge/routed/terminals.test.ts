@@ -168,25 +168,33 @@ describe('input and resizes', () => {
     const { spawned, t, ptyId } = await opened(o)
     const { ptyManager } = o.f.mms
     const sizes = () => spawned[0].pty.resizes.splice(0)
-    const told: unknown[] = []
-    ptyManager.on('size', ({ cols, rows }) => told.push([cols, rows]))
+    const { callerNode } = o.f
+    const used: unknown[] = []
+    ptyManager.on('used', () => used.push([ptyManager.usedOn(ptyId), ptyManager.usedOn(ptyId, callerNode)]))
     let seq = 0
     const phone = (cols: number, rows: number) => o.call('pty.resize', { threadId: t.id, ptyId, seq: ++seq, cols, rows })
     await phone(45, 40)
     // No other screen has shown it: it stays as it is.
-    ptyManager.left(ptyId, o.f.callerNode)
+    ptyManager.left(ptyId, callerNode)
     expect(sizes()).toEqual([[45, 40]])
+    expect(used.splice(0)).toEqual([[false, true], [undefined, undefined]])
     ptyManager.resize(ptyId, 120, 30)
     await phone(45, 40)
     await phone(45, 20)
-    ptyManager.left(ptyId, o.f.callerNode)
+    ptyManager.left(ptyId, callerNode)
     expect(sizes()).toEqual([[120, 30], [45, 40], [45, 20], [120, 30]])
+    expect(used.splice(0)).toEqual([[true, false], [false, true], [true, false]])
     // Used here again while the device still shows it: its leaving changes nothing then.
     await phone(45, 40)
     ptyManager.resize(ptyId, 120, 30)
-    ptyManager.left(ptyId, o.f.callerNode)
+    ptyManager.left(ptyId, callerNode)
     expect(sizes()).toEqual([[45, 40], [120, 30]])
-    expect(told).toHaveLength(7)
+    // Two screens of one size: which is used is told all the same.
+    used.length = 0
+    await phone(120, 30)
+    expect(sizes()).toEqual([])
+    expect(used).toEqual([[false, true]])
+    expect(await o.call('pty.outputSince', { threadId: t.id, ptyId, afterSequence: 0 })).toMatchObject({ result: { here: true } })
   }, 180_000)
 
   it('applies each number once: a resend is answered and not typed again, and an older one is a resend', async () => {

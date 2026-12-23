@@ -42,6 +42,13 @@ class Shell extends EventEmitter {
   terminalOutput = () => ({ scrollback: this.scrollback, sequence: this.sequence })
   getScrollback = () => this.scrollback
   keptChunkLengths = () => this.chunks.map((chunk) => chunk.data.length)
+  /** Whether the reader's screen is the one in use. */
+  here?: boolean
+  usedOn = () => this.here
+  use(here: boolean): void {
+    this.here = here
+    this.emit('used', { ptyId })
+  }
   print(...chunks: string[]): void {
     for (const data of chunks) {
       this.sequence += 1
@@ -75,7 +82,7 @@ function harness(
   const refuse: { with?: NetError } = {}
   const there = otherComputer({
     source: () => ({
-      source: new TerminalSource({ ptyManager: shell as never }, threadId, ptyId),
+      source: new TerminalSource({ ptyManager: shell as never }, threadId, ptyId, 'n1' as NodeId),
       limits: { ...TERMINAL_LIMITS, ...options.limits }
     }),
     may: () => {
@@ -167,6 +174,22 @@ describe('output', () => {
     await settled()
     expect(h.output()).toBe('abcde')
     expect(h.types()).not.toContain('pty.exit')
+  })
+
+  it('says on which computer the terminal is used, also after this one was away for long', async () => {
+    const h = harness(undefined, { limits: { maxChanges: 1 } })
+    const used = () => h.events.filter(({ type }) => type === 'pty.used').map(({ data }) => data)
+    h.shell.here = true
+    await h.attached()
+    h.shell.use(false)
+    await vi.waitFor(() => expect(used()).toHaveLength(2))
+    h.there.drop()
+    h.shell.use(true)
+    h.shell.print('one', 'two', 'three')
+    await h.there.connect()
+    await h.printed('onetwothree')
+    expect(used().map(({ here }) => here)).toEqual([true, false, true])
+    expect(used()[0]).toMatchObject({ ptyId, threadId: qualifyId(h.node, threadId) })
   })
 
   it('fills in what it missed from the whole terminal when that is more than was kept of the changes', async () => {
@@ -275,7 +298,7 @@ describe('the end', () => {
     expect(h.output()).toBe('aabye')
     expect(h.events[1]!.data).toMatchObject({ data: 'abye', replay: true })
     // Only through its own thread: whoever may read another one is told no more than that it is over.
-    expect(new TerminalSource({ ptyManager: h.shell as never }, 'thread-2', ptyId).full()).toEqual({ ptyId, alive: false, sequence: 0, scrollback: '' })
+    expect(new TerminalSource({ ptyManager: h.shell as never }, 'thread-2', ptyId, 'n1' as NodeId).full()).toEqual({ ptyId, alive: false, sequence: 0, scrollback: '' })
   })
 
   it('reports a terminal that was already over when it is first read', async () => {

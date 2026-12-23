@@ -698,7 +698,7 @@ export type ProtocolEventType =
   | 'secrets.changed'
   | 'pty.data'
   | 'pty.exit'
-  | 'pty.size'
+  | 'pty.used'
   | 'pty.created'
   | 'scheduled.updated'
   | 'scheduled.status'
