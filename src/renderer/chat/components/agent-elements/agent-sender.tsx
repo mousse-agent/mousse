@@ -1,5 +1,5 @@
 import { useContext, useEffect } from "react";
-import { UNKNOWN_COMPUTER_NAME, botIdHere, threadIdHere, useComputersStore, useSelfNode } from "../../../lib/computers";
+import { THIS_COMPUTER_NAME, UNKNOWN_COMPUTER_NAME, botIdHere, threadIdHere, useComputersStore, useSelfNode } from "../../../lib/computers";
 import { useAppStore } from "../../../stores/appStore";
 import { useBotsStore } from "../../../stores/botsStore";
 import { useChatsStore } from "../../../stores/chatsStore";
@@ -80,7 +80,7 @@ function useSenderComputer(origin: AgentOrigin): string | undefined {
   const self = useSelfNode(Boolean(node));
   const name = useComputersStore((state) => state.devices.find((device) => device.node === node)?.name);
   if (!node || node === (parseQualifiedId(threadId)?.node ?? self)) return undefined;
-  return name ?? UNKNOWN_COMPUTER_NAME;
+  return name ?? (node === self ? THIS_COMPUTER_NAME : UNKNOWN_COMPUTER_NAME);
 }
 
 /**

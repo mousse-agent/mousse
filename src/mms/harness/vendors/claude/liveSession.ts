@@ -690,6 +690,8 @@ export class LiveRun {
   lateAsk: Promise<void> | undefined
   /** Told, at once, the first time the model answers a pushed id of this run (`answered`). Must not throw. */
   onRead: ((id: string) => void) | undefined
+  /** Told when Claude Code takes a pushed id for its next request (`awaitingAnswer`): not a read yet. Must not throw. */
+  onTaken: ((id: string) => void) | undefined
   /** The ids of the steers this run pushed (`LiveSession.steer`). */
   readonly steerIds = new Set<string>()
   /**
@@ -1614,7 +1616,10 @@ export class LiveSession<Turn = unknown> {
         const taken = !run.read.has(id)
         if (taken) run.read.add(id)
         if (signal !== 'named' && run.handedBackBy && !run.mayRunTwice.has(id)) this.readAfterHandBack(run, id)
-        if (signal === 'started' && !run.answered.has(id)) run.awaitingAnswer.add(id)
+        if (signal === 'started' && !run.answered.has(id)) {
+          run.awaitingAnswer.add(id)
+          run.onTaken?.(id)
+        }
         if (signal === 'answered') this.answer(run, id)
         // A steer that was unread at the run's result runs now, as a turn of its own: the run goes on to its result.
         if (taken && run.lateSteers.has(id) && !run.settled && !run.abandoned) this.resume(run)
@@ -2003,7 +2008,9 @@ export class LiveSession<Turn = unknown> {
       this.notificationOwner()?.deliver(message)
     // The process being ready (its first frame) is the open turn's, and so is a retry of a failed request, unless
     // background agents run: a retry names no agent, and it may be theirs.
-    if (frame.subtype === 'init' || (frame.subtype === 'api_retry' && this.obligations.size === 0)) this.openRun()?.deliver(message)
+    // A compaction is the open turn's as well: Claude Code reports only the main conversation's here, never a subagent's.
+    const compaction = frame.subtype === 'compact_boundary' || (frame.subtype === 'status' && (frame.status === 'compacting' || frame.compact_result !== undefined))
+    if (frame.subtype === 'init' || compaction || (frame.subtype === 'api_retry' && this.obligations.size === 0)) this.openRun()?.deliver(message)
   }
 
   private noteParent(taskId: string, frame: Record<string, unknown>): void {

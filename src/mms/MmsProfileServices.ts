@@ -852,7 +852,8 @@ export class MmsProfileServices {
 
     this.projects = new ProjectManager(homeDir)
     this.threads = new ThreadDataStore(this.projects, homeDir, {
-      profileId: this.profileId
+      profileId: this.profileId,
+      computerOf: (pairing) => this.netEngine?.computers()?.computerOf(pairing as NodeId)
     })
     this.applets = new AppletStore(homeDir, id => this.threads.getThreadDir(id))
     this.meetings = new MeetingStore(homeDir, active => {

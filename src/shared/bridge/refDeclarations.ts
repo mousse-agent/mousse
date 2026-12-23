@@ -73,8 +73,8 @@ export type EventRefs = 'none' | EventRefFields
  * - `threads` / `projects`: a field with one of these names holds an id of one.
  * - `objects`: an object (or each object of an array) under one of these keys is a thread or a project; its `id` is.
  * - `reference`: an object under this key whose `id` is `thread:<id>` or `project:<id>`.
- * - `pointers`: `startedFrom` names a project of the computer it gives (`node`); an agent's `from` (`AgentOrigin`)
- *   names its computer's thread and run. Neither is read as the sender's.
+ * - `pointers`: `startedFrom` and `sentFrom` name a computer (`node`), `startedFrom` with a project of it; an agent's
+ *   `from` (`AgentOrigin`) names its computer's thread and run. None is read as the sender's.
  * - `text`: text whose `[Mousse references]` and `Thread ID:` lines are references; in a transcript a message's `text`
  *   is too, and its thread links and bot tags, except under `transcriptSkips` (what a tool read or wrote).
  * - `params`: in a call, a field whose name matches `idKey` holds an id or ids; one that matches `localKey` names a
@@ -103,7 +103,7 @@ export const ROUTED_KEY_RULE = Object.freeze({
     Record<string, 'thread' | 'project'>
   >,
   reference: 'reference',
-  pointers: Object.freeze({ startedFrom: 'startedFrom', agentFrom: 'from' }),
+  pointers: Object.freeze({ startedFrom: 'startedFrom', sentFrom: 'sentFrom', agentFrom: 'from' }),
   text: 'content',
   transcriptText: 'text',
   transcriptSkips: Object.freeze(['toolCall', 'activity']) as readonly string[],

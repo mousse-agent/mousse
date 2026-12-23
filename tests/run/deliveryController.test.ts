@@ -56,6 +56,7 @@ function world(caps: Caps, options: { bot?: BotTurnSteer; isPerson?: (item: Queu
   const offers: Array<{ batch: DeliveryBatch; trigger: DeliveryTrigger }> = []
   const consumed: Array<{ ids: string[]; token: string }> = []
   const waits: Array<SteerWaitState | undefined> = []
+  const taken: string[][] = []
   const controller = new DeliveryController({
     runId: RUN,
     threadId: THREAD,
@@ -73,7 +74,7 @@ function world(caps: Caps, options: { bot?: BotTurnSteer; isPerson?: (item: Queu
         queue.finishConsumed(item.id, token)
       }
     },
-    publish: (state) => waits.push(state)
+    publish: (state, ids) => { waits.push(state); taken.push(ids) }
   })
   closers.push(() => controller.close())
   let nextOffer: ((batch: DeliveryBatch, trigger: DeliveryTrigger) => void) | undefined
@@ -92,7 +93,7 @@ function world(caps: Caps, options: { bot?: BotTurnSteer; isPerson?: (item: Queu
     return item
   }
   const state = (id: string) => queue.ownership(id)?.state
-  return { queue, controller, turn, offers, consumed, waits, register, steer, state, wait: () => controller.waitState }
+  return { queue, controller, turn, offers, consumed, waits, taken, register, steer, state, wait: () => controller.waitState }
 }
 
 /** Lets the queue's change notices (a microtask after each commit) and the wakes they cause run. */
@@ -585,6 +586,66 @@ describe('a boundary and a Send now never answer a person or cut into a compacti
     w.turn.asking = false
     w.controller.consumed(click.token)
     expect(click.canProceed()).toBe(false)
+  })
+})
+
+describe('a message the provider works on and has not answered (`taken`)', () => {
+  const native: Caps = { humanSteerMode: 'native', agentNoticeDelivery: 'native_background', interrupt: true }
+
+  it('no longer waits, while its fate stays open; one sent after it is not taken with it', async () => {
+    const w = world(native)
+    w.register((batch) => w.controller.providerOwned(batch.token))
+    w.turn.tools = [TOOL_A]
+    const first = await w.steer('use pnpm')
+    w.controller.taken(w.offers[0]!.batch.token)
+    await settle()
+    // The provider holds it, and gets to it once the call that runs ends.
+    expect(w.wait()).toMatchObject({ messageIds: [first.id], reason: { kind: 'tool' } })
+    w.turn.tools = []
+    w.controller.wake()
+    await settle()
+    expect(w.wait()).toBeUndefined()
+    expect(w.taken.at(-1)).toEqual([first.id])
+    expect(w.consumed).toEqual([])
+    expect(w.state(first.id)).toBe('provider_owned')
+    const second = await w.steer('and lint')
+    expect(w.state(second.id)).toBe('provider_owned')
+    expect(w.taken.at(-1)).toEqual([first.id])
+    w.controller.consumed(w.offers[0]!.batch.token)
+    await settle()
+    expect(w.taken.at(-1)).toEqual([])
+    expect(w.consumed.map((entry) => entry.ids)).toEqual([[first.id]])
+    expect(w.state(second.id)).toBe('provider_owned')
+  })
+
+  it('waits again while the context compacts or a person is asked', async () => {
+    const w = world(native)
+    w.register((batch) => w.controller.providerOwned(batch.token))
+    const item = await w.steer('use pnpm')
+    w.controller.taken(w.offers[0]!.batch.token)
+    await settle()
+    w.controller.setCompacting(true)
+    await settle()
+    expect(w.wait()).toMatchObject({ messageIds: [item.id], reason: { kind: 'compaction' } })
+    expect(w.taken.at(-1)).toEqual([])
+    w.controller.setCompacting(false)
+    await settle()
+    expect(w.wait()).toBeUndefined()
+    expect(w.taken.at(-1)).toEqual([item.id])
+  })
+
+  it.each([['rejected', 'queued'], ['held', 'held'], ['uncertain', 'uncertain']] as const)('%s after it still settles it as %s: it is never lost, and never shown as read', async (report, state) => {
+    const w = world(native)
+    w.register((batch) => w.controller.providerOwned(batch.token))
+    const item = await w.steer('use pnpm')
+    const token = w.offers[0]!.batch.token
+    w.controller.taken(token)
+    await settle()
+    w.controller[report](token)
+    expect(w.state(item.id)).toBe(state)
+    w.controller.close()
+    expect(w.taken.at(-1)).toEqual([])
+    expect(w.consumed).toEqual([])
   })
 })
 

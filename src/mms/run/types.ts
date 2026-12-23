@@ -2,6 +2,7 @@ import type { ExecutionBinding } from '../../shared/harness/types'
 import type { AgentAccessLevel } from '../../shared/settings'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { BotLook } from '../../shared/bots/personal/look'
+import type { ComputerId } from '../../shared/ref'
 import type { AgentOrigin, ThreadSentFrom } from '../../shared/types'
 
 export interface SteerTurnPayload {
@@ -539,6 +540,8 @@ export interface AgentActor {
   remote?: {
     node: string
     computer: string
+    /** Its public id, when it proved one: kept with its message (`AgentOriginFrom.computer`). */
+    computerId?: ComputerId
     title: string
     mode: PermissionMode
     /** The calling computer's personal bot that sent it (`ROUTED_AGENT_BOT_KEY`), cleaned: shown on its message, never trusted. */
