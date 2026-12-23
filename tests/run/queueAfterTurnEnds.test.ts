@@ -409,6 +409,26 @@ describe('the queue once a turn has ended', () => {
     })
   })
 
+  // Its own Stop cancels the phone's call; someone else's ends it as it ends a turn that runs.
+  it.each([
+    ['a window', 'the window', { code: 'send_cancelled' }],
+    ['a window', 'the phone', { code: 'send_cancelled' }],
+    ['a phone', 'the window', { text: '', silent: true, aborted: true }],
+    ['a phone', 'the phone', { code: 'cancelled' }]
+  ])('a message from %s that %s stops before its turn started ends as stopped, not as an error', async (from, by, expected) => {
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async () => { await quiet(); return 'stopped' })
+    for (const early of [false, true]) {
+      drive.mockClear()
+      const sent = from === 'a window' ? fromWindow(orch.send('new', false, { threadId })) : fromPhone('new')
+      const answer = sent.answer.catch((error: { code?: string }) => ({ code: error.code }))
+      await waitFor(() => drive.mock.calls.length > 0 || (early && !idle()), 'the turn to be set up')
+      await STOPS[by]!(sent)
+      expect(await answer).toEqual(expected)
+      await waitFor(idle, 'the turn to end')
+      expect(ran).toEqual([])
+    }
+  })
+
   describe.each(['new', WORKFLOW])('%s from the queue, stopped while its turn is set up', (content) => {
     const find = (text: string) => orch.listQueue(threadId).find((entry) => entry.content === text)!
     const sendNow = (text: string) => expect(orch.promoteQueueItem(threadId, find(text).id)).toEqual({ ok: true })

@@ -110,6 +110,17 @@ describe('Continue on a stopped run', () => {
     expect(sent()).toHaveLength(1)
   })
 
+  it('a Continue the person stopped before its turn started can be sent again, and nothing is reported', async () => {
+    orchestrator.sendToThread = vi.fn(async () => { throw { code: 'send_cancelled', message: 'Stopped before its turn started.' } })
+    await openThread()
+    await act(async () => continueButton()!.click())
+    await settle()
+    expect(notice()?.textContent).toBe('Run interruptedContinue')
+    await act(async () => continueButton()!.click())
+    await settle()
+    expect(sent()).toHaveLength(2)
+  })
+
   it('while the interrupted run\'s approval waits, Continue sends nothing and says that answering it continues the run', async () => {
     // A request a restart left: answering it is what continues the run, and a message never answers it.
     let asked: ((question: unknown) => void) | undefined

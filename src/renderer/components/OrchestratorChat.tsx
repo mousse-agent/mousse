@@ -1330,7 +1330,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       steerTarget?: { runId?: string; retry?: SteerRetry },
       /**
        * A message sent from a control, not the composer (Continue): why it did not go out is told here instead of the
-       * notice above the composer, and its text is never put in the composer.
+       * notice above the composer (nothing when the person cancelled it), and its text is never put in the composer.
        */
       reportUnsent?: (reason: string) => void,
       /**
@@ -1553,10 +1553,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         sendIds.current.settle(signature, requestId, observed ? 'arrived' : uncertain ? 'unknown' : 'refused')
         if (pane.getState().profileId !== profileId) return
         if (observed) return true
-        // Cancelled while it waited for the window to reconnect: nothing was sent, and nothing is said.
+        // Cancelled while it waited for the window to reconnect, or stopped before its turn started: nothing ran, and nothing is said.
         const cancelled = isSendCancelled(error)
         const refusal = boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error)
-        if (reportUnsent && !uncertain && !cancelled) reportUnsent(refusal)
+        if (reportUnsent && !uncertain) reportUnsent(cancelled ? '' : refusal)
         if (!stillVisible()) {
           if (uncertain) return 'uncertain' as const
           // Waited for a reconnect while another thread was open: its draft comes back there, and that is said here.

@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
 - A queued message you stop before its turn has started goes back into the queue and waits for you there. Before, it was gone.
+- Stopping a message before its turn has started no longer shows an error, in the app and on your phone.
 - After a Stop, a waiting message you send with Send now is no longer held again when the turn it was to join fails to start.
 - A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
 - Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.

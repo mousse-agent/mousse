@@ -61,6 +61,8 @@ export const SERVICE_STOPPED_ANSWERING = 'Mousse’s background service stopped 
 export const SERVICE_RECONNECTING = 'Mousse is reconnecting to its background service. Try again in a moment.'
 /** The code of that failure, which a window may send again once its connection is open. */
 export const SERVICE_RECONNECTING_CODE = 'service_reconnecting'
+/** The code of a send the person cancelled, or stopped before its turn started: nothing is said, and its draft comes back. */
+export const SEND_CANCELLED_CODE = 'send_cancelled'
 /** A call to Mousse's background service that got no answer in time; the work may still have happened. */
 export const SERVICE_ANSWERED_LATE = 'Mousse’s background service didn’t answer in time. Try again.'
 

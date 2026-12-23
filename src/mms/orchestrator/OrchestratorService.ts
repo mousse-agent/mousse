@@ -422,7 +422,7 @@ import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWa
 import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
 import { ResourceLifecycleError } from '../lifecycle/ResourceLifecycleStore'
-import { AppError, errorCauseText, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError, type AppErrorShape } from '../../shared/errors'
+import { AppError, errorCauseText, errorDiagnostic, knownAppError, normalizeAppError, SEND_CANCELLED_CODE, serializeAppError, type AppErrorShape } from '../../shared/errors'
 import { INCOGNITO_FORK_REFUSAL, INCOGNITO_LAUNCH_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
 import { isIncognitoThread, isLocalOnlyThread, ownBotOf, sideChatsOf, subagentDescendants } from '../../shared/threadLineage'
 import { isThreadExpired } from '../../shared/threadExpiry'
@@ -17164,6 +17164,8 @@ export class OrchestratorService extends EventEmitter {
       if (current && !TERMINAL_RUN_STATUSES.has(current.status)) engine.markTerminal(id, 'cancelled', { error: 'cancelled_before_start' })
     })
     if (queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
+    // A Stop is no error: whoever sent the message hears that it was stopped.
+    if (runId && this.runEngine.isStale(runId)) throw new DomainRpcError(SEND_CANCELLED_CODE, 'Stopped before its turn started.')
     // The run is ended: the same refusal a turn of an ended run always gets.
     this.markRunStarting(runId)
     return { message: '', actions: [] }
@@ -20568,6 +20570,7 @@ export class OrchestratorService extends EventEmitter {
     } catch (err) {
       const isAbort =
         signal.aborted ||
+        (err instanceof DomainRpcError && err.code === SEND_CANCELLED_CODE) ||
         (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message)))
       if (isAbort) return { text: '', silent: true, aborted: true }
       return { text: '', silent: false, error: err instanceof Error ? err.message : String(err) }
