@@ -244,7 +244,9 @@ describe('GroupBotBridge review fixes', () => {
     expect(store.load(binding).pending).toEqual([])
     fake.call.mockClear()
     await expect(bridge.poll(binding)).resolves.toBe('revoked')
-    expect(fake.call).not.toHaveBeenCalled()
+    // Only the Group's own list is read again: it alone says whether the bot is gone.
+    expect(fake.call.mock.calls.map(([method]) => method)).toEqual(['groups.info'])
+    expect(bot.mention).toHaveBeenCalledTimes(1)
   })
 
   it('cuts a long answer at a code point and never posts an empty one', async () => {
@@ -790,6 +792,29 @@ describe('GroupBotBridge: refused, and permissions that change', () => {
     g.refuse = new Set(['groups.bots.mentions'])
     await expect(g.bridge(turns(), store).poll(binding)).resolves.toBe('revoked')
     expect(store.load(binding).revoked).toBe(true)
+  })
+
+  it('answers again when an earlier version took a passing refusal for a removal', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    // What versions before #3730 saved at any `access_denied`, also while the owner was only signed out.
+    store.save(binding, { handled: [messageId(1)], pending: [], revoked: true })
+    g.post(mention(1))
+    g.post(mention(2))
+    // While the Group can't be read nothing is known: it is tried again, and nothing is asked.
+    g.listed = 'unreadable'
+    await expect(g.bridge(bot, store).poll(binding)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(store.load(binding).revoked).toBe(true)
+    expect(bot.mention).not.toHaveBeenCalled()
+    g.listed = true
+    await expect(g.bridge(bot, store).poll(binding)).resolves.toBe('ok')
+    await g.bridge(bot, store).poll(binding)
+    expect(store.load(binding).revoked).toBeUndefined()
+    // Only what was never handled, and once.
+    expect(bot.mention.mock.calls.map(([m]) => m.messageId)).toEqual([messageId(2)])
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
   })
 
   it('drops an answer the bot may not post there now', async () => {
