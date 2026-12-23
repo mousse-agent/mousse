@@ -527,6 +527,8 @@ describe('a window’s calls about a bot of another computer', () => {
   }, 120_000)
 
   it('refuses a write at once while the owner is away and keeps nothing to send; the chat reads from the copy', async () => {
+    // The Full access of the test before this one is over for the viewer too: an owner that is away can't tell it.
+    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).bots[0].lives).not.toHaveProperty('level'), { timeout: 20_000 })
     // The chat was shown once, so the viewer holds its copy.
     await viewer.dispatch('bots.focus', { botId: q, focused: true })
     await vi.waitFor(() => expect(registry().chats.messages(ownerOnViewer, keeper).length).toBeGreaterThan(0), { timeout: 20_000 })

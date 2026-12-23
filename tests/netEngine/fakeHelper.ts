@@ -646,8 +646,9 @@ export class FakeNetwork {
   /**
    * @internal The route a dial from `from` to `identity` comes up on: the first of `candidates` (by default the routes
    * `from` has in use for it) the other helper answers on, and takes from it. Undefined in 1.0, which has no routes.
+   * `invited`: a join, which an invitation answers on any way, since the new pairing starts with all of them.
    */
-  route(from: string, identity: string, candidates?: string[]): Conn['route'] {
+  route(from: string, identity: string, candidates?: string[], invited = false): Conn['route'] {
     const relay = this.relayed.get(identity)
     // As the helper names it (§7): a Mousse relay by its opaque key, whose `relay_kind` says so.
     if (relay) {
@@ -660,7 +661,7 @@ export class FakeNetwork {
     const tried = candidates ?? this.candidates(from, identity)
     let refused = false
     const answers = (way: string): boolean => {
-      const taken = this.records.of(identity, from).ways.includes(way)
+      const taken = invited || this.records.of(identity, from).ways.includes(way)
       if (!taken) refused = true
       return taken
     }
@@ -2343,11 +2344,11 @@ export class FakeHelper {
               (route) => this.network.records.automatic(route) || approved.has(route)
             )
             try {
-              this.network.route(this.identity, open.host, candidates)
+              this.network.route(this.identity, open.host, candidates, true)
             } catch {
               // The owner's own routes for that host, its SSH route last (§1.4).
               try {
-                this.network.route(this.identity, open.host)
+                this.network.route(this.identity, open.host, undefined, true)
                 candidates = undefined
               } catch {
                 return reply({ error: 'unreachable', reason: 'no route answered' })

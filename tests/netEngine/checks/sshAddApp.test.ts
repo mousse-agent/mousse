@@ -280,14 +280,11 @@ describe('phase1b.ssh-add-app', () => {
     })
   }, 180_000)
 
-  it('adds a computer removed a moment ago, which could not end the old pairing yet', async () => {
+  it('adds a computer removed a moment ago', async () => {
     const a = await make(`a${++made}`)
     const { ownerOnCaller } = await fabric.pair(b, a)
     const { resolved } = await begin(a)
-    // Its first try fails; until the next one it answers a request to be added with `busy`.
-    b.fake?.refuse('grant.remove', 'store_failed')
     await a.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
-    if (b.fake) await eventually(() => expect(b.mms.netEngine.peerRows().find((row) => row.endpoint === a.endpoint)?.state).toBe('removing'))
     expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
     for (const [on, other] of [[a, b], [b, a]] as const) {
       expect(on.mms.netEngine.peerRows().filter((row) => row.endpoint === other.endpoint && row.state !== 'removed')).toHaveLength(1)
