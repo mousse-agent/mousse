@@ -379,7 +379,7 @@ describe('launching agy', () => {
      * A single request launched on agy, in a place's `work` folder made as the service makes it, with `agy acp --help`
      * printing `help`. The place's spawner (`spawnInPlace` in the service) is recorded like any start.
      */
-    const launchOneShot = async (help = HELP, handlers: Record<string, unknown> = {}, extra: { privateHome?: string; onExit?: () => void } = {}) => {
+    const launchOneShot = async (help = HELP, handlers: Record<string, unknown> = {}, extra: { privateHome?: string; onExit?: () => void; picture?: true } = {}) => {
       const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
       homes.push(dir)
       const binary = join(dir, 'agy.exe')
@@ -395,7 +395,7 @@ describe('launching agy', () => {
       try {
         const env = vi.fn((base: NodeJS.ProcessEnv) => ({ ...base, USER_VAR: '1' }))
         const privateHome = extra.privateHome ? join(dir, extra.privateHome) : undefined
-        const connection = antigravityConnectionFactory({ profileDir: dir, profileHome: dir, ...(privateHome ? { privateHome } : {}), runtime: () => ({ binary, source: 'user' }), args: () => ['--user-flag'], env, spawnOneShot })(
+        const connection = antigravityConnectionFactory({ profileDir: dir, profileHome: dir, ...(privateHome ? { privateHome } : {}), runtime: () => ({ binary, source: 'user' }), args: () => ['--user-flag'], env, spawnOneShot, makesPicture: (folder) => folder === cwd && extra.picture === true })(
           { purpose: 'one_shot', cwd, handlers: { requestPermission: vi.fn(), ...handlers }, ...(extra.onExit ? { onExit: extra.onExit } : {}) } as never)
         return { dir, place, cwd, call: spawned.calls.at(-1)!, env, connection, spawnOneShot }
       } finally {
@@ -432,6 +432,12 @@ describe('launching agy', () => {
       const older = await launchOneShot('Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n')
       expect(older.call.args).not.toContain('--include-default-customizations=false')
       await expect(launchOneShot('Flags:\n  --gemini-dir  Path\n')).rejects.toMatchObject({ code: 'wont_run' })
+    })
+
+    it('keeps the default customizations for a picture, with the same sealed settings', async () => {
+      const { dir, call } = await launchOneShot(HELP, {}, { picture: true })
+      expect(call.args.filter((arg) => arg.includes('customizations'))).toEqual([])
+      expect(JSON.parse(readFileSync(join(dir, 'gemini-home', 'antigravity-acp', `one-shot-${PLACE}`, 'settings.json'), 'utf8'))).toMatchObject({ toolPermission: 'strict', permissions: { deny: expect.arrayContaining(['command(*)', 'write_file(*)']) } })
     })
 
     it("starts an added entry's single request on its place's empty home, its sign-in still read from its own app data", async () => {

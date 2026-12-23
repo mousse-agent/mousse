@@ -162,7 +162,7 @@ export interface HarnessGateway {
   /** The driver's runtime masks secret values in its tool results before keeping them (`HarnessDriver.masksToolResults`). */
   masksToolResults(driver: HarnessDriverKind | undefined): boolean
   /**
-   * The models an entry can make pictures with in Mousse's own process (#1088, a bot's Images row); none for an entry
+   * The models an entry can make a bot's pictures with (#1088, the Images row); none for an entry
    * that is unknown, turned off, or whose runtime makes none.
    */
   imageModels?(instanceId: string): readonly ImageModelFacts[]

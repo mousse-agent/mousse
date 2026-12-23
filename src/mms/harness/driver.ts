@@ -266,7 +266,7 @@ export interface OneShotRouteInput {
 }
 
 /**
- * A model a runtime can make pictures with in Mousse's own process (#1088, a bot's Images row): its id and name, and
+ * A model an entry can make a bot's pictures with (#1088, the Images row): its id and name, and
  * USD per token from its catalogue (zeros when the catalogue gives no price).
  */
 export interface ImageModelFacts {
@@ -276,8 +276,8 @@ export interface ImageModelFacts {
   /** The entry's model for a picture no model was picked for; without one, the first listed. */
   default?: true
   /**
-   * Made on a coding agent's own account (Codex's): a bot that runs on this entry uses it first, any other bot only when
-   * no other entry can make the picture.
+   * Made on a coding agent's own account (Codex's, Antigravity's): a bot that runs on this entry uses it first, any
+   * other bot only when no other entry can make the picture.
    */
   agentAccount?: true
 }
@@ -339,10 +339,10 @@ export interface DriverRuntime {
    * runner.
    */
   oneShotTransport?(spec: Omit<OneShotSpec, 'system' | 'prompt' | 'onActivity'>): OneShotTransport
-  /** The models this entry can make pictures with in Mousse's own process (#1088); absent or empty: none. */
+  /** The models this entry can make a bot's pictures with (#1088); absent or empty: none. */
   imageModels?(): readonly ImageModelFacts[]
   /**
-   * One picture on one of `imageModels` (#1088), in Mousse's own process: one request, no retry. Throws
+   * One picture on one of `imageModels` (#1088), outside every turn: one request, no retry. Throws
    * `ImageRequestError` when the provider made none; `signal` aborts it.
    */
   generateImage?(spec: ImageRequestSpec, signal: AbortSignal): Promise<GeneratedImage>
