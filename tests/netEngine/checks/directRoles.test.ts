@@ -3,7 +3,8 @@
  * never `owner`). The engine once let only `owner` go direct, so every device stayed on the relay for good.
  *
  * Every run compares those roles with `fixtures/direct-roles.json`, what the pinned engine was seen to do. A run with
- * a real helper writes it: devices pair, meet over a real `mousse-relay` and then move to a direct path. Run it again
+ * a real helper writes it: devices pair, meet over a real `mousse-relay` of the person's own (no Mousse ID) and then
+ * move to a direct path with nothing added. Run it again
  * whenever native/net-helper/ENGINE_COMMIT moves, with a debug helper built from a clean checkout of the new commit
  * and three enrollment links, one per computer:
  *   MOUSSE_NET_HELPER=<mousse-helper> MOUSSE_RELAY_TEST_LINKS="<link>,<link>,<link>" \
@@ -53,7 +54,7 @@ describe.runIf(REAL)('a device that reaches this computer over a relay', () => {
     await fabric.close()
   }, 60_000)
 
-  it.each(LEVELS)('moves to a direct path with the role access %s gives it', async (level) => {
+  it.each(LEVELS)('moves to a direct path by itself with the role access %s gives it', async (level) => {
     const device = devices.get(level)!
     const { grants } = await host.engine.request('grants.list')
     const role = (grants as Array<Record<string, unknown>>).find((one) => one.identity === device.endpoint)?.role
@@ -61,8 +62,6 @@ describe.runIf(REAL)('a device that reaches this computer over a relay', () => {
 
     const node = rowFor(device, host)!.localId
     const route = () => device.mms.netEngine.status().devices.find((one) => one.node === node)?.route
-    await eventually(() => expect(route()).toBe('relay'), 30_000)
-    await device.dispatch('netEngine.address.add', { node, address: 'quic' }, true)
     await eventually(() => expect(route()).toBe('quic'), 60_000)
     direct.push(String(role))
   }, 120_000)
