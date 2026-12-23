@@ -2187,6 +2187,12 @@ export class FakeHelper {
         }
         case 'ssh.forget':
           this.network.sshRoutes.delete(String(message.route_id))
+          // No device keeps a route through it.
+          for (const device of this.network.devicesOf(this.identity)) {
+            const { routes } = this.network.record(this.identity, device)
+            const at = routes.findIndex((route) => route.ssh?.route_id === message.route_id)
+            if (at >= 0) routes.splice(at, 1)
+          }
           return reply()
         case 'routes.test': {
           if (this.network.minor < 1) return reply({ error: 'unknown_op', reason: 'routes.test' })

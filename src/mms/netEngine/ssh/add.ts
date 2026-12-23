@@ -73,6 +73,8 @@ export interface SshAddPort {
   /** The owner adds a computer blocked earlier: the block ends. */
   unblock?(node: EnginePeerRow['localId']): void
   isBlocked?(node: EnginePeerRow['localId']): boolean
+  /** Whether a device, or a removal its device is still to hear of, needs the helper's SSH route. */
+  routeNeeded?(routeId: string): Promise<boolean>
   /** A device paired already took the SSH route (`row`): it may be dialled again now. */
   joined?(row: EnginePeerRow): void
 }
@@ -355,7 +357,7 @@ export class SshAdd {
       if (under) return under
       const { routeId } = open.ssh!
       const row = this.port.peers.update(open.localId, { ssh: { ...open.ssh!, ...routeOf(choice, this.shellFor(choice.routeId)) } })!
-      if (routeId !== choice.routeId) this.forgetRoute(routeId)
+      if (routeId !== choice.routeId) await this.forgetRoute(routeId)
       try {
         return await this.prepare(row, blocked)
       } catch (error) {
@@ -438,9 +440,14 @@ export class SshAdd {
     this.expiries.set(node, timer)
   }
 
-  private forgetRoute(routeId: string | undefined): void {
+  /**
+   * The login of an add that came to nothing goes. The helper has a device's own route, and drops it itself once the
+   * device is gone and knows it.
+   */
+  async forgetRoute(routeId: string | undefined): Promise<void> {
     if (!routeId || this.port.peers.all().some((row) => row.ssh?.routeId === routeId && row.state !== 'removed')) return
-    void this.port.helper()?.request('ssh.forget', { route_id: routeId }).catch(() => undefined)
+    if (await this.port.routeNeeded?.(routeId)) return
+    await this.port.helper()?.request('ssh.forget', { route_id: routeId }).catch(() => undefined)
   }
 
   /** A computer removed a moment ago may still be ending the old pairing: it is asked again, under the same request. */
@@ -537,7 +544,6 @@ export class SshAdd {
       ? peers.absorb([row.localId], now.localId, joinedOverSsh(now, journal))!
       : this.recordNew(row, identity, name, journal)
     if (blocked.includes(saved.localId) || !this.port.isBlocked?.(saved.localId)) this.port.unblock?.(saved.localId)
-    if (now?.ssh?.routeId && now.ssh.routeId !== journal.routeId) this.forgetRoute(now.ssh.routeId)
     this.port.changed()
     helper.claim(identity)
     if (saved.state === 'ssh_granted') this.dialUntilConnected(saved.localId, identity)

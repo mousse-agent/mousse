@@ -92,6 +92,8 @@ export interface PairingPort {
   listed: HelperDevices
   /** Says to `node` what holds here now (`ended`: the pairing is removed), and waits a moment: whether it heard. */
   told?(node: NodeId, ended?: boolean): Promise<boolean>
+  /** An add over SSH that never got to a device was removed: its login goes. */
+  dropLogin?(routeId: string): void
   /** Lifts the owner's block of `node`: its owner pairs with it again. */
   unblock?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
@@ -3077,9 +3079,6 @@ export class EnginePairing {
     }
     this.at('unpaired')
     if (over()) return
-    // A: the SSH route it kept for the other computer goes too (its config and pin).
-    if (row.ssh?.routeId && !again().some((other) => other.ssh?.routeId === row.ssh!.routeId))
-      await helper.request('ssh.forget', { route_id: row.ssh.routeId }).catch(() => undefined)
     await this.port.removed?.(row)
     this.alive()
     if (over()) return
@@ -3089,6 +3088,7 @@ export class EnginePairing {
       this.port.ownerRemoved?.(row)
       peers.prune(row.localId)
     }
+    if (row.ssh?.routeId && row.endpoint.startsWith('ssh:')) this.port.dropLogin?.(row.ssh.routeId)
     this.port.changed()
     // The Mousse ID may link it still: then it stays a device, as one of those.
     if (this.onAccount(row)) void this.reconcileGrants().catch(() => undefined)

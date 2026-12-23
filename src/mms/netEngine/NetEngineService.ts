@@ -1416,7 +1416,9 @@ export class NetEngineService implements EngineDirectoryPort {
         if (!this.started?.sessions.online(row.localId))
           void this.helper?.dial(row.endpoint, row.localId).catch(() => undefined)
       },
-      addRoute: (node, target) => this.deviceWays.add(node, target)
+      addRoute: (node, target) => this.deviceWays.add(node, target),
+      // Not known: it is kept.
+      routeNeeded: (routeId) => this.listed.read().then(() => this.listed.needsSsh(routeId), () => true)
     })
     return this.sshFlow
   }
@@ -2598,6 +2600,7 @@ export class NetEngineService implements EngineDirectoryPort {
         const key = DeviceRegistry.deviceKey(row)
         if (!peers.pairings(key).some((node) => node !== row.localId)) this.options.botDeviceAccess?.forgetDevice(key)
       },
+      dropLogin: (routeId) => void this.sshAdd().forgetRoute(routeId),
       removed: async (row) => {
         const host = this.sshHost
         const helper = this.helper

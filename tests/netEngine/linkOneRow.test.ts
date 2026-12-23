@@ -107,6 +107,50 @@ describe('one row per device', () => {
     expect(devices(from)).toHaveLength(1)
   }, 60_000)
 
+  /** The SSH logins `on` told its helper to drop. */
+  const dropped = (on: Computer) => on.fake!.requests.filter((sent) => sent.op === 'ssh.forget').map((sent) => sent.route_id)
+  const login = (on: Computer) => on.mms.netEngine.peerRows().find((row) => row.ssh)?.ssh?.routeId
+
+  it('leaves the SSH login of a device to the helper, which still tells a removed one over it', async () => {
+    const from = await computer(fabric, 'login-from'),
+      to = await computer(fabric, 'login-to')
+    const { node } = await sshAdd(from, to, 'login-to.test')
+    await eventually(() => expect(device(from, node)?.state).toBe('connected'))
+    // Added once more over a login of its own: the device has both now.
+    const first = login(from)
+    await sshAdd(from, to, 'login-to.test')
+    expect(login(from)).not.toBe(first)
+    await eventually(() => expect(device(from, node)?.routes?.filter((route) => route.way === 'ssh')).toHaveLength(2))
+    await from.dispatch('netEngine.remove', { node }, true)
+    await eventually(() => expect(devices(from)).toEqual([]))
+    expect(dropped(from)).toEqual([])
+  }, 60_000)
+
+  it('drops the SSH login of an add that got nowhere, unless a removal is still to be told', async () => {
+    const from = await computer(fabric, 'drop-from'),
+      to = await computer(fabric, 'drop-to'),
+      gone = await computer(fabric, 'drop-gone')
+    loseOnce()
+    await expect(sshAdd(from, to, 'drop-to.test')).rejects.toBeTruthy()
+    const first = login(from)
+    loseOnce()
+    await expect(sshAdd(from, to, 'drop-to.test')).rejects.toBeTruthy()
+    await eventually(() => expect(dropped(from)).toEqual([first]))
+    // The helper names no route of a removal it still has to tell: every login stays until it is told.
+    const { callerOnOwner } = await fabric.pair(from, gone, { back: false })
+    fabric.network.unheard.add(gone.endpoint)
+    await fabric.away(gone)
+    await from.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    loseOnce()
+    await expect(sshAdd(from, to, 'drop-to.test')).rejects.toBeTruthy()
+    expect(dropped(from)).toEqual([first])
+    fabric.network.ended.get(from.endpoint)!.clear()
+    const last = login(from)
+    await from.dispatch('netEngine.remove', { node: devices(from)[0]!.node }, true)
+    await eventually(() => expect(dropped(from)).toEqual([first, last]))
+    expect(devices(from)).toEqual([])
+  }, 60_000)
+
   it('finishes an add whose answer was lost with Retry', async () => {
     const from = await computer(fabric, 'retry-from'),
       to = await computer(fabric, 'retry-to')
