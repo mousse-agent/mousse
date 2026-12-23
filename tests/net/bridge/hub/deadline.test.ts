@@ -7,7 +7,7 @@ import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import type { BridgeClient } from '../../../../src/mms/bridge/peers'
 import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 import { Channel } from '../../../../src/mms/netEngine/session/transport'
-import { cleanup, fixture } from './fixture'
+import { callerHub, cleanup } from './fixture'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -57,14 +57,14 @@ describe('BridgeHub single call deadline and routed reply reads', () => {
       })
     })
 
-    const f = await fixture(['read'], undefined, {
+    const { hub } = await callerHub({
       engine: {
         isEngine: (node) => node === peer,
         reach: async () => client
       }
     })
     const started = Date.now()
-    await expect(f.hub().call(peer, 'threads.list', {}, { deadlineMs: 120 })).rejects.toMatchObject({
+    await expect(hub().call(peer, 'threads.list', {}, { deadlineMs: 120 })).rejects.toMatchObject({
       code: 'deadline_exceeded'
     })
     expect(Date.now() - started).toBeLessThan(2_000)
@@ -103,14 +103,14 @@ describe('BridgeHub single call deadline and routed reply reads', () => {
       })
     })
 
-    const f = await fixture(['read'], undefined, {
+    const { hub } = await callerHub({
       engine: {
         isEngine: (node) => node === peer,
         reach: async () => client
       }
     })
     const started = Date.now()
-    await expect(f.hub().call(peer, 'threads.list', {}, { deadlineMs: 150 })).rejects.toMatchObject({
+    await expect(hub().call(peer, 'threads.list', {}, { deadlineMs: 150 })).rejects.toMatchObject({
       code: 'deadline_exceeded'
     })
     expect(Date.now() - started).toBeLessThan(2_000)
@@ -122,7 +122,7 @@ describe('BridgeHub single call deadline and routed reply reads', () => {
   it('fails with deadline_exceeded if link() stalls past the call deadline', async () => {
     const peer = newId('node') as NodeId
     let linkAborted = false
-    const f = await fixture(['read'], undefined, {
+    const { hub } = await callerHub({
       engine: {
         isEngine: (node) => node === peer,
         reach: (_target, signal) =>
@@ -135,7 +135,7 @@ describe('BridgeHub single call deadline and routed reply reads', () => {
       }
     })
     const started = Date.now()
-    await expect(f.hub().call(peer, 'threads.list', {}, { deadlineMs: 100 })).rejects.toMatchObject({
+    await expect(hub().call(peer, 'threads.list', {}, { deadlineMs: 100 })).rejects.toMatchObject({
       code: 'deadline_exceeded'
     })
     expect(Date.now() - started).toBeLessThan(2_000)

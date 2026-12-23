@@ -10,16 +10,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { clearDeviceRules, deviceActivityOf, validateActivityParams } from '../../../../src/mms/bridge/deviceActivity'
 import { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
-import { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { AUDITED_CHANGE_METHODS, describeDeviceActivity } from '../../../../src/shared/bridge/deviceActivity'
 import { ROUTED_METHODS, isRoutedReply, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
-import { newId, type NodeCapability, type NodeId } from '../../../../src/shared/net'
+import { newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup, fixture, resources } from '../hub/fixture'
 
 afterEach(cleanup)
-
-const COMPUTER: NodeCapability[] = ['read', 'chat', 'write', 'settings']
 
 function repo(): string {
   const path = realpathSync(mkdtempSync(join(tmpdir(), 'activity-repo-')))
@@ -36,19 +33,17 @@ function repo(): string {
 }
 
 async function owner(options: { onFirstProject?: (info: { node: NodeId; name: string; projectName?: string }) => void } = {}) {
-  const f = await fixture(COMPUTER)
-  const policy = new SqliteNodePolicy(f.targetDb, systemClock)
+  const f = await fixture()
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
   new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    policy,
+    policy: f.policy,
     audit,
     track: (work) => work,
     deviceName: () => 'Hub caller',
     ...(options.onFirstProject ? { onFirstProject: options.onFirstProject } : {})
   }).register()
-  await f.connect()
   const call = async (method: string, params: Record<string, unknown>): Promise<RoutedReply> => {
     const row = ROUTED_METHODS[method]
     const reply = await f.caller().rpc(routedNetMethod(method), params, {
