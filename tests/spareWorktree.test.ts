@@ -12,7 +12,7 @@ import * as folderMove from '../src/mms/lifecycle/renameFolder'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { spareDrive } from '../src/mms/worktree/spareLimits'
-import { clearInterruptedSpares, setSpareWorktrees, spareProbe, SPARE_TIMING, type SpareStep } from '../src/mms/worktree/spareWorktree'
+import { clearInterruptedSpares, setSpareWorktrees, spareProbe, SPARE_TIMING, spelledTwice, type SpareStep } from '../src/mms/worktree/spareWorktree'
 import { withCheckoutSlot } from '../src/mms/worktree/worktreeCheckout'
 import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders, worktreeContainers } from '../src/mms/worktree/worktreeLayout'
 import { actionOptions } from './fixtures/gitFoundation'
@@ -31,8 +31,8 @@ vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
  * - settings: line endings, Git LFS, a filter that depends on the commit, trust given since, split and untracked-cache indexes, a sparse checkout; changed since
  * - what is in a ready spare: its commit's files only; a changed, extra, ignored file; an empty folder; made before the
  *   computer started
- * - timing: a thread while the spare is refreshed or built; Mousse killed at each step; a move that fails, and one that cannot be taken back; files someone writes in the worktree meanwhile;
- *   builds that always fail
+ * - timing: a thread while the spare is refreshed or built; Mousse killed at each step; a move that fails, at each entry, and what can go wrong after it; files someone
+ *   writes in the worktree meanwhile, in every kind of folder; builds that always fail, and builds that another Mousse beats
  * - what else is in the spare folder: another running Mousse's work, folders Mousse did not make
  */
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -142,6 +142,28 @@ function stampFilter(): void {
   git(repo, 'config', 'filter.stamp.smudge', 'cat; git log -1 --format=stamp:%s'); git(repo, 'config', 'filter.stamp.clean', 'grep -v ^stamp:')
   commit('first'); trustRepositoryPrograms(repo)
 }
+/**
+ * Git LFS's own commands; the program is a stand-in that answers as `cat` does. `smudge` and `clean` go after them. The
+ * computer's own settings are left out: Git asks a `process` there, even an empty one, instead of these two.
+ */
+function lfsFilter(smudge = '', clean = ''): void {
+  const bin = join(base, 'bin'); mkdirSync(bin); writeFileSync(join(bin, 'git-lfs'), '#!/bin/sh\nexec cat\n'); chmodSync(join(bin, 'git-lfs'), 0o755)
+  vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`)
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1'); vi.stubEnv('GIT_CONFIG_GLOBAL', join(base, 'none'))
+  write('.gitattributes', 'windows.txt text eol=crlf\napp/** filter=lfs\n')
+  git(repo, 'config', 'filter.lfs.smudge', `git-lfs smudge -- %f${smudge}`); git(repo, 'config', 'filter.lfs.clean', `git-lfs clean -- %f${clean}`)
+  commit('lfs'); trustRepositoryPrograms(repo)
+}
+/** A sparse checkout of `folders`. */
+function sparseCheckout(...folders: string[]): void {
+  write('.git/patterns', `${folders.join('\n')}\n`)
+  git(repo, 'config', 'extensions.worktreeConfig', 'true'); git(repo, 'config', 'mousse.sparseCheckout', '.git/patterns')
+}
+/** A submodule in `modules/one`. A checkout makes an empty folder for it. */
+function submodule(): void {
+  write('.gitmodules', '[submodule "one"]\n\tpath = modules/one\n\turl = ../one\n'); write('modules/readme.txt', 'modules\n'); git(repo, 'add', '-A')
+  git(repo, 'update-index', '--add', '--cacheinfo', `160000,${git(repo, 'rev-parse', 'HEAD')},modules/one`); git(repo, 'commit', '-qm', 'submodule')
+}
 /** The worktree of the same commit that a checkout makes. */
 async function fresh(start?: string) {
   await setSpareWorktrees(false)
@@ -166,21 +188,11 @@ const moves: Array<{ name: string; move: () => void }> = [
 const settings: Array<{ name: string; set: () => void }> = [
   { name: 'plain settings', set: () => undefined },
   {
-    name: 'a sparse checkout', set: () => {
-      write('.git/patterns', 'app\nnew\n')
-      git(repo, 'config', 'extensions.worktreeConfig', 'true'); git(repo, 'config', 'mousse.sparseCheckout', '.git/patterns')
-    }
+    name: 'a sparse checkout', set: () => sparseCheckout('app', 'new')
   },
   { name: 'a split index and an untracked cache', set: () => { git(repo, 'config', 'core.splitIndex', 'true'); git(repo, 'config', 'core.untrackedCache', 'true') } },
   {
-    // Its commands, so its name is Git LFS's to Mousse; the program is a stand-in that answers as `cat` does.
-    name: 'Git LFS', set: () => {
-      const bin = join(base, 'bin'); mkdirSync(bin); writeFileSync(join(bin, 'git-lfs'), '#!/bin/sh\nexec cat\n'); chmodSync(join(bin, 'git-lfs'), 0o755)
-      vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`)
-      write('.gitattributes', 'windows.txt text eol=crlf\napp/** filter=lfs\n')
-      for (const [key, value] of [['smudge', 'git-lfs smudge -- %f'], ['clean', 'git-lfs clean -- %f'], ['process', '']] as const) git(repo, 'config', `filter.lfs.${key}`, value)
-      commit('lfs'); trustRepositoryPrograms(repo)
-    }
+    name: 'Git LFS', set: () => lfsFilter()
   }
 ]
 
@@ -302,79 +314,12 @@ describe('a checkout is used instead', () => {
     expect(stateOf(made.cwd)).toEqual(await fresh())
   })
 
-  const projects: Array<{ name: string; set: () => void; windows?: boolean }> = [
-    { name: 'plain files and links', set: () => undefined, windows: true },
-    { name: 'a CRLF file and automatic line endings', set: () => { write('kept.txt', 'one\r\ntwo\r\n'); commit('crlf'); write('.gitattributes', '* text=auto\n'); commit('auto') }, windows: true },
-    { name: 'a file name with a line break', set: () => { write('two\nlines.txt', 'text\n'); commit('break') } },
-    { name: 'a file name that starts with a quote', set: () => { write('"quoted.txt', 'text\n'); commit('quote') } }
-  ]
-  /** Makes the renames between a spare and a worktree fail as `fails` says, by their number and direction. */
-  function failMoves(fails: (nth: number, back: boolean) => boolean): { out: number; back: number } {
-    const rename = folderMove.renameFolderAsync
-    const count = { out: 0, back: 0 }
-    vi.spyOn(folderMove, 'renameFolderAsync').mockImplementation(async (from, to) => {
-      const back = basename(dirname(to)) === 'files'
-      if ((back || basename(dirname(from)) === 'files') && fails(back ? ++count.back : ++count.out, back)) throw Object.assign(new Error('in use'), { code: 'EBUSY' })
-      return rename(from, to)
-    })
-    return count
-  }
-  const entries = (): number => git(repo, 'ls-tree', '-z', '--name-only', 'HEAD').split('\0').filter(Boolean).length
-
-  it.each(projects.filter(({ windows }) => windows || process.platform !== 'win32'))('when the last move fails, in a project with $name', async ({ set }) => {
-    set()
-    await withSpare()
-    const last = entries()
-    const count = failMoves((nth, back) => !back && nth === last)
-    const made = await newThread().provision()
-    expect(count).toEqual({ out: last, back: last - 1 })
-    expect(made.from).toBe('checkout')
-    expect(stateOf(made.cwd)).toEqual(await fresh())
-  })
-
-  it('when a move fails and nothing can be moved back', async () => {
-    await withSpare()
-    const count = failMoves((nth, back) => back || nth === 4)
-    const made = await newThread().provision()
-    expect(count).toEqual({ out: 4, back: 1 })
-    expect(made.from).toBe('checkout')
-    expect(stateOf(made.cwd)).toEqual(await fresh())
-  })
-
-  /** The worktree of the thread that is being made. */
-  const making = (): string => git(repo, 'worktree', 'list', '--porcelain').match(/^worktree .*/gm)!.at(-1)!.slice(9)
-
-  it.each([{ stuck: false, where: 'the worktree' }, { stuck: true, where: 'the spare, which is kept, when no file can be moved again' }])('when a move fails, and a file someone wrote in the worktree meanwhile stays in $where', async ({ stuck }) => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await withSpare()
-    const last = entries()
-    failMoves((nth, back) => {
-      if (!back && nth === last) writeFileSync(join(making(), 'app', 'mine.txt'), 'mine\n')
-      return !back && (nth === last || stuck && nth > last)
-    })
-    const made = await newThread().provision()
-    expect(made.from).toBe('checkout')
-    await setSpareWorktrees(false)
-    await clearInterruptedSpares(home)
-    expect(left()).toHaveLength(stuck ? 1 : 0)
-    expect(readFileSync(join(stuck ? join(spareBase(), left()[0]!, 'files') : made.cwd, 'app', 'mine.txt'), 'utf8')).toBe('mine\n')
-    expect(git(made.cwd, 'status', '--porcelain')).toBe(stuck ? '' : '?? app/mine.txt')
-  })
-
   it('when someone wrote a file in the worktree before the first move, and no file is moved', async () => {
     await withSpare()
     const steps: SpareStep[] = []
     spareProbe.step = (step) => { steps.push(step); if (step === 'claim-written') writeFileSync(join(making(), 'mine.txt'), 'mine\n') }
     const made = await newThread().provision()
     expect([made.from, steps.includes('claim-moving'), git(made.cwd, 'status', '--porcelain')]).toEqual(['checkout', false, '?? mine.txt'])
-  })
-
-  it('never in place of a file someone wrote between two moves', async () => {
-    await withSpare()
-    // Folders sort before it, so it moves last.
-    spareProbe.step = (step) => { if (step === 'claim-moving') writeFileSync(join(making(), 'windows.txt'), 'mine\n') }
-    await expect(newThread().provision()).rejects.toThrow(/windows\.txt/)
-    expect(readFileSync(join(making(), 'windows.txt'), 'utf8')).toBe('mine\n')
   })
 
   it('after a filter that depends on the commit, and the spare is built again instead of refreshed', async () => {
@@ -393,6 +338,15 @@ describe('a checkout is used instead', () => {
     write('root.txt', 'third\n')
     await spareAt(commit('third'))
     expect(readFileSync(join(ready(), 'files', 'app', 'a.txt'), 'utf8')).toBe('a\nstamp:third\n')
+  })
+
+  it('after a filter that Git LFS is only a part of', async () => {
+    lfsFilter('; git log -1 --format=stamp:%s', ' | grep -v ^stamp:')
+    await withSpare()
+    SPARE_TIMING.afterMoveMs = 60_000
+    write('root.txt', 'second\n'); commit('second')
+    const made = await newThread().provision()
+    expect([made.from, readFileSync(join(made.cwd, 'app', 'a.txt'), 'utf8')]).toEqual(['checkout', 'a\nstamp:second\n'])
   })
 
   it('when the person\'s trust in a filter changed since, and the spare is built again', async () => {
@@ -424,6 +378,123 @@ describe('a checkout is used instead', () => {
     expect(existsSync(ready())).toBe(true)
     await setSpareWorktrees(false)
     expect((await newThread().provision()).from).toBe('checkout')
+  })
+})
+
+/** The worktree of the thread that is being made. */
+const making = (): string => join(dirname(spareBase()), 'threads', `t${threads}`, 'main')
+
+describe('when a file cannot be moved into the worktree', () => {
+  const entries = (): number => readdirSync(join(ready(), 'files')).length - 1
+  /** Makes the moves out of a spare fail from the `nth` on; `failed` runs at each. Counts all of them. */
+  function failMoves(nth: number, failed?: () => void): { moves: number; into: number } {
+    const rename = folderMove.renameFolderAsync
+    const count = { moves: 0, into: 0 }
+    vi.spyOn(folderMove, 'renameFolderAsync').mockImplementation(async (from, to) => {
+      if (basename(dirname(to)) === 'files') count.into++
+      if (basename(dirname(from)) === 'files' && ++count.moves >= nth) { failed?.(); throw Object.assign(new Error('in use'), { code: 'EBUSY' }) }
+      return rename(from, to)
+    })
+    return count
+  }
+
+  const projects: Array<{ name: string; set: () => void; windows?: boolean }> = [
+    { name: 'plain files, links and modes', set: () => undefined, windows: true },
+    { name: 'a CRLF file and automatic line endings', set: () => { write('kept.txt', 'one\r\ntwo\r\n'); commit('crlf'); write('.gitattributes', '* text=auto\n'); commit('auto') }, windows: true },
+    { name: 'a file name with a line break', set: () => { write('two\nlines.txt', 'text\n'); commit('break') } },
+    { name: 'a file name that starts with a quote', set: () => { write('"quoted.txt', 'text\n'); commit('quote') } },
+    { name: 'a submodule', set: submodule, windows: true },
+    { name: 'a sparse checkout', set: () => sparseCheckout('app', 'new'), windows: true },
+    { name: 'a sparse checkout that expects files outside it', set: () => { sparseCheckout('app', 'new'); git(repo, 'config', 'sparse.expectFilesOutsideOfPatterns', 'true') }, windows: true },
+    { name: 'a trusted filter that depends on the commit', set: stampFilter },
+    { name: 'Git LFS', set: () => lfsFilter() },
+    { name: 'a split index and an untracked cache', set: () => { git(repo, 'config', 'core.splitIndex', 'true'); git(repo, 'config', 'core.untrackedCache', 'true') }, windows: true }
+  ]
+  it.each(projects.filter(({ windows }) => windows || process.platform !== 'win32').flatMap((project) => [{ ...project, which: 'first' }, { ...project, which: 'last' }]))('from the $which on, the rest is copied, in a project with $name', async ({ set, which }) => {
+    set()
+    await withSpare()
+    const all = entries()
+    const count = failMoves(which === 'last' ? all : 1)
+    const made = await newThread().provision()
+    expect(count).toEqual({ moves: all, into: 0 })
+    expect(made.from).toBe('spare')
+    const state = stateOf(made.cwd)
+    expect(state.status).toBe('')
+    expect(state).toEqual(await fresh())
+  })
+
+  it.each([
+    // Two, as one can be the first to go.
+    { what: 'a file cannot be copied either', step: 'claim-moving' as const, change: (folder: string) => { for (const name of ['run.sh', 'windows.txt']) rmSync(join(folder, 'files', name), { force: true }) } },
+    ...process.platform === 'win32' ? [] : [{ what: 'a file deep in a folder cannot be copied either', step: 'claim-written' as const, change: (folder: string) => chmodSync(join(folder, 'files', 'app', 'deep', 'b.txt'), 0) }],
+    { what: 'the index cannot be put in place', step: 'claim-copied' as const, change: (folder: string) => rmSync(join(folder, 'git', 'index'), { force: true }) }
+  ])('and $what, the files are checked out', async ({ step, change }) => {
+    await withSpare()
+    failMoves(1)
+    spareProbe.step = (at, folder) => { if (at === step) change(folder) }
+    const made = await newThread().provision()
+    expect(made.from).toBe('checkout')
+    expect(stateOf(made.cwd)).toEqual(await fresh())
+  })
+
+  it.each([
+    { what: 'a file', put: (path: string) => writeFileSync(path, 'mine\n') },
+    { what: 'a link to another folder', put: (path: string) => symlinkSync(join(base, 'elsewhere'), path, 'junction') }
+  ])('$what someone put in the place of a folder stays, nothing is written through it, and the thread says so', async ({ put }) => {
+    mkdirSync(join(base, 'elsewhere'))
+    await withSpare()
+    failMoves(1, () => { if (!existsSync(join(making(), 'app'))) put(join(making(), 'app')) })
+    await expect(newThread().provision()).rejects.toThrow(/would be (?:overwritten|removed)|lose untracked files/)
+    expect(lstatSync(join(making(), 'app')).isDirectory()).toBe(false)
+    expect(readdirSync(join(base, 'elsewhere'))).toEqual([])
+  })
+
+  it('a file someone wrote between two moves stays, as their change', async () => {
+    await withSpare()
+    // Those of these that have not moved yet, which is one at least.
+    const mine: string[] = []
+    spareProbe.step = (step, folder) => {
+      if (step !== 'claim-moving' || mine.length) return
+      mine.push(...['empty', 'windows.txt'].filter((name) => existsSync(join(folder, 'files', name))))
+      for (const name of mine) writeFileSync(join(making(), name), 'mine\n')
+    }
+    const made = await newThread().provision()
+    expect([made.from, mine.length > 0]).toEqual(['spare', true])
+    for (const name of mine) expect(readFileSync(join(made.cwd, name), 'utf8')).toBe('mine\n')
+    expect(git(made.cwd, 'diff', '--name-only').split('\n')).toEqual(mine)
+    git(made.cwd, 'checkout', '--', ...mine)
+    expect(stateOf(made.cwd)).toEqual(await fresh())
+  })
+
+  it('every file someone wrote meanwhile stays: in a folder of the project, a submodule\'s folder and one outside the sparse checkout', async () => {
+    submodule(); sparseCheckout('app', 'modules'); git(repo, 'config', 'sparse.expectFilesOutsideOfPatterns', 'true')
+    const expected = await fresh()
+    await withSpare()
+    const all = entries()
+    for (let nth = 1; nth <= all; nth++) {
+      const mine: string[] = []
+      const writeMine = (): void => {
+        for (const folder of ['app', 'app/deep', 'modules/one', 'other']) {
+          const path = join(folder, `mine-${mine.length}.txt`)
+          mkdirSync(join(making(), folder), { recursive: true }); writeFileSync(join(making(), path), path)
+          mine.push(path)
+        }
+      }
+      const count = failMoves(nth, writeMine)
+      const steps: SpareStep[] = []
+      spareProbe.step = (step) => { steps.push(step); if (step === 'claim-moving' || step === 'claim-copied') writeMine() }
+      const made = await newThread().provision()
+      expect(made.cwd).toBe(making())
+      expect([made.from, count.into, steps.includes('claim-copied')]).toEqual(['spare', 0, true])
+      spareProbe.step = undefined
+      vi.mocked(folderMove.renameFolderAsync).mockRestore()
+      expect(mine.length).toBeGreaterThan(8)
+      for (const path of mine) expect(readFileSync(join(made.cwd, path), 'utf8')).toBe(path)
+      for (const path of mine) rmSync(join(made.cwd, path))
+      rmSync(join(made.cwd, 'other'), { recursive: true })
+      expect(stateOf(made.cwd)).toEqual(expected)
+      await spareAt(git(repo, 'rev-parse', 'HEAD'))
+    }
   })
 })
 
@@ -534,9 +605,74 @@ describe('a spare that cannot be built', () => {
   })
 })
 
+describe('another Mousse on the same home', () => {
+  /** Puts its ready spare there at `step`, as long as `times` says. */
+  function beat(step: SpareStep, times: number): { steps: SpareStep[] } {
+    const count = { steps: [] as SpareStep[] }
+    spareProbe.step = (at) => {
+      count.steps.push(at)
+      if (at === step && times-- > 0) { mkdirSync(ready()); writeFileSync(join(ready(), 'theirs.txt'), 'theirs\n') }
+    }
+    return count
+  }
+
+  it('that was first with a spare does not count as a failed build', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { steps } = beat('build-written', 2)
+    for (let n = 1; n <= 2; n++) {
+      await newThread().provision()
+      await waitUntil(() => steps.filter((step) => step === 'build-written').length === n && existsSync(ready()) && !left().length, 'the lost race')
+      expect(readFileSync(join(ready(), 'theirs.txt'), 'utf8')).toBe('theirs\n')
+      rmSync(ready(), { recursive: true })
+    }
+    await withSpare()
+    expect(warned).not.toHaveBeenCalled()
+  })
+
+  it('that was first after a refresh leaves nothing to build', async () => {
+    await withSpare()
+    const { steps } = beat('refresh-written', 1)
+    write('root.txt', 'moved\n'); commit('moved')
+    await waitUntil(() => steps.includes('refresh-written') && !left().length, 'the lost race')
+    await setSpareWorktrees(false)
+    expect(readFileSync(join(ready(), 'theirs.txt'), 'utf8')).toBe('theirs\n')
+    expect(steps).not.toContain('build-made')
+  })
+})
+
+describe('two spellings of one name', () => {
+  it.each([
+    { before: ['app/a.txt'], changed: ['App/new.txt'], twice: true },
+    { before: ['a.txt', 'A.txt'], changed: ['a.txt'], twice: true },
+    { before: ['caf\u00e9/a.txt'], changed: ['cafe\u0301/b.txt'], twice: true },
+    { before: ['b.txt'], changed: ['new/a.txt', 'NEW/a.txt'], twice: true },
+    { before: ['app/a.txt', 'app/b.txt', 'app'], changed: ['app/a.txt', 'app/deep/c.txt'], twice: false },
+    // Not touched by the change, so both came from one checkout.
+    { before: ['x/a.txt', 'X/b.txt', 'app/a.txt'], changed: ['app/a.txt'], twice: false }
+  ])('$before with $changed: $twice', async ({ before, changed, twice }) => {
+    expect(await spelledTwice(before, changed)).toBe(twice)
+  })
+
+  it('are looked for in a very large project while other work goes on', async () => {
+    let turns = 0
+    const turn = setInterval(() => { turns++ }, 0)
+    try { expect(await spelledTwice(Array.from({ length: 100_000 }, (_, n) => `folder-${n % 500}/deep/file-${n}.txt`), ['app/a.txt'])).toBe(false) } finally { clearInterval(turn) }
+    expect(turns).toBeGreaterThan(5)
+  })
+
+  it('are not looked for when too many files changed', async () => {
+    await withSpare()
+    SPARE_TIMING.afterMoveMs = 60_000
+    git(repo, 'mv', 'app/a.txt', 'app/A.txt'); for (let n = 0; n <= 1_000; n++) write(`many/${n}`, `${n}\n`)
+    commit('many')
+    expect((await newThread().provision()).from).toBe('checkout')
+    expect(info.mock.calls.filter(([line]) => String(line).startsWith('[spare]'))).toEqual([['[spare] the files are checked out instead', { reason: 'Too many files changed since the spare was made.' }]])
+  })
+})
+
 describe('the next start', () => {
   const CHILD = { format: 'esm' as const, packages: 'external' as const, banner: { js: 'import { createRequire as fixtureRequire } from "node:module"; const require = fixtureRequire(import.meta.url); const __dirname = import.meta.dirname; const __filename = import.meta.filename;' } }
-  const steps: SpareStep[] = ['build-made', 'build-written', 'refresh-taken', 'refresh-written', 'claim-taken', 'claim-written', 'claim-moving', 'claim-moved', 'drop']
+  const steps: SpareStep[] = ['build-made', 'build-written', 'refresh-taken', 'refresh-written', 'claim-taken', 'claim-written', 'claim-moving', 'claim-copied', 'claim-moved', 'drop']
 
   it.each(steps)('deletes what was left when Mousse was killed at %s, and the thread gets its worktree', async (step) => {
     const program = await crashChild('tests/run/spareChild.ts', CHILD)
@@ -556,6 +692,11 @@ describe('the next start', () => {
     const lease = tryAcquireExecutionLease(thread.directory, { source: 'test restart' })!
     try { if (thread.manager.load()?.lifecycle === 'provisioning') expect(await thread.manager.resumeInterruptedProvision(repo, lease)).toBe(true) } finally { releaseExecutionLeaseHandle(lease) }
     const made = thread.manager.load()!
+    // What someone wrote while it was made, which is how the child gets to this step.
+    for (const folder of step === 'claim-copied' ? ['app', 'other'] : []) {
+      expect(readFileSync(join(made.worktreePath, folder, 'mine.txt'), 'utf8')).toBe('mine\n')
+      rmSync(join(made.worktreePath, folder, 'mine.txt'))
+    }
     expect(stateOf(made.worktreePath)).toEqual(await fresh(made.baseSha))
     // And spares work again.
     await setSpareWorktrees(true)
