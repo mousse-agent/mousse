@@ -30,6 +30,7 @@ export type MousseNoticeKind =
   | 'bot_subagent'
   | 'question_answered'
   | 'question_dismissed'
+  | 'question_closed'
   | 'agent_note'
   | 'monitor_event'
   | 'thread_wake'

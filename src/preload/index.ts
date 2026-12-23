@@ -1339,9 +1339,15 @@ const api = {
     /** One image of a queued message that arrived without its bytes (a queue list sends large ones by name). */
     queueImage: (threadId: string, queueItemId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
       invoke('threads:queueImage', threadId, queueItemId, index),
-    /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
-    replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
-      invoke('threads:replyImage', threadId, messageId, src),
+    /**
+     * A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). Given what
+     * a copy read before was (`ifDifferentFrom`), null while the file still matches it.
+     */
+    replyImage: ((threadId: string, messageId: string, src: string, ifDifferentFrom?: Pick<FileAsset, 'size' | 'mtimeMs'>) =>
+      invoke('threads:replyImage', threadId, messageId, src, ...(ifDifferentFrom ? [ifDifferentFrom] : []))) as {
+      (threadId: string, messageId: string, src: string): Promise<FileAsset>
+      (threadId: string, messageId: string, src: string, ifDifferentFrom: Pick<FileAsset, 'size' | 'mtimeMs'>): Promise<FileAsset | null>
+    },
     /**
      * A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id.
      * Another computer's is copied whole to this one (at most 25 MiB) and read from the copy.
