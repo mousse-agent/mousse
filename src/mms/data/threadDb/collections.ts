@@ -76,6 +76,25 @@ export function compose(collections: Map<string, unknown[]>, state: Map<string, 
   return data
 }
 
+const written = new WeakMap<object, Loose>()
+
+/**
+ * What is saved of a message on a thread that keeps no words (`Thread.unwritten`): that it was there, whose and when.
+ * Named field by field, so one added later is left out. The same message gives the same object, as rows are known by it.
+ */
+export function withoutWords(message: unknown): Loose {
+  const from = isRecord(message) ? message : {}
+  const row: Loose = { id: from.id, role: from.role, content: '', timestamp: from.timestamp }
+  if (typeof from.turnId === 'string') row.turnId = from.turnId
+  if (from.hidden === true) row.hidden = true
+  // Not a message: where a conversation starts over.
+  if (from.kind === 'context_cleared') row.kind = from.kind
+  const before = written.get(from)
+  if (before && JSON.stringify(before) === JSON.stringify(row)) return before
+  written.set(from, row)
+  return row
+}
+
 /** The fields a transcript row is indexed by. */
 export function rowFields(collection: string, value: unknown): { msgId: string | null; role: string | null; kind: string | null; ts: string | null; hidden: 0 | 1 } {
   if (collection !== TRANSCRIPT && !/^s:.+:m$/.test(collection)) return { msgId: null, role: null, kind: null, ts: null, hidden: 0 }
