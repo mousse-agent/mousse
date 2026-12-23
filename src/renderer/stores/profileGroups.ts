@@ -309,11 +309,12 @@ function conversation(
       lose(groupId)
       store.setState((s) => ({ history: new Map([...s.history].filter(([id]) => JSON.parse(id)[0] !== groupId)) }))
     },
-    reconcile(groups: GroupSummary[]) {
-      const allowed = new Set(
-        groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
-      )
+    /** `unanswered`: a Group left out of the list that could not be asked. Nothing is sent to it, but its drafts stay. */
+    reconcile(groups: GroupSummary[], unanswered?: GroupSummary) {
+      const channels = (g: GroupSummary) => g.channels.map((c) => channelKey(g, c.channelId))
+      const allowed = new Set(groups.flatMap(channels))
       outbox.listed(allowed)
+      if (unanswered) for (const id of channels(unanswered)) allowed.add(id)
       const { drafts, history, liveMentions } = store.getState()
       if (!drafts.size && !history.size && !liveMentions.size) return
       store.setState({
