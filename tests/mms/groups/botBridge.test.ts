@@ -596,7 +596,9 @@ describe('GroupBotBridge: mentions before the first read', () => {
           g.read.push(i.channelId)
           if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
           const all = rows.filter((r) => r.channelId === i.channelId)
-          return { channelId: i.channelId, head: String(all.length), messages: all.filter((r) => BigInt(r.sequence) < BigInt(i.before)).slice(-12) }
+          const page = all.filter((r) => BigInt(r.sequence) < BigInt(i.before)).slice(-12)
+          // As the client does: which bot wrote a message, and whom it mentions, only when asked for.
+          return { channelId: i.channelId, head: String(all.length), messages: 'includeMeta' in i ? page : page.map(({ botId: _bot, mentions: _mentions, ...row }) => row) }
         }
         case 'groups.bots.mentions': {
           if (g.botRefused) throw Object.assign(new Error('bot pass'), { code: g.botRefused })
