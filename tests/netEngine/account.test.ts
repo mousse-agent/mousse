@@ -82,6 +82,21 @@ describe('a phone that joins', () => {
   })
 })
 
+describe('the name of a phone', () => {
+  it('is the one it says, as soon as it says it', async () => {
+    const said = new Map<string, string>()
+    const h = helper({ 'account.status': ACTIVE, 'account.devices': { members: [client('p1', 'Android arm64')] } })
+    const account = new EngineAccount(() => undefined)
+    account.connect({ saveLevel: () => undefined, saidName: (identity) => said.get(identity) })
+    account.attach(h.stub)
+    await settle()
+    expect(account.view().account?.phones).toMatchObject([{ id: 'p1', name: 'Android phone' }])
+    // Its hello came after the account was read, and nothing reads the account again for it.
+    said.set('p1', 'Pixel 8')
+    expect(account.view().account?.phones).toMatchObject([{ id: 'p1', name: 'Pixel 8' }])
+  })
+})
+
 describe('account computer labels', () => {
   it('reports cleaned computer labels from account.devices to the daemon port', async () => {
     const seen: Array<ReadonlyArray<{ identity: string; label: string }>> = []

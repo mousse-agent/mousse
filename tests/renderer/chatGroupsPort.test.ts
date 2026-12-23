@@ -195,11 +195,12 @@ describe('profile port capabilities', () => {
     useProfileGroups(id, true)
     return null
   }
-  async function mount(capabilities: readonly string[] | 'older') {
+  async function mount(capabilities: readonly string[] | 'older', down = () => false) {
     const request = vi.fn(async (method: string) => {
       if (method === 'groups.list') return { groups: [] }
       if (method === 'groups.capabilities') {
         if (capabilities === 'older') throw coded('method_not_found')
+        if (down()) throw coded('unavailable')
         return { capabilities }
       }
       throw coded('unsupported')
@@ -223,6 +224,23 @@ describe('profile port capabilities', () => {
     expect(state.join?.port.recoveryScope).toMatch(/^chat:/)
     expect(state.invitations).not.toBeNull()
     expect([...(state.edits ?? [])].sort()).toEqual(['groups.channels.create', 'groups.channels.mute', 'groups.channels.posting', 'groups.channels.update', 'groups.delete', 'groups.leave', 'groups.permissions', 'groups.policy.set'])
+  })
+
+  it('asks again what the client can do when that could not be read, so a tag never goes out as plain text', async () => {
+    vi.useFakeTimers()
+    try {
+      let down = true
+      const request = await mount([...GROUP_CHAT_METHODS, 'groups.send.mentions'], () => down)
+      expect(useGroupsStore.getState().connected).toBe(false)
+      down = false
+      await act(async () => vi.advanceTimersByTimeAsync(2_000))
+      expect(useGroupsStore.getState()).toMatchObject({ connected: true, sendMentions: true })
+      const asked = request.mock.calls.length
+      await act(async () => vi.advanceTimersByTimeAsync(60_000))
+      expect(request.mock.calls.length).toBe(asked)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('offers only what was advertised', async () => {
