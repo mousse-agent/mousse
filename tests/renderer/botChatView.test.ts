@@ -314,6 +314,23 @@ describe('the transcript', () => {
     expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).not.toBeNull()
   })
 
+  it('says which messages wait for the owner’s answer, until the card is gone', async () => {
+    const held = message(3, { id: 'o3', author: 'owner', text: 'Also check the parking', waitsForAnswer: true })
+    fake.chats.inbox = [
+      message(1, { id: 'o1', author: 'owner', text: 'Book the flat' }),
+      message(2, { id: 'b2', activationId: 'run-1', text: 'Which flat?', question: { questionId: 'q1', choices: [], other: true, status: 'open' } }),
+      held
+    ]
+    await open()
+    const line = (id: string) => transcript().querySelector(`[data-message-id="${id}"] .bot-receipt`)?.textContent
+    expect(line('o3')).toBe('Waiting for your answer')
+    expect(line('o1')).toBeUndefined()
+    const { waitsForAnswer: _, ...read } = held
+    fake.chats.inbox = [...fake.chats.inbox.slice(0, 2), read]
+    await act(async () => { useBotsStore.setState(({ chats }) => ({ chats: { ...chats, inbox: { ...chats.inbox!, messages: fake.chats.inbox!, open: [] } } })) })
+    expect(line('o3')).toBeUndefined()
+  })
+
   it('a send that failed on its way shows "Not sent · Retry" under its bubble, with no clock; Retry sends it again with its request id', async () => {
     await open()
     vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))

@@ -1,4 +1,8 @@
+import { realpathSync } from 'fs'
 import { sep } from 'path'
+
+/** What an AppImage tells the program inside it about itself. */
+export const APP_IMAGE_VARIABLES = ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD'] as const
 
 /**
  * Search-path variables that AppImage runtimes put their private mount on. Electron-builder's AppRun
@@ -13,6 +17,29 @@ function inAppImageMount(entry: string): boolean {
 
 function inside(entry: string, dir: string): boolean {
   return entry === dir || entry.startsWith(dir.endsWith(sep) ? dir : dir + sep)
+}
+
+/**
+ * Forgets what another AppImage app says about itself. A Mousse that is not an AppImage, started from one (an editor's
+ * terminal, an agent of an installed Mousse that runs a development build), inherits that app's variables: taken as its
+ * own, a start again on X11 opens the other app, and launchers and shortcuts name its file. Call before anything reads them.
+ */
+export function forgetForeignAppImage(
+  env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, execPath: string = process.execPath
+): void {
+  if (platform !== 'linux') return
+  const mount = env.APPDIR
+  // The program's own path has no symlinks left in it; the mount's may (a `TMPDIR` that is a link).
+  if (mount && (inside(execPath, mount) || inside(execPath, realPath(mount)))) return
+  for (const name of APP_IMAGE_VARIABLES) delete env[name]
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
 }
 
 /**

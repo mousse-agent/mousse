@@ -1,65 +1,50 @@
-import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { ROUTED_PTY_INPUT_MAX_CHARS, ROUTED_PTY_PASTE_MAX_BYTES } from '../../../shared/bridge/routed'
-import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
+import type { LiveBatch } from '../../../shared/bridge/live'
+import type { LiveReader } from '../../../shared/bridge/liveReader'
+import { NetError, type NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../../shared/types'
 import { terminalOwnerBot } from '../../../shared/bots/personal/terminal'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import type { BridgeHub } from '../hub'
-import type { ThreadDisplayUpdate } from '../remote/ThreadDisplayProjection'
+import { isOwnersNo } from './computerErrors'
 import type { RoutedClient } from './RoutedClient'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
-/** The entity a terminal's stream is read as: the subject its records carry (`mousse:pty:<id>`). */
-export const terminalEntity = (ptyId: string): string => `mousse:pty:${ptyId}`
-
-const RETRIES = 3
-
 /** What a terminal of another computer needs from the daemon around it. */
 export interface AttachedTerminalsOptions {
-  services: MmsProfileServices
-  hub: BridgeHub
-  client: RoutedClient
-  /** Waits before a stream is attached again (default 1 s, times the attempt). */
-  retryMs?: number
+  services: Pick<MmsProfileServices, 'events'>
+  client: Pick<RoutedClient, 'call' | 'follow'>
+}
+
+/** Output as windows take it: up to and with the chunk the terminal gave the number `sequence`. */
+interface Output {
+  data: string
+  sequence: number
+  /** `data` is several chunks: the length of each. A window that has the first ones takes the rest. */
+  pieces?: number[]
+  /** It is what the terminal still holds, shown instead of what is on screen. */
+  replay?: true
 }
 
 interface Terminal {
   node: NodeId
   /** Its owner there: the thread's id on its own computer, or a bot's owner key (`botTerminalOwner`). */
   threadId: string
-  /** The bot, for a bot's terminal: its calls and stream name the bot instead of a thread. */
+  /** The bot, for a bot's terminal: its calls and view name the bot instead of a thread. */
   botId?: string
   /** The thread as windows here name it; none for a bot's terminal, which is no thread's. */
   qualified?: string
   ptyId: string
   agentId: string
-  handle?: { close(): void; descriptor: StreamDescriptor }
-  attaching?: Promise<void>
-  /** The newest chunk of output handed to the windows: one at or before it is not delivered again. */
+  /** Its output as this computer follows it; none once a window let go of it (`detach`), until one asks about it again. */
+  reader?: LiveReader
+  /** The newest output handed to the windows: anything at or before it is not delivered again. */
   last: number
-  /** The newest chunk its computer is known to have. */
-  newest: number
-  /** The pieces of a large chunk that came so far. */
-  pieces: string[]
-  /** Chunks that came but are not delivered yet, in order: one before them is missing. */
-  waiting: Array<{ sequence: number; data: string }>
-  /** What is missing is being fetched. */
-  filling: boolean
-  /** Its end, once its computer told it: windows are told after what it printed. */
-  end?: { exitCode: number | null; signal: string | null }
   exited: boolean
-  dropped: boolean
-  /**
-   * No window shows it any more (`detach`): its stream is closed, but where its output and input numbers are is kept,
-   * so a window that reads it again gets only what it missed and types on under the next number.
-   */
-  detached: boolean
-  retries: number
   /** The newest input number taken for this terminal. Every call takes the next, so numbers never repeat and never go back. */
   seq: number
   /**
@@ -70,16 +55,16 @@ interface Terminal {
 }
 
 /**
- * The terminals this computer opened on others (or looked up there). Each is a stream only this computer
- * reads, which carries the terminal's output one record per chunk, in order. What it says is turned into
- * the events a local terminal would have given a window (`pty.data`, `pty.exit`), with the thread named
- * as windows here name it.
+ * The terminals this computer opened on others (or looked up there). Each is followed as a live view
+ * (`docs/plans/live-views.md`), and what it says is turned into the events a local terminal would have given a window
+ * (`pty.data`, `pty.exit`), with the thread named as windows here name it.
  *
- * - **Output.** A chunk keeps the terminal's own sequence number, by which a window leaves out what it has.
- *   One that was already delivered is not delivered again (a stream that is read again repeats what it had), and
- *   a large one that came in pieces is delivered whole. Whenever a chunk before the newest is missing (it was printed
- *   before the stream was read, or while this computer was away), it is fetched with `pty.outputSince` and delivered
- *   first, in order; if the owner no longer holds all of it, windows get its scrollback to show instead (`replay`).
+ * - **Output.** A chunk keeps the terminal's own sequence number, by which a window leaves out what it has, and one that
+ *   was already delivered is not delivered again. Chunks that came together go to the windows as one event: with one
+ *   each, a long absence would fill the queue to a window, which is then disconnected and misses most of them. The
+ *   whole terminal comes first, and again when this computer was away too long to be told what it missed: windows get
+ *   the chunks after the last one they were given, or, when the owner no longer holds all of those, its scrollback to
+ *   show instead (`replay`).
  * - **Input.** Numbered calls. Each takes the next number of its terminal the moment the window makes it, and is
  *   sent without waiting for the one before: the numbers are the order, and the owner puts calls back in
  *   order. A lost reply is answered by sending the same number again, which the owner does not apply twice.
@@ -88,12 +73,10 @@ interface Terminal {
  *   taken before any was accepted gets the call again under the next number. A paste too large for the owner's
  *   budget is refused whole, before any of it is sent.
  * - **End.** A terminal that ends, is stopped here, or is ended by the owner (its switch went off, the
- *   device was blocked) is told to the windows as `pty.exit`, and its stream is let go of.
+ *   device was blocked) is told to the windows as `pty.exit`, and followed no longer.
  */
 export class AttachedTerminals {
   private readonly terminals = new Map<string, Terminal>()
-  /** Streams being closed on the owner: one for the same terminal is not opened until it is done, or the close would catch it. */
-  private readonly closing = new Map<string, Promise<void>>()
   /**
    * How many times each terminal was detached, read or not when it was: a reply asked for before the newest detach does
    * not start reading it again. One small number per terminal a window let go of.
@@ -107,14 +90,13 @@ export class AttachedTerminals {
     return `${node}|${ptyId}`
   }
 
-  /** Terminals that are attached or being, for tests and the device screens. */
-  state(): Array<{ node: NodeId; ptyId: string; attached: boolean; exited: boolean; detached: boolean }> {
+  /** The terminals known here, for the tests. */
+  state(): Array<{ node: NodeId; ptyId: string; attached: boolean; detached: boolean }> {
     return [...this.terminals.values()].map((term) => ({
       node: term.node,
       ptyId: term.ptyId,
-      attached: !!term.handle,
-      exited: term.exited,
-      detached: term.detached
+      attached: term.reader?.state === 'live',
+      detached: !term.reader
     }))
   }
 
@@ -124,10 +106,9 @@ export class AttachedTerminals {
   }
 
   /**
-   * Starts reading a terminal's output, unless it already is. Never waits for the stream: the caller has what
-   * it asked for, and the output follows. A stream that cannot be attached is looked into, and the terminal is
-   * reported as ended if it is. With `fence` (`fence()` taken before the call that led here), a terminal detached
-   * since is left alone: the reply is about a tab that has closed.
+   * Follows a terminal's output, unless it already is followed: the caller has what it asked for, and the output
+   * comes after. With `fence` (`fence()` taken before the call that led here), a terminal detached since is left
+   * alone: the reply is about a tab that has closed.
    */
   ensure(
     node: NodeId,
@@ -142,7 +123,6 @@ export class AttachedTerminals {
     const key = this.key(node, ptyId)
     let term = this.terminals.get(key)
     if (fence !== undefined && fence !== (this.fences.get(key) ?? 0)) return
-    if (term?.detached) term.detached = false
     if (!term) {
       const botId = terminalOwnerBot(threadId)
       term = {
@@ -152,40 +132,28 @@ export class AttachedTerminals {
         ptyId,
         agentId: agentId ?? PROJECT_SHELL_AGENT_ID,
         last: 0,
-        newest: 0,
-        pieces: [],
-        waiting: [],
-        filling: false,
         exited: false,
-        dropped: false,
-        detached: false,
-        retries: 0,
         // A terminal this computer just opened counts from 0; one found alive counts from where the owner is.
         seq: lastSeq ?? 0,
         verified: lastSeq !== undefined || created === true
       }
       this.terminals.set(key, term)
     } else if (agentId && term.agentId === PROJECT_SHELL_AGENT_ID) term.agentId = agentId
-    if (term.exited || term.handle || term.attaching) return
-    void this.attach(term).catch(() => this.reconcile(term!))
+    if (!term.reader && !term.exited) this.follow(term)
   }
 
   /**
-   * No window shows the terminal any more, though it keeps running there: its stream is closed and nothing is read
-   * until a window asks about it again (`ensure`). What was delivered and the input numbers stay, so reading it again
-   * repeats nothing and no input number is used twice.
+   * No window shows the terminal any more, though it keeps running there: nothing is read until a window asks about it
+   * again (`ensure`). Where its output and its input numbers are is kept, so a window that reads it again gets nothing
+   * twice and types on under the next number.
    */
   detach(node: NodeId, ptyId: string): void {
     const key = this.key(node, ptyId)
     this.fences.set(key, (this.fences.get(key) ?? 0) + 1)
     const term = this.terminals.get(key)
-    if (!term || term.exited) return
-    term.detached = true
-    const held = term.handle
-    term.handle = undefined
-    if (!held) return
-    held.close()
-    this.tellOwnerClosed(term)
+    if (!term) return
+    term.reader?.close()
+    term.reader = undefined
   }
 
   /** The window stopped the terminal (or found it gone): nothing reads it any more. */
@@ -194,183 +162,74 @@ export class AttachedTerminals {
     if (term) this.drop(term)
   }
 
-  /** A session with `node` opened: the terminals read there that lost their stream are looked at again. */
-  nodeOnline(node: NodeId): void {
-    for (const term of this.terminals.values())
-      if (term.node === node && !term.handle && !term.attaching && !term.exited && !term.detached) void this.reconcile(term)
-  }
-
   close(): void {
     this.closed = true
-    for (const term of [...this.terminals.values()]) this.drop(term, false)
+    for (const term of [...this.terminals.values()]) this.drop(term)
   }
 
-  // ------------------------------------------------------------------ the stream
-
-  private attach(term: Terminal): Promise<void> {
-    if (term.handle) return Promise.resolve()
-    if (term.attaching) return term.attaching
-    const { hub, client } = this.options
-    term.attaching = (async () => {
-      await this.closing.get(this.key(term.node, term.ptyId))
-      const handle = await hub.attach(
-        { nodeId: term.node, entityId: terminalEntity(term.ptyId) },
-        (update) => this.onUpdate(term, update),
-        // The stream ended (the link, or the owner stopped serving it): find out whether the terminal did.
-        () => {
-          term.handle = undefined
-          void this.reconcile(term)
-        },
-        {
-          room: 'terminal',
-          open: async () => {
-            const opened = await client.openStream(term.node, { kind: 'terminal', ...ownerOf(term), ptyId: term.ptyId })
-            return { descriptor: opened.descriptor as StreamDescriptor, head: opened.head }
-          }
-        }
-      )
-      // Detached meanwhile and not asked for again: the stream it opened is closed. One asked for again keeps it, so no
-      // close from here reaches the owner after the stream the new reader uses was opened.
-      if (this.closed || term.dropped || term.exited || term.detached) {
-        handle.close()
-        this.tellOwnerClosed(term)
-        return
-      }
-      term.handle = handle
-      term.retries = 0
-    })().finally(() => {
-      term.attaching = undefined
-    })
-    return term.attaching
-  }
-
-  private tellOwnerClosed(term: Terminal): void {
-    if (this.closed) return
-    const key = this.key(term.node, term.ptyId)
-    const closing: Promise<void> = this.options.client
-      .closeStream(term.node, { kind: 'terminal', ...ownerOf(term), ptyId: term.ptyId })
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.closing.get(key) === closing) this.closing.delete(key)
-      })
-    this.closing.set(key, closing)
-  }
-
-  private drop(term: Terminal, tell = true): void {
-    term.dropped = true
-    const held = term.handle
-    held?.close()
-    term.handle = undefined
+  private drop(term: Terminal): void {
+    term.reader?.close()
+    term.reader = undefined
     this.terminals.delete(this.key(term.node, term.ptyId))
-    if (held && tell) this.tellOwnerClosed(term)
-  }
-
-  /**
-   * The stream of a terminal went away: ask the owner whether the terminal is still there and still ours to read.
-   * A computer that cannot be reached is waited for (`nodeOnline` comes back here); a terminal that is gone, or
-   * that this device may no longer have (its switch went off, it was blocked), is reported ended.
-   */
-  private async reconcile(term: Terminal): Promise<void> {
-    if (this.closed || term.dropped || term.exited || term.detached || term.attaching) return
-    let alive = false
-    try {
-      const read = await this.options.client.call(term.node, term.botId !== undefined ? 'pty.bot.isAlive' : 'pty.isAlive', {
-        ...ownerOf(term),
-        ptyId: term.ptyId
-      })
-      alive = isRecord(read) && read.alive === true
-    } catch (error) {
-      if (
-        error instanceof DomainRpcError &&
-        (isUnreachedCode(error.code) || ['deadline_exceeded', 'rate_limited', 'cancelled'].includes(error.code))
-      )
-        return
-      if (error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code)) return
-      // Refused (the switch is off, the device is blocked, the terminal is not there): it is over for this device.
-      this.ended(term)
-      return
-    }
-    if (!alive) return this.ended(term)
-    if (term.retries >= RETRIES) return
-    term.retries += 1
-    const timer = setTimeout(
-      () => {
-        if (this.closed || term.dropped || term.exited || term.detached || term.handle || term.attaching) return
-        void this.attach(term).catch(() => this.reconcile(term))
-      },
-      (this.options.retryMs ?? 1000) * term.retries
-    )
-    timer.unref?.()
   }
 
   // ------------------------------------------------------------------ output
 
-  private onUpdate(term: Terminal, update: ThreadDisplayUpdate): void {
-    if (update.kind === 'snapshot') return this.onSnapshot(term, update.value)
-    if (update.type === 'pty.data') return this.onData(term, update.data)
-    const exit = update.data
-    if (update.type !== 'pty.exit' || !isRecord(exit)) return
-    term.end = { exitCode: typeof exit.exitCode === 'number' ? exit.exitCode : null, signal: typeof exit.signal === 'string' ? exit.signal : null }
-    this.deliver(term)
+  private follow(term: Terminal): void {
+    const over = (): void => {
+      // It is not there, or this device may no longer have it (its switch went off, it was blocked). Any other refusal
+      // is asked again when that computer's status changes.
+      if (term.reader?.state === 'refused' && isOwnersNo(term.reader.error?.code)) this.ended(term, null, 'terminated')
+    }
+    term.reader = this.options.client.follow(
+      term.node,
+      { kind: 'terminal', ...ownerOf(term), ptyId: term.ptyId },
+      { apply: (batch) => this.take(term, batch), changed: over }
+    )
+    over()
   }
 
-  private onSnapshot(term: Terminal, value: unknown): void {
-    if (!isRecord(value)) return
-    // It printed before this was attached, or while this computer was away: that output is missing.
-    if (typeof value.sequence === 'number') term.newest = Math.max(term.newest, value.sequence)
-    if (value.alive === false) term.end ??= { exitCode: null, signal: null }
-    this.deliver(term)
+  private take(term: Terminal, batch: LiveBatch): void {
+    if ('full' in batch) return this.takeAll(term, batch.full)
+    const chunks: string[] = []
+    let sequence = term.last
+    let end: Json | undefined
+    for (const { type, data } of batch.changes) {
+      if (!isRecord(data)) continue
+      if (type === 'pty.data' && typeof data.data === 'string' && typeof data.sequence === 'number') {
+        if (data.sequence <= sequence) continue
+        sequence = data.sequence
+        chunks.push(data.data)
+      } else if (type === 'pty.exit') end = data
+    }
+    this.deliver(term, sequence, chunks.join(''), chunks.map((chunk) => chunk.length))
+    if (end) this.ended(term, typeof end.exitCode === 'number' ? end.exitCode : null, typeof end.signal === 'string' ? end.signal : null)
   }
 
-  private onData(term: Terminal, value: unknown): void {
-    if (!isRecord(value) || typeof value.data !== 'string' || typeof value.sequence !== 'number') return
-    const part = typeof value.part === 'number' ? value.part : 0
-    if (part === 0) term.pieces = []
-    if (part !== term.pieces.length) return
-    term.pieces.push(value.data)
-    if (typeof value.parts === 'number' && term.pieces.length < value.parts) return
-    const data = term.pieces.splice(0).join('')
-    // A stream that is read again repeats what it had.
-    if (value.sequence > (term.waiting.at(-1)?.sequence ?? term.last)) term.waiting.push({ sequence: value.sequence, data })
-    term.newest = Math.max(term.newest, value.sequence)
-    this.deliver(term)
+  /** The whole terminal: windows get what came after the last chunk they were given. */
+  private takeAll(term: Terminal, value: unknown): void {
+    if (!isRecord(value) || typeof value.sequence !== 'number' || typeof value.scrollback !== 'string')
+      throw new NetError('internal', 'The other computer sent an unreadable terminal.')
+    const { sequence, scrollback } = value
+    const missing = sequence - term.last
+    if (missing > 0) {
+      const lengths = Array.isArray(value.chunks) ? (value.chunks as number[]).slice(-missing) : []
+      const at = scrollback.length - lengths.reduce((sum, length) => sum + length, 0)
+      if (lengths.length === missing && at >= 0) this.deliver(term, sequence, scrollback.slice(at), lengths)
+      else this.output(term, { data: scrollback, sequence, replay: true })
+    }
+    if (value.alive === false) this.ended(term, null, null)
   }
 
-  /** Hands windows what came, in order and each once. What is missing before it is fetched first; the end comes last. */
-  private deliver(term: Terminal): void {
-    if (term.filling || term.dropped) return
-    while (term.waiting.length && term.waiting[0]!.sequence <= term.last + 1) this.output(term, term.waiting.shift()!)
-    // Without a stream it waits for the next one, whose snapshot comes back here.
-    if (term.newest > term.last && (term.handle || term.attaching)) void this.fill(term)
-    else if (term.end) this.ended(term)
+  /** The chunks after the last one windows were given, up to number `sequence`: `data` is all of them, `pieces` the length of each. */
+  private deliver(term: Terminal, sequence: number, data: string, pieces: number[]): void {
+    if (pieces.length) this.output(term, { data, sequence, ...(pieces.length > 1 ? { pieces } : {}) })
   }
 
-  private output(term: Terminal, chunk: { sequence: number; data: string; replay?: boolean }): void {
-    if (chunk.sequence <= term.last) return
-    term.last = chunk.sequence
-    this.push(term, 'pty.data', { ...chunk })
-  }
-
-  /** Fetches what the terminal printed after the newest delivered chunk. */
-  private async fill(term: Terminal): Promise<void> {
-    term.filling = true
-    const got = await this.options.client
-      .call(term.node, term.botId !== undefined ? 'pty.bot.outputSince' : 'pty.outputSince', { ...ownerOf(term), ptyId: term.ptyId, afterSequence: term.last })
-      .catch(() => undefined)
-    if (term.dropped) return
-    if (isRecord(got) && typeof got.sequence === 'number' && got.sequence > term.last) {
-      // The owner no longer holds all of it: windows show what it does hold instead of what is on screen.
-      if (got.gap === true && typeof got.scrollback === 'string') this.output(term, { data: got.scrollback, sequence: got.sequence, replay: true })
-      else
-        for (const chunk of Array.isArray(got.chunks) ? got.chunks : [])
-          if (isRecord(chunk) && typeof chunk.data === 'string' && typeof chunk.sequence === 'number')
-            this.output(term, { data: chunk.data, sequence: chunk.sequence })
-      term.last = got.sequence
-    } else if (term.end) return this.ended(term)
-    // It could not be read, and is asked for again.
-    else await new Promise((resolve) => { setTimeout(resolve, this.options.retryMs ?? 1000).unref?.() })
-    term.filling = false
-    this.deliver(term)
+  private output(term: Terminal, output: Output): void {
+    if (term.exited) return
+    term.last = output.sequence
+    this.push(term, 'pty.data', { ...output })
   }
 
   private push(term: Terminal, type: 'pty.data' | 'pty.exit', data: Json): void {
@@ -386,13 +245,11 @@ export class AttachedTerminals {
     })
   }
 
-  /** The terminal is over, or this device may no longer have it. Windows are told once, after everything it printed. */
-  private ended(term: Terminal): void {
-    if (term.exited || term.dropped) return
+  /** The terminal is over. Windows are told once, after everything it printed, and nothing follows it any more. */
+  private ended(term: Terminal, exitCode: number | null, signal: string | null): void {
+    if (term.exited) return
     term.exited = true
-    // What came is shown, though something before it can no longer be fetched.
-    for (const chunk of term.waiting.splice(0)) this.output(term, chunk)
-    this.push(term, 'pty.exit', term.end ?? { exitCode: null, signal: 'terminated' })
+    this.push(term, 'pty.exit', { exitCode, signal })
     this.drop(term)
   }
 
@@ -481,7 +338,7 @@ export class AttachedTerminals {
   }
 }
 
-/** What a terminal's calls and stream name it by there: its thread, or its bot. */
+/** What a terminal's calls and view name it by there: its thread, or its bot. */
 function ownerOf(term: Terminal): { threadId: string } | { botId: string } {
   return term.botId !== undefined ? { botId: term.botId } : { threadId: term.threadId }
 }

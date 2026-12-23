@@ -139,7 +139,8 @@
 }
 
 /* A steer the turn has not read yet: its bubble is quieter until the turn takes it. */
-.steer-group-item[data-steer-pending] > :first-child {
+.steer-group-item[data-steer-pending] > :first-child,
+.agent-message-item[data-steer-pending] > :first-child {
   opacity: 0.72;
 }
 

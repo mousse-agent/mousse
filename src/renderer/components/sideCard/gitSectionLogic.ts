@@ -293,7 +293,7 @@ export const GIT_STILL_CHECKING_LABEL = 'Still checking…'
 export const GIT_NOT_ANSWERING_LABEL = 'Not answering'
 
 /** Whether a service's answer says the folder's drive is not answering (`git.heads`, or a status read's `folder_not_answering`). */
-const saysNotAnswering = (reason: string | null | undefined): boolean => Boolean(reason && /not answering/i.test(reason))
+const saysNotAnswering = (reason: string | null | undefined): boolean => Boolean(reason && /(not|isn't) answering/i.test(reason))
 
 /** Where a new worktree not made yet will start: "New worktree · from main". */
 export function plannedWorktreeLabel(from: string | null): string {

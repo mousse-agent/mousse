@@ -113,13 +113,7 @@ describe('a window’s calls about a bot of another computer', () => {
       method,
       params
     )
-  const say = (botId: string, seq: number, text: string) =>
-    owner.mms.personalBots!.events.emit('message', {
-      botId,
-      message: { id: `bm_${botId}_${seq}`, seq, at: new Date().toISOString(), author: 'bot', kind: 'reply', text, chips: [] },
-      botName: 'bot',
-      quiet: false
-    })
+  const say = (botId: string, text: string) => owner.mms.personalBots!.chat.post({ botId, author: 'bot', kind: 'text', text })
   const ownerChat = () => owner.mms.personalBots!.service.chatList(keeper, {}).messages.map((message) => message.text)
 
   beforeAll(async () => {
@@ -222,8 +216,8 @@ describe('a window’s calls about a bot of another computer', () => {
   it('streams a shown chat to the windows while one shows it, and closes the stream when the last lets go', async () => {
     const before = viewer.events.length
     expect(await viewer.dispatch('bots.focus', { botId: q, focused: true })).toEqual({ routed: true, focused: true })
-    expect(registry().chats.openChats()).toEqual([{ node: ownerOnViewer, botId: keeper, attached: true }])
-    say(keeper, 1, 'The servers are up.')
+    await vi.waitFor(() => expect(registry().chats.openChats()).toEqual([{ node: ownerOnViewer, botId: keeper, attached: true }]), { timeout: 20_000 })
+    say(keeper, 'The servers are up.')
     await vi.waitFor(
       () => expect(viewer.events.slice(before).some((event) => event.type === 'bots.message' && event.data.botId === q && event.data.message.text === 'The servers are up.')).toBe(true),
       { timeout: 20_000 }
@@ -238,7 +232,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(router().attached.state()).toEqual([])
     // Nothing more reaches the windows from a chat nobody shows.
     const after = viewer.events.length
-    say(keeper, 2, 'Nobody is looking.')
+    say(keeper, 'Nobody is looking.')
     await new Promise((resolve) => setTimeout(resolve, 1_000))
     expect(viewer.events.slice(after).filter((event) => event.type === 'bots.message')).toEqual([])
   }, 60_000)
@@ -247,6 +241,7 @@ describe('a window’s calls about a bot of another computer', () => {
     // The bot links a thread it started there by its plain id: here that id names the thread on the bot's computer.
     const before = viewer.events.length
     await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    await vi.waitFor(() => expect(router().attached.state()).toEqual([expect.objectContaining({ open: true })]), { timeout: 20_000 })
     try {
       owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Started mousse://thread/t-plan.' })
       owner.mms.personalBots!.chat.post({ botId: keeper, author: 'owner', kind: 'text', text: 'And mousse://thread/t-mine?' })
@@ -526,6 +521,7 @@ describe('a window’s calls about a bot of another computer', () => {
       fabric.decide = undefined
       apply.mockRestore()
       await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'accept_edits' }, true)
+      await vi.waitFor(() => expect(registry().levelOn(ownerOnViewer)).toBe('use'), { timeout: 20_000 })
     }
   }, 120_000)
 

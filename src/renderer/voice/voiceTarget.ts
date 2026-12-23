@@ -4,10 +4,26 @@ import type { ToolCueCategory } from './processingCues'
 
 export interface VoiceSendOptions {
   spoken?: true
+  /** The utterance's id: the same for every try to send it, so it is saved once. */
+  requestId?: string
+}
+
+/** Why an answer will not come soon: a usage limit paused it, it waits in the queue, or its computer is offline. */
+export type VoiceStall = 'paused' | 'queued' | 'offline'
+
+export interface VoiceTargetStatus {
+  /** The conversation waits on a question or an approval that is answered on screen. */
+  card: boolean
+  /** A turn runs, or something said has not been answered yet. */
+  awaiting: boolean
+  stalled?: VoiceStall
 }
 
 export interface VoiceReply {
+  /** The answer it belongs to: a turn, or the part of a turn written after it read what was said. */
   turnId: string
+  /** The turn itself, when `turnId` names only a part of it. */
+  sourceTurnId?: string
   rowId: string
   /** The full text of this row so far. Rows arrive in conversation order. */
   text: string
@@ -20,11 +36,16 @@ export interface VoiceReply {
 
 /** Thread, bot chat or the pill's Quick chat. Each send uses the surface's normal Send path. */
 export interface VoiceTarget {
-  /** Resolves on admission, including queueing or steering. Rejects if the message was refused. */
+  /**
+   * Resolves on admission, including queueing or steering. Rejects if the message was refused, with its words back in
+   * the conversation's composer. From here on, only what is written after the agent read the words is a reply.
+   */
   send(text: string, options?: VoiceSendOptions): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
   onTurnEnd(listener: (turnId: string, error?: string, attachments?: SpeechAttachments) => void): () => void
+  status(): VoiceTargetStatus
+  onStatus(listener: () => void): () => void
   /** The conversation it talks in; null while a Quick chat has no thread yet. */
   conversation(): VoiceConversation | null
 }

@@ -8,6 +8,8 @@ import { gitEnvFor, gitFile } from './gitExecutable'
 const KILL_GRACE_MS = 2_000
 /** After a stopped process is asked to end, how long to wait for its output pipes to close. */
 const KILL_SETTLE_MS = 5_000
+/** With `failsAtExit`, how long what a failed process left running may still print. */
+const LEFTOVERS_MS = 1_000
 /** Output kept per stream for classifying a failure; the end is kept because Git prints its verdict last. */
 const RETAINED_BYTES = 1024 * 1024
 /** A physical line longer than this is passed on as its first this-many characters; the rest of it is dropped. */
@@ -51,6 +53,11 @@ export interface GitRunOptions {
   input?: string
   /** Runs synchronously right before Git starts, with nothing awaited in between; what it throws rejects the run. */
   beforeStart?: () => void
+  /**
+   * A failure is final when the process itself exits: what it left running and holding its output is ended after
+   * `LEFTOVERS_MS`. A failed `git clone` leaves `ssh` waiting for GitHub for many seconds. No effect on Windows.
+   */
+  failsAtExit?: boolean
 }
 
 /**
@@ -154,14 +161,19 @@ class LineSplitter {
  * The process tree ends with the process group on POSIX. On Windows its Job Object must be empty.
  */
 export function runGit(cwd: string, args: readonly string[], options: GitRunOptions = {}): Promise<GitRun> {
+  return runFollowed(gitFile(), args, { ...options, cwd, env: gitEnvFor(mousseGitEnv({ ...process.env, ...englishMessagesEnv(), ...options.env })) })
+}
+
+/** `runGit` for any program that runs Git itself (`gh repo clone`): `env` is its whole environment. */
+export function runFollowed(file: string, args: readonly string[], options: Omit<GitRunOptions, 'env'> & { cwd: string; env: NodeJS.ProcessEnv }): Promise<GitRun> {
   return new Promise((resolvePromise, reject) => {
     if (options.signal?.aborted) {
       resolvePromise({ ok: false, code: null, stalled: false, cancelled: true, exited: true, stdout: '', truncated: false, output: '' })
       return
     }
-    const child = timeGitChild(() => spawnGit(gitFile(), args, {
-      cwd,
-      env: gitEnvFor(mousseGitEnv({ ...process.env, ...englishMessagesEnv(), ...options.env })),
+    const child = timeGitChild(() => spawnGit(file, args, {
+      cwd: options.cwd,
+      env: options.env,
       stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
       beforeStart: options.beforeStart,
@@ -184,6 +196,7 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
     let silence: NodeJS.Timeout | undefined
     let fallback: NodeJS.Timeout | undefined
     let escalate: NodeJS.Timeout | undefined
+    let leftovers: NodeJS.Timeout | undefined
     let treeKilled: Promise<void> | undefined
 
     const killGroup = (signal: NodeJS.Signals): void => {
@@ -198,6 +211,7 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
       if (silence) clearTimeout(silence)
       if (fallback) clearTimeout(fallback)
       if (escalate) clearTimeout(escalate)
+      if (leftovers) clearTimeout(leftovers)
       options.signal?.removeEventListener('abort', onAbort)
     }
     const finish = (code: number | null, exited = true): void => {
@@ -272,6 +286,10 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
       settled = true
       clearTimers()
       reject(error)
+    })
+    if (options.failsAtExit && process.platform !== 'win32') child.on('exit', (code) => {
+      if (!code || stopping || settled) return
+      leftovers = setTimeout(() => killGroup('SIGTERM'), LEFTOVERS_MS)
     })
     child.on('close', (code) => {
       // On Windows a child can close its pipes before the processes it started have gone.

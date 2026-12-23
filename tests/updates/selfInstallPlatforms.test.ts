@@ -593,7 +593,7 @@ describe('systemd units with spaces in their paths', () => {
     expect(unit).toContain('Environment="MOUSSE_HOME=/home/Ada Lovelace/Mousse Home"\n')
     expect(unitExecutable(unit)).toBe('/home/Ada Lovelace/.local/bin/mousse-cli')
     // A plain path is written exactly as before.
-    expect(buildSystemdUnitContent('/u/mousse-cli', '/u/.mousse')).toContain('ExecStart=/u/mousse-cli service run\nRestart=on-failure\nEnvironment=MOUSSE_HOME=/u/.mousse\n')
+    expect(buildSystemdUnitContent('/u/mousse-cli', '/u/.mousse')).toContain('ExecStart=/u/mousse-cli service run\nRestart=on-failure\nRestartPreventExitStatus=75\nEnvironment=MOUSSE_HOME=/u/.mousse\n')
   })
 
   it('points a quoted unit at the launcher, keeping its prefix, arguments and every other line', () => {

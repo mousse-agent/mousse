@@ -30,7 +30,10 @@ export function remoteComputersPort(options: {
   const { services, client } = options
   return {
     computers: (): RemoteComputer[] | undefined =>
-      options.computers()?.map(({ node, name }) => ({ node, name, status: options.status(node), ...options.about?.(node) })),
+      options.computers()?.map(({ node, name }) => {
+        const computer = services.netEngine?.computers()?.computerOf(node)
+        return { node, name, ...(computer ? { computer } : {}), status: options.status(node), ...options.about?.(node) }
+      }),
     self: () => options.self?.(),
     outgoing: options.outgoing,
     // Read from the merged lists, so where a plain link points is known without asking any computer.

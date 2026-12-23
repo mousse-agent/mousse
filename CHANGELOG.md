@@ -6,13 +6,39 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
+- In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
+- A message that waits for Retry because its folder could not be set up is no longer lost when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
+- A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
+- An edited message that cannot be sent is now kept in the composer, with its pictures and files.
+- When Mousse restarts or closes just as it stops an agent, that agent no longer stays behind on your computer, frozen and using memory.
+- Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
+- The messages waiting in the queue now run after every turn that ends, also one sent from your phone, one whose phone lost its connection, and a workflow that failed to start.
+- After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
+- A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
+- A message you stop before its turn has started no longer runs when Mousse restarts right after.
+- A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
+- A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
+- When you stop a bot in a Group, it no longer answers that same message again after Mousse restarts.
+- On Linux, a Mousse you start from another app's terminal now opens itself. Before, when that app was an AppImage, that app could open instead.
+- A message another agent sends to a thread now shows as one small line you can click to read, not as a big message in your chat. While it waits it stays apart from your own queued messages.
+- Commands that Claude's subagents run in the background no longer fill the chat with "finished" rows and the line that Claude did not respond. The thread still shows Waiting while the subagents work.
+- Threads, pictures and files on another of your computers open and send again when the two connect through Mousse's relay. Before, that computer answered "refused this request" a minute after connecting, whatever you had allowed. Update both computers.
+- A subagent that runs on another of your computers now shows its real agent, model and computer, and clicking it opens its thread.
+- Messages you send in a Group show up right away, with a small clock until they are delivered, and you can keep typing. Channels keep themselves up to date, so the refresh button is gone.
+- A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
+- What a bot is asked and says in a Group is now encrypted in its records on this computer. Records from before stay as they are, and a bot that runs on Antigravity still leaves the copy Antigravity saves itself.
+- The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
 - A thread linked to a pull request of another repository shows that pull request, with its repository's name, instead of an error or this repository's pull request with the same number.
 - Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
+- A message to a thread whose folder is on a disk that stopped answering now fails within half a minute instead of hanging. It says which folder on which computer, and keeps your message for Retry. Fork says the same.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
+- Threads, lists and terminals of your other computers now update sooner and catch up by themselves after a lost connection, and Mousse writes far less to your disk while they are connected.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
 - Archiving or removing a profile no longer fails because another of your computers waits on one of its agents. When it is refused because work there did not end in time, the profile opens again by itself once that work ends.
 - Updating all your computers: a computer you retried no longer shows Downloading forever when Mousse restarts meanwhile, and a computer whose update never started takes the next one again.
 - A question or approval that was answered or closed while Mousse's window had lost its connection no longer stays on screen once the window is connected again.
+- A message you queue for a thread on another computer no longer stays stuck when that computer doesn't answer. The queue says so after 10 seconds, you can remove the message or put it back in the composer, and it clears by itself once the computer answers.
 - A worktree that cleanup trimmed no longer stays "Trimmed" after a thread works in it again, so it can be trimmed again and a nearly full drive gets that space back.
 - Grok's usage no longer says "Session expired" when Grok only could not be reached, for example while you are offline. It now says "Not reachable".
 - An agent that waits for another thread to be done now also waits while that thread watches a pull request, instead of being woken too early.
@@ -24,7 +50,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
+- A subagent on another computer now really stops when you stop it, also when only its background work or its own subagents are still running, and its answer is no longer lost when that computer misses one request.
 - An agent that waits for news about a pull request is now woken when Mousse stops watching it, for example because it can no longer be read. Before, it kept waiting and nothing told it.
+- Cloning a repository now shows what Git is doing, how far along it is, the size and the speed, on this computer or another one. You can cancel it, a slow clone is no longer cut off after a minute, and if it fails Mousse says why and what to do next.
 - Mousse no longer stops when an agent's question runs out of time while the database fails, or when another program holds the automations list at that moment.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
@@ -41,7 +69,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
-- Full access no longer stops to ask about a command Claude Code itself finds risky: it runs. You are still asked when your own or your organization's Claude Code settings say so.
+- Full access no longer stops to ask about a command Claude Code itself finds risky or is not sure it understands: it runs. You are still asked when your own or your organization's Claude Code settings say so.
 - Changing the pause that ends your turn now works at once in a voice chat that is already open.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
@@ -54,6 +82,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Files you edit before you send a message now always stay as you left them when you undo that message.
 - Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
 - The file list, open files, Changes, the branch name and file search now follow every change right away, also one made in a terminal or another editor.
+- A message you send reaches the agent sooner, most of all right after a push, a fetch or a new branch. Each open Claude thread sends its history once more on its next message.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
@@ -75,6 +104,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
 - Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
 - A link to a thread on another of your computers now shows as that thread's name while you write, not as a long address.
+- The three dots under Working now say "Waiting…" until the agent starts its reply. "Thinking…" shows only while it thinks.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
 - A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
@@ -431,6 +461,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - A terminal closed right after it opened no longer takes 7.5 seconds to end now and then.
 - On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
+- Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
+- For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

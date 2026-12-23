@@ -167,8 +167,21 @@ export interface LaunchedHelper {
 }
 
 /**
+ * Room for many devices at once. The helper lends the app send credit from one pool, up to 256 KiB for each open stream,
+ * idle ones included. Its own defaults (8 MiB, 128 streams on all connections together) run out at 32 open streams: the
+ * next device's hello is then never answered, and it stays on "connecting". Each pool here covers every stream that may
+ * be open: 512 for apps and 256 for control on the first, 64 for bots on the second. It is a bound, not memory set aside.
+ */
+const MANY_DEVICES: Readonly<Record<string, string>> = {
+  MOUSSE_NET_STREAMS_PER_ENDPOINT: String(512),
+  MOUSSE_NET_APP_CREDIT_BUDGET_BYTES: String((512 + 256) * 256 * 1024),
+  MOUSSE_NET_APP_CREDIT_BOT_RESERVE_BYTES: String(64 * 256 * 1024)
+}
+
+/**
  * The helper's environment: the app's, without the app's own `MOUSSE_NET_*` variables the helper does not know
  * (it refuses to start on one; `MOUSSE_NET_ENGINE_*` and `MOUSSE_NET_HELPER` it ignores).
+ * Limits it raises itself ({@link MANY_DEVICES}) give way to the same variable set in the app's environment.
  *
  * Direct QUIC is on by default in the helper (engine v1.4.2), so a session that starts through a relay may move to a
  * UDP path punched through both routers; the helper gets no `MOUSSE_NET_QUIC` then. The kill switch is
@@ -179,7 +192,7 @@ export interface LaunchedHelper {
  * names another one or `off`, or the profile's Labs setting (`plusSetting`) names another one ({@link plusUrl}).
  */
 export function helperEnv(env: NodeJS.ProcessEnv = process.env, plusSetting?: string): NodeJS.ProcessEnv {
-  const out = { ...env }
+  const out = { ...MANY_DEVICES, ...env }
   for (const name of ['MOUSSE_NET_QA_OPT_IN', 'MOUSSE_NET_REPO']) delete out[name]
   const plus = plusUrl(env, { localHttp: !packagedBuild(), setting: plusSetting })
   if (plus) out[PLUS_URL_VARIABLE] = plus

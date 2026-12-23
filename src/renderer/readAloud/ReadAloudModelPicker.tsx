@@ -1,6 +1,5 @@
 import {
   LOCAL_TTS_MODELS,
-  ttsModelsFromProviders,
   type LocalTtsModel,
   type LocalTtsModelId,
   type LocalTtsModelStatus,
@@ -63,7 +62,7 @@ export function ReadAloudModelPicker({
   onSelect: (selection: ReadAloudSelection) => void
   onLocalModelDeleted?: (modelId: LocalTtsModelId) => void
 }) {
-  const providerModels = useProviderSpeechModels(ttsModelsFromProviders)
+  const providerModels = useProviderSpeechModels('speak')
   return (
     <SpeechModelPicker
       value={value}

@@ -18,7 +18,7 @@ A nightly publishes each platform on its own, Linux first, and never waits for o
 |---|---|---|
 | Linux | **Linux checks**: workflow tools, typecheck and lint, build, full suite, voice engine | **Publish nightly** creates the prerelease with the x64 files as soon as they are built (about 6 minutes). Once the Linux checks pass, the x64 update feed (`nightly-linux.yml`) and the arm64 files with theirs (`nightly-linux-arm64.yml`) follow |
 | Windows | **Windows checks**: the Windows-relevant tests | Files, then `nightly.yml`, once the Linux and the Windows checks pass |
-| macOS | **Mac checks**: the macOS tests and the macOS voice engine | Files, then `nightly-mac.yml`, once the Linux and the Mac checks pass |
+| macOS | The macOS tests and the macOS voice engine, on the Mac that builds the app (`package.yml`) | Files, then `nightly-mac.yml`, once the Linux checks and the Mac's own pass |
 
 - **The Linux checks cover the code every platform shares.** If they fail or are cancelled, that run's prerelease and git tag are deleted and the run fails. Windows and macOS files are uploaded only after them, so there is nothing else to take back.
 - **Failed Windows or Mac checks, or a failed build, leave out only that platform** and fail the run. The others stay published.
@@ -29,11 +29,9 @@ A nightly publishes each platform on its own, Linux first, and never waits for o
 
 GitHub emails the person who last changed the workflow about a failed run.
 
-### Mac checks on our own Mac
+### One Mac per nightly
 
-GitHub's Macs can be hard to get, so one of our own Macs can run the Mac checks for a commit instead. When it passed them, it posts the commit status `Mac checks (own Mac)` with the state `success`. A nightly that finds this status on its commit when it starts counts the Mac checks as passed and does not ask GitHub for those two Macs. Without it, or with any other state, GitHub runs them. A status posted after the nightly started is not read.
-
-Our own Mac does not run the real clipboard tests (`npx vitest run --project clipboard`), so a nightly that used it has not tested the clipboard on macOS. The signed app is always built on a GitHub Mac, where the signing secrets are, so macOS can still be left out when no Mac comes for the build.
+GitHub gives this repository only a few Macs at a time, so a nightly asks for one: it builds, signs and packages the app, then runs the Mac checks (`.github/actions/mac-checks`). Pull requests and pushes ask for none. To run the Mac checks for a branch that changes macOS code, start **CI** by hand on that branch (Actions → CI → Run workflow); that also runs the full suite.
 
 ### When a nightly runs
 
@@ -44,6 +42,8 @@ The newest 10 nightly releases are kept; older releases are deleted. Their tags 
 Desktop builds exist for x64 and arm64 on Windows (`Mousse.Setup.<version>.exe` and `Mousse.Setup.<version>-arm64.exe`) and Linux (`Mousse-<version>.AppImage` and `Mousse-<version>-arm64.AppImage`), and for arm64 on macOS. Each packages on a runner of its own architecture, and carries the network helper built for it (see [the engine's desktop builds](net/engine-desktop-builds.md)).
 
 macOS gets one disk image, `Mousse-<version>-arm64.dmg`, for Apple silicon. When the signing and notarization secrets (`CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`) are configured, builds are signed with Developer ID, Hardened Runtime and Apple notarization (stapled to both `Mousse.app` and the `.dmg`). The build also has `Mousse-<version>-arm64-mac.zip`, the file in-app updates download. Without a Developer ID certificate they fall back to ad-hoc signing without notarization and do not update themselves, and macOS blocks the first launch: open Mousse once, then choose **Open Anyway** in System Settings → Privacy & Security. Its `mousse-cli` is inside the app at `Mousse.app/Contents/Resources/mousse-cli`.
+
+Packaging gives `Mousse.app`'s main executable its own build ID (`LC_UUID`), before signing (`scripts/macho-uuid.mjs`). macOS uses that ID to find the app behind a process for the Local Network permission, and the one Electron ships is the same in every app on that Electron version. Mousse's ID comes from its app id and processor type only, so it is the same in every build: don't change how it is made. The Electron helpers inside the app keep Electron's IDs, because macOS counts their traffic as the main app's. Crash reports of the small launcher itself no longer match Electron's published symbols; those of the Electron framework, where nearly all the code is, still do.
 
 There is no ready-made Intel Mac build: 0.3.0 is the last stable release with one. Mousse still builds and runs on an Intel Mac from source: follow [For developers](../README.md#for-developers) to run it, or run `npm run dist:mac` there for a `Mousse.app` and disk image of its own (it needs Rust; see [the engine's desktop builds](net/engine-desktop-builds.md#building)). An Intel app installed from an older release still shows newer versions, but can't download them. The Intel app on an Apple silicon Mac moves to the arm64 one with its next in-app update.
 
@@ -208,7 +208,7 @@ What does need its own version is anything **another build can see**: older or n
 
 | Contract | Covers |
 |---|---|
-| `daemonProtocol`, `daemonOwnerLease` | Clients talking to the daemon, and the daemon's lease file |
+| `daemonProtocol`, `daemonOwnerLease` | Clients talking to the daemon, and the daemon's record in the home folder |
 | `netProtocol`, `netEnvelope` | Mousse Net between installations |
 | `runDatabase` | The Run Engine database schema |
 | `mousseConf`, `installation`, `profile` | Saved configuration and profile layout |

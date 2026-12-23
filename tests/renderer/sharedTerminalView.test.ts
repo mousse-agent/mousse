@@ -26,7 +26,7 @@ const { createTerminalView, liveTerminalViews, ptyRoutes } = await import('../..
 let host: HTMLDivElement
 let root: Root
 const initialStore = useAppStore.getState()
-interface Printed { ptyId: string; data: string; sequence: number; replay?: boolean }
+interface Printed { ptyId: string; data: string; sequence: number; pieces?: number[]; replay?: boolean }
 const dataListeners = new Set<(p: Printed) => void>()
 const exitListeners = new Set<(p: { ptyId: string; agentId: string }) => void>()
 let sequence = 0
@@ -233,6 +233,9 @@ describe('what a view shows of its shell', () => {
     await emit('p', 'four', 4)
     await emit('p', 'three ', 3)
     expect(xterms[0]!.written.join('')).toBe('one two three four')
+    // Several at once, the first of which it has.
+    act(() => { for (const cb of dataListeners) cb({ ptyId: 'p', data: 'three four five six', sequence: 6, pieces: [6, 5, 5, 3] }) })
+    expect(xterms[0]!.written.join('')).toBe('one two three fourfive six')
     made.dispose()
   })
 

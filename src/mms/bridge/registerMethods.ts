@@ -2,23 +2,15 @@ import { AppError } from '../../shared/errors'
 import { NET_ERRORS, NetError, isId, isNetErrorCode, type NetErrorCode, type NodeId } from '../../shared/net'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
-import { BRIDGE_ACTIVITY_METHODS, BRIDGE_HUB_LOCAL_METHODS, BRIDGE_HUB_THREAD_EVENT } from '../../shared/bridge'
+import { BRIDGE_ACTIVITY_METHODS, BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge'
 import { validateActivityParams } from './deviceActivity'
 import { BRIDGE_LISTS_METHODS, type BridgeListsMethod } from '../../shared/bridge/computerProjects'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
-import type { DomainConnectionContext, TrustedProfileBinding } from '../protocol/domainRegistry'
 import type { BridgeProfileService } from './BridgeProfileService'
-import { BridgeDisplayEmitter, executeBridgeHubLocal, validateBridgeHubLocal } from './hub'
+import { executeBridgeHubLocal, validateBridgeHubLocal } from './hub'
 import { isWordedRefusal } from './hub/engine'
 import { KEYS } from '../../shared/bridge/refDeclarations'
 
-interface Owner {
-  profile: string
-  epoch: number
-  service: BridgeProfileService
-  emitter: BridgeDisplayEmitter
-  unwatch(): void
-}
 /** The longest refusal of another computer a window is shown in its words. */
 const WORDED_REFUSAL_MAX = 1000
 /**
@@ -46,67 +38,6 @@ export function registerBridgeMethods(
   registry: DomainHandlerRegistry,
   forProfile: (id: string) => BridgeProfileService | Promise<BridgeProfileService>
 ): void {
-  const owners = new Map<string, Owner>()
-  const close = (id: string): Promise<void> => {
-    const owner = owners.get(id)
-    if (!owner) return Promise.resolve()
-    owners.delete(id)
-    owner.unwatch()
-    owner.emitter.close()
-    owner.service.hub.detachOwner(id)
-    return owner.service.ownDrain(owner.emitter.drain()).then(
-      () => undefined,
-      () => undefined
-    )
-  }
-  registry.onConnectionClosed((id) => {
-    void close(id)
-  })
-  registry.onProfileDisposed((profile) => {
-    for (const [id, owner] of owners) if (owner.profile === profile) void close(id)
-  })
-  async function events(
-    connection: DomainConnectionContext | undefined,
-    binding: TrustedProfileBinding,
-    service: BridgeProfileService
-  ) {
-    if (!connection?.emitConnectionEvent) throw new NetError('forbidden')
-    const held = owners.get(connection.id)
-    if (
-      held &&
-      (held.profile !== binding.profileId ||
-        held.epoch !== binding.epoch ||
-        held.service !== service)
-    )
-      await close(connection.id)
-    let owner = owners.get(connection.id)
-    if (!owner) {
-      if (owners.size >= 64) throw new NetError('rate_limited')
-      const writer = connection.emitConnectionEvent
-      const emitter = new BridgeDisplayEmitter({
-        emit: (part, signal) => writer(BRIDGE_HUB_THREAD_EVENT, part, signal),
-        error: () => {
-          if (owners.get(connection.id)?.emitter === emitter) void close(connection.id)
-        }
-      })
-      owner = {
-        profile: binding.profileId,
-        epoch: binding.epoch,
-        service,
-        emitter,
-        unwatch: service.onClose(() => close(connection.id))
-      }
-      owners.set(connection.id, owner)
-    }
-    return {
-      owner: connection.id,
-      thread: (event: Parameters<BridgeDisplayEmitter['enqueue']>[0]) =>
-        owner!.emitter.enqueue(event),
-      error: () => {
-        if (owners.get(connection.id) === owner) void close(connection.id)
-      }
-    }
-  }
   for (const method of BRIDGE_HUB_LOCAL_METHODS)
     registry.register({
       method, refs: KEYS,
@@ -120,15 +51,11 @@ export function registerBridgeMethods(
           throw publicError(error)
         }
       },
-      handle: async (context, params, binding) => {
+      handle: async (_context, params, binding) => {
         try {
           const service = await forProfile(binding!.profileId)
           if (!service.bridgeOn()) throw new NetError('disabled')
-          const local =
-            method === 'bridge.hub.attach' || method === 'bridge.hub.detach'
-              ? await events(context.connection, binding!, service)
-              : undefined
-          return await executeBridgeHubLocal(service.hub, method, params, local)
+          return await executeBridgeHubLocal(service.hub, method, params)
         } catch (error) {
           throw publicError(error)
         }

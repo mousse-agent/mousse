@@ -185,7 +185,8 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
  * context thread a run.
  */
 export function botThreadsForCatchUp(threads: ReadonlyArray<{ threadId: string; botId: string; role: string; activationId: string | null; lastActivation?: { id: string; lane: BotLane } | null }>): BotThreadRef[] {
-  return threads.map((thread) => {
+  // Nothing said on the Groups thread is the private memory's.
+  return threads.filter((thread) => thread.role !== 'groups').map((thread) => {
     if (thread.role === 'activation' && thread.activationId) return { botId: thread.botId, threadId: thread.threadId, lane: 'run', activationId: thread.activationId }
     const last = thread.lastActivation
     if (last) return { botId: thread.botId, threadId: thread.threadId, lane: last.lane, activationId: last.id }

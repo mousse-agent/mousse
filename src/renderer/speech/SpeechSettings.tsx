@@ -1,12 +1,8 @@
 import { useEffect, useId, useState } from 'react'
-import { COHERE_LANGUAGES, LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, sttModelsFromProviders } from '../../shared/dictation'
+import { COHERE_LANGUAGES, LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID } from '../../shared/dictation'
 import {
   LOCAL_TTS_MODELS,
-  RECOMMENDED_TTS_MODEL_ID,
-  findLocalTtsModel,
-  providerTtsVoices,
-  ttsModelsFromProviders,
-  type ReadAloudSelection
+  RECOMMENDED_TTS_MODEL_ID
 } from '../../shared/readAloud'
 import { SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
 import { Select, type SelectOption } from '../components/ui/Select'
@@ -27,6 +23,7 @@ import {
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { useProviderSpeechModels } from '../speechModels/SpeechModelPicker'
 import { SpeechModelSetting } from '../speechModels/SpeechModelSetting'
+import { voiceAbility } from '../speechModels/voiceAbility'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { useAppStore } from '../stores/appStore'
 import { RemoteSpeechSettings, type SpeechComputer } from './RemoteSpeechSettings'
@@ -42,22 +39,6 @@ const PREVIEW_KEY = 'speech-settings-preview'
 const REMOTE_PREVIEW_KEY = 'speech-settings-preview-remote'
 const PREVIEW_TEXT =
   'This is how messages sound when they are read aloud. You can change the voice and the speed at any time.'
-
-interface VoiceOption {
-  id: string
-  label: string
-}
-
-function voiceOptions(selection: ReadAloudSelection): VoiceOption[] {
-  if (selection.source === 'local') {
-    // Kokoro labels read "Heart, American female".
-    return (findLocalTtsModel(selection.modelId)?.voices ?? []).map((voice) => ({ id: voice.id, label: voice.label }))
-  }
-  return providerTtsVoices(selection.providerId, selection.modelId).map((voice) => {
-    const name = voice.replace(/-PlayAI$/, '')
-    return { id: voice, label: name.charAt(0).toUpperCase() + name.slice(1) }
-  })
-}
 
 const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: String(speed), label: `${speed}×` }))
 
@@ -226,7 +207,7 @@ function ReadAloudSpeechSettings({
   const setSpeed = useSpeechPreferences((state) => state.setSpeed)
   const setVoice = useSpeechPreferences((state) => state.setVoice)
   const setReadAloudNode = useSpeechPreferences((state) => state.setReadAloudNode)
-  const providerModels = useProviderSpeechModels(ttsModelsFromProviders)
+  const providerModels = useProviderSpeechModels('speak')
 
   useEffect(() => {
     syncReadAloud(profileId)
@@ -237,7 +218,7 @@ function ReadAloudSpeechSettings({
   const remoteComputer = remoteNode ? computers.find((entry) => entry.node === remoteNode) : undefined
   const showServiceSelector = computers.length > 0 || remoteNode !== null
 
-  const voices = selection ? voiceOptions(selection) : []
+  const voices = (selection && voiceAbility(selection).speak?.voices) ?? []
   const voice = selection ? voiceFor(preferences, selection) : undefined
   const playRemoteSample = (): void => toggle(REMOTE_PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: remoteNode ?? null })
   const playSample = (): void => toggle(PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: null })
@@ -438,7 +419,7 @@ function DictationSpeechSettings({
   const setCleanUp = useSpeechPreferences((state) => state.setDictationCleanUp)
   const remoteNode = useSpeechPreferences((state) => state.preferences.dictationNode)
   const setDictationNode = useSpeechPreferences((state) => state.setDictationNode)
-  const providerModels = useProviderSpeechModels(sttModelsFromProviders)
+  const providerModels = useProviderSpeechModels('listen')
 
   useEffect(() => {
     syncDictation(profileId)

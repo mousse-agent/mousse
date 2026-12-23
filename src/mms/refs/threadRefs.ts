@@ -1,6 +1,6 @@
 import { ROUTED_KEY_RULE } from '../../shared/bridge/refDeclarations'
 import type { NodeId } from '../../shared/net'
-import { formatRef, isLocalId, parseRef, threadRefLink, type ComputerId, type Ref } from '../../shared/ref'
+import { formatRef, isComputerId, isLocalId, parseRef, threadRefLink, type ComputerId, type Ref } from '../../shared/ref'
 import { threadLink } from '../../shared/threadLink'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -32,7 +32,7 @@ export interface ThreadRefPlaces {
 export interface ThreadRefProfile {
   readonly computer?: { id(): ComputerId | null }
   readonly net?: { runtime(): { identity: { self(): { node: string } | null | undefined } } }
-  readonly netEngine?: { computers(): Pick<EngineComputers, 'resolve' | 'computerOf' | 'notFound'> | undefined }
+  readonly netEngine?: { computers(): Pick<EngineComputers, 'resolve' | 'computerOf' | 'notFound' | 'pairingOf'> | undefined }
   readonly peers?: { online(pairing: NodeId): boolean }
 }
 
@@ -54,6 +54,17 @@ export function threadRefPlacesOf(profile: ThreadRefProfile, deletedHere?: (id: 
     online: (pairing) => profile.peers?.online(pairing) ?? false,
     ...(deletedHere ? { deletedHere } : {})
   }
+}
+
+/**
+ * What this computer calls the computer with the public id `computer` (`QualifyContext.placeOf`): `here`, its own pairing
+ * with it, null when it has none, and undefined when that can't be told (no public id, or networking has no storage open).
+ */
+export function placeOfComputer(profile: ThreadRefProfile, computer: string): string | null | undefined {
+  if (!isComputerId(computer)) return undefined
+  if (profile.computer?.id() === computer) return 'here'
+  const computers = profile.netEngine?.computers()
+  return computers ? (computers.pairingOf(computer) ?? null) : undefined
 }
 
 /** Where a reference opens, as the window names threads: its id here, or a failure and its sentence. */

@@ -3,16 +3,15 @@
  * projects/threads fan-out, daemon.shutdown, activity map.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, rmSync } from 'fs'
 import { createConnection } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { sendDaemonStop, shutdownDaemonLifecycle, type DaemonLifecycleState } from '../src/cli/daemonShutdown'
-import { getMmsRuntimePath, readStopRequest } from '../src/cli/mmsRuntime'
+import { shutdownDaemonLifecycle, type DaemonLifecycleState } from '../src/cli/daemonShutdown'
 import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
 import type { MousseMainService as MmsInstance } from '../src/cli/contract'
-import { acquireMmsOwnerLease, getMmsOwnerPath, resolveOwnerStatus } from '../src/mms/ownership/MmsOwnerLease'
+import { readOwnerRecord } from '../src/mms/ownership/MmsOwnerLease'
 import { runDaemonForeground } from '../src/cli/commands/service'
 
 describe('Review: daemon.shutdown shared implementation', () => {
@@ -48,7 +47,6 @@ describe('Review: daemon.shutdown shared implementation', () => {
       } as unknown as MmsInstance,
       protocolServer: null,
       ownerToken: null,
-      runtimeWritten: false,
       pollStop: null,
       shuttingDown: false
     }
@@ -83,7 +81,6 @@ describe('Review: daemon.shutdown shared implementation', () => {
       mms,
       protocolServer: null,
       ownerToken: null,
-      runtimeWritten: false,
       pollStop: null,
       shuttingDown: false,
       drainWait: { retryDelayMs: 5, stuckAfterMs: 60_000 }
@@ -96,23 +93,6 @@ describe('Review: daemon.shutdown shared implementation', () => {
     finishDrain()
     await teardown
     expect(state.mms).toBeNull()
-  })
-
-  it('a stop reaches a daemon whose lease is unreadable for a moment while it is rewritten', async () => {
-    const lease = acquireMmsOwnerLease(home, { kind: 'daemon' })
-    try {
-      const path = getMmsOwnerPath(home)
-      const contents = readFileSync(path, 'utf-8')
-      // Mid-write: the file is there, its contents are not yet.
-      writeFileSync(path, '')
-      const sending = sendDaemonStop(home, { reason: 'unit', intervalMs: 20 })
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      writeFileSync(path, contents)
-      expect(await sending).toMatchObject({ kind: 'running', token: lease.owner.token })
-      expect(readStopRequest(home, lease.owner.token)).not.toBeNull()
-    } finally {
-      lease.release()
-    }
   })
 })
 
@@ -140,8 +120,8 @@ describe('Review: service startup fault cleanup', () => {
     delete process.env.MOUSSE_HOME
   })
 
-  for (const failAfter of ['protocol-start', 'set-endpoint', 'runtime-publish'] as const) {
-    it(`releases owner lease after ${failAfter} failure`, async () => {
+  for (const failAfter of ['protocol-start', 'set-endpoint'] as const) {
+    it(`lets go of the home after ${failAfter} failure`, async () => {
       home = mkdtempSync(join(tmpdir(), `mousse-fault-${failAfter}-`))
       process.env.MOUSSE_HOME = home
       const state = await runDaemonForeground({
@@ -153,9 +133,7 @@ describe('Review: service startup fault cleanup', () => {
       expect(state.shuttingDown).toBe(true)
       expect(state.mms).toBeNull()
       expect(state.protocolServer).toBeNull()
-      const owner = resolveOwnerStatus(home)
-      // Owner lease released by mms.stop
-      expect(owner.owned).toBe(false)
+      expect(readOwnerRecord(home)).toBeNull()
     }, 60_000)
   }
 
@@ -177,8 +155,7 @@ describe('Review: service startup fault cleanup', () => {
       expect(state.mms).toBeNull()
       expect(state.protocolServer).toBeNull()
       expect(state.pollStop).toBeNull()
-      expect(existsSync(getMmsRuntimePath(home))).toBe(false)
-      expect(resolveOwnerStatus(home).owned).toBe(false)
+      expect(readOwnerRecord(home)).toBeNull()
       expect(await endpointAccepts(resolveLocalEndpoint(home).path)).toBe(false)
     } finally {
       if (state.pollStop) clearInterval(state.pollStop)

@@ -204,6 +204,22 @@ export function threadComputerState(
   return 'online'
 }
 
+/** What a thread that runs on the computer the person is at says, where one on another computer names it. */
+export const THIS_COMPUTER_NAME = 'This computer'
+
+/**
+ * The other computer a thread's turns run on, and what it was called: a subagent's stand-in runs where its real thread
+ * is (`Thread.runsOn`), whichever computer lists it. No `node`: they run on this computer. `offline` and `notShared` are
+ * the thread's marks (`threadComputerState`), which on a stand-in are about the computer that lists it, so it has none.
+ */
+export function computerOfTurns(
+  thread: Pick<Thread, 'node' | 'runsOn' | 'offline' | 'notShared'>
+): { node?: string; name?: string } & Pick<Thread, 'offline' | 'notShared'> {
+  const { node, runsOn, offline, notShared } = thread
+  if (!runsOn) return node ? { node, offline, notShared } : {}
+  return runsOn.local ? {} : { node: runsOn.node, name: runsOn.computerName }
+}
+
 /** "Offline · last seen 5m ago"; without a last-seen time just "Offline". */
 export function offlineLabel(computer: Pick<Computer, 'lastSeenAt'> | undefined, now: number): string {
   const seen = lastSeenLabel(computer?.lastSeenAt, now)

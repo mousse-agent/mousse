@@ -924,16 +924,6 @@
     "digest": "0ceaf82dc268f6e8",
     "security": "72e89bafebed915a"
   },
-  "routed.stream.close": {
-    "version": 2,
-    "digest": "f1e5dce141a8cf04",
-    "security": "2455464eaace895f"
-  },
-  "routed.stream.open": {
-    "version": 2,
-    "digest": "f1e5dce141a8cf04",
-    "security": "2455464eaace895f"
-  },
   "runs.cancelPause": {
     "version": 1,
     "digest": "09a87e17128c1172",
@@ -1049,9 +1039,14 @@
     "digest": "a4b10ec84d73c4fe",
     "security": "f6de1278fc74cc34"
   },
+  "sourceControl.cancelClone": {
+    "version": 1,
+    "digest": "08bb84fe4d7736d0",
+    "security": "f6de1278fc74cc34"
+  },
   "sourceControl.clone": {
-    "version": 2,
-    "digest": "d253773489266cc1",
+    "version": 3,
+    "digest": "61f16d6db4a4f0bd",
     "security": "d75e0295e334e6db"
   },
   "sourceControl.connect": {

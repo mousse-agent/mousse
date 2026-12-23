@@ -841,7 +841,7 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
 
     const home = homeOf.get(t.caller)!
     await t.caller.stop()
-    const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true, requireOwnership: false })
+    const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true })
     cleanups.push(() => restarted.stop())
     await restarted.start()
     await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })

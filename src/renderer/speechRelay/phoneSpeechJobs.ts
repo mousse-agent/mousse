@@ -3,7 +3,6 @@ import {
   LOCAL_STT_MODELS,
   RECOMMENDED_STT_MODEL_ID,
   findLocalSttModel,
-  sttModelsFromProviders,
   type DictationSelection,
   type LocalSttModelId
 } from '../../shared/dictation'
@@ -11,15 +10,11 @@ import { localModelBytes, type LocalModelManifest, type LocalModelState, type Lo
 import {
   LOCAL_TTS_MODELS,
   findLocalTtsModel,
-  providerTtsMaxChars,
-  providerTtsVoices,
-  ttsModelsFromProviders,
   type LocalTtsModelId,
   type ProviderSpeechRequest,
   type ProviderSpeechResult,
   type ReadAloudSelection
 } from '../../shared/readAloud'
-import type { LlmProviderOption } from '../../shared/settings'
 import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
@@ -38,6 +33,7 @@ import {
 } from '../../shared/speechRelay'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
 import type { SpeechPreferences } from '../speech/speechPreferences'
+import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import { base64ToBytes, bytesToBase64, encodeWav } from './audioEncoding'
 
@@ -56,7 +52,8 @@ export interface PhoneSpeechDeps {
   preferences(): SpeechPreferences
   /** The voice read aloud uses with `selection` under `preferences`. */
   voiceFor(preferences: SpeechPreferences, selection: ReadAloudSelection): string | undefined
-  providers(): Promise<readonly LlmProviderOption[]>
+  /** The online models offered here for `kind`. */
+  onlineModels(kind: PhoneSpeechKind): Promise<readonly PhoneSpeechProviderModel[]>
   localModels(kind: PhoneSpeechKind): Promise<LocalModelStatus[]>
   download(kind: PhoneSpeechKind, modelId: string): Promise<LocalModelStatus>
   cancelDownload(kind: PhoneSpeechKind, modelId: string): Promise<unknown>
@@ -166,10 +163,6 @@ function selectionOf(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): DictationSel
   return kind === 'dictation' ? deps.dictationSelection() : deps.readAloudSelection()
 }
 
-function providerModels(kind: PhoneSpeechKind, providers: readonly LlmProviderOption[]): PhoneSpeechProviderModel[] {
-  return kind === 'dictation' ? sttModelsFromProviders(providers) : ttsModelsFromProviders(providers)
-}
-
 async function localStates(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<Map<string, LocalModelState>> {
   const statuses = await deps.localModels(kind).catch(() => [] as LocalModelStatus[])
   return new Map(statuses.map((status) => [status.modelId, status.state]))
@@ -183,7 +176,7 @@ function publicSelection(selection: DictationSelection | ReadAloudSelection | nu
 }
 
 async function options(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
-  const [providers, states] = await Promise.all([deps.providers().catch(() => [] as readonly LlmProviderOption[]), localStates(kind, deps)])
+  const [online, states] = await Promise.all([deps.onlineModels(kind).catch(() => []), localStates(kind, deps)])
   const local: PhoneSpeechLocalModel[] = localManifests(kind).map((model) => ({
     id: model.id,
     label: model.label,
@@ -208,7 +201,7 @@ async function options(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<Ph
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
       : { reduceNoise: false }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
-    providers: providerModels(kind, providers),
+    providers: online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label })),
     local
   }
 }
@@ -228,10 +221,10 @@ async function choose(
       ? refuse('failed', 'This window switched profiles before the choice was saved.')
       : null
   if (choice.source === 'provider') {
-    const providers = await deps.providers()
+    const online = await deps.onlineModels(kind)
     const dropped = switched()
     if (dropped) return dropped
-    const model = providerModels(kind, providers).find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
+    const model = online.find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
     if (!model) return refuse('invalid', 'That model is no longer offered by the providers on this computer.')
     const selection = { source: 'provider' as const, providerId: model.providerId, modelId: model.modelId, label: `${model.providerLabel} · ${model.label}` }
     if (kind === 'dictation') deps.setDictationSelection(selection)
@@ -345,17 +338,17 @@ function configure(
     const voice = typeof entry.voice === 'string' ? entry.voice : ''
     const sel = entry.selection
     if (!sel || !voice) return refuse('invalid', 'A model and voice are required.')
+    const modelId = String(sel.modelId ?? '')
+    const has = (model: ReadAloudSelection): boolean => voiceAbility(model).speak?.voices.some((entry) => entry.id === voice) ?? false
     if (sel.source === 'local') {
-      const model = findLocalTtsModel(String(sel.modelId ?? ''))
-      if (!model || !model.voices.some((v) => v.id === voice))
-        return refuse('invalid', 'This computer does not offer that voice for the selected model.')
-      deps.setVoice?.({ source: 'local', modelId: model.id, label: model.label }, voice)
+      const model = findLocalTtsModel(modelId)
+      const selection = model && { source: 'local' as const, modelId: model.id, label: model.label }
+      if (!selection || !has(selection)) return refuse('invalid', 'This computer does not offer that voice for the selected model.')
+      deps.setVoice?.(selection, voice)
     } else if (sel.source === 'provider') {
-      const providerId = String(sel.providerId ?? '')
-      const modelId = String(sel.modelId ?? '')
-      if (!providerTtsVoices(providerId, modelId).includes(voice))
-        return refuse('invalid', 'That voice is not offered for the selected provider model.')
-      deps.setVoice?.({ source: 'provider', providerId, modelId, label: modelId }, voice)
+      const selection = { source: 'provider' as const, providerId: String(sel.providerId ?? ''), modelId, label: modelId }
+      if (!has(selection)) return refuse('invalid', 'That voice is not offered for the selected provider model.')
+      deps.setVoice?.(selection, voice)
     } else {
       return refuse('invalid', 'Unknown model source for voice.')
     }
@@ -505,7 +498,7 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
         onClip: (samples, sampleRate) => send(encodeWav(samples, sampleRate), 'audio/wav', 1)
       })
     } else {
-      const chunks = splitSpeechChunks(text, providerTtsMaxChars(selection.providerId, selection.modelId))
+      const chunks = splitSpeechChunks(text, voiceAbility(selection).speak?.maxChars ?? text.length)
       // The next chunk is requested while this one is sent; never more than one ahead.
       const request = (index: number): Promise<ProviderSpeechResult> | null => {
         if (index >= chunks.length || stop.signal.aborted) return null

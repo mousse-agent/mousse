@@ -211,8 +211,6 @@ import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turn
 import type {
   GitHubApi,
   GitHubAvailability,
-  GitHubCloneRepositoryInput,
-  GitHubCloneRepositoryResult,
   GitHubCreateRepositoryInput,
   GitHubCreateRepositoryResult
 } from '../shared/github'
@@ -744,9 +742,10 @@ const api = {
       invoke('pty:kill', ptyId, threadId),
     /**
      * `sequence` numbers a terminal's chunks from 1. With `replay`, `data` is the recent output up to there, to show in
-     * place of what is on screen: another computer no longer holds all that was missed.
+     * place of what is on screen: another computer no longer holds all that was missed. With `pieces`, `data` is several
+     * chunks, the last of them number `sequence`, and `pieces` the length of each.
      */
-    onData: (cb: (payload: { ptyId: string; data: string; sequence: number; replay?: boolean }) => void): (() => void) => {
+    onData: (cb: (payload: { ptyId: string; data: string; sequence: number; pieces?: number[]; replay?: boolean }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
       ipcRenderer.on('pty:data', handler)
       return () => ipcRenderer.removeListener('pty:data', handler)
@@ -824,9 +823,7 @@ const api = {
     createRepository: (input: GitHubCreateRepositoryInput): Promise<GitHubCreateRepositoryResult> =>
       invoke('github:createRepository', input),
     chooseCloneDestination: (): Promise<string | null> =>
-      invoke('github:chooseCloneDestination'),
-    cloneRepository: (input: GitHubCloneRepositoryInput): Promise<GitHubCloneRepositoryResult> =>
-      invoke('github:cloneRepository', input)
+      invoke('github:chooseCloneDestination')
   } satisfies GitHubApi,
   git: {
     // Reads name their folder by scope, like the mutations: the thread when it is the thread's own worktree, else the project.

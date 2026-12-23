@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import type { UIMessage } from 'ai'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
+import { FIND_REVEAL_EVENT } from '../../src/renderer/chat/components/agent-elements/find/reveal'
+import { messageElement } from '../../src/renderer/chat/components/agent-elements/reveal-message'
+import { SteerGroup } from '../../src/renderer/chat/components/agent-elements/steer-group'
+import { UserMessage } from '../../src/renderer/chat/components/agent-elements/user-message'
+import type { AgentOrigin, ChatMessage } from '../../src/shared/types'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let host: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+const HEAD = '[Message from an agent]\n\n'
+const TAIL = '\n\n[End]'
+const agent: AgentOrigin = { kind: 'agent', threadId: 'writer', title: 'Changelog writer', body: { head: HEAD.length, tail: TAIL.length } }
+
+const message = (id: string, words: string, origin?: ChatMessage['origin']): UIMessage =>
+  mousseToUIMessages([{ id, role: 'user', timestamp: '2026-12-01T10:00:00Z', steered: true, content: origin?.kind === 'agent' && origin.body ? `${HEAD}${words}${TAIL}` : words, ...(origin ? { origin } : {}) } as ChatMessage])[0]!
+
+const steers = (messages: UIMessage[]) =>
+  act(async () => root.render(createElement(SteerGroup, { messages, UserMessageComponent: UserMessage })))
+
+const text = (id: string) => host.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
+/** Whether the person can see a message's text: no closed row or group around it. */
+const seen = (id: string) => !text(id).closest('[hidden], details:not([open])')
+const LONG = `Update the changelog.\n\n${'A detail about it. '.repeat(40)}\n\nThe last words.`
+
+describe('a message another agent sent', () => {
+  // Each way a sender is stored: a thread here, one on another computer, a bot, and one saved before its words were marked.
+  it.each<[string, AgentOrigin]>([
+    ['thread', agent],
+    ['other-computer', { kind: 'agent', from: { node: 'n2', thread: 't', run: 'r', title: 'Changelog writer' }, body: agent.body }],
+    ['bot', { ...agent, bot: { id: 'b1', name: 'Changelog writer' } }],
+    ['old', { kind: 'agent', threadId: 'writer', title: 'Changelog writer' }]
+  ])('is a closed row that names its sender and opens on the whole text (%s)', async (kind, origin) => {
+    await act(async () => root.render(createElement(UserMessage, { message: message(`one-${kind}`, LONG, origin) })))
+    expect(host.textContent).toContain('Changelog writer')
+    expect(seen(`one-${kind}`)).toBe(false)
+    const row = host.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    expect(row.textContent).toContain('Update the changelog.')
+    await act(async () => row.click())
+    expect(seen(`one-${kind}`)).toBe(true)
+    expect(text(`one-${kind}`).textContent).toContain('The last words.')
+  })
+
+  it('opens, with the group it is folded in, when find lands in it', async () => {
+    await steers([message('f1', 'First.', agent), message('f2', LONG, agent)])
+    expect([seen('f1'), seen('f2')]).toEqual([false, false])
+    act(() => { text('f2').dispatchEvent(new Event(FIND_REVEAL_EVENT, { bubbles: true })) })
+    expect(seen('f2')).toBe(true)
+    // The other one keeps its own row, closed.
+    expect(text('f1').closest('[hidden]')).not.toBeNull()
+  })
+
+  it('is taken to by its row while its text is hidden', async () => {
+    await steers([message('g1', LONG, agent)])
+    expect(messageElement(host, 'g1')?.closest('[hidden]')).toBeNull()
+    expect(messageElement(host, 'g1')?.dataset.promptId).toBe('g1')
+  })
+})
+
+it('leaves what the person sent as it is, beside agents\' messages', async () => {
+  await steers([message('p1', LONG), message('a1', 'One.', agent), message('a2', 'Two.', agent), message('p2', 'Mine.')])
+  expect([seen('p1'), seen('a1'), seen('a2'), seen('p2')]).toEqual([true, false, false, true])
+  // Every message keeps the mark the prompt rail jumps to, in the order sent.
+  expect([...host.querySelectorAll<HTMLElement>('[data-prompt-id]')].map((row) => row.dataset.promptId)).toEqual(['p1', 'a1', 'a2', 'p2'])
+})

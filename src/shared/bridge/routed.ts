@@ -418,7 +418,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // never answered idle.
   'runs.wait': read('thread', ['threadId', 'runId', 'timeoutMs'], { keys: 'routed', result: { text: ['resultText'] } }, { owned: { runId: 'run' } }),
   'activity.get': read('thread', ['threadId'], KEYS),
-  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'] } }),
+  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'], computers: ['subagents[].computer', 'removed[].computer'] } }),
   'threads.backgroundWork': read('thread', ['threadId'], KEYS),
   'agents.list': read('thread', ['threadId'], KEYS),
   'tasks.list': read('thread', ['threadId'], KEYS),
@@ -533,7 +533,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // their own (`THREAD_VIEW_STREAM_METHOD`), held to this row.
   'browser.view.get': read('thread', ['threadId', 'viewId'], KEYS, { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
-  // on the terminal's own stream (`routed.stream.open { kind: 'terminal' }`), one record per chunk.
+  // on the terminal's own live view (`docs/plans/live-views.md`).
   'pty.list': read('thread', ['threadId'], KEYS, { terminal: true }),
   'pty.lookup': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
@@ -1088,13 +1088,15 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'sourceControl.repositories': read('computer', ['provider', 'refresh'], KEYS, { via: 'domain', required: ['provider'] }),
   'sourceControl.connect': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
   'sourceControl.cancel': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
-  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink'], THREAD_AND_PROJECT, {
+  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink', 'operationId'], THREAD_AND_PROJECT, {
     via: 'domain',
     required: ['provider', 'repository', 'path'],
     absolutePath: true,
-    version: 2,
-    since: { checkoutLink: 2 }
+    // `operationId` (3): the clone reports where it is, and `sourceControl.cancelClone` stops it.
+    version: 3,
+    since: { checkoutLink: 2, operationId: 3 }
   }),
+  'sourceControl.cancelClone': write('computer', ['operationId'], KEYS, { via: 'domain', required: ['operationId'] }),
   // The folders of the owner by name, to pick where a clone goes by browsing: never files, hidden folders, the Mousse
   // data folder or folders that hold credentials (`folderBrowse.ts`).
   'folders.browse': read('computer', ['path'], KEYS, { via: 'domain', absolutePath: true }),
@@ -1414,8 +1416,8 @@ export function routedKeysAt(rowOf: RoutedRow, version: number): string[] {
 }
 
 /**
- * The Net methods that carry the routed API itself rather than one protocol method: they open a
- * private stream, fetch a page of a large reply, and stage a large value. Each is registered as
+ * The Net methods that carry the routed API itself rather than one protocol method: they
+ * fetch a page of a large reply, and stage a large value. Each is registered as
  * `routed.<name>` with the same checks as a row, and advertised in `net.info` beside the rows.
  */
 export interface RoutedTransportRow {
@@ -1431,35 +1433,8 @@ export interface RoutedTransportRow {
  * references, read with that row's declaration once whole.
  */
 const CARRIES_A_ROW: MethodRefs = 'none'
-/**
- * A private stream's open and close: the thread or the bot whose stream it is. The result's `subject` is not declared: it
- * is the owner's thread for a thread's stream but a marker for the others (`mousse:lists`), read with the stream's kind.
- */
-const STREAM_REFS: MethodRefs = {
-  target: ['threadId', 'botId'],
-  params: { threads: ['threadId'], bots: ['botId'] }
-}
 export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRow>> = Object.freeze(
   {
-    /**
-     * A stream only the calling computer may read: `thread`, `lists`, `channel` or `terminal`. A terminal is a thread's
-     * (`threadId`) or, from version 2, a bot's (`botId`).
-     */
-    'stream.open': {
-      capability: 'read',
-      version: 2,
-      keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind'],
-      refs: STREAM_REFS
-    },
-    /** Lets go of a stream this computer opened and no longer reads, to make room for another. */
-    'stream.close': {
-      capability: 'read',
-      version: 2,
-      keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind'],
-      refs: { params: STREAM_REFS.params }
-    },
     page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'], refs: CARRIES_A_ROW },
     /**
      * Starts or resumes a value sent a part at a time: names its size and digest (`blob`) and is answered with the id
@@ -1491,31 +1466,6 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
     'send.open': { capability: 'chat', version: 1, keys: ['send', 'method', 'items'], required: ['send', 'method', 'items'], refs: CARRIES_A_ROW }
   }
 )
-
-/** The kinds of private stream a computer opens with `routed.stream.open`: its work on this computer's threads. */
-export const ROUTED_STREAM_KINDS = ['thread', 'lists', 'channel', 'terminal'] as const
-export type RoutedStreamKind = (typeof ROUTED_STREAM_KINDS)[number]
-/**
- * The bot streams one device opens on the bot's computer, each for itself: `bots`, the feed of the bots it reaches
- * (`bridge.bots.open`), and `bot`, one bot's chat (`bridge.bot.open`). They stand apart from thread sharing: admitted
- * and kept by the device's bot level and each bot's Devices alone, with their own room (`PRIVATE_BOT_STREAMS_TOTAL`).
- */
-export const BOT_STREAM_KINDS = ['bots', 'bot'] as const
-export type BotStreamKind = (typeof BOT_STREAM_KINDS)[number]
-/** Every kind of private stream: the routed ones and the bot ones. */
-export const PRIVATE_STREAM_KINDS = [...ROUTED_STREAM_KINDS, ...BOT_STREAM_KINDS] as const
-export type PrivateStreamKind = RoutedStreamKind | BotStreamKind
-export const isBotStreamKind = (kind: string | undefined): kind is BotStreamKind =>
-  kind === 'bots' || kind === 'bot'
-
-/** What `routed.stream.open` answers. */
-export interface RoutedStreamOpened {
-  descriptor: unknown
-  head: { epoch: number; seq: number }
-  kind: RoutedStreamKind
-  /** The `threadId` every record of the stream carries in its body. */
-  subject: string
-}
 
 /**
  * The declaration of a method registered beside the routed rows (a domain method): its routed row's when it is one, so

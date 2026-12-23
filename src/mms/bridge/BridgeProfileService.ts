@@ -2,24 +2,21 @@ import { join } from 'node:path'
 import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
-import type { Clock, RpcCaller, RpcContext, SyncSession } from '../net/contracts'
+import type { Clock, RpcCaller, RpcContext } from '../net/contracts'
 import { systemClock } from '../net/clock'
-import { NodeStreamAuthority } from '../net/sync/nodeAuthority'
+import { dropRetiredLater } from '../net/store/retired'
 import {
   NetError,
   isId,
   newId,
-  type NodeId,
-  type StreamId
+  type NodeId
 } from '../../shared/net'
+import type { BotLevel } from '../../shared/net/local'
 import { BridgeArtifacts } from './artifacts'
 import { remoteComputersPort } from './routed/remoteComputers'
 import { BridgeHub } from './hub'
 import { validateHubParams } from './hub/validation'
-import { MmsRemoteBackend, RemoteApi, ThreadStreamAdapter } from './remote'
-import { MmsThreadSource } from './remote/MmsThreadSource'
-import { LISTS_STREAM_THREAD_ID, MmsListsSource, readerListsKey, readerOfListsKey } from './remote/MmsListsSource'
-import { copyLimits } from './copyLimits'
+import { MmsRemoteBackend, RemoteApi } from './remote'
 import { botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReach'
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
@@ -28,12 +25,10 @@ import { qualifyId } from '../../shared/threadRef'
 import { LegacyBotBrowsers, LegacyThreadBrowsers, type LegacyBotBrowserSource } from './remote/legacyBotBrowser'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
-import { remoteListsMethod } from './remote/RemoteLists'
 import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
 import { BotStaging, stagedFileLost } from './remote/botStaging'
 import { cleanDeviceName } from '../../shared/bridge/editorAsk'
 import { phoneSpeechMethods } from './remote/speech'
-import type { ThreadSourcePort } from './remote/ThreadStreamAdapter'
 import { DispatchService, mmsDispatchRuntime, type DispatchRuntime } from './dispatch'
 import { ProviderEventRelay } from './routed/providerEvents'
 import { OwnerRoutes } from './routed/OwnerRoutes'
@@ -50,11 +45,12 @@ import type { RemoteBotMessage } from './remote/RemoteBots'
 import { BotRouter } from './routed/BotRouter'
 import { REMOTE_BOTS_DB, SqliteRemoteBots } from './routed/remoteBotStore'
 import { RemoteAutomations } from './routed/remoteAutomations'
-import { PrivateSources, raiseStreamListenerLimits } from './routed/privateSources'
 import { RoutedStaging } from './routed/staging'
-import { routedStreamsPort } from './routed/streamsPort'
-import { isPrivateKey, PRIVATE_STREAM_END, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
-import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS, routedNetMethod } from '../../shared/bridge/routed'
+import { routedNetMethod } from '../../shared/bridge/routed'
+import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
+import type { Channel } from '../netEngine/session/transport'
+import { LiveViews } from './live/LiveViews'
+import { liveSources } from './live/sources'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
 import { DeviceRegistry } from '../netEngine/store'
 import { busyError } from '../../shared/net/busy'
@@ -65,7 +61,6 @@ import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../..
 
 /** Actual profile services own Bridge; no received DTO supplies a backend or path. */
 export class BridgeProfileService {
-  readonly threads: ThreadStreamAdapter
   readonly artifacts: BridgeArtifacts
   /** The other computers Bridge reaches, over v1 (while on) and engine pairings. */
   readonly peers: PeerDirectory
@@ -87,14 +82,15 @@ export class BridgeProfileService {
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
   private readonly routes: OwnerRoutes
+  /** What the user's other devices follow here live. */
+  private readonly views: LiveViews
+  private readonly admitLiveView: (caller: RpcCaller, subject: LiveSubject) => void
   private readonly editorAsks: EditorAsks
   private readonly staging: RoutedStaging
   private readonly clock: Clock
   private readonly tasks = new Set<Promise<unknown>>()
   private readonly disposers = new Set<() => void | Promise<void>>()
   private stopped = false
-  /** Whether a private stream may still be read: a bot stream only while its reader reaches it (the constructor). */
-  private readonly botStreamReadable: (spec: PrivateSpec) => boolean
   private activated = false
   private closing?: Promise<void>
 
@@ -111,23 +107,29 @@ export class BridgeProfileService {
   ) {
     const { services, runtime: rt, net } = options
     this.peers = options.peers ?? new PeerDirectory({ net, engine: () => undefined })
-    raiseStreamListenerLimits(services)
     // Which of the owner's devices reach which bot here, and what they may do with it: each bot's Devices (About) and
     // each device's access (Settings, Devices), both kept on this computer. Every path that shows a bot to another device asks it.
     const access = services.botDeviceAccess
+    // Who last followed the bots here from each device, as the gate checked it: the feed's `grant` is that caller's check
+    // now. A device that changes keys connects again and follows them again, so the one kept is its current one.
+    const feedCallers = new Map<string, RpcCaller>()
+    const grant = (node: string): BotLevel | undefined => {
+      const caller = feedCallers.get(node)
+      if (!caller) return undefined
+      try {
+        return net.botGrant(caller)
+      } catch {
+        // Not enrolled now: the feed says nothing of it.
+        return undefined
+      }
+    }
     const reach = createBotReach({
       access: (botId) => access.get(botId).access,
       choices: () => access.choices(),
       level: (node) => rt.policy.get(node as NodeId).bots,
       owned: () => this.peers.membership(),
-      // A blocked device, or one not connected here, reads nothing here, so it does not hold a bot back from the
-      // streams every device may read.
-      devices: () =>
-        this.peers
-          .accountDevices()
-          ?.filter(
-            (node) => !rt.policy.isBlocked(node) && (services.netEngine?.isPhone(node) || this.peers.connected(node))
-          ),
+      devices: () => this.peers.accountDevices()?.filter((node) => !rt.policy.isBlocked(node)),
+      grant,
       changes: [
         (listener) => access.onChange(listener),
         (listener) => rt.policy.onChange(() => listener()),
@@ -141,24 +143,12 @@ export class BridgeProfileService {
       const found = services.netEngine?.devicePairings(services.netEngine.deviceKey(node as NodeId)) ?? []
       return found.length ? found.map((pairing) => pairing.node) : [node as NodeId]
     }
-    // Who last opened each device's bots feed, as the gate checked it: the feed's `grant` is that caller's check now.
-    // A device that changes keys connects again and opens its feed again, so the one kept is its current one.
-    const feedCallers = new Map<string, RpcCaller>()
     const botReach: BotReachPort = {
       ...reach,
       isPhone: (node) => services.netEngine?.isPhone(node as NodeId) === true,
       enrolledPhone: (node) =>
         services.netEngine?.phoneBotsPicked(node as NodeId) === true || net.recordedNodeKind(node as NodeId) === 'phone',
-      grant: (node) => {
-        const caller = feedCallers.get(node)
-        if (!caller) return undefined
-        try {
-          return net.botGrant(caller)
-        } catch {
-          // Not enrolled now: the device asks `bridge.access.mine`, which says why.
-          return undefined
-        }
-      },
+      grant,
       // A bot turn held to a device (its message, a schedule or reminder it added, the work they start) acts on threads
       // no wider than the device may here now, and only reads them once the device no longer reaches the bot.
       turnLimit: botTurnLimit({
@@ -249,86 +239,6 @@ export class BridgeProfileService {
       if (services.botReach === botReach) services.botReach = undefined
     })
     this.clock = options.clock ?? systemClock
-    // One display stream per open thread, plus one reserved stream for the sidebar lists.
-    const threadSource = new MmsThreadSource(services),
-      listsSource = new MmsListsSource(services),
-      // Each phone's own lists, with the bots it reaches; made when it opens them.
-      readerLists = new Map<string, MmsListsSource>(),
-      listsOf = (node: string): MmsListsSource => {
-        let lists = readerLists.get(node)
-        if (!lists) readerLists.set(node, (lists = new MmsListsSource(services, undefined, { reader: node })))
-        return lists
-      },
-      // The streams one other computer of the user reads and nobody else does are stored under keys of
-      // their own (see `remote/privateStreams.ts`) and sourced from what that computer may see.
-      privateSources = new PrivateSources(services, rt.policy),
-      source: ThreadSourcePort = {
-        snapshot: (threadId) => {
-          if (isPrivateKey(threadId)) return privateSources.snapshot(threadId)
-          if (threadId === LISTS_STREAM_THREAD_ID) return listsSource.snapshot()
-          const reader = readerOfListsKey(threadId)
-          return reader ? listsOf(reader).snapshot() : threadSource.snapshot(threadId)
-        },
-        // A thread reads its newest messages before its stream opens, for a phone or another computer; the lists are small.
-        warm: async (threadId) => {
-          if (isPrivateKey(threadId)) await privateSources.warm(threadId)
-          else if (threadId !== LISTS_STREAM_THREAD_ID && !readerOfListsKey(threadId))
-            await threadSource.warm(threadId)
-        },
-        onThread: (threadId, listener, onError, isRead) => {
-          if (isPrivateKey(threadId)) return privateSources.onThread(threadId, listener, onError, isRead)
-          if (threadId === LISTS_STREAM_THREAD_ID)
-            return listsSource.watch((value) => listener({ snapshot: true, value }), onError)
-          const reader = readerOfListsKey(threadId)
-          return reader
-            ? listsOf(reader).watch((value) => listener({ snapshot: true, value }), onError)
-            : threadSource.onThread(threadId, listener, onError)
-        }
-      }
-    // A device's bot streams are its own and need no thread switch, only that it reaches them now: it is on the account
-    // and not blocked here, and (one bot's chat) that bot is there and its Devices include it.
-    // Asked on every read; when it says no, the stream ends (`endLostBotStreams` below).
-    const botStreamReadable = (spec: PrivateSpec): boolean => {
-      if (!isBotStreamKind(spec.kind)) return true
-      if (rt.policy.isBlocked(spec.reader as NodeId) || reach.level(spec.reader) === 'off') return false
-      const present = this.peers.accountDevices()
-      if (present && !present.includes(spec.reader as NodeId)) return false
-      if (spec.kind === 'bots') return true
-      return !!services.personalBots?.botIds().includes(spec.subject) && reach.canReach(spec.subject, spec.reader)
-    }
-    this.botStreamReadable = botStreamReadable
-    this.threads = new ThreadStreamAdapter({
-      privateReadable: botStreamReadable,
-      db: rt.db,
-      store: rt.streams,
-      generations: rt.streams,
-      identity: rt.identity,
-      keys: rt.keys,
-      clock: this.clock,
-      source,
-      unmetered: (threadId) => threadId === LISTS_STREAM_THREAD_ID || readerOfListsKey(threadId) !== undefined,
-      // A phone's own lists are read by that phone alone, and carry the lists' usual thread id.
-      boundReader: (threadId) => {
-        const reader = readerOfListsKey(threadId)
-        return reader ? { reader: reader as NodeId, subject: LISTS_STREAM_THREAD_ID } : undefined
-      },
-      // Served to v1 sessions and engine pairings alike, through the peer directory.
-      isSubscribed: (stream, holder) => this.peers.isSubscribed(stream, holder as NodeId | undefined),
-      isRead: (stream, holder) => this.peers.isRead(stream, holder as NodeId | undefined),
-      // A private thread stream closed to make room: its reader opens it again when it needs it.
-      onEvicted: (stream) => {
-        void this.track(this.peers.failStream(stream, PRIVATE_STREAM_END)).catch(() => undefined)
-      },
-      isTurnActive: (threadId) => services.orchestrator.isTurnActive(threadId),
-      onDelta: (stream, data, key) => this.peers.publishDelta(stream, data, key),
-      onDeltaDiscard: (stream, matches) => this.peers.discardDeltas(stream, matches),
-      onRecord: (stream, record) => {
-        void this.track(this.peers.publish(stream, record))
-      },
-      onError: (_thread, error, stream) => {
-        void this.track(this.peers.failStream(stream, error instanceof NetError ? error.code : 'internal'))
-      }
-    })
     this.remote = new RemoteApi(
       new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode, (node) => accessPresetOf(rt.policy.get(node)) === 'full'),
       this.clock
@@ -350,26 +260,12 @@ export class BridgeProfileService {
         family: 'bridge',
         handle: (params, context) => this.track(method.handle(params, context))
       })
-    rt.rpc.register({
-      method: 'bridge.thread.open',
-      family: 'bridge',
-      capability: 'read',
-      mutating: false,
-      validate: (value) => validateHubParams('bridge.thread.open', value),
-      handle: async (value, context) => {
-        const threadId = (value as { threadId: string }).threadId
-        // The lists open with bridge.lists.open, each device its own; no id opens another device's.
-        if (threadId === LISTS_STREAM_THREAD_ID || readerOfListsKey(threadId) !== undefined) throw new NetError('stream_unknown')
-        const descriptor = await this.threads.open(threadId, context.caller.node)
-        return { descriptor, head: this.threads.store.head(descriptor.id) }
-      }
-    })
     // The methods another of the user's computers calls on the threads this one runs. Registered with
     // the rest of Bridge; each call is refused unless the owner's switch is on (see `NetService`).
     const staging = new RoutedStaging({
       db: rt.db,
       blobs: rt.blobs,
-      store: this.threads.store,
+      store: rt.streams,
       clock: this.clock,
       // The upload belongs to the staging request, so it is read through its request-bound artifact.
       // Values sent a part at a time (`routed.stage.part`).
@@ -433,9 +329,6 @@ export class BridgeProfileService {
       clock: this.clock,
       track: (work) => this.track(work),
       staging,
-      streams: routedStreamsPort(this.threads, (stream) => {
-        void this.track(this.peers.failStream(stream, PRIVATE_STREAM_END)).catch(() => undefined)
-      }),
       deviceName: (node) => this.peers.name(node, 'another computer'),
       // The first terminal a device opens: a desktop notification in the windows of this computer (none, for a
       // computer with no window, which has the audit row).
@@ -473,10 +366,6 @@ export class BridgeProfileService {
             data: { kind: 'remote-project', device: name, ...(projectName ? { projectName } : {}) }
           }
         }),
-      // Progress of a Git action goes to the one computer that started it, on its own channel stream.
-      connectionEvent: async (caller, type, data) => {
-        if (type === 'git.operation') this.threads.pushChannel(caller.node, type, data)
-      }
     })
     routes.register()
     // Another computer asks for editor connections: a desktop notification and a prompt in the windows of this
@@ -534,12 +423,6 @@ export class BridgeProfileService {
     this.routes = routes
     this.staging = staging
     this.disposers.add(() => routes.close())
-    const lists = remoteListsMethod((context) => {
-      // Each device opens lists of its own, which carry only the bots it reaches.
-      const descriptor = this.threads.activate(readerListsKey(context.caller.node), context.caller.node)
-      return { descriptor, head: this.threads.store.head(descriptor.id) }
-    })
-    rt.rpc.register({ ...lists, handle: (params, context) => this.track(lists.handle(params, context)) })
     // Files another device sends a bot ahead of its message: kept apart from the bot's files folder until one takes them,
     // and dropped once the device no longer reaches that bot (its level Off, left out of the bot's Devices, the bot gone,
     // the device blocked here or gone from the account), as a queued message of that device is (`offWithdraw`).
@@ -614,43 +497,52 @@ export class BridgeProfileService {
         changed: (botId) => services.personalBots?.reachChanged(botId),
         // Make private from a device closes the bot to offered messages here (`offers: false`); a device never opens it.
         offers: services.botOfferAccess
-      },
-      // The bots feed and one bot's chat, read by the device that opened them alone.
-      openStream: async (reader, stream, caller) => {
-        if (stream.kind === 'bots') feedCallers.set(reader, caller)
-        const spec: PrivateSpec = { reader, kind: stream.kind, subject: stream.kind === 'bot' ? stream.botId : '' }
-        const descriptor = this.threads.openPrivate(spec)
-        return { descriptor, head: this.threads.store.head(descriptor.id), kind: stream.kind, subject: privateRecordSubject(spec) }
       }
     }))
       rt.rpc.register({
         ...method,
         handle: (params, context) => this.track(method.handle(params, context))
       })
-    // A device that no longer reaches a bot (its level set to Off, left out of the bot's Devices, blocked here or gone
-    // from the account, the bot deleted or kept to this computer) loses that bot's chat at once on both transports, and
-    // its whole feed with Off; the feed itself drops a bot it no longer reaches.
-    const endLostBotStreams = (): void => {
-      if (this.stopped) return
-      const bots = services.personalBots?.botIds() ?? []
-      // A deleted bot's chat ends as a stream that is not there; one the device lost ends as one it may not read.
-      const deleted = this.threads.closePrivate({ kind: 'bot', where: (spec) => !bots.includes(spec.subject) })
-      const refused = this.threads.closePrivate({ kinds: BOT_STREAM_KINDS, where: (spec) => !botStreamReadable(spec) })
-      for (const stream of deleted) void this.track(this.peers.failStream(stream, 'stream_unknown')).catch(() => undefined)
-      for (const stream of refused) void this.track(this.peers.failStream(stream, 'forbidden')).catch(() => undefined)
+    // What another device follows here live. It is asked before every batch whether the device may still read it, and
+    // everything open is asked again the moment an access, a bot's reach or the bots themselves change.
+    const views = new LiveViews({
+      source: liveSources(services, rt.policy),
+      admit: async (subject, reader) => {
+        if (subject.kind === 'terminal') await routes.admitTerminalView(reader, subject)
+      }
+    })
+    this.views = views
+    this.admitLiveView = (caller, subject) => {
+      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(caller, subject)
+      const { node } = caller
+      if (subject.kind === 'bots') feedCallers.set(node, caller)
+      // Bots need no thread switch, only that the device is on the account, not blocked here, and its bot level not Off.
+      const present = this.peers.accountDevices()
+      if (rt.policy.isBlocked(node) || reach.level(node) === 'off' || (present && !present.includes(node)))
+        throw new NetError('forbidden')
+      // A bot whose Devices leave the device out answers as one that is not there.
+      if (subject.kind === 'bot' && !(services.personalBots?.botIds().includes(subject.botId!) && reach.canReach(subject.botId!, node)))
+        throw new NetError('stream_unknown', 'This bot is gone.')
     }
-    const offLostReach = reach.onChange(endLostBotStreams)
-    const botEvents = services.personalBots?.events
-    botEvents?.on('changed', endLostBotStreams)
+    const recheckViews = (): void => views.recheck(false)
+    const accessChanged = (): void => views.recheck(true)
+    services.personalBots?.events.on('changed', recheckViews)
+    const offViews = [
+      reach.onChange(accessChanged),
+      rt.policy.onChange(accessChanged),
+      net.onWorkOnThreads(accessChanged),
+      // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
+      reach.onChange(() => routes.pages.dropAll())
+    ]
     this.disposers.add(() => {
-      offLostReach()
-      botEvents?.off('changed', endLostBotStreams)
+      for (const off of offViews) off()
+      services.personalBots?.events.off('changed', recheckViews)
+      views.close()
     })
     this.hub = new BridgeHub({
       db: rt.db,
       identity: rt.identity,
       keys: rt.keys,
-      store: this.threads.store,
       clock: this.clock,
       session: (node) => net.session(node),
       client: (node) => this.peers.client(node),
@@ -661,40 +553,19 @@ export class BridgeProfileService {
         reach: (node, signal) => this.router.client.reach(node, signal),
         explain: (error, node, method) => this.router.client.explain(error, node, method),
         versions: (node) => this.router.client.versionsOrRefusal(node),
-        bind: (stream, node) => this.peers.bind(stream, node),
-        verifyStream: (stream) => this.peers.verifyStream(stream),
         resolveResult: (value, client, target, rpc, method, signal) =>
-          this.artifacts.resolveRouted(value, client, target, rpc, method, signal, this.peers)
+          this.artifacts.resolveRouted(value, client, target, rpc, method, signal, true)
       },
       resolveResult: (...args) => this.artifacts.resolveResult(...args)
     })
-    // The copies of other computers' threads and lists on disk are tidied once the Bridge has started, in the
-    // background (`BridgeHub.tidyCopies`): a start never waits for it.
-    const tidy = setTimeout(
-      () =>
-        void this.track(
-          this.hub.tidyCopies().catch((error: unknown) => {
-            console.warn('[net] the copies of other computers could not be tidied', {
-              code:
-                error instanceof NetError
-                  ? error.code
-                  : error instanceof Error
-                    ? error.name
-                    : 'internal'
-            })
-            return 0
-          })
-        ),
-      copyLimits().sweepDelayMs
-    )
-    tidy.unref?.()
-    this.disposers.add(() => clearTimeout(tidy))
+    this.disposers.add(dropRetiredLater(rt.db))
     this.router = new ThreadRouter({
       services,
       net,
       peers: this.peers,
       enabled: () => this.bridgeOn(),
       hub: this.hub,
+      copies: rt.remoteLists,
       signal: this.routerStop.signal,
       resolveArtifact: (node, session, value, rpc, method, signal) =>
         this.artifacts.resolveRouted(
@@ -704,7 +575,7 @@ export class BridgeProfileService {
           rpc,
           method,
           signal,
-          this.peers.isEngine(node) ? this.peers : undefined
+          this.peers.isEngine(node)
         )
     })
     services.threadRouter = this.router
@@ -715,7 +586,6 @@ export class BridgeProfileService {
     // The threads, projects and statuses of the other computers, merged into this computer's lists (behind the same flag).
     this.lists = new MergedLists({
       services,
-      hub: this.hub,
       client: this.router.client,
       store: rt.remoteLists,
       alternateRoutes: eligible => this.peers.alternateRoutes(eligible),
@@ -777,6 +647,8 @@ export class BridgeProfileService {
     // once, cached rows and all.
     const offPolicy = rt.policy.onChange(() => void this.lists.reconcile())
     const offConnections = rt.connections.onChange(() => void this.lists.reconcile())
+    // One that is added is listed at once too.
+    const offListPeers = this.peers.onChange(() => void this.lists.reconcile())
     this.lists.start()
     // The bots of the other computers: each one's bots feed, kept with a copy on disk for when it is out of reach. Its
     // first look runs in the background; the copy is opened then, never on a start.
@@ -819,7 +691,6 @@ export class BridgeProfileService {
     })
     this.remoteBots = new RemoteBotRegistry({
       alternateRoutes: eligible => this.peers.alternateRoutes(eligible),
-      hub: this.hub,
       client: this.router.client,
       store: new SqliteRemoteBots(join(services.getProfileHomeDir(), 'bots', REMOTE_BOTS_DB), this.clock),
       marks: services.botMarks,
@@ -833,7 +704,6 @@ export class BridgeProfileService {
         if (!known) return undefined
         return { computers: known.computers, ...(known.v1Unknown ? { unsure: (node: NodeId) => !this.peers.isEngine(node) } : {}) }
       },
-      online: (node) => this.router.isOnline(node),
       enabled: () => this.bridgeOn(),
       clock: this.clock
     })
@@ -918,6 +788,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       offPolicy()
       offConnections()
+      offListPeers()
       if (services.threads.remoteFloor === floor) services.threads.remoteFloor = undefined
       if (services.remoteLists === this.lists) services.remoteLists = undefined
       this.lists.close()
@@ -926,22 +797,14 @@ export class BridgeProfileService {
       db: rt.db,
       identity: rt.identity,
       keys: rt.keys,
-      store: this.threads.store,
+      store: rt.streams,
       blobs: rt.blobs,
       rpc: rt.rpc,
       clock: this.clock,
-      fallback: new NodeStreamAuthority(
-        rt.identity,
-        this.threads.store,
-        rt.blobs,
-        this.clock,
-        // The private streams this computer opens are read by the one computer each is bound to.
-        this.threads
-      ),
       ownsRequest: (...args) => this.hub.ownsRequest(...args),
       canonicalRequest: (...args) => this.hub.canonicalRequest(...args),
       onPublished: (stream, record) => {
-        void this.track(this.peers.publish(stream, record))
+        if (net.v1On()) void this.track(net.publish(stream, record))
       }
     })
     const concrete =
@@ -1004,87 +867,25 @@ export class BridgeProfileService {
 
   composition(): NetDomainComposition {
     return {
-      store: this.threads.store,
       authority: this.artifacts,
-      latestDeltas: (stream) => this.peers.latestDeltas(stream),
-      privateStreams: {
-        access: (stream) => this.threads.privateAccess(stream),
-        close: (filter) => {
-          // The network layer ends what it closes on its own sessions only (a block, a disconnect). A bot stream also
-          // goes to engine pairings, which a block below Full control does not stop serving: it ends there too, as
-          // one the device may no longer read, so nothing waits on a stream that was closed under it.
-          const bots =
-            filter?.kind === undefined || isBotStreamKind(filter.kind)
-              ? this.threads.closePrivate({ ...filter, kinds: BOT_STREAM_KINDS })
-              : []
-          for (const stream of bots) void this.track(this.peers.failStream(stream, 'forbidden')).catch(() => undefined)
-          return [...bots, ...this.threads.closePrivate(filter)]
-        },
-        release: (granted) => {
-          // Everything held for a computer: its streams, the results it waits for and the values it staged.
-          const nodes = new Set([
-            ...this.threads.privateReaders(),
-            ...this.routes.pages.callers(),
-            ...this.staging.callers()
-          ])
-          const closed: StreamId[] = []
-          // Engine pairings are never on the v1 roster: one that is serving keeps what it holds.
-          const keeps = granted && ((node: NodeId) => granted(node) || this.peers.serving(node))
-          for (const node of nodes) {
-            // A device's bot streams are not thread work: they stay while it still reaches the bots (bot level, the
-            // bots' Devices), with thread sharing off or its "Works on threads" gone (`endLostBotStreams`).
-            closed.push(...this.threads.closePrivate({ reader: node, kinds: BOT_STREAM_KINDS, where: (spec) => !this.botStreamReadable(spec) }))
-            if (keeps?.(node)) continue
-            closed.push(...this.threads.closePrivate({ reader: node, kinds: ROUTED_STREAM_KINDS }))
-            this.routes.pages.dropCaller(node)
-            this.staging.dropCaller(node)
-          }
-          // The shells they opened here end with the permission that opened them: the owner's switch going off
-          // (no `granted`) or a computer losing "Works on threads" (or being revoked).
-          if (keeps) this.routes.terminals.endExcept('access_lost', keeps)
-          else this.routes.terminals.end('setting_off')
-          return closed
+      releaseHeld: (granted) => {
+        // Engine pairings are never on the v1 roster: one that is serving keeps what it holds.
+        const keeps = granted && ((node: NodeId) => granted(node) || this.peers.serving(node))
+        for (const node of new Set([...this.routes.pages.callers(), ...this.staging.callers()])) {
+          if (keeps?.(node)) continue
+          this.routes.pages.dropCaller(node)
+          this.staging.dropCaller(node)
         }
+        // The shells they opened here end with the permission that opened them: the owner's switch going off
+        // (no `granted`) or a computer losing "Works on threads" (or being revoked).
+        if (keeps) this.routes.terminals.endExcept('access_lost', keeps)
+        else this.routes.terminals.end('setting_off')
+        this.views.recheck(false)
       },
       session: {
         capabilities: ['streams.v1', 'blobs.v1', 'rpc.v1', 'presence.v1'],
-        canReceive: (descriptor, peer) =>
-          this.bridgeOn() &&
-          (descriptor.kind === 'node.artifact'
-            ? this.artifacts.canReceive(descriptor, peer)
-            : this.hub.canReceive(descriptor, peer)),
-        verifyRecord: (record, descriptor) => {
-          if (descriptor.kind === 'node.artifact') this.artifacts.verifyRecord(record, descriptor)
-          else this.hub.verifyRecord(record, descriptor)
-        }
-      },
-      onSessionOpened: (session: SyncSession) => {
-        if (
-          !this.stopped &&
-          this.bridgeOn() &&
-          session.peer.user === this.options.runtime.identity.self()?.user
-        ) {
-          const node = session.peer.node
-          void this.track(
-            this.hub
-              .reconnect(node)
-              .catch(() => undefined)
-              .then(() => {
-                this.router.nodeOnline(node)
-                this.lists.nodeOnline(node)
-                this.remoteBots.nodeOnline(node)
-              })
-          )
-        }
-      },
-      onSessionClosed: (session: SyncSession) => {
-        if (this.stopped) return
-        try {
-          this.lists.nodeOffline(session.peer.node)
-          this.remoteBots.nodeOffline(session.peer.node)
-        } catch {
-          // The session never authenticated: it never listed anything.
-        }
+        canReceive: (descriptor, peer) => this.bridgeOn() && this.artifacts.canReceive(descriptor, peer),
+        verifyRecord: (record, descriptor) => this.artifacts.verifyRecord(record, descriptor)
       },
       onActivated: () => this.activateBridge(),
       beginDisable: () => this.beginDisable(),
@@ -1105,33 +906,13 @@ export class BridgeProfileService {
     this.routes.cleanUpBlockedDevices()
     void this.track(this.dispatch.recover())
   }
-  /** An engine pairing's client is ready: the Hub reattaches, then the router and the lists hear of it. */
-  peerOnline(node: NodeId): void {
-    if (this.stopped || !this.bridgeOn()) return
-    void this.track(
-      this.hub
-        .reconnect(node)
-        .catch(() => undefined)
-        .then(() => this.peerServes(node))
-    )
+  /** A computer came online or went away over the engine. */
+  peersChanged(): void {
+    if (!this.stopped) this.peers.changed()
   }
-  /**
-   * That computer serves this one: it is back online, or it lets this one in again over a connection that stayed up.
-   * What was refused or lost meanwhile (a thread in view, the lists, its bots) is read again; what still runs is left.
-   */
-  peerServes(node: NodeId): void {
-    if (this.stopped || !this.bridgeOn()) return
-    this.router.nodeOnline(node)
-    this.lists.nodeOnline(node)
-    this.remoteBots.nodeOnline(node)
-    this.peers.changed()
-  }
-  /** An engine pairing's last client closed. */
-  peerOffline(node: NodeId): void {
-    if (this.stopped) return
-    this.lists.nodeOffline(node)
-    this.remoteBots.nodeOffline(node)
-    this.peers.changed()
+  /** What this computer may do on `node` changed: what it was refused there is asked for again. */
+  accessThereChanged(node: NodeId): void {
+    if (!this.stopped) this.router.client.statusChanged(node)
   }
   /**
    * The bytes of a value another device sends with a message (`stage.put` on the bulk lane), checked like the call that
@@ -1240,10 +1021,19 @@ export class BridgeProfileService {
     }
   }
 
-  /** Everything held here for one computer ends: its private streams, pages, staged values and terminals. */
+  /** Follows `subject` live for `caller` on `channel`; `current` throws once the connection is no longer the caller's. */
+  openView(caller: RpcCaller, channel: Channel, subject: LiveSubject, after: LivePosition | undefined, current: () => void): Promise<void> {
+    return this.views.open(subject, caller.node, channel, after, () => {
+      if (this.stopped) throw new NetError('peer_offline')
+      current()
+      this.admitLiveView(caller, subject)
+    })
+  }
+
+  /** Everything held here for one computer ends: its live views, pages, staged values and terminals. */
   releaseNode(node: NodeId): void {
     if (this.stopped) return
-    this.threads.closePrivate({ reader: node })
+    this.views.recheck(false)
     this.routes.pages.dropCaller(node)
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)
@@ -1282,10 +1072,6 @@ export class BridgeProfileService {
     }
     return messageSendersOf(sources, (params as BridgeActivityParams['bridge.messageSenders']).threadId)
   }
-  /** Trusted local connection producers retain profile ownership while draining. */
-  ownDrain<T>(work: Promise<T>): Promise<T> {
-    return this.track(work)
-  }
   private track<T>(work: Promise<T>): Promise<T> {
     this.tasks.add(work)
     void work.then(
@@ -1303,7 +1089,6 @@ export class BridgeProfileService {
     this.remote.close()
     this.options.services.speechRelay.close()
     this.hub.close()
-    this.threads.close()
   }
   close(): Promise<void> {
     if (this.closing) return this.closing
@@ -1318,7 +1103,6 @@ export class BridgeProfileService {
     this.disposers.clear()
     this.remote.close()
     this.hub.close()
-    this.threads.close()
     this.closing = (async () => {
       await Promise.allSettled(disposals)
       await this.hub.drain()
