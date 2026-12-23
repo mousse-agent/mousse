@@ -92,3 +92,40 @@ describe.each([
     expect(store.loadThreadData(id).messages.map((m) => m.content)).toEqual(talk().map((m) => m.content))
   })
 })
+
+describe('an execution thread whose meta.json is damaged', () => {
+  const break_ = async (id: string) => {
+    const metaPath = join(store.getThreadDir(id), 'meta.json')
+    await store.closeSearchIndex()
+    store.closeThreadStorage()
+    writeFileSync(metaPath, '{"id":')
+    store = open()
+    return metaPath
+  }
+
+  it('is opened again as the list of threads knows it, with a copy of the damaged file', async () => {
+    const { id, createdAt } = store.ensureExecutionThread('other', 'Other', undefined, undefined, { botOwned: true })
+    const metaPath = await break_(id)
+    expect(store.ensureExecutionThread('other', 'Another name', undefined, undefined, { botOwned: true })).toMatchObject({ id, name: 'Other', createdAt, botOwned: true })
+    expect(JSON.parse(readFileSync(metaPath, 'utf8'))).toMatchObject({ id, name: 'Other' })
+    expect(readFileSync(`${metaPath}.damaged`, 'utf8')).toBe('{"id":')
+  })
+
+  it('keeps its mark whoever opens it, and none is given to a thread that keeps what is said', async () => {
+    const quiet = store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true })
+    await break_(quiet.id)
+    expect(store.ensureExecutionThread('quiet', 'Quiet').unwritten).toBe(true)
+    const other = store.ensureExecutionThread('other', 'Other')
+    const metaPath = await break_(other.id)
+    expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, { unwritten: true })).toThrow('This thread keeps what is said on it')
+    expect(readFileSync(metaPath, 'utf8')).toBe('{"id":')
+  })
+
+  it('does not come back when it was archived', async () => {
+    const { id } = store.ensureExecutionThread('other', 'Other')
+    store.setThreadArchived(id, true)
+    const metaPath = await break_(id)
+    expect(() => store.ensureExecutionThread('other', 'Other')).toThrow('Execution thread identity or state changed')
+    expect(readFileSync(metaPath, 'utf8')).toBe('{"id":')
+  })
+})

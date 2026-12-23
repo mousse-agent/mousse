@@ -7,6 +7,7 @@
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
@@ -198,7 +199,7 @@ function damaged(damage: (path: string) => void, metaPath: string, group: string
 let sent = 0
 const mention = (word: string) => engineGroupTurns({ engine: bots, store, timeoutMs: 20_000, replyWaitMs: 200 }).mention({ mousseBotId: 'inv', groupBotId: hex('b'), groupId: hex('a'), channelId: hex('c'), messageId: (++sent).toString(16).padStart(32, 'd'), memberId: hex('e'), text: `Where is ${word}?` })
 
-// Nothing but the check at a new turn's start is left (`ensureExecutionThread`): it is refused, or the thread is marked anew.
+// The thread's details are made again, with the mark, and the turn runs (`ThreadDataStore.executionMeta`).
 it.each(damages)('puts no word of a new Group turn on disk when its thread’s meta.json is %s', async (_how, name, damage) => {
   const group = store.groupsThread('inv')
   const metaPath = join(main.threads.getThreadDir(group), 'meta.json')
@@ -206,7 +207,8 @@ it.each(damages)('puts no word of a new Group turn on disk when its thread’s m
   const repair = damaged(damage, metaPath, group)
   await open()
   const word = `canary-${name}`
-  expect(await mention(word)).toEqual(name === 'missing' ? { reply: `Found ${word}` } : {})
+  expect(await mention(word)).toEqual({ reply: `Found ${word}` })
+  expect(JSON.parse(readFileSync(metaPath, 'utf8'))).toMatchObject({ id: group, unwritten: true, botOwned: true })
   await saved()
   await main.stop()
   expect(onDisk(word)).toEqual([])
@@ -233,9 +235,56 @@ it.each(damages)('nor of one that goes on after a restart, when it is %s, also o
   main.threads.mutateThreadData(group, (now) => ({ messages: [...now.messages, { id: `late-${name}`, role: 'assistant', content: word, timestamp: new Date().toISOString() }] }) as never)
   await saved()
   await main.stop()
-  // Its thread is marked anew when the file is gone; else the turn is refused, and what is saved there still has no words.
-  expect(seen.slice(turns).some((input) => input.prompt.includes(word))).toBe(name === 'missing')
+  // It went on, once, and nothing that had ended was asked again.
+  expect(seen.slice(turns).map((input) => input.prompt.includes(word))).toEqual([true])
   expect(onDisk(word)).toEqual([])
   repair()
   await open()
+}, 60_000)
+
+it('answers its private notices again when their thread’s meta.json is cut short, and keeps what was said there', async () => {
+  const say = async (n: string) => {
+    await bots.receiveBotMessage({ botId: 'inv', from: { node: 'node-1', botId: hex('e'), name: 'x', chain: 0 }, message: `canary-notice${n}`, messageId: hex(n), device: { limit: 'ask' }, origin: 'webhook' })
+    await vi.waitFor(() => expect(store.laneActivations('inv', 'chat', ['queued', 'running'])).toEqual([]), { timeout: 15_000 })
+  }
+  await say('8')
+  const thread = store.noticesThread('inv')
+  const metaPath = join(main.threads.getThreadDir(thread), 'meta.json')
+  const before = main.threads.loadThreadData(thread).messages.length
+  const { id, name, createdAt } = JSON.parse(readFileSync(metaPath, 'utf8'))
+  await main.stop()
+  writeFileSync(metaPath, '{"id":')
+  await open()
+  const turns = seen.length
+  await say('9')
+  expect(seen.slice(turns).map((input) => input.prompt.includes('canary-notice9'))).toEqual([true])
+  expect(store.lastEndedActivation('inv')).toMatchObject({ status: 'done' })
+  expect(JSON.parse(readFileSync(metaPath, 'utf8'))).toMatchObject({ id, name, createdAt })
+  expect(JSON.parse(readFileSync(metaPath, 'utf8')).unwritten).toBeUndefined()
+  expect(readFileSync(`${metaPath}.damaged`, 'utf8')).toBe('{"id":')
+  expect(main.threads.loadThreadData(thread).messages.length).toBeGreaterThan(before)
+  await saved()
+  expect(onDisk('canary-notice9').length).toBeGreaterThan(0)
+}, 60_000)
+
+// As an earlier version left it: the turn that met the damaged file waits as `reconcile_failed`, and nothing was repaired.
+it('answers new mentions once the file is made again, and leaves a turn that waits for its owner as it is', async () => {
+  const group = store.groupsThread('inv')
+  const metaPath = join(main.threads.getThreadDir(group), 'meta.json')
+  vi.mocked(main.claudeSubscription.chat).mockImplementationOnce((input) => new Promise((_resolve, reject) => { seen.push(input); input.signal?.addEventListener('abort', () => reject(new Error('stopped'))) }))
+  void mention('canary-stuck').catch(() => undefined)
+  await vi.waitFor(() => expect(seen.at(-1)!.prompt).toContain('canary-stuck'), { timeout: 15_000 })
+  const stuck = store.laneActivations('inv', 'chat', ['running'])[0].id
+  await main.stop()
+  const db = new DatabaseSync(files(home).find((path) => path.endsWith('bots.db'))!)
+  db.prepare("UPDATE bot_activations SET status = 'paused', end_reason = 'reconcile_failed' WHERE id = ?").run(stuck)
+  db.close()
+  writeFileSync(metaPath, '{"id":')
+  await open()
+  const turns = seen.length
+  expect(await mention('canary-after')).toEqual({ reply: 'Found canary-after' })
+  expect(seen.slice(turns).map((input) => input.prompt.includes('canary-stuck'))).toEqual([false])
+  expect(store.activation(stuck)).toMatchObject({ status: 'paused', endReason: 'reconcile_failed' })
+  await saved()
+  expect([onDisk('canary-stuck'), onDisk('canary-after')]).toEqual([[], []])
 }, 60_000)
