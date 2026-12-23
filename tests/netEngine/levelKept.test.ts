@@ -265,6 +265,18 @@ describe('a computer of the Mousse ID that comes back', () => {
     expect(saved(owner!, anew)).toMatchObject(WORK)
   }, 90_000)
 
+  it('starts from the default when its request to the account was refused', async () => {
+    const [owner, caller] = await Promise.all([computer(fabric, 'id-refused-owner'), computer(fabric, 'id-refused-caller')])
+    const first = await listed(owner!, caller!, 'f')
+    await give(owner!, first, FULL)
+    const request = `account-${caller!.endpoint}-${caller!.endpoint}`
+    owner!.fake!.emit({ ev: 'approval.ended', kind: 'account', request, reason: 'denied' })
+    await eventually(() => expect(['connected', 'accepted']).not.toContain(peersOf(owner!).get(first)?.state))
+    const second = await listed(owner!, caller!, '0')
+    expect(second).not.toBe(first)
+    expect(saved(owner!, second)).toMatchObject(WORK)
+  }, 90_000)
+
   it('starts from the default when it was removed, blocked or not, however it comes back', async () => {
     const [owner, caller] = await Promise.all([computer(fabric, 'id-gone-owner'), computer(fabric, 'id-gone-caller')])
     const first = await listed(owner!, caller!, 'c')
@@ -284,6 +296,109 @@ describe('a computer of the Mousse ID that comes back', () => {
   }, 90_000)
 })
 
+describe('a computer that asked to be let in through the Mousse ID, paired by hand after that ended', () => {
+  const fabric = fabricOf()
+  fabric.network.features!.push('account-computers', 'account-access')
+  afterAll(() => fabric.close(), 60_000)
+  let grants = 9_800
+
+  const two = async (name: string) => {
+    const [owner, caller] = await Promise.all([computer(fabric, `${name}-owner`), computer(fabric, `${name}-caller`)])
+    return { owner: owner!, caller: caller! }
+  }
+  /** The account lets `caller` in at `owner`: by itself (`automatic`), or because the owner answered Allow. */
+  async function letIn(owner: Computer, caller: Computer, automatic: boolean): Promise<NodeId> {
+    const grant = String((grants += 1))
+    fabric.network.accountGrants.add(grant)
+    if (automatic) fabric.network.computerBindings.set(grant, 'a'.repeat(64))
+    fabric.network.grant(owner.endpoint, caller.endpoint, Number(grant), 'work')
+    fabric.network.forget(caller.endpoint, owner.endpoint)
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)?.grant).toBe(grant))
+    return rowFor(owner, caller)!.localId
+  }
+  const automaticOff = async (owner: Computer) => {
+    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
+    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(false))
+  }
+  /** Its owner had given it Full control while it was linked by itself, which was turned off since. */
+  async function hadFull(owner: Computer, caller: Computer) {
+    await give(owner, await letIn(owner, caller, true), FULL)
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    await automaticOff(owner)
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    expect(saved(owner, peersOf(owner).reserved(computerReservation(caller.endpoint))!)).toMatchObject(FULL)
+  }
+  const refuse = (owner: Computer, caller: Computer) => {
+    const row = rowFor(owner, caller)
+    if (row) fabric.network.revoke(owner.endpoint, row.grant)
+    owner.fake!.emit({ ev: 'approval.ended', kind: 'account', request: `account-${caller.endpoint}-${caller.endpoint}`, reason: 'denied' })
+  }
+  const WAYS = ['it joins this one', 'this one joins it'] as const
+  async function byHand(owner: Computer, caller: Computer, way: (typeof WAYS)[number]) {
+    await (way === 'it joins this one' ? fabric.pair(owner, caller) : fabric.pair(caller, owner))
+    const row = rowFor(owner, caller)!
+    expect(row.source).toBeUndefined()
+    return saved(owner, row.localId)
+  }
+
+  it.each(WAYS)('starts from the default when it was refused after its owner had lowered it: %s', async (way) => {
+    const { owner, caller } = await two(`lowered-${WAYS.indexOf(way)}`)
+    await hadFull(owner, caller)
+    await give(owner, await letIn(owner, caller, false), VIEW)
+    refuse(owner, caller)
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    expect(await byHand(owner, caller, way)).toMatchObject({ ...WORK, blocked: false })
+  }, 90_000)
+
+  it('starts from the default when this computer signed out after its owner had lowered it', async () => {
+    const { owner, caller } = await two('left')
+    await hadFull(owner, caller)
+    await give(owner, await letIn(owner, caller, false), VIEW)
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    expect(await byHand(owner, caller, 'it joins this one')).toMatchObject({ ...WORK, blocked: false })
+  }, 90_000)
+
+  it('is still lowered and blocked when this computer signed out, and links the computers of its account by itself again', async () => {
+    const { owner, caller } = await two('shut')
+    await give(owner, await letIn(owner, caller, true), { ...VIEW, blocked: true })
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    await automaticOff(owner)
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    await letIn(owner, caller, false)
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    await owner.dispatch('netEngine.account.automaticComputers', { on: true }, true)
+    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(true))
+    expect(saved(owner, await letIn(owner, caller, true))).toMatchObject({ ...VIEW, blocked: true })
+  }, 90_000)
+
+  it('starts from the default when it was refused before it was ever let in', async () => {
+    const { owner, caller } = await two('never')
+    await hadFull(owner, caller)
+    refuse(owner, caller)
+    await eventually(() => expect(peersOf(owner).reserved(computerReservation(caller.endpoint))).toBeUndefined())
+    expect(await byHand(owner, caller, 'it joins this one')).toMatchObject({ ...WORK, blocked: false })
+  }, 90_000)
+
+  it.each(WAYS)('starts from the default when it was refused and the helper has not forgotten it yet: %s', async (way) => {
+    const { owner, caller } = await two(`held-${WAYS.indexOf(way)}`)
+    await automaticOff(owner)
+    const node = await letIn(owner, caller, false)
+    await give(owner, node, FULL)
+    owner.fake!.answer('peer.forget', () => ({ error: 'busy', reason: 'refused by the test' }))
+    refuse(owner, caller)
+    await eventually(() => expect(peersOf(owner).get(node)).toMatchObject({ state: 'connected', forgetting: true }))
+    expect(saved(owner, node)).toMatchObject(WORK)
+    expect(await byHand(owner, caller, way)).toMatchObject({ ...WORK, blocked: false })
+  }, 90_000)
+})
+
 describe('a computer of the Mousse ID that was blocked or removed', () => {
   const fabric = fabricOf()
   fabric.network.features!.push('account-computers')
@@ -296,7 +411,8 @@ describe('a computer of the Mousse ID that was blocked or removed', () => {
     const grant = (grants += 1)
     fabric.network.accountGrants.add(String(grant))
     fabric.network.computerBindings.set(String(grant), binding.repeat(64))
-    // As the real helper does: what ran under the grant this one takes the place of ends.
+    // The real helper ends what `caller` dialled under the grant this one takes the place of. Both directions end here: with
+    // the other one left, the first call after it can time out (#3887), which is not what these tests are about.
     fabric.network.cut(owner.endpoint, caller.endpoint)
     fabric.network.grant(owner.endpoint, caller.endpoint, grant, 'work')
     owner.fake!.emit({ ev: 'account' })
@@ -514,6 +630,85 @@ describe('a level while its pairing is not one', () => {
     peers.forgetUnpaired(joining)
     expect(peers.get(joining)).toBeUndefined()
     expect(policy.list()).toMatchObject([{ node: kept, ...VIEW }])
+  })
+
+  it('goes to the row an add over SSH waits with only together with the computer it is', () => {
+    const { db, peers, policy, row } = setup()
+    const first = peers.add(row({ source: 'account', computerBinding: 'a'.repeat(64) })).localId
+    policy.set(first, FULL)
+    peers.prune(first, true)
+    const waiting = peers.add(row({ endpoint: '', grant: '', state: 'ssh_requested', source: 'ssh' })).localId
+    const answered = (endpoint: string) => peers.addedOverSsh(waiting, { endpoint, state: 'ssh_granted' })
+    db.database.exec("CREATE TRIGGER stopped BEFORE UPDATE OF state ON net_engine_peers BEGIN SELECT RAISE(ABORT,'stopped'); END")
+    expect(() => answered(KEY)).toThrow()
+    db.database.exec('DROP TRIGGER stopped')
+    expect(peers.hasAccess(waiting)).toBe(false)
+    // Another computer answers at that address when the add is tried again.
+    expect(answered('77'.repeat(32))).toMatchObject({ state: 'ssh_granted' })
+    expect(policy.saved(waiting)).toMatchObject(WORK)
+    expect(answered(KEY)).toBeUndefined()
+    expect(policy.saved(peers.reserved(computerReservation(KEY))!)).toMatchObject(FULL)
+  })
+
+  it('is no more than the default once the account refused it, and is neither raised nor let in by that', () => {
+    for (const [level, left] of [[FULL, WORK], [VIEW, VIEW], [{ ...FULL, blocked: true }, { ...WORK, blocked: true }]] as const) {
+      const { peers, policy, row } = setup()
+      const node = peers.add(row({ source: 'account' })).localId
+      policy.set(node, level)
+      peers.update(node, { hadAccess: FULL })
+      peers.forgetLevel(KEY)
+      expect(policy.saved(node)).toMatchObject(left)
+      expect(peers.get(node)?.hadAccess).toBeUndefined()
+    }
+  })
+
+  it('is no more than the default once the account refused it, also when that computer had signed out itself before', () => {
+    for (const [source, left] of [['account', WORK], [undefined, FULL]] as const) {
+      const { peers, policy, row } = setup()
+      const node = peers.add(row({ ...(source ? { source, computerBinding: 'a'.repeat(64) } : {}) })).localId
+      policy.set(node, FULL)
+      peers.markRemoving([node], { ended: { at: 1, why: 'signed_out_there' } })
+      peers.forgetLevel(KEY)
+      // A pairing made by hand is no part of what the account refused.
+      expect(policy.saved(peers.earlierAccess(KEY)!)).toMatchObject(left)
+    }
+  })
+
+  it('is no more than the default once the account refused it, also on a pairing made by hand that does not let it in', () => {
+    for (const [change, left] of [
+      [{ accountGrant: 'a'.repeat(64), accountOnly: true }, WORK],
+      [{ grant: '', ways: 'out' }, WORK],
+      [{ grant: '', source: 'ssh', ssh: { requestId: 'a'.repeat(32), routeId: 'r' } }, WORK],
+      [{ source: 'ssh', ways: 'in' }, FULL],
+      [{}, FULL],
+      [{ ways: 'in' }, FULL]
+    ] as const) {
+      const { peers, policy, row } = setup()
+      const node = peers.add(row()).localId
+      peers.update(node, change)
+      policy.set(node, FULL)
+      peers.forgetLevel(KEY)
+      expect(policy.saved(peers.earlierAccess(KEY)!)).toMatchObject(left)
+    }
+  })
+
+  it.each([
+    ['Full control', FULL, WORK, WORK],
+    ['View and chat', VIEW, VIEW, WORK],
+    ['View and chat, blocked', { ...VIEW, blocked: true }, { ...VIEW, blocked: true }, { ...WORK, blocked: true }]
+  ] as const)('kept from before an Allow is raised by no sign-out, and is over with a refusal: %s', (_name, level, signedOut, refused) => {
+    for (const [keepAccess, left] of [[true, signedOut], [false, refused]] as const) {
+      const { peers, policy, row } = setup()
+      const automatic = { source: 'account', computerBinding: 'a'.repeat(64) } as const
+      const before = peers.add(row(automatic)).localId
+      policy.set(before, level)
+      peers.prune(before, true)
+      const allowed = peers.add(row({ source: 'account' })).localId
+      policy.set(allowed, { ...VIEW, blocked: false })
+      peers.prune(allowed, keepAccess)
+      const key = computerReservation(KEY)
+      expect(policy.saved(peers.add(row(automatic), peers.reserved(key) ? key : undefined).localId)).toMatchObject(left)
+    }
   })
 
   /** What a build from before levels were kept left of a Mousse ID computer: its settings, and no `had_access`. */
