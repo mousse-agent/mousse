@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+/**
+ * A thread's linked pull request is the one of the repository its link names. Mounted: the side card's Git section and
+ * the pull request panel, over a host that has pull requests of two repositories.
+ *
+ * Inputs: the link's repository (the folder's, in another case too, or another one), what the folder's repository has
+ * under that number (nothing, or an open pull request ready to merge), and where the thread is (here, another computer).
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { GitSection } from '../../src/renderer/components/sideCard/GitSection'
+import { usePrChecks } from '../../src/renderer/components/automations/inbox/RunParts'
+import { PullRequestPanel } from '../../src/renderer/components/PullRequestPanel'
+import { forgetThreadLocations } from '../../src/renderer/hooks/useActiveProjectPath'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
+import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
+import type { PullRequestDetail, PullRequestIdentity, ThreadPullRequestLink } from '../../src/shared/pullRequests'
+import type { GitStatusSnapshot, Thread } from '../../src/shared/types'
+import { qualifyId } from '../../src/shared/threadRef'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const FOLDER_REPO = 'acme/app'
+const OTHER_REPO = 'acme/phone'
+const NODE = 'nod_0123456789abcdefghjkmnpqrs'
+const REMOTE = qualifyId(NODE, 't1')
+
+const pull = (nameWithOwner: string, title: string): PullRequestDetail => ({
+  number: 303, title, url: `https://github.com/${nameWithOwner}/pull/303`, state: 'open', isDraft: false,
+  checks: 'passing', checkCounts: { passed: 1, failed: 0, pending: 0, waiting: 0, total: 1 },
+  identity: { host: 'github.com', nameWithOwner, number: 303 },
+  body: '', author: 'ada', authorAssociation: 'OWNER', headRefName: 'feature', baseRefName: 'main', headSha: 'abc1234',
+  headRepository: nameWithOwner, baseRepository: nameWithOwner, isCrossRepository: false, mergeState: 'clean', reviewDecision: null,
+  reviews: [], comments: [], commentsTruncated: false, checkRuns: [], updatedAt: '2026-12-20T12:00:00Z', mergedAt: null, closedAt: null
+})
+const linkTo = (nameWithOwner: string, host = 'github.com'): ThreadPullRequestLink => ({
+  number: 303, url: `https://github.com/${nameWithOwner}/pull/303`, host, nameWithOwner, headRefName: 'feature', baseRefName: 'main',
+  headRepository: nameWithOwner, isCrossRepository: false, linkedAt: '2026-12-20T12:00:00Z'
+})
+
+/** The pull request the folder's repository has under the number; null for none. */
+let inFolder: PullRequestDetail | null
+let branch: string | null
+const view = vi.fn(async (identity: PullRequestIdentity, _force?: boolean, _threadId?: string) => {
+  if (identity.nameWithOwner.toLowerCase() !== OTHER_REPO) throw new Error('not found')
+  return pull(OTHER_REPO, 'Phone change')
+})
+const merge = vi.fn()
+const close = vi.fn()
+
+let host: HTMLDivElement
+let root: Root
+const settle = async () => { for (let i = 0; i < 20; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
+const show = async (link: ThreadPullRequestLink, id = 't1') => {
+  const thread = { id, name: id, projectId: 'p1', worktreeEnabled: false, ...(id === REMOTE ? { node: NODE } : {}), pullRequest: link } as unknown as Thread
+  useAppStore.setState({ activeThreadId: id, openingThreadId: null, viewedPullRequest: null, profileId: 'prf', projects: [{ id: 'p1', name: 'app', path: '/work/app', createdAt: '', order: 0 }], threads: [thread], messages: [], turnStates: {}, sideCardCollapsed: {} })
+  await act(async () => root.render(createElement('div', null,
+    createElement('div', { id: 'card' }, createElement(GitSection, { threadId: id, projectId: 'p1' })),
+    createElement('div', { id: 'panel' }, createElement(PullRequestPanel)))))
+  await vi.waitFor(async () => { await settle(); expect(host.querySelector('#card')?.textContent).toMatch(/change/) })
+}
+const card = () => host.querySelector('#card')!
+const panel = () => host.querySelector('#panel')!
+const mergeOrClose = () => [...host.querySelectorAll('.side-card-git-pr-merge, .side-card-git-pr-close, .pr-panel-merge, .pr-panel-menu')]
+
+beforeEach(() => {
+  inFolder = null
+  branch = null
+  forgetThreadLocations()
+  useGitStatusStore.setState({ entries: {} })
+  useGitPullRequestStore.setState({ entries: {}, details: {}, viewedDetails: {} })
+  const status = (): GitStatusSnapshot => ({ isRepo: true, branch, upstream: null, tracking: 'none', ahead: 0, behind: 0, changes: [], inProgress: null, hasRemote: true } as unknown as GitStatusSnapshot)
+  ;(window as unknown as { mousse: unknown }).mousse = {
+    app: { getFilesRoot: async () => '/work/app', getActiveProjectPath: async () => '/work/app' },
+    workspace: { getStatus: async () => ({ execution: { placement: 'project-folder', projectPath: '/work/app' } }) },
+    git: {
+      heads: async () => ({ projects: {}, threads: { t1: { project: true } } }),
+      status: async () => status(),
+      log: async () => [], branches: async () => ({ current: branch, branches: [] }), diffStats: async () => ({ additions: 0, deletions: 0, filesChanged: 0 }),
+      checkUpstream: async () => ({ state: 'none' })
+    },
+    pullRequests: {
+      get: async () => ({ state: 'none', isDefaultBranch: false }),
+      detail: async () => { if (!inFolder) throw new Error("Couldn't find pull request #303"); return inFolder },
+      view, merge, close, mergeMethod: async () => 'squash'
+    }
+  }
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  vi.clearAllMocks()
+})
+
+it.each([
+  ['has none of that number', false, null, 't1'],
+  ['has another pull request of that number, ready to merge', true, null, 't1'],
+  ['has another one of that number, and the folder is on a branch', true, 'work', 't1'],
+  ['has another one of that number, on another computer', true, null, REMOTE]
+] as const)('a link to another repository shows that one, without Merge or Close, when the folder\'s %s', async (_name, sameNumber, onBranch, threadId) => {
+  inFolder = sameNumber ? pull(FOLDER_REPO, 'App change') : null
+  branch = onBranch
+  await show(linkTo(OTHER_REPO), threadId)
+  for (const surface of [card(), panel()]) {
+    expect(surface.textContent).toContain('Phone change')
+    expect(surface.textContent).toContain(OTHER_REPO)
+    expect(surface.textContent).not.toContain('App change')
+  }
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(mergeOrClose()).toEqual([])
+  // A thread of another computer is read with that computer's GitHub login.
+  expect(view.mock.calls[0]![2]).toBe(threadId === REMOTE ? REMOTE : undefined)
+  // Coming back to the window reads the same one again, never the folder's.
+  useGitPullRequestStore.setState((state) => ({ viewedDetails: Object.fromEntries(Object.entries(state.viewedDetails).map(([key, entry]) => [key, { ...entry, fetchedAt: 0 }])) }))
+  const reads = view.mock.calls.length
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(view.mock.calls.length).toBe(reads + 1)
+})
+
+it.each([
+  ['the same case', linkTo(FOLDER_REPO)],
+  ['another case', linkTo('Acme/App', 'GitHub.com')]
+])('a link to the folder\'s own repository, in %s, keeps Merge and Close', async (_name, link) => {
+  inFolder = pull(FOLDER_REPO, 'App change')
+  await show(link)
+  expect(card().textContent).toContain('App change')
+  expect(card().textContent).not.toContain(FOLDER_REPO)
+  expect(card().querySelector('.side-card-git-pr-merge')?.hasAttribute('data-ready')).toBe(true)
+  expect(card().querySelector('.side-card-git-pr-close')).not.toBeNull()
+  expect(view).not.toHaveBeenCalled()
+})
+
+it.each([
+  [OTHER_REPO, 'unknown'],
+  [FOLDER_REPO, 'pass']
+])('a run\'s pull request of %s has the checks of that one, not of the folder\'s with its number: %s', async (repository, checks) => {
+  inFolder = pull(FOLDER_REPO, 'App change')
+  const Checks = () => createElement('p', null, usePrChecks(`run-${repository}`, { number: 303, url: `https://github.com/${repository}/pull/303` }))
+  await act(async () => root.render(createElement(Checks)))
+  await settle()
+  expect(host.textContent).toBe(checks)
+})
