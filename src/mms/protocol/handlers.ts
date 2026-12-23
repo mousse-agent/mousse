@@ -6635,12 +6635,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
       }
       // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
-      // thread's messages link.
+      // thread is linked to or its messages link.
       const threadId = asOptionalString(p.threadId, 256)
       if (threadId !== undefined) {
-        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-        if (!await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
-          throw new DomainRpcError('pull_request_not_linked', 'No message of that thread links this pull request.', { threadId })
+        const thread = ctx.mms.threads.getThread(threadId)
+        if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        if (!sameLinkedPullRequest(thread.pullRequest, { host, nameWithOwner, number }) && !await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
+          throw new DomainRpcError('pull_request_not_linked', 'That thread is not linked to this pull request, and none of its messages link it.', { threadId })
       }
       const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
       notePullRequestStates(ctx, [detail])
