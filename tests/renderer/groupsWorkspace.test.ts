@@ -4840,3 +4840,44 @@ it.each([
     vi.useRealTimers()
   }
 })
+
+it('keeps text out of reach through a reconnect when it was never told whose Groups these are, then gives it to nobody', async () => {
+  let hosted: () => HostedGroupsState = () => { throw coded('unavailable') }
+  const { connection } = profileClient(undefined, [], { hosted: () => hosted() })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await typeMessage('Whose is this')
+    await connection('disconnected')
+    await connection('ready')
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(onScreen()).not.toContain('Whose is this')
+    hosted = () => accountIs('kim')
+    await act(async () => vi.advanceTimersByTimeAsync(30_000))
+    expect(document.body.querySelector('textarea')?.value).toBe('')
+    // Known now, without another signal: the next text is Kim's.
+    await typeMessage('Kim writes')
+    await connection('disconnected')
+    await connection('ready')
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(document.body.querySelector('textarea')?.value).toBe('Kim writes')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('brings text back when the Group client restarts while it is asked whose Groups these are', async () => {
+  let answer: Promise<HostedGroupsState> | undefined
+  const { connection, disconnect } = profileClient(undefined, [], { watch: true, hosted: () => (answer ?? accountIs('mina')) as never })
+  await openDesign()
+  await typeMessage('Not sent yet')
+  const slow = Promise.withResolvers<HostedGroupsState>()
+  answer = slow.promise
+  await connection('disconnected')
+  await connection('ready')
+  await disconnect(useGroupsStore.getState().profile!)
+  answer = undefined
+  await act(async () => slow.resolve(accountIs('mina')))
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+})

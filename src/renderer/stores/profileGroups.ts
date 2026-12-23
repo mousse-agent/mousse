@@ -537,7 +537,7 @@ export type ChatPort = Pick<
     botLook?: boolean
   }
 
-/** The Group client or the service can't answer now. Any other failure of `groups.capabilities` is an older service's. */
+/** The Group client or the service can't answer now. Any other failure of `groups.capabilities` or `groups.hosted.state` is an older service's. */
 const PASSING = new Set<unknown>(['unavailable', 'busy', 'offline'])
 
 /** What each profile left behind still held when this window left it, for when it comes back. */
@@ -869,7 +869,7 @@ export function profileGroups(profile: string) {
       if (token !== generation || !current() || state().connected) return
       // Hosted Groups need a helper that serves Plus Spaces: with an older one nothing changes.
       const ask = ++hostedAsks
-      const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
+      const hosted = await readHosted()
       if (token !== generation || !current() || state().connected) return
       if (ask === hostedAsks) whose(hosted)
       attachCreation(hosted)
@@ -922,16 +922,26 @@ export function profileGroups(profile: string) {
   // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
   let rereading = false
   let askLater: ReturnType<typeof setTimeout> | undefined
-  // An older service says nothing about the owner: then text is kept by Group, channel and membership alone.
-  let ownerTold = false
+  // False once an older service shows it says nothing about the owner: then text is kept by Group, channel and
+  // membership alone. Until then no answer means not known.
+  let ownerTold: boolean | undefined
   let ownerAsks = 0
   // Only the answer to the newest question says whose Groups these are: an older one can be about the account before.
   let hostedAsks = 0
+  /** The hosted state, or undefined when it can't be read now. */
+  async function readHosted(): Promise<HostedGroupsState | undefined> {
+    try {
+      const hosted = await call('groups.hosted.state', {})
+      ownerTold ||= hosted.groupsOwner !== undefined
+      return hosted
+    } catch (error) {
+      if (!PASSING.has((error as { code?: unknown } | null)?.code)) ownerTold ??= false
+      return undefined
+    }
+  }
   /** Notes whose Groups these are. True when text waits for a new list. While MMS can't tell, or did not answer, it is asked again. */
   function whose(hosted: HostedGroupsState | undefined): boolean {
-    if (hosted?.groupsOwner !== undefined) ownerTold = true
-    if (!ownerTold) return false
-    const now = hosted?.groupsOwner ?? null
+    const now = hosted?.groupsOwner ?? (ownerTold === false ? '' : null)
     clearTimeout(askLater)
     if (now !== null) ownerAsks = 0
     else askLater = setTimeout(() => void rehost(), OWNER_RETRY_MS[Math.min(ownerAsks++, OWNER_RETRY_MS.length - 1)])
@@ -945,7 +955,7 @@ export function profileGroups(profile: string) {
     const token = generation
     const ask = ++hostedAsks
     try {
-      const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
+      const hosted = await readHosted()
       if (token !== generation || !current()) return
       // Something changed since this was asked, maybe the account: only the next answer counts.
       if (again) return
@@ -976,7 +986,8 @@ export function profileGroups(profile: string) {
     } finally {
       rereading = false
       // A discovery that still runs reads it again when it ends: asking until then would never pause.
-      if (again && !probing) void rehost()
+      // An answer dropped because the client restarted meanwhile is asked for again too.
+      if ((again || token !== generation) && !probing) void rehost()
     }
   }
   function connection(up: boolean) {
@@ -991,7 +1002,7 @@ export function profileGroups(profile: string) {
     if (watching) unwatch()
     chat.outbox.interrupt()
     // The account may have changed while the service was away: `rehost` below asks.
-    if (up && ownerTold) chat.holdDrafts()
+    if (up && ownerTold !== false) chat.holdDrafts()
     if (notify) notify()
     else if (up && requested) void discover()
     if (up && notify) void rehost()
