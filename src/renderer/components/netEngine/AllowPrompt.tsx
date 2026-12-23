@@ -122,6 +122,7 @@ export function AllowPrompt({
   onAnswer,
   line,
   showDevice = false,
+  first,
   fields: held,
   onFields,
   question,
@@ -135,6 +136,8 @@ export function AllowPrompt({
   line?: string
   /** Shows the device's short id under the question (Pair with IP, where both computers show it to compare). */
   showDevice?: boolean
+  /** What it could do here before: picked at first, in place of Work on threads. */
+  first?: AccessPresetFields
   /** The level shown, when the caller keeps it (one per request, so switching devices keeps each one's pick). */
   fields?: AccessPresetFields
   onFields?: (fields: AccessPresetFields) => void
@@ -145,7 +148,7 @@ export function AllowPrompt({
   /** Under the level, above the answers (a phone on the Plus account: "Also allow on"). */
   children?: ReactNode
 }) {
-  const [own, setOwn] = useState<AccessPresetFields>(defaultLevel)
+  const [own, setOwn] = useState<AccessPresetFields>(() => first ?? defaultLevel())
   const fields = held ?? own
   const setFields = onFields ?? setOwn
   const name = approval.name || 'This device'

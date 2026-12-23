@@ -1,5 +1,5 @@
-import type { PermissionMode } from '../permissionMode'
-import type { AgentReach, BridgeNodePolicy } from './local'
+import { isStricter, type PermissionMode } from '../permissionMode'
+import { AGENT_REACHES, type AgentReach, type BridgeNodePolicy } from './local'
 
 /**
  * Three ways to set what another computer may do here at once, each a whole set of its per-device fields
@@ -88,3 +88,14 @@ export function accessPresetOf(
 
 export const accessPreset = (id: AccessPresetId): AccessPreset =>
   ACCESS_PRESETS.find((preset) => preset.id === id)!
+
+/** Whether a device that had `before` may do less with `now`. Its limits on work count only when it could work at all. */
+export function accessLowered(before: AccessPresetFields, now: AccessPresetFields): boolean {
+  if ((before.terminal && !now.terminal) || (before.editor && !now.editor)) return true
+  if (!before.work) return false
+  return (
+    !now.work ||
+    isStricter(now.maxPermissionMode, before.maxPermissionMode) ||
+    AGENT_REACHES.indexOf(now.agentReach) < AGENT_REACHES.indexOf(before.agentReach)
+  )
+}

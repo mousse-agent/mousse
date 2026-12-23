@@ -26,12 +26,14 @@ interface Expected {
   there: 'device' | 'removed_there' | 'nothing'
   /** The access of `there` at `here` after pairing again by hand: what it had, or a new device's. */
   access: 'kept' | 'new'
+  /** Whether its row at `here` is the same one after that. */
+  row: 'same' | 'new'
 }
 /** How it was made, whether it is blocked and whether the other one was reachable never change what is listed. */
 const EXPECTED: Record<Ended, Expected> = {
-  here: { here: 'nothing', there: 'removed_there', access: 'new' },
-  there: { here: 'removed_there', there: 'nothing', access: 'kept' },
-  not: { here: 'device', there: 'device', access: 'new' }
+  here: { here: 'nothing', there: 'removed_there', access: 'new', row: 'new' },
+  there: { here: 'removed_there', there: 'nothing', access: 'kept', row: 'same' },
+  not: { here: 'device', there: 'device', access: 'kept', row: 'new' }
 }
 
 const CASES = (['by hand', 'by Mousse ID', 'by both'] as Made[]).flatMap((made) =>
@@ -138,7 +140,7 @@ describe('every way a link is made and ends', () => {
     if (!reachable) await fabric.back(other)
     // A computer only the Mousse ID links hears it from this app while the two are connected, and else not at all.
     const unsaid = made === 'by Mousse ID' && !reachable && ended !== 'not'
-    const want = { ...EXPECTED[ended], ...(unsaid ? { [ended === 'here' ? 'there' : 'here']: 'device', access: 'new' } : {}) } as Expected
+    const want = { ...EXPECTED[ended], ...(unsaid ? { [ended === 'here' ? 'there' : 'here']: 'device', access: ended === 'here' ? 'new' : 'kept', row: 'new' } : {}) } as Expected
     const asExpected = () => {
       expect({ here: listed(here!), there: listed(there!) }).toEqual({ here: want.here, there: want.there })
     }
@@ -175,7 +177,7 @@ describe('every way a link is made and ends', () => {
       })
     }
     const again = rowFor(here!, there!)!.localId
-    expect(again === node).toBe(want.access === 'kept')
+    expect(again === node).toBe(want.row === 'same')
     expect(policy(here!, again).terminal).toBe(want.access === 'kept')
     for (const [on, to] of [[here!, there!], [there!, here!]] as const)
       expect(await on.dispatch('projects.open', { node: rowFor(on, to)!.localId, path: fabric.folder() })).toBeTruthy()

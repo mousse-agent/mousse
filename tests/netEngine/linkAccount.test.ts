@@ -308,7 +308,7 @@ describe('an account row and an older pairing with the same computer', () => {
     return { peers, proof, live, carried, retired, old: old.localId, automatic: automatic.localId }
   }
 
-  it('replaces the older one when it is offline, taking its limits first', () => {
+  it('replaces the older one when it is offline, taking its access first', () => {
     const s = setup()
     expect(s.proof.proven(s.automatic, PROVEN)).toBeUndefined()
     expect(s.carried).toEqual([[s.old, s.automatic]])
