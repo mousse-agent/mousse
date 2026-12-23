@@ -485,7 +485,14 @@ export class ThreadDataStore extends EventEmitter {
     if (known !== undefined) return known
     const metaPath = join(threadDir, 'meta.json')
     if (!existsSync(metaPath)) return false
-    const unwritten = readThreadMeta<ThreadMeta>(metaPath).unwritten === true
+    let unwritten: boolean
+    try {
+      unwritten = readThreadMeta<ThreadMeta>(metaPath).unwritten === true
+    } catch {
+      // A damaged meta.json must not cost the thread its messages. What the index says counts then, and is not
+      // remembered, as the file may be repaired.
+      return this.standaloneIndexEntries().some((thread) => thread.unwritten === true && this.resolveThreadDir(thread) === threadDir)
+    }
     this.unwrittenDirs.set(threadDir, unwritten)
     return unwritten
   }

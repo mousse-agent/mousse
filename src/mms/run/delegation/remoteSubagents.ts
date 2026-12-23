@@ -1,6 +1,7 @@
 import { isPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { int, str, type Row } from '../db/rows'
 import type { RunStore } from '../RunStore'
+import type { ComputerId } from '../../../shared/ref'
 
 /**
  * The binding of a remote subagent's task (issue #469) to the run that does it on another of the user's
@@ -84,6 +85,8 @@ export interface RemoteSubagentRecord {
 export interface RemoteSubagentOverlay {
   node: string
   computerName: string
+  /** That computer's public id (`ThreadRunsOn.computer`). */
+  computer?: ComputerId
   online: boolean
   /** The far thread, qualified, once it exists. */
   ref?: string

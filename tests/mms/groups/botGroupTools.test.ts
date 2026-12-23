@@ -3,7 +3,7 @@
  * real bot engine, a real `bots.db`, the real bindings file and the real MCP call path; the provider and the app are
  * scripted.
  *
- * - none chosen: nothing, though the bot's own chat has all of it
+ * - none chosen: only a question to the channel (`botQuestions.test.ts`), though the bot's own chat has all of it
  * - each choice gives only itself, only in its Group, and only while the person may mention the bot
  * - an app only reads: a tool that acts is refused, and no card is raised
  * - folders: only those the owner named, to read; never the bot's own files folder, nor the whole computer
@@ -122,7 +122,7 @@ describe('what a bot may use in a Group', () => {
   it('is nothing until its owner chooses, though its own chat has it', async () => {
     await choose()
     const turn = await mentioned()
-    expect(turn.allow).toEqual([])
+    expect(turn.allow).toEqual(['question_ask'])
     expect([turn.may('web_search'), turn.may('files_read'), turn.may('thread_list')]).toEqual([false, false, false])
     expect((await turn.mail('search_mail')).isError).toBe(true)
     expect(sent).toEqual([])
@@ -136,12 +136,12 @@ describe('what a bot may use in a Group', () => {
   it('is only what was chosen, only in that Group, for that Group bot and for people who may mention it', async () => {
     await choose(['web'])
     const chosen = await mentioned()
-    expect([...chosen.allow].sort()).toEqual(['web_fetch', 'web_search'])
+    expect([...chosen.allow].sort()).toEqual(['question_ask', 'web_fetch', 'web_search'])
     expect([chosen.may('web_search'), chosen.may('files_read')]).toEqual([true, false])
     await chosen.end()
     for (const other of [{ groupId: elsewhere }, { bot: otherBot }, { by: hex('9') }]) {
       const turn = await mentioned(other)
-      expect(turn.allow, JSON.stringify(other)).toEqual([])
+      expect(turn.allow, JSON.stringify(other)).toEqual(['question_ask'])
       expect(turn.may('web_search')).toBe(false)
       await turn.end()
     }
@@ -155,7 +155,7 @@ describe('what a bot may use in a Group', () => {
     expect(read.isError, read.text).not.toBe(true)
     for (const refused of ['send_mail', 'list_mail']) expect((await turn.mail(refused)).isError, refused).toBe(true)
     // Offered by its own name: a Group turn has no catalogue to reach it through.
-    expect(turn.allow.filter((name) => !name.startsWith('mcp__'))).toEqual([])
+    expect(turn.allow.filter((name) => !name.startsWith('mcp__'))).toEqual(['question_ask'])
     expect(sent).toEqual(['mcp__Mail__search_mail'])
     expect(turn.asks()).toBe(0)
     expect(JSON.parse(turn.prepared.instructions!.split('\n')[0]!)).toMatchObject({ web: false, mcp: ['Mail'] })
@@ -175,7 +175,7 @@ describe('what a bot may use in a Group', () => {
     const view = await f.bots.service.fileAccessSet(bot, { add: { path: shared, access: 'readWrite' } }, setting.revision)
     await choose(['folders'])
     const turn = await mentioned()
-    expect([...turn.allow].sort()).toEqual(['files_list', 'files_read'])
+    expect([...turn.allow].sort()).toEqual(['files_list', 'files_read', 'question_ask'])
     const own = join(JSON.parse(ownFolder).own, 'attached.txt')
     mkdirSync(join(own, '..'), { recursive: true })
     writeFileSync(own, 'from the private chat')
@@ -223,7 +223,7 @@ describe('what a bot may use in a Group', () => {
     saved.bindings[0][field] = value
     writeFileSync(join(dir, 'bindings.json'), JSON.stringify(saved))
     const turn = await mentioned()
-    expect(turn.allow).toEqual([])
+    expect(turn.allow).toEqual(['question_ask'])
     expect(turn.may('web_search')).toBe(false)
   })
 
