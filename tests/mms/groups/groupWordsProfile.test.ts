@@ -12,6 +12,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
+import { fileBridgeStore, GroupBotBridge } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { setSharedShellPath } from '../../../src/mms/harness/shellPath'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
 import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
@@ -267,27 +269,56 @@ it('answers its private notices again when their thread’s meta.json is cut sho
   expect(onDisk('canary-notice9').length).toBeGreaterThan(0)
 }, 60_000)
 
-// As an earlier version left it: the turn that met the damaged file waits as `reconcile_failed`, and nothing was repaired.
-it('answers new mentions once the file is made again, and leaves a turn that waits for its owner as it is', async () => {
+// As an earlier version left the profile: the turn that met the damaged file stopped (`reconcile_failed`), the bridge waits
+// for it, and nothing was repaired. Over the real bridge and its file, as the app wires them; only the Group is scripted.
+it('answers a new mention at once beside a turn that stopped for its owner, and leaves that one as it is', async () => {
   const group = store.groupsThread('inv')
   const metaPath = join(main.threads.getThreadDir(group), 'meta.json')
+  const binding = { groupId: hex('a'), botId: hex('b'), mousseBotId: 'inv', allowed: [hex('e')] }
+  const mentions: Array<{ cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string }> = []
+  const say = (text: string) => mentions.push({ cursor: String(mentions.length + 1), channelId: hex('c'), messageId: (0xfeed00 + mentions.length).toString(16).padStart(32, '0'), memberId: hex('e'), sequence: String(mentions.length + 1), text })
+  const posted: string[] = []
+  const call = async (method: string, input: Record<string, string>) => {
+    if (method === 'groups.bots.mentions') return { mentions: mentions.filter((m) => Number(m.cursor) > Number(input.after ?? 0)) }
+    if (method === 'groups.channels.info') return { isGeneral: true, adminsOnly: false, botIds: [], memberIds: [] }
+    if (method === 'groups.info') return { bots: [{ botId: hex('b') }], channels: [], members: [] }
+    if (method === 'groups.history') return { messages: mentions.filter((m) => Number(m.sequence) < Number(input.before)) }
+    if (method === 'groups.bots.reply') { posted.push(input.text!); return {} }
+    throw new Error(method)
+  }
+  const kept = join(home, 'bridge-of-an-earlier-version')
+  // The app's own limits, so waiting for the stopped turn would take ten minutes.
+  const bridge = () => new GroupBotBridge({ call: call as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] }, engineGroupTurns({ engine: bots, store, replyWaitMs: 200 }), fileBridgeStore(kept, {}, () => vault))
+  const waiting = () => JSON.parse(readFileSync(join(kept, readdirSync(kept)[0]!), 'utf8')).asking as Array<{ messageId: string }>
+
   vi.mocked(main.claudeSubscription.chat).mockImplementationOnce((input) => new Promise((_resolve, reject) => { seen.push(input); input.signal?.addEventListener('abort', () => reject(new Error('stopped'))) }))
-  void mention('canary-stuck').catch(() => undefined)
-  await vi.waitFor(() => expect(seen.at(-1)!.prompt).toContain('canary-stuck'), { timeout: 15_000 })
+  // The scripted bot repeats the first canary it is shown, and a later turn is shown this message too.
+  say('Where is stalled-word?')
+  void bridge().poll(binding).catch(() => undefined)
+  await vi.waitFor(() => expect(seen.at(-1)!.prompt).toContain('stalled-word'), { timeout: 15_000 })
   const stuck = store.laneActivations('inv', 'chat', ['running'])[0].id
   await main.stop()
   const db = new DatabaseSync(files(home).find((path) => path.endsWith('bots.db'))!)
-  db.prepare("UPDATE bot_activations SET status = 'paused', end_reason = 'reconcile_failed' WHERE id = ?").run(stuck)
+  db.prepare("UPDATE bot_activations SET status = 'paused', end_reason = 'reconcile_failed', ended_at = NULL WHERE id = ?").run(stuck)
   db.close()
   writeFileSync(metaPath, '{"id":')
   await open()
   const turns = seen.length
-  expect(await mention('canary-after')).toEqual({ reply: 'Found canary-after' })
-  expect(seen.slice(turns).map((input) => input.prompt.includes('canary-stuck'))).toEqual([false])
-  expect(store.activation(stuck)).toMatchObject({ status: 'paused', endReason: 'reconcile_failed' })
+  say('Where is canary-after?')
+  const after = bridge()
+  const started = Date.now()
+  await after.poll(binding).catch(() => undefined)
+  expect(posted).toEqual(['Found canary-after'])
+  expect(Date.now() - started).toBeLessThan(15_000)
+  // Neither asked again, nor taken up, nor given up: its owner still decides.
+  for (let n = 0; n < 2; n++) await after.poll(binding).catch(() => undefined)
+  expect(seen.slice(turns).map((input) => input.prompt.lastIndexOf('canary-after') > input.prompt.lastIndexOf('stalled-word'))).toEqual([true])
+  expect(posted).toEqual(['Found canary-after'])
+  expect(store.activation(stuck)).toMatchObject({ status: 'paused', endReason: 'reconcile_failed', endedAt: null })
+  expect(waiting().map((one) => one.messageId)).toEqual([mentions[0]!.messageId])
   await saved()
-  expect([onDisk('canary-stuck'), onDisk('canary-after')]).toEqual([[], []])
-}, 60_000)
+  expect([onDisk('stalled-word'), onDisk('canary-after')]).toEqual([[], []])
+}, 90_000)
 
 // Archived with its bot, and its file can't be read or is another thread's: only a thread known as archived is brought back.
 it.each([['can’t be read now', (path: string) => { rmSync(path); mkdirSync(path) }, (path: string) => rmSync(path, { recursive: true })], ['is another thread’s', (path: string) => writeFileSync(path, JSON.stringify({ id: 'other', name: 'Other' })), () => {}]] as const)('leaves the details of an archived thread as they are when the file %s', (_how, damage, clear) => {
