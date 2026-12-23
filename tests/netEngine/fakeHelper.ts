@@ -386,11 +386,13 @@ export class FakeNetwork {
   candidates(from: string, to: string): string[] {
     const known = this.knownFor(from, to)
     const out: string[] = []
-    for (const route of [...known.owner, ...known.hints, ...(this.ofAccount(from, to) ? this.listensOn(to) : [])])
+    for (const route of [...known.owner, ...known.hints, ...(this.ofAccount(from, to) || this.nearby.has(to) ? this.listensOn(to) : [])])
       if (!out.includes(route) && (this.automatic(route) || known.approved.has(route))) out.push(route)
     return out
   }
 
+  /** By identity: on the same network, where a helper finds it with no address stored for it. */
+  readonly nearby = new Set<string>()
   /** The account's other computers are dialled with no peer stored, where the network finds them. */
   private ofAccount(from: string, to: string): boolean {
     const own = String(this.grants.get(from)?.get(to))
