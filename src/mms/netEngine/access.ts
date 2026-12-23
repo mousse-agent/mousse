@@ -642,7 +642,9 @@ export class EngineAccess {
     const out: NetEngineAccessAsk[] = []
     for (const [node, prompt] of this.prompts) {
       const row = this.port.peers.serving(node)
-      if (row) out.push({ node, request: prompt.id, name: row.name })
+      if (!row) continue
+      const access = this.port.peers.savedAccess(node)
+      out.push({ node, request: prompt.id, name: row.name, ...(access ? { access } : {}) })
     }
     return out
   }

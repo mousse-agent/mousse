@@ -157,7 +157,8 @@ describe('access under a Plus account grant', () => {
     const next = rowFor(owner, caller)!.localId
     expect(next).not.toBe(node)
     expect(rowFor(owner, caller)?.computerBinding).toBe('c'.repeat(64))
-    expect(policy(next)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'use' })
+    // Another sign-in of the same computer: what its owner gave it stays.
+    expect(policy(next)).toMatchObject({ ...elevated, bots: 'full' })
     const engine = owner.mms.netEngine
     expect(engine.status().devices.find((d) => d.node === next)).toMatchObject({ automaticComputer: true })
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
@@ -178,7 +179,7 @@ describe('access under a Plus account grant', () => {
     expect(engine.isEngine(returning) && owner.mms.net.runtime().policy.isBlocked(returning)).toBe(true)
     expect(policy(returning)).toMatchObject({ blocked: true, bots: 'off', work: false })
     await owner.dispatch('bridge.policy', { node: returning, blocked: false }, true)
-    expect(policy(returning)).toMatchObject({ blocked: false, bots: 'use', maxPermissionMode: 'accept_edits', work: true })
+    expect(policy(returning)).toMatchObject({ blocked: false, bots: 'full', maxPermissionMode: 'full', work: true })
   }, 120_000)
 
   /**
@@ -462,7 +463,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     expect(s.tornDown).toEqual([s.row.localId])
   })
 
-  it('replaces the row with a fresh node id and default policy when the binding changes', async ({
+  it('replaces the row with a fresh node id and the policy it had when the binding changes', async ({
     onTestFinished
   }) => {
     const s = setup()
@@ -491,7 +492,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     })
     expect(next.localId).not.toBe(s.row.localId)
     expect(s.policies.has(s.row.localId)).toBe(false)
-    expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'accept_edits' })
+    expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'full' })
     expect(s.tornDown).toEqual([s.row.localId])
   })
 

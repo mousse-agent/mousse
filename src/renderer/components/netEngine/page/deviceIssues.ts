@@ -10,6 +10,8 @@ export type DeviceIssue =
   | { kind: 'broken' }
   /** One way needs the owner while another carries the connection. */
   | { kind: 'way'; way: string; why: string }
+  /** Paired again, it may do less here than before, and nobody was asked. */
+  | { kind: 'less' }
   /** The Mousse ID linked it and this owner hasn't said it's theirs. */
   | { kind: 'new' }
   /** Another device here has its name and is newer: this one may be what is left of it from before. */
@@ -22,6 +24,7 @@ export const ISSUE_ORDER: Readonly<Record<DeviceIssue['kind'], 1 | 2 | 3>> = Obj
   no_way: 1,
   broken: 1,
   way: 2,
+  less: 2,
   new: 2,
   old_copy: 2,
   stale: 3
@@ -47,6 +50,7 @@ export function deviceIssues(
   if (view.online)
     for (const way of view.ways)
       if (way.way === 'ssh' && way.state === 'failed') issues.push({ kind: 'way', way: way.name, why: way.why ?? 'It couldn’t connect' })
+  if (view.engine?.hadAccess) issues.push({ kind: 'less' })
   if (isNew) issues.push({ kind: 'new' })
   return issues
 }
