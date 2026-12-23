@@ -18,6 +18,8 @@ import type { AgentBrowser, AgentBrowserOptions, AgentBrowserParkedAsk } from '.
 export function threadBrowserAsks(deps: {
   questions: UserQuestionService
   browser(): AgentBrowser | undefined
+  /** Whether the app that shows the tabs is still connected. */
+  hostAttached(): boolean
   /** The person did the step at the tab itself. */
   answer(record: OpenQuestionRecord): void
   /** Closes requests nothing would act on any more, and says so in the thread. */
@@ -42,7 +44,8 @@ export function threadBrowserAsks(deps: {
       const record = questions.openQuestionStore?.get(askId)
       if (record?.status !== 'open') return
       if (outcome === 'resumed') deps.answer(record)
-      else deps.close(record.threadId, 'tab_closed', [record])
+      // Every tab goes at once when Mousse stops or its window does; that is not a tab someone closed.
+      else deps.close(record.threadId, deps.hostAttached() ? 'tab_closed' : 'restarted', [record])
     }
   }
 }

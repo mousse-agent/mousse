@@ -507,6 +507,7 @@ export class MmsProfileServices {
       const asks = threadBrowserAsks({
         questions: this.questions,
         browser: () => this.agentBrowserInstance,
+        hostAttached: () => this.browserHost.attached,
         answer: (record) => this.orchestrator.answerBrowserStep(record),
         close: (threadId, reason, only) => this.orchestrator.closeOpenQuestions(threadId, reason, only)
       })

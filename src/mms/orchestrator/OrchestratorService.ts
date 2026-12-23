@@ -4039,7 +4039,7 @@ export class OrchestratorService extends EventEmitter {
     // Input (4) of the hold predicate: synchronous, in memory, never throws (it is read inside transactions).
     engine.store.setProviderBackgroundWork((threadId) => this.providerBackground.has(threadId))
     // Input (6): what the thread's agent left running (monitors, background commands, holds) or waits on a person for in
-    // its browser; each end tells it, and that turn's answer is the task's result.
+    // its browser (read from the open questions); each end tells it, and that turn's answer is the task's result.
     engine.store.setThreadBackgroundWork((threadId) => this.monitors?.has(threadId) === true || this.questions.browserAsks(threadId).length > 0)
     // Input (5): steers a live turn has not read yet become a follow-up turn only after its terminal write.
     engine.store.setUnreadSteers((threadId) => this.hasUnreadSteers(threadId))
@@ -4183,7 +4183,7 @@ export class OrchestratorService extends EventEmitter {
       const noun = lost ? 'request' : 'open question'
       const what = closed.length === 1 ? `The ${noun} "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} ${noun}s were`
       const why = reason === 'tab_closed' ? 'its browser tab closed'
-        : reason === 'restarted' ? 'Mousse restarted. Send a message to go on'
+        : reason === 'restarted' ? 'Mousse closed or restarted. Send a message to go on'
           : `the thread was ${reason}`
       this.noteProviderNotice(threadId, `${what} closed because ${why}.`, lost ? 'warning' : undefined)
     } catch (error) {

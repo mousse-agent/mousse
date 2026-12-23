@@ -6,6 +6,7 @@ import type { TerminalLocation } from './folderLabel'
 import { nativeTabLabel, nativeTabName, type NativeBrowserTab } from '../../shared/nativeBrowser'
 import { openNativeTab, selectNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
 import { showToast } from '../components/ui/Toast'
+import { isThreadShownOrOpening, openThread } from './openThread'
 
 export interface SurfaceChoice {
   id: Exclude<MainView, 'subagent' | 'extensionPanel'>
@@ -198,11 +199,15 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
   store.openSurfaceKind(kind)
 }
 
-/** Shows the active thread's browser beside the chat on `tabId`; a thread of another computer shows that computer's. */
-export function showBrowserTab(tabId: string): void {
+/**
+ * Shows a thread's browser beside its chat on `tabId`; a thread of another computer shows that computer's. The panel
+ * shows only the open thread's browser, so a thread shown beside the open one (a subagent, a side chat) opens first.
+ */
+export async function showBrowserTab(threadId: string, tabId: string): Promise<void> {
+  if (useAppStore.getState().activeThreadId !== threadId) await openThread(threadId)
   const store = useAppStore.getState()
-  const thread = store.threads.find((entry) => entry.id === store.activeThreadId)
-  if (!thread) return
+  const thread = store.threads.find((entry) => entry.id === threadId)
+  if (!thread || !isThreadShownOrOpening(threadId)) return
   if (thread.node) return store.openSurfaceKind('browser')
   void selectNativeTab(thread.id, tabId).catch(() => {})
   store.setMainView('browser')

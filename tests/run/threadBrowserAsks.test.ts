@@ -79,7 +79,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     daemons.push(d)
     const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => ({ id }) })
     // Wired as the profile does (`MmsProfileServices.agentBrowser`).
-    const asks = threadBrowserAsks({ questions: d.questions, browser: () => browser, answer: (record) => d.orch.answerBrowserStep(record), close: (threadId, reason, only) => d.orch.closeOpenQuestions(threadId, reason, only) })
+    const asks = threadBrowserAsks({ questions: d.questions, browser: () => browser, hostAttached: () => transport.attached, answer: (record) => d.orch.answerBrowserStep(record), close: (threadId, reason, only) => d.orch.closeOpenQuestions(threadId, reason, only) })
     browser = new AgentBrowser({ host: transport, parkHumanAsk: asks.park, onParkedAskEnded: asks.ended })
     d.orch.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
@@ -261,6 +261,16 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(await w.next()).toBeUndefined()
   })
 
+  it('closed when the app that shows the tabs goes: the thread says Mousse closed, not that someone closed the tab', async () => {
+    const w = world()
+    const id = await w.asked()
+    w.transport.shutdown()
+    expect(w.cards()).toEqual([])
+    expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'restarted' })
+    expect(w.notes()).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because Mousse closed or restarted. Send a message to go on.` })
+    expect(await w.next()).toBeUndefined()
+  })
+
   it('closed by a restart, which loses the tab: the thread says so and waits for a message', async () => {
     const w = world()
     const id = await w.asked()
@@ -269,7 +279,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     await waitFor(() => again.d.engine.openQuestions.get(id)!.status === 'closed', 'the request to close')
     expect(again.d.engine.openQuestions.get(id)).toMatchObject({ closeReason: 'restarted' })
     expect(w.cards(again.d)).toEqual([])
-    expect(w.notes(again.d)).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because Mousse restarted. Send a message to go on.` })
+    expect(w.notes(again.d)).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because Mousse closed or restarted. Send a message to go on.` })
     expect(again.deliver().wakes).toEqual([])
   })
 

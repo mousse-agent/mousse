@@ -3241,7 +3241,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 onComposerSubmitsChange={setQuestionAnswerSubmits}
                 sending={questionSending?.requestId === questionsSnapshot.requestId && questionSending.sending}
                 error={questionSending?.requestId === questionsSnapshot.requestId ? questionSending.error : null}
-                onOpenTab={showBrowserTab}
+                onOpenTab={(tabId) => {
+                  const threadId = questionAnswerThreadId(questionsSnapshot, activeThreadId)
+                  if (threadId) void showBrowserTab(threadId, tabId)
+                }}
                 onSubmit={(answers, attachments) => {
                   const requestId = questionsSnapshot.requestId
                   const threadId = questionAnswerThreadId(questionsSnapshot, activeThreadId)
