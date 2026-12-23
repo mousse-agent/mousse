@@ -227,29 +227,29 @@ describe('Clone on another computer', () => {
     // Started elsewhere: this computer, with view access only, sees that a sign-in waits, not its code.
     const viewed = await t.dispatch('sourceControl.status', { node: t.node })
     expect(viewed.providers[0].operation).toEqual({ id: 'op1', phase: 'code' })
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
+    await t.policy({ terminal: true })
     try {
       // Started from here: the code comes back, and with every status read after it.
       expect((await t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' })).operation).toEqual(operation)
       expect((await t.dispatch('sourceControl.status', { node: t.node })).providers[0].operation).toEqual(operation)
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: false })
+      await t.policy({ terminal: false })
     }
   }, 60_000)
 
   it('connects GitHub there only while that computer lets this one use its terminal', async () => {
     const connected = vi.spyOn(GitHubAccount.prototype, 'connect').mockResolvedValue({ id: 'github', name: 'GitHub', state: 'connected', account: 'me' })
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: false })
+    await t.policy({ terminal: false })
     const refused = await t.refused(t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' }))
     expect(refused.message).toMatch(/terminal/)
     expect(connected).not.toHaveBeenCalled()
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
+    await t.policy({ terminal: true })
     try {
       const status = await t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' })
       expect(status).toMatchObject({ state: 'connected', account: 'me' })
       expect(connected).toHaveBeenCalledWith(expect.objectContaining({ via: 'device' }))
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: false })
+      await t.policy({ terminal: false })
     }
   }, 60_000)
 })

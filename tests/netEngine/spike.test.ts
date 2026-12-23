@@ -36,7 +36,8 @@ import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../net/bridge/routed/terminalFixture'
-import { cleanupAll as cleanupV1, linked } from '../net/bridge/routed/routerFixture'
+import { linkedOverOldNet } from '../net/bridge/routed/oldNetFixture'
+import { cleanupAll as cleanupV1 } from '../net/bridge/routed/routerFixture'
 import { fakeLink, type CrossedMessage, sayHello } from './fakeLink'
 import { mousseVersion } from '../../src/mms/appVersion'
 import { remoteUpdatesFor } from '../../src/mms/updates/remoteUpdates'
@@ -760,7 +761,7 @@ describe('Bridge over an engine session, v1 off', () => {
 describe('a profile that joined another computer’s v1 network', () => {
   afterAll(cleanupV1)
   it('the Networking switch turns v1 back on, a start on its own does not, and v1 off this run asks for a restart', async () => {
-    const t = await linked()
+    const t = await linkedOverOldNet()
     const engine = t.caller.netEngine
     expect(t.caller.net.runtime().identity.isKeeper()).toBe(false)
     expect(t.caller.net.runtime().identity.joinedAnother()).toBe(true)

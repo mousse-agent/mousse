@@ -39,7 +39,7 @@ function connection() {
       name: () => 'owner',
       view: (_caller: unknown, ...rest: unknown[]) =>
         (t.owner.bridge as unknown as { openView(...args: unknown[]): ReturnType<BridgeProfileService['openView']> }).openView(
-          t.owner.net.session(t.callerNode).peer,
+          t.callerHere,
           ...rest
         )
     } as never)
