@@ -10,7 +10,7 @@
  * - whether an answer rests on memory outlives a restart and a cleared history; when it can't be kept, no memory is read,
  *   and when it can't be read, nothing is posted
  */
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -38,7 +38,7 @@ let bindings: BotBindings
 let memory: BotMemoryStore
 let notes: GroupNotes
 let vault: SecretCodec
-let locked: { protects?: boolean }
+let locked: { protects?: boolean; answers?: boolean }
 let domains: DomainHandlerRegistry
 let bot: string
 let account: string | undefined
@@ -462,6 +462,31 @@ describe('what an answer rests on', () => {
     }
     await again
     expect(asked).toBe(expected.length)
+    expect(after.posted).toEqual(expected)
+  })
+
+  it.each([[true, []], [false, ['From memory.']]])('waits encrypted, with what it rests on, and is held back once memory is off (%s), though the vault answers only later', async (off, expected) => {
+    await people()
+    await switchMemory(true)
+    const before = bridged(() => {
+      throw Object.assign(new Error('busy'), { code: 'busy' })
+    })
+    const polling = before.poll()
+    const turn = await running('botmsg:group-')
+    turn.use('group_memory_read')
+    await turn.end('From memory.')
+    await polling
+    const kept = readdirSync(join(dir, 'bridge')).map((name) => readFileSync(join(dir, 'bridge', name), 'utf8')).join('')
+    expect(kept).not.toContain('From memory.')
+    expect(kept).toContain(JSON.stringify(bindings.list()[0]!.tools))
+    if (off) await switchMemory(false)
+    await restart(true)
+    locked.answers = false
+    const after = bridged(() => ({}))
+    await after.poll()
+    expect(after.posted).toEqual([])
+    locked.answers = true
+    await after.poll()
     expect(after.posted).toEqual(expected)
   })
 
