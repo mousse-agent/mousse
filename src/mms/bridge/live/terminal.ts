@@ -8,7 +8,8 @@ export const TERMINAL_LIMITS: Partial<LiveViewLimits> = { maxChanges: 8192 }
 
 /**
  * One terminal: its scrollback once, then every chunk of output in order, none replaced by another, and in between
- * whether the reader's screen is the one in use (`here`): it answers what programs ask in the output from there on.
+ * whether the reader's screen is the one in use (`here`), which answers what programs ask in the output from there on,
+ * and the size they draw for from there on (`size`).
  */
 export class TerminalSource implements LiveSource {
   constructor(
@@ -25,7 +26,7 @@ export class TerminalSource implements LiveSource {
     if (found.alive && found.threadId !== owner) throw new NetError('stream_unknown')
     if (found.alive) {
       // By the lengths of the chunks the scrollback ends with, a reader tells what is new to it.
-      return { ptyId, alive: true, sequence: found.sequence, scrollback: ptyManager.getScrollback(ptyId), chunks: ptyManager.keptChunkLengths(ptyId), here: ptyManager.usedOn(ptyId, reader) }
+      return { ptyId, alive: true, sequence: found.sequence, scrollback: ptyManager.getScrollback(ptyId), chunks: ptyManager.keptChunkLengths(ptyId), ...ptyManager.usedOn(ptyId, reader) }
     }
     // One that ended says what it printed last while that is kept, and only to who may read its owner.
     const kept = ptyManager.terminalsOf(owner).some((one) => one.ptyId === ptyId)
@@ -45,8 +46,8 @@ export class TerminalSource implements LiveSource {
       sink.change('exit', 'pty.exit', { ptyId: payload.ptyId, exitCode: payload.exitCode, signal: payload.signal ?? null })
     }
     let uses = 0
-    const used = ({ ptyId, used }: PtyUse): void => {
-      if (ptyId === this.ptyId) sink.change(`used\n${++uses}`, 'pty.used', new ForReader((reader) => ({ ptyId, here: isUsed(used, reader) })))
+    const used = ({ ptyId, used, size }: PtyUse): void => {
+      if (ptyId === this.ptyId) sink.change(`used\n${++uses}`, 'pty.used', new ForReader((reader) => ({ ptyId, here: isUsed(used, reader), size })))
     }
     ptyManager.on('data', data)
     ptyManager.on('exit', exit)

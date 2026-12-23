@@ -9,6 +9,7 @@ import { programEnvironment } from './programEnvironment'
 import { WorkerHandle } from './WorkerHandle'
 import { countLineBreaks } from './terminalText'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
+import type { PtyOutput } from '../../shared/types'
 import { readProcessTable } from '../running/snapshot'
 import {
   ProcessLifecycleController,
@@ -81,12 +82,13 @@ export interface PtySession {
 /** This computer's windows, as a screen of a terminal; any other screen is a device's id. */
 const HERE = ''
 
-/** Another screen of a terminal is in use from now on, or none (`used` absent). */
+/** Another screen of a terminal is in use from now on, or none (`used` absent), or the terminal has another size. */
 export interface PtyUse {
   ptyId: string
   agentId: string
   threadId: string
   used?: string
+  size: { cols: number; rows: number }
 }
 
 /** Whether `screen` is the one in use; nothing when none is. */
@@ -420,21 +422,23 @@ export class PtyManager extends EventEmitter {
     try { this.followLast(session) } catch { /* the shell is ending */ }
   }
 
-  /** Whether `screen` is the one in use; nothing when none is known to be. */
-  usedOn(ptyId: string, screen = HERE): boolean | undefined {
-    return isUsed(this.sessions.get(ptyId)?.used, screen)
+  /** Whether `screen` is the one in use (nothing when none is known to be), and the size the terminal has. */
+  usedOn(ptyId: string, screen = HERE): Pick<PtyOutput, 'here' | 'size'> {
+    const session = this.sessions.get(ptyId)
+    return session ? { here: isUsed(session.used, screen), size: { cols: session.columns, rows: session.rows } } : {}
   }
 
   private followLast(session: PtySession): void {
-    const [used, size] = [...session.sizes].at(-1) ?? []
-    if (size && (size.cols !== session.columns || size.rows !== session.rows)) {
+    const [used, size = { cols: session.columns, rows: session.rows }] = [...session.sizes].at(-1) ?? []
+    const sized = size.cols !== session.columns || size.rows !== session.rows
+    if (sized) {
       session.pty.resize(size.cols, size.rows)
       session.columns = size.cols
       session.rows = size.rows
     }
-    if (used === session.used) return
+    if (!sized && used === session.used) return
     session.used = used
-    this.emit('used', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId, used } satisfies PtyUse)
+    this.emit('used', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId, used, size } satisfies PtyUse)
   }
 
   kill(ptyId: string): void {
