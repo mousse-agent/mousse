@@ -179,7 +179,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
       proven: () => undefined,
       refused: () => undefined
     }
-    await new EngineClient(outbound, { store: {} as never, verify: () => undefined, proof }).hello('probe')
+    await new EngineClient(outbound, { proof }).hello('probe')
   }
   const tunnelOpen = () => ({ t: 'tunnel.open', tunnel: randomBytes(16).toString('hex'), kind: 'ssh' })
 

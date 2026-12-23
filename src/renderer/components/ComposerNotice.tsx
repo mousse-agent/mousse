@@ -38,6 +38,8 @@ export interface ComposerNoticeProps {
   shortTitle?: string
   /** Quieter text after the title on the same line, cut to fit (the steered text, an approval's command). */
   detail?: string
+  /** Shows the whole title on more lines when one is too short: it says what to do, and nothing else does. */
+  wrap?: boolean
   /** The full wording, shown on hover. */
   tooltip?: string
   /** Replaces the tone icon (a paused run shows a pause glyph). */
@@ -101,12 +103,12 @@ function CopyErrorButton({ message, reference }: { message: string; reference: s
  * One notice: tone icon, one line, its actions, then jump and dismiss icons. An error's "Reference: <id>" (a generic
  * failure's) is left off the line: it shows on hover, and Copy copies it with the message.
  */
-export function ComposerNotice({ tone, title: fullTitle, shortTitle, detail, tooltip, icon, actions = [], onJump, jumpLabel = 'Show', onDismiss, label, priority }: ComposerNoticeProps) {
+export function ComposerNotice({ tone, title: fullTitle, shortTitle, detail, wrap, tooltip, icon, actions = [], onJump, jumpLabel = 'Show', onDismiss, label, priority }: ComposerNoticeProps) {
   const { text, reference } = tone === 'error' ? splitErrorReference(fullTitle) : { text: fullTitle, reference: undefined }
   const title = reference ? text : fullTitle
   const hover = tooltip ?? (detail ? `${title}: ${detail}` : title)
   return (
-    <div className="composer-notice" data-tone={tone} data-priority={priority} data-mousse-decision={priority === 'approval' ? '' : undefined} role="group" aria-label={label ?? title}>
+    <div className="composer-notice" data-tone={tone} data-wrap={wrap || undefined} data-priority={priority} data-mousse-decision={priority === 'approval' ? '' : undefined} role="group" aria-label={label ?? title}>
       <span className="composer-notice-icon">{icon ?? <ToneIcon tone={tone} />}</span>
       <span className="composer-notice-text" role={tone === 'error' ? 'alert' : 'status'} title={reference ? `${hover}\nReference ${reference}` : hover}>
         <span className="composer-notice-title">

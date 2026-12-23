@@ -488,7 +488,7 @@ describe('the first turn in a new worktree', () => {
       worktreePath: waiting, plan: { settings: [] },
       beforeCheckout: async () => { expect(await live()).toEqual([]) }
     })
-    const nextLease = waitAcquireExecutionLease(draft.directory, { source: 'test after checkout stops', maxAttempts: 200, retryDelayMs: 50 })
+    const nextLease = waitAcquireExecutionLease(draft.directory, { source: 'test after checkout stops', waitMs: 2_000 })
       .then(async (lease) => {
         try { expect(await live()).toEqual([]) } finally { releaseExecutionLeaseHandle(lease) }
       })

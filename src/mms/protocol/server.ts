@@ -17,7 +17,7 @@ import type { MousseMainService } from '../MousseMainService'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { FrameDecoder, encodeFrame, FrameDecodeError, FrameTooLargeError } from './framing'
 import { EventSequenceRing } from './eventRing'
-import { cleanupStaleUnixSocket, resolveLocalEndpoint, unlinkUnixSocketIfExists } from './endpoint'
+import { resolveLocalEndpoint, unlinkUnixSocketIfExists } from './endpoint'
 import { dispatchMethod } from './handlers'
 import { isQualifiedId } from '../../shared/threadRef'
 import { projectEventFor } from './threadVisibility'
@@ -246,8 +246,8 @@ export class MmsProtocolServer {
     // Cleared before the first await so a stop from here on is seen below.
     this.stopped = false
     if (platform === 'unix') {
-      // Only remove sockets proven stale; never unlink a live peer's active socket.
-      await cleanupStaleUnixSocket(home, this.opts.ownerToken)
+      // This service holds the home: a socket there was left by one that is gone.
+      unlinkUnixSocketIfExists(home)
     }
     if (this.stopping) throw new Error('Protocol server stopped while starting')
 

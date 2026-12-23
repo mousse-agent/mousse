@@ -41,7 +41,7 @@ describe('profile drain and durable scheduler ownership', () => {
   it('retains a composed failed close and removes the profile only after retry succeeds', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
     const root = ownedRoot(), home = join(root, 'home')
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false })
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: root })
     const host = main.getInstallationHost()!, profile = host.manager.create({ displayName: 'Close retry', slug: 'close-retry' })
     const services = await host.getProfileServices(profile.id)
     const close = vi.spyOn(services.scheduled, 'shutdown').mockRejectedValueOnce(new Error('owned close failed'))
@@ -61,7 +61,7 @@ describe('profile drain and durable scheduler ownership', () => {
   it('keeps the network database open until the network engine, whose rows are in it, has stopped', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
     const root = ownedRoot(), home = join(root, 'home')
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false })
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: root })
     const host = main.getInstallationHost()!, profile = host.manager.create({ displayName: 'Engine order', slug: 'engine-order' })
     const services = await host.getProfileServices(profile.id)
     const db = services.net.runtime().db.database
@@ -91,7 +91,7 @@ describe('profile drain and durable scheduler ownership', () => {
   it('fences and retains actual MCP discovery and profile request owners before profile removal', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
     const root = ownedRoot(), home = join(root, 'home')
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false })
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: root })
     const host = main.getInstallationHost()!, profile = host.manager.create({ displayName: 'Owned integration', slug: 'owned-integration' })
     const services = await host.getProfileServices(profile.id), profileRoot = services.getProfileHomeDir()
     const discoveryEntered = deferred(), releaseDiscovery = deferred(), requestEntered = deferred(), releaseRequest = deferred()
@@ -213,7 +213,7 @@ describe('profile drain and durable scheduler ownership', () => {
 
   it('awaits a composing runtime and fences the original caller before archive', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: false })
+    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root })
     const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
     const entered = deferred(), release = deferred(), initialize = MmsProfileServices.prototype.initialize
     vi.spyOn(MmsProfileServices.prototype, 'initialize').mockImplementation(async function (this: MmsProfileServices) {
@@ -237,7 +237,7 @@ describe('profile drain and durable scheduler ownership', () => {
 
   it('restores a fresh runtime when a metadata revision wins during archive drain', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: false })
+    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root })
     const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
     const original = await host.getProfileServices(bob.id), release = deferred()
     const work = original.runOwnedRequest('fixture-held', () => release.promise)
@@ -256,7 +256,7 @@ describe('profile drain and durable scheduler ownership', () => {
 
   it('opens a profile again by itself after its archive was refused, once the work that held it ends', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: false })
+    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root })
     const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
     const original = await host.getProfileServices(bob.id), release = deferred()
     // The archive gives up after a moment instead of 30 seconds.
@@ -278,7 +278,7 @@ describe('profile drain and durable scheduler ownership', () => {
 
   it('archives a profile while another computer waits on one of its runs', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: false })
+    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root })
     const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
     const services = await host.getProfileServices(bob.id)
     const thread = services.threads.createThread('Held')
@@ -296,7 +296,7 @@ describe('profile drain and durable scheduler ownership', () => {
 
   it('retains the installation lease through an already-admitted profile lifecycle action', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: true })
+    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root })
     const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
     await host.getProfileServices(bob.id)
     const entered = deferred(), release = deferred(), marker = join(root, 'lifecycle-action-finished.txt')

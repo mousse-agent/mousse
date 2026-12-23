@@ -104,23 +104,6 @@ export const REMOTE_BOT_METHODS: Readonly<Record<RemoteBotMethod, { capability: 
 export type { RemoteBotMethod }
 
 /**
- * The bot streams another device opens here, each for itself: the feed of the bots it reaches and one bot's chat. Both
- * stand apart from thread sharing; `remoteBotMethods`' gate admits them by the bot level and each bot's Devices.
- */
-export const BOT_STREAM_METHODS: Readonly<Record<'bridge.bots.open' | 'bridge.bot.open', { capability: NodeCapability; mutating: false }>> = Object.freeze({
-  'bridge.bots.open': { capability: 'read', mutating: false },
-  'bridge.bot.open': { capability: 'read', mutating: false }
-})
-
-/** What a bot stream's open answers: the stream, where it is now, and the `threadId` its records carry. */
-export interface RemoteBotStreamOpened {
-  descriptor: unknown
-  head: { epoch: number; seq: number }
-  kind: 'bots' | 'bot'
-  subject: string
-}
-
-/**
  * The version of each method above that this computer accepts, as `net.info` reports it (`bots`), so a device sends only
  * keys this computer knows: an older one refuses any other key. 2 for `bots.create`: `reach` (`RemoteBotReach`), which
  * this computer takes as `home_and_maker` whatever it says. An older computer reports none, and a device offers no
@@ -715,7 +698,7 @@ export function remoteBotSummary(bot: BotSummary): BotSummary {
 }
 
 /**
- * A bot as a phone's lists carry it (`MmsListsSource`): only its threads on this computer. A thread on a further
+ * A bot as a phone's lists carry it (`src/mms/bridge/live/lists.ts`): only its threads on this computer. A thread on a further
  * computer is named by this computer's own id for that computer, which a phone can't turn into a computer it reaches;
  * "Managing …", which names threads, then names only the threads left, and so does its presence.
  */
@@ -1162,12 +1145,6 @@ export function remoteBotMethods(options: {
    */
   madeBy?(botId: string, node: string): void
   /**
-   * Opens a bot stream for the calling device alone (`bridge.bots.open`, `bridge.bot.open`), after this gate: the
-   * device's bot level (any but Off) and, for one bot's chat, that bot in its reach. Absent: neither is offered.
-   * `caller`: who opened it, as the gate checked it (what the bots feed's `grant` is checked for).
-   */
-  openStream?(reader: NodeId, stream: { kind: 'bots' } | { kind: 'bot'; botId: string }, caller: RpcContext['caller']): Promise<RemoteBotStreamOpened>
-  /**
    * Files another device sends ahead of a message (`bots.stage`), each bound to the bot and the device that sent it.
    * Absent: `bots.stage` refuses, and a message names no staged file.
    */
@@ -1509,54 +1486,11 @@ export function remoteBotMethods(options: {
           throw new NetError('conflict', botActionRefusalText('bot_action_too_large'), { details: { reason: 'bot_action_too_large' } })
       }
   }
-  /**
-   * The bot streams: the bots feed and one bot's chat, each the caller's own. The same gate as every row: the bot level
-   * (at least Use) when the open is admitted and again as it runs; a bot it can't reach answers as one that is not
-   * there. Every read afterwards is checked again where the stream is served (`privateReadable` in the Bridge).
-   */
-  const streamMethod = (name: 'bridge.bots.open' | 'bridge.bot.open', open: NonNullable<typeof options.openStream>): RpcMethod => {
-    const botOf = (value: unknown): string | undefined => (name === 'bridge.bot.open' ? (value as { botId: string }).botId : undefined)
-    const check = (value: unknown, context: RpcContext): void => {
-      admit(context.caller.node, 'use')
-      const id = botOf(value)
-      if (id === undefined) return
-      reachable(id, context)
-      const port = options.bots()
-      if (!port) throw new NetError('conflict', 'Bots are unavailable on this computer.')
-      refusing(() => port.get(id))
-    }
-    return {
-      method: name,
-      family: 'bridge',
-      ...BOT_STREAM_METHODS[name],
-      ephemeral: true,
-      validate: (value) => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new NetError('bad_request')
-        const keys = Object.keys(value)
-        if (name === 'bridge.bots.open') {
-          if (keys.length) throw new NetError('bad_request')
-          return {}
-        }
-        if (keys.length !== 1 || !isBotId((value as { botId?: unknown }).botId)) throw new NetError('bad_request')
-        return { botId: (value as { botId: string }).botId }
-      },
-      authorize: check,
-      handle: async (value, context) => {
-        check(value, context)
-        const id = botOf(value)
-        return open(context.caller.node, id === undefined ? { kind: 'bots' } : { kind: 'bot', botId: id }, context.caller)
-      }
-    }
-  }
-  const streams = options.openStream
-    ? [streamMethod('bridge.bots.open', options.openStream), streamMethod('bridge.bot.open', options.openStream)]
-    : []
   const legacy = (): NonNullable<typeof options.legacyBrowser> => {
     if (!options.legacyBrowser) throw new NetError('conflict', 'The browser is unavailable on this computer.')
     return options.legacyBrowser
   }
   return [
-    ...streams,
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
     method('bots.browser.control', async (p, _port, context) => {
       if (!options.browser) throw new NetError('conflict', 'Browser unavailable')

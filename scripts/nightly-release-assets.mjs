@@ -80,7 +80,7 @@ export async function deleteReleaseIfOwned({ tag, version, runNumber, sha, getRe
   }
 }
 
-/** Every platform of a nightly: the ids of the jobs in nightly.yml that check, build and publish it, and its release files. */
+/** Every platform of a nightly: the ids of the jobs in nightly.yml that check, build and publish it, and its release files. macOS is checked where it is built. */
 export const NIGHTLY_PLATFORMS = [
   { name: 'Linux x64', checks: 'checks-linux', build: 'package-linux-x64', publish: ['publish', 'publish-feed-linux-x64'], files: (v) => [`Mousse-${v}.AppImage`, `mousse-cli-${v}-linux-x86_64.AppImage`, 'nightly-linux.yml'] },
   { name: 'Linux arm64', checks: 'checks-linux', build: 'package-linux-arm64', publish: ['publish-linux-arm64'], files: (v) => [`Mousse-${v}-arm64.AppImage`, `mousse-cli-${v}-linux-arm64.AppImage`, 'nightly-linux-arm64.yml'] },
@@ -88,14 +88,13 @@ export const NIGHTLY_PLATFORMS = [
   { name: 'Windows app arm64', checks: 'checks-windows', build: 'package-windows-arm64', publish: ['publish-windows-arm64'], files: (v) => [`Mousse.Setup.${v}-arm64.exe`, `Mousse.Setup.${v}-arm64.exe.blockmap`] },
   { name: 'Windows CLI x64', checks: 'checks-windows', build: 'package-windows-cli-x64', publish: ['publish-windows-cli-x64'], files: (v) => [`mousse-cli-${v}-win-x64.exe`] },
   { name: 'Windows CLI arm64', checks: 'checks-windows', build: 'package-windows-cli-arm64', publish: ['publish-windows-cli-arm64'], files: (v) => [`mousse-cli-${v}-win-arm64.exe`] },
-  { name: 'macOS arm64', checks: 'checks-mac', build: 'package-mac-arm64', publish: ['publish-mac-arm64'], files: (v) => [`Mousse-${v}-arm64.dmg`, `Mousse-${v}-arm64-mac.zip`, `Mousse-${v}-arm64-mac.zip.blockmap`, 'nightly-mac.yml'] }
+  { name: 'macOS arm64', checks: 'package-mac-arm64', build: 'package-mac-arm64', publish: ['publish-mac-arm64'], files: (v) => [`Mousse-${v}-arm64.dmg`, `Mousse-${v}-arm64-mac.zip`, `Mousse-${v}-arm64-mac.zip.blockmap`, 'nightly-mac.yml'] }
 ]
 
 /** The names nightly.yml gives the jobs that call another workflow: GitHub lists what they ran as `<name> / <job>`. */
 export const NIGHTLY_CALLS = {
   'checks-linux': 'Linux checks',
   'checks-windows': 'Windows checks',
-  'checks-mac': 'Mac checks',
   'package-linux-x64': 'Package Linux x64',
   'package-linux-arm64': 'Package Linux arm64',
   'package-windows-x64': 'Package Windows x64',
@@ -128,8 +127,7 @@ export function nightlyOutcomes({ version, needs, jobs, assets }) {
     if (publish.every((id) => result(id) === 'success')) {
       const missing = missingAssets(assets, files(version))
       if (missing.length > 0) return { name, outcome: 'failed', why: `not on the release: ${missing.join(', ')}` }
-      const why = checks === 'checks-mac' && result(checks) === 'skipped' ? 'its checks passed on our own Mac' : ''
-      return { name, outcome: 'published', why }
+      return { name, outcome: 'published', why: '' }
     }
     const reasons = []
     let onlyMachinesMissing = !name.startsWith('Linux')

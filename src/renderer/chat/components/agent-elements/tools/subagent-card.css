@@ -322,12 +322,14 @@ button.subagent-notice-row,
 }
 
 button.subagent-notice-row:hover,
+.subagent-notice-row[data-openable]:hover,
 .wake-notice-group > summary:hover {
   background: var(--ui-hover);
   color: var(--text-secondary);
 }
 
 button.subagent-notice-row:focus-visible,
+.subagent-notice-row[data-openable]:has(> .subagent-notice-toggle:focus-visible),
 .wake-notice-group > summary:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
@@ -417,8 +419,34 @@ button.subagent-notice-row:focus-visible,
   max-width: 100%;
 }
 
-button.subagent-notice-row:disabled {
-  cursor: default;
+/* The row's button: its last words, with the whole row to click. A link in the row's name stays above it. */
+.subagent-notice-row[data-openable] {
+  position: relative;
+}
+
+.subagent-notice-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.subagent-notice-toggle:focus-visible {
+  outline: none;
+}
+
+.subagent-notice-row[data-openable] > .subagent-notice-toggle::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  cursor: pointer;
+}
+
+.subagent-notice-name :is(a, button) {
+  position: relative;
+  z-index: 1;
 }
 
 .subagent-notice-words {
@@ -435,8 +463,8 @@ button.subagent-notice-row:disabled {
   overflow-wrap: anywhere;
 }
 
-/* A note is an agent's words: prose, not output. */
-.subagent-notice-words[data-kind="note"] {
+/* A note or a message is an agent's words: prose, not output. */
+.subagent-notice-words:is([data-kind="note"], [data-kind="message"]) {
   font-family: var(--font-sans);
   font-size: 12.5px;
 }
@@ -480,8 +508,19 @@ button.subagent-notice-row:disabled {
   transform: rotate(180deg);
 }
 
+/* As wide as the row they open under, so a long one is cut there instead of running past it. */
+.wake-notice-group::details-content {
+  align-self: stretch;
+  min-width: 0;
+}
+
 .wake-notice-group-items {
   padding-inline-start: 21px;
+}
+
+/* The group already reaches past the column by its rows' padding; a row inside ends where it does. */
+.wake-notice-group-items .subagent-notice {
+  margin-inline-end: 0;
 }
 
 /* A row whose result could not be read from the subagent's computer: the row, then its retry at the end. */
@@ -608,4 +647,94 @@ button.subagent-notice-row:disabled {
 
 .subagent-card-review-more:hover {
   color: var(--text-primary);
+}
+
+/* An agent's message in a thread (AgentMessageRow): the note's row with the start of the words after the sender, opening
+   on the whole message as Markdown with its files and images. */
+.agent-message {
+  width: 100%;
+  min-width: 0;
+}
+
+.agent-message .subagent-notice {
+  min-width: 0;
+}
+
+.agent-message .subagent-notice-openable {
+  width: 100%;
+}
+
+/* The sender stays readable: the start of the words is what gives way. */
+.agent-message .subagent-notice-row[data-openable] > .subagent-notice-name {
+  flex: 0 0 auto;
+  max-width: 60%;
+}
+
+.agent-message .subagent-notice-toggle {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-message-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.agent-message-link:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.agent-message-link:focus-visible {
+  border-radius: 4px;
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.subagent-notice-words[data-kind="message"] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(60vh, 480px);
+  white-space: normal;
+}
+
+.subagent-notice-words[data-kind="message"][hidden] {
+  display: none;
+}
+
+/* A tall message scrolls: its files keep their size, and start where its words do. */
+.subagent-notice-words[data-kind="message"] > * {
+  flex: 0 0 auto;
+}
+
+.subagent-notice-words[data-kind="message"] .chat-user-image-carousel {
+  align-self: flex-start;
+  margin-left: 0;
+}
+
+/* Its actions sit at the end of its line, whose words make room while they show, so the message takes one line. */
+.agent-message-item {
+  position: relative;
+}
+
+.agent-message-item > .chat-message-toolbar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  height: 26px;
+  padding: 0;
+}
+
+.agent-message-item:is(:hover, :focus-within, :has(> .chat-message-toolbar[data-pinned])) .subagent-notice-row {
+  max-width: calc(100% - 190px);
 }

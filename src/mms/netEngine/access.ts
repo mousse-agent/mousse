@@ -131,8 +131,8 @@ const only = (header: EngineMessage['header'], keys: readonly string[]): boolean
  *   never happens in a direction its owner removed until that owner asks again. A message may only narrow: "not
  *   granted" ends this computer's use of the other, "not used" is noted on the row, and a removal ends the pairing.
  * - `access.changed`: what the receiver may do at the sender, or where it can reach it, may have changed, so it asks
- *   again. Said after each change, and whenever an exchange opens: the change itself may have cut the one before (a
- *   grant's edit ends the calls open under it), with what was being said on it.
+ *   again, for what it was refused too. Said after each change, and whenever an exchange opens: the change itself may
+ *   have cut the one before (a grant's edit ends the calls open under it), with what was being said on it.
  */
 export class EngineAccess {
   private readonly clients = new Map<NodeId, AccessLink>()

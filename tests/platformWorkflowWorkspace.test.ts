@@ -261,7 +261,7 @@ async function agentFixture() {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const root = ownedTemp('mousse-workflow-agents-')
   const homeDir = join(root, 'home')
-  const main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true })
+  const main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const services = await main.getProfileServices(alice.id)

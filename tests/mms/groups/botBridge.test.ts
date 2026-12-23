@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { GROUP_BOT_METHODS, type BotMention, type GroupCalls, type GroupMethod } from '../../../src/shared/groups'
+import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
 import {
   GroupBotBridge,
   fileBridgeStore,
@@ -283,17 +284,254 @@ describe('GroupBotBridge review fixes', () => {
       expect(() => failing.save(binding, { cursor: '6', handled: [], pending: [] })).toThrow()
       expect(fileBridgeStore(dir).load(binding).cursor).toBe('5')
       expect(fileBridgeStore(dir).load(other).cursor).toBe('9')
-      // A corrupt file stops polling and is kept.
+      // A corrupt file stops polling for good. What it held is not left readable.
       const file = join(dir, readdirSync(dir).find((f) => f.includes(other.botId))!)
       writeFileSync(file, '{not json')
       expect(() => fileBridgeStore(dir).load(other)).toThrow()
-      expect(readFileSync(file, 'utf8')).toBe('{not json')
+      expect(() => fileBridgeStore(dir).load(other)).toThrow()
+      expect(readFileSync(file, 'utf8')).not.toContain('not json')
+      expect(fileBridgeStore(dir).load(binding).cursor).toBe('5')
       // Retired bindings are pruned.
       fileBridgeStore(dir).prune([binding])
       expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(1)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('GroupBotBridge: no reply text on disk', () => {
+  const secret = 'canary-reply-5c1d'
+  /** An OS vault: XOR stands in for its cipher, so that the text itself is nowhere in what it returns. */
+  const vault = (on: { now: boolean }): SecretCodec => {
+    const flip = (bytes: Buffer) => Buffer.from(bytes.map((b) => b ^ 0x5a))
+    return {
+      canEncrypt: () => on.now,
+      osProtected: () => on.now,
+      encrypt: (plain) => (on.now ? flip(Buffer.from(plain)) : null),
+      decrypt: (stored) => (on.now ? flip(stored).toString() : null)
+    }
+  }
+  const folder = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    return dir
+  }
+  const onDisk = (dir: string) => readdirSync(dir).filter((f) => readFileSync(join(dir, f)).includes(secret))
+  const reply = (dispatched: boolean, n = 1) => ({ opId: `group-reply-${messageId(n)}`, channelId, memberId: owner, mousseBotId: binding.mousseBotId, text: secret, dispatched })
+  const name = `${groupId}-${botId}.json`
+  const posted = (fake: ReturnType<typeof fakeGroups>) => fake.calls('groups.bots.reply').map((i) => (i as { text: string }).text)
+
+  it('keeps a reply through a restart, encrypted, and posts it once', async () => {
+    const dir = folder()
+    const on = { now: true }
+    const store = () => fileBridgeStore(dir, {}, () => vault(on))
+    store().save(binding, { handled: [], pending: [reply(false)] })
+    expect(onDisk(dir)).toEqual([])
+    const fake = fakeGroups()
+    // The vault does not answer at first: the reply waits, and is not lost.
+    on.now = false
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    expect(posted(fake)).toEqual([])
+    on.now = true
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+    expect(store().load(binding).pending).toEqual([])
+  })
+
+  it('never writes the text without an OS vault, and forgets it with a restart instead of posting anything else', async () => {
+    const dir = folder()
+    const none = () => fileBridgeStore(dir, {}, () => vault({ now: false }))
+    const running = none()
+    running.save(binding, { handled: [], pending: [reply(false)] })
+    expect(onDisk(dir)).toEqual([])
+    expect(running.load(binding).pending).toEqual([reply(false)])
+    const fake = fakeGroups()
+    const restarted = none()
+    await new GroupBotBridge(fake.groups, turns(), restarted).poll(binding)
+    expect(posted(fake)).toEqual([])
+    expect(restarted.load(binding)).toMatchObject({ pending: [], uncertain: [reply(false).opId] })
+    // While it runs, it is posted as ever.
+    running.save(binding, { handled: [], pending: [reply(false, 2)] })
+    await new GroupBotBridge(fake.groups, turns(), running).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+  })
+
+  it('keeps what is encrypted while the vault does not answer, through a save and a restart', async () => {
+    const dir = folder()
+    const on = { now: true }
+    const store = () => fileBridgeStore(dir, {}, () => vault(on))
+    store().save(binding, { handled: [], pending: [reply(false)] })
+    const fake = fakeGroups()
+    const real = fake.groups.call.getMockImplementation()!
+    // Read with the vault. It goes before the save, and the reply is refused for a pass.
+    fake.groups.call.mockImplementationOnce((async () => {
+      throw Object.assign(new Error('pass'), { code: 'pass_required' })
+    }) as never)
+    const running = store()
+    const load = running.load
+    await new GroupBotBridge(fake.groups, turns(), { ...running, load: (b) => {
+      const state = load(b)
+      on.now = false
+      return state
+    } }).poll(binding)
+    fake.groups.call.mockImplementation(real)
+    expect(onDisk(dir)).toEqual([])
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    on.now = true
+    const calls = fake.calls('groups.bots.reply').length
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    expect(posted(fake).slice(calls)).toEqual([secret])
+    expect(store().load(binding).pending).toEqual([])
+  })
+
+  it('loses nothing when the vault comes and goes between saves, or when a file cannot be replaced', () => {
+    const dir = folder()
+    const on = { now: false }
+    let locked = false
+    const files = { rename: (from: string, to: string) => {
+      if (locked) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      renameSync(from, to)
+    } }
+    const store = fileBridgeStore(dir, files, () => vault(on))
+    const afterRestart = () => {
+      on.now = true
+      return fileBridgeStore(dir, {}, () => vault(on)).load(binding).pending.map((p) => p.text)
+    }
+    const state = { handled: [], pending: [reply(false)] }
+    store.save(binding, state)
+    // The vault answers for one read, whose write fails: the text is still in memory.
+    on.now = locked = true
+    expect(() => store.load(binding)).toThrow('EBUSY')
+    // Another bot's file is written meanwhile. That says nothing of this one.
+    locked = false
+    store.save({ ...binding, botId: '9'.repeat(32) }, { handled: [], pending: [reply(false, 3)] })
+    on.now = false
+    expect(store.load(binding).pending[0]!.text).toBe(secret)
+    // It answers for one more, and is gone before the next save of what that read gave.
+    on.now = true
+    const read = store.load(binding)
+    on.now = false
+    store.save(binding, { ...read, pending: read.pending.map((p) => ({ ...p, dispatched: true })) })
+    expect(afterRestart()).toEqual([secret])
+    // Saved while it answers, then again without it, from the same state.
+    store.save(binding, { handled: [], pending: [reply(false, 2)] })
+    on.now = false
+    store.save(binding, { handled: ['x'], pending: [reply(true, 2)] })
+    expect(onDisk(dir)).toEqual([])
+    expect(afterRestart()).toEqual([secret])
+  })
+
+  it('lets a leftover file that cannot be deleted stop no bot, and deletes it later', () => {
+    const dir = folder()
+    writeFileSync(join(dir, `gone-${name}.tmp`), secret)
+    writeFileSync(join(dir, name), JSON.stringify({ cursor: '4', handled: [], pending: [reply(false)] }))
+    let locked = true
+    const store = fileBridgeStore(dir, { remove: (path) => {
+      if (locked) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      rmSync(path)
+    } }, () => vault({ now: true }))
+    expect(() => store.convert()).toThrow('EBUSY')
+    expect(store.load(binding)).toMatchObject({ cursor: '4', pending: [{ text: secret }] })
+    expect(onDisk(dir)).toEqual([`gone-${name}.tmp`])
+    locked = false
+    store.load(binding)
+    expect(onDisk(dir)).toEqual([])
+  })
+
+  it('encrypts what waited in memory once the vault answers', () => {
+    const dir = folder()
+    const on = { now: false }
+    const store = fileBridgeStore(dir, {}, () => vault(on))
+    store.save(binding, { handled: [], pending: [reply(false)] })
+    on.now = true
+    expect(store.load(binding).pending[0]).toMatchObject({ text: secret })
+    expect(fileBridgeStore(dir, {}, () => vault(on)).load(binding).pending[0]).toMatchObject({ text: secret })
+    expect(onDisk(dir)).toEqual([])
+  })
+
+  it('leaves a damaged file unreadable, and one that cannot be converted stops only its own bot', () => {
+    const dir = folder()
+    const elsewhere = { ...binding, botId: '9'.repeat(32) }
+    writeFileSync(join(dir, name), `{"handled":[],"pending":[{"text":"${secret}`)
+    writeFileSync(join(dir, `${groupId}-${elsewhere.botId}.json`), JSON.stringify({ cursor: '3', handled: [], pending: [] }))
+    const busy = fileBridgeStore(dir, { rename: () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }) } }, () => vault({ now: true }))
+    expect(() => busy.convert()).toThrow('EBUSY')
+    expect(busy.load(elsewhere).cursor).toBe('3')
+    expect(() => busy.load(binding)).toThrow('EBUSY')
+    const store = fileBridgeStore(dir, {}, () => vault({ now: true }))
+    store.convert()
+    expect(onDisk(dir)).toEqual([])
+    expect(() => store.load(binding)).toThrow('Unreadable')
+  })
+
+  it.each([
+    ['the person may no longer mention the bot', { allowed: [] as string[] }],
+    ['another bot is bound', { mousseBotId: 'mousse-bot-2' }]
+  ])('drops a restored reply when %s, also while it cannot be read', async (_when, change) => {
+    for (const answers of [true, false]) {
+      const dir = folder()
+      const on = { now: true }
+      const store = () => fileBridgeStore(dir, {}, () => vault(on))
+      store().save(binding, { handled: [], pending: [reply(false)] })
+      on.now = answers
+      const fake = fakeGroups()
+      await new GroupBotBridge(fake.groups, turns(), store(), () => ({ ...binding, ...change })).poll(binding)
+      on.now = true
+      await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+      expect([posted(fake), store().load(binding).pending]).toEqual([[], []])
+    }
+  })
+
+  it('settles a reply handed over before the restart by its ID, also when its text is gone', async () => {
+    const dir = folder()
+    const none = () => fileBridgeStore(dir, {}, () => vault({ now: false }))
+    const fake = fakeGroups()
+    fake.loseNextReply()
+    const running = none()
+    running.save(binding, { handled: [], pending: [reply(false)] })
+    await new GroupBotBridge(fake.groups, turns(), running).poll(binding)
+    const restarted = none()
+    await new GroupBotBridge(fake.groups, turns(), restarted).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+    const state = restarted.load(binding)
+    expect([state.pending, state.uncertain]).toEqual([[], undefined])
+  })
+
+  it.each([true, false])('converts files with plain text before anything else, with an OS vault: %s', async (protectedNow) => {
+    const dir = folder()
+    const other = `${groupId}-${'9'.repeat(32)}.json`
+    const plain = JSON.stringify({ cursor: '7', handled: ['x'], pending: [reply(false)] })
+    for (const file of [name, other, `${name}.tmp`]) writeFileSync(join(dir, file), plain)
+    const codec = () => vault({ now: protectedNow })
+    // It fails at first: the files stay as they were, and nothing is used meanwhile.
+    const full = fileBridgeStore(dir, { rename: () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }) } }, codec)
+    expect(() => full.load(binding)).toThrow('ENOSPC')
+    expect(readFileSync(join(dir, name), 'utf8')).toBe(plain)
+    const store = fileBridgeStore(dir, {}, codec)
+    // As the service does at its start, with no bot bound.
+    store.convert()
+    expect(onDisk(dir)).toEqual([])
+    expect(store.load(binding)).toMatchObject({ cursor: '7', handled: ['x'], pending: [{ text: secret, dispatched: false }] })
+    // The one of a binding that is not in use too, and the file a write left behind.
+    expect(onDisk(dir)).toEqual([])
+    expect(readdirSync(dir).sort()).toEqual([name, other].sort())
+    const fake = fakeGroups()
+    await new GroupBotBridge(fake.groups, turns(), store).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+  })
+
+  it('does not take the sealed text of another binding or reply', () => {
+    const dir = folder()
+    const store = fileBridgeStore(dir, {}, () => vault({ now: true }))
+    store.save(binding, { handled: [], pending: [reply(false)] })
+    const { sealed } = (JSON.parse(readFileSync(join(dir, name), 'utf8')) as { pending: { sealed: string }[] }).pending[0]!
+    const elsewhere = { ...binding, botId: '9'.repeat(32) }
+    writeFileSync(join(dir, `${groupId}-${elsewhere.botId}.json`), JSON.stringify({ handled: [], pending: [{ ...reply(false), text: undefined, sealed }] }))
+    writeFileSync(join(dir, name), JSON.stringify({ handled: [], pending: [{ ...reply(false, 2), text: undefined, sealed }] }))
+    expect(store.load(elsewhere).pending[0]!.text).toBeUndefined()
+    expect(store.load(binding).pending[0]!.text).toBeUndefined()
   })
 })
 
@@ -358,7 +596,9 @@ describe('GroupBotBridge: mentions before the first read', () => {
           g.read.push(i.channelId)
           if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
           const all = rows.filter((r) => r.channelId === i.channelId)
-          return { channelId: i.channelId, head: String(all.length), messages: all.filter((r) => BigInt(r.sequence) < BigInt(i.before)).slice(-12) }
+          const page = all.filter((r) => BigInt(r.sequence) < BigInt(i.before)).slice(-12)
+          // As the client does: which bot wrote a message, and whom it mentions, only when asked for.
+          return { channelId: i.channelId, head: String(all.length), messages: 'includeMeta' in i ? page : page.map(({ botId: _bot, mentions: _mentions, ...row }) => row) }
         }
         case 'groups.bots.mentions': {
           if (g.botRefused) throw Object.assign(new Error('bot pass'), { code: g.botRefused })

@@ -35,7 +35,7 @@ async function fixture() {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const root = mkdtempSync(join(tmpdir(), 'mousse-platform-host-')); roots.push(root)
   const homeDir = join(root, 'home')
-  const main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true })
+  const main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
@@ -147,7 +147,7 @@ describe('production platform composition through framed MMS', () => {
       const aliceServices = await f.main.getProfileServices(f.alice.id), bobServices = await f.main.getProfileServices(f.bob.id)
       expect(aliceServices.platform).not.toBe(bobServices.platform)
     } finally { await f.close() }
-    const reloaded = await MousseMainService.create({ homeDir: f.homeDir, repoRoot: f.root, requireOwnership: false, headless: true })
+    const reloaded = await MousseMainService.create({ homeDir: f.homeDir, repoRoot: f.root, headless: true })
     try {
       const alice = await reloaded.getProfileServices(f.alice.id)
       expect(alice.platform.agentDefinitions.get(agentId).systemPrompt).toBe('Alice private instructions')

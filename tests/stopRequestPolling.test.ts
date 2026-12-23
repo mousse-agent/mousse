@@ -62,11 +62,11 @@ describe('removing stop requests nobody will read', () => {
   })
 
   it('leaves other files in the home alone', () => {
-    const other = join(home, 'mms.runtime.json')
+    const other = join(home, 'mms.owner.json')
     writeFileSync(other, '{}')
     age(other, STALE_STOP_REQUEST_MS + 1_000)
     removeStaleStopRequests(home, 'token-own')
-    expect(readdirSync(home)).toEqual(['mms.runtime.json'])
+    expect(readdirSync(home)).toEqual(['mms.owner.json'])
   })
 
   it.each(['hard links', 'exclusive creates', 'newer request'] as const)('preserves a fresh stop request with %s', (restore) => {

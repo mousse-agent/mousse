@@ -43,7 +43,6 @@ async function owner(
   options: {
     caps?: NodeCapability[]
     maxMode?: PermissionMode
-    connectionEvent?: ConstructorParameters<typeof OwnerRoutes>[0]['connectionEvent']
   } = {}
 ) {
   const f = await fixture(options.caps ?? COMPUTER)
@@ -55,8 +54,7 @@ async function owner(
     rpc: f.targetRpc,
     policy,
     audit,
-    track: (work) => work,
-    connectionEvent: options.connectionEvent
+    track: (work) => work
   }).register()
   await f.connect()
   const protocolEvents: Array<{ type: string; data: unknown; threadId?: string }> = []
@@ -262,7 +260,7 @@ describe('a routed call runs as a person on another computer', () => {
       f.mms.orchestrator.listQueue(t.id).find((item) => item.id === queued.item.id)
     ).toMatchObject({ permissionMode: 'ask' })
     const steer = vi
-      .spyOn(f.mms.orchestrator, 'steerThreadOrEnqueueExternal')
+      .spyOn(f.mms.orchestrator, 'steerThreadOrEnqueue')
       .mockReturnValue({ steered: false, queued: true })
     await ok('orchestrator.steer', { threadId: t.id, text: 'also this' })
     expect(steer).toHaveBeenCalledWith(

@@ -32,23 +32,25 @@ export type FullAccessAsker = 'rule' | 'hook' | 'setting' | 'maybe' | 'unknown'
 const ASKED_FOR_CODES: ReadonlySet<unknown> = new Set(['outside_reads_blocked', 'memory_paused', 'org_ask_ceiling'])
 
 /**
- * Whether the ask is Claude Code's own check on a removal it finds too wide, or cannot follow: the one check of its own
- * that still asks while it bypasses permissions. It has the code `wide_removal`, or no code when the target is a loop
- * variable, a command's output or a `*` after a `cd`; those are known by their words alone, and any other words ask.
+ * Whether the ask is one of Claude Code's own checks, whatever it checks: a removal it finds too wide, a command it
+ * cannot be sure it read as the shell will, a file it protects. Such a check says why in words. It has no code, or
+ * `wide_removal`; the other codes this kind of ask comes with are a choice of the user's (`ASKED_FOR_CODES`), so a code
+ * Mousse does not know may be one too. Without words it is no sure sign either: Claude Code leaves them out while a
+ * setting blocks reads outside the working folder, also for a command that only might read there.
  */
-function ownRemovalCheck({ decisionReason: reason, decisionReasonCode: code, blockedPath }: ClaudeAskFacts): boolean {
-  if (typeof reason !== 'string' || !reason || blockedPath) return false
-  return code === 'wide_removal' || (code === undefined && /^Dangerous rm(dir)? operation\b/.test(reason))
+function ownCheck({ decisionReason: reason, decisionReasonCode: code }: ClaudeAskFacts): boolean {
+  return typeof reason === 'string' && reason !== '' && (code === undefined || code === 'wide_removal')
 }
 
 /**
  * Who, if anyone, is behind a call Claude Code asks about although it bypasses permissions. Undefined when it is
- * Claude Code's own check on a removal, or an MCP tool's wish: Full access runs such a call without asking. Everything
+ * one of Claude Code's own checks, or an MCP tool's wish: Full access runs such a call without asking. Everything
  * else asks, also what Mousse does not know.
  *
- * The shapes are those Claude Code 2.1.351 and 2.1.354 send (`tests/claudeFullAccessAsk.test.ts` lists them). Some hide
+ * The shapes are those Claude Code 2.1.351 to 2.1.355 send (`tests/claudeFullAccessAsk.test.ts` lists them). Some hide
  * the user's part, and `sources` (what the user's settings hold, read only then) decides them:
  * - its own check hides a hook that asked as well and a blocked read in the same command;
+ * - its own check hides that a rule of the user's refuses a file the command reads or writes: allowed, it would run;
  * - a long command in which its own check found something can read the same whether or not a rule matched as well;
  * - an MCP tool that needs a person reads the same whether or not a hook asked as well. A rule would be named.
  */
@@ -63,7 +65,7 @@ export function fullAccessAsker(facts: ClaudeAskFacts, sources: () => ClaudeAskS
     case 'subcommandResults': {
       const held = sources()
       if (held.blockedReads) return 'maybe'
-      if (ownRemovalCheck(facts)) return held.hooks || (type === 'subcommandResults' && held.rules) ? 'maybe' : undefined
+      if (ownCheck(facts)) return held.hooks || held.deniedFiles || (type === 'subcommandResults' && held.rules) ? 'maybe' : undefined
       // Without a reason no check of its own found anything in the parts of the command, so only rules can have asked.
       return type === 'subcommandResults' && code === undefined && !facts.decisionReason ? 'rule' : 'unknown'
     }

@@ -1,13 +1,13 @@
 /**
  * After the tray's Quit, the background service really ends, and Mousse opened again meanwhile waits for it instead of
- * failing. A stopping service closes its endpoint first and keeps the home (its lease and readiness record) until its
+ * failing. A stopping service closes its endpoint first and keeps the home (its lock and record) until its
  * work has drained, so for a while a new window client finds a service that holds the home but cannot be reached.
  *
  * Real services run in this process; only how the window client starts a service is replaced, so the "new" service is
  * another in-process daemon over the same home.
  */
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,8 +17,8 @@ import { GuiMmsController, type GuiMmsConnectionState } from '../src/main/mms/Gu
 import { stopServiceForQuit } from '../src/main/mms/stopServiceForQuit'
 import { runDaemonForeground } from '../src/cli/commands/service'
 import { type DaemonLifecycleState } from '../src/cli/daemonShutdown'
-import { getMmsRuntimePath, readRuntimeRecord, readStopRequest, resolveRuntimeStatus } from '../src/cli/mmsRuntime'
-import { readOwnerRecord, resolveOwnerStatus } from '../src/mms/ownership/MmsOwnerLease'
+import { readStopRequest } from '../src/cli/mmsRuntime'
+import { readOwnerRecord, runningService } from '../src/mms/ownership/MmsOwnerLease'
 
 vi.setConfig({ testTimeout: 90_000 })
 
@@ -63,8 +63,8 @@ describe('Quit, then open Mousse again', () => {
     return running
   }
   const ready = async (home: string): Promise<string> => {
-    await vi.waitFor(() => expect(resolveRuntimeStatus(home).record).toBeTruthy(), { timeout: 60_000, interval: 50 })
-    return readRuntimeRecord(home)!.token
+    await vi.waitFor(() => expect(runningService(home)?.endpoint).toBeTruthy(), { timeout: 60_000, interval: 50 })
+    return readOwnerRecord(home)!.token
   }
   /** A window client whose service start runs another in-process daemon over the home. */
   const reopenedApp = (home: string) => {
@@ -100,11 +100,10 @@ describe('Quit, then open Mousse again', () => {
 
     const drain = holdServiceStops()
     await stopServiceForQuit(quitting, home)
-    // What the reopened app found on Windows: the endpoint closed, the readiness record and the lease still there.
+    // What the reopened app found on Windows: the endpoint closed, the service still there.
     await vi.waitFor(async () => expect(await endpointAccepts(readOwnerRecord(home)!.endpoint!)).toBe(false), { timeout: 10_000 })
-    expect(existsSync(getMmsRuntimePath(home))).toBe(true)
     expect(readStopRequest(home, firstToken)).not.toBeNull()
-    expect(resolveOwnerStatus(home).record?.token).toBe(firstToken)
+    expect(runningService(home)?.token).toBe(firstToken)
 
     const app = reopenedApp(home)
     let connected = false
@@ -120,7 +119,7 @@ describe('Quit, then open Mousse again', () => {
     const hello = await starting
     expect(app.spawn).toHaveBeenCalledTimes(1)
     expect(app.gui.connected).toBe(true)
-    expect(readRuntimeRecord(home)?.token).not.toBe(firstToken)
+    expect(readOwnerRecord(home)?.token).not.toBe(firstToken)
     expect(hello.instanceId).toBeTruthy()
     expect(app.states).not.toContain('failed')
     expect(app.errors).toEqual([])

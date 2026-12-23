@@ -704,6 +704,22 @@ describe('a call that takes too long', () => {
     expect(sent).toBe(1)
   }, 60_000)
 
+  it('gives a change to a queued message 15 seconds, so its row is not held for a computer that never answers', async () => {
+    const thread = t.thread()
+    const limits: Array<number | undefined> = []
+    const held = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: { deadlineMs?: number }) => {
+        if (method !== 'routed.queue.remove') return real.rpc(method, params, options)
+        limits.push(options.deadlineMs)
+        throw new NetError('deadline_exceeded')
+      }
+    }))
+    await withClient(held, () =>
+      t.refused(t.dispatch('queue.remove', { threadId: t.qualified(thread.id), itemId: 'q-1' }))
+    )
+    expect(limits).toEqual([15_000])
+  }, 60_000)
+
   it('keeps a file access refusal on a legacy pairing, including after a timeout', async () => {
     const bots = t.owner.personalBots!
     const start = vi.spyOn(bots, 'enqueueChat').mockResolvedValueOnce(undefined as never)

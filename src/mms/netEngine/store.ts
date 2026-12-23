@@ -1,10 +1,10 @@
 import { computerIdOf } from '../identity/computer'
+import type { StatementSync } from 'node:sqlite'
 import { isAgentReach, type BridgeReach } from '../../shared/net/local'
 import { normalizePermissionMode } from '../../shared/permissionMode'
 import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
-import { newId, type NodeId, type StreamId } from '../../shared/net'
-import { parsePrivateKey } from '../bridge/remote/privateStreams'
+import { newId, type NodeId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
 import { accessLowered, accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
@@ -433,12 +433,6 @@ const whenPaired = (change: EnginePeerChange): EnginePeerChange =>
 /** The states `isServingState` refuses, as an SQL list. */
 const NOT_SERVING = "'removing','removed','key_replaced','replaced','ended'"
 
-/** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
-export const streamBoundElsewhere = (): NetError =>
-  new NetError('conflict', 'This stream is read through another connection.', {
-    details: { reason: 'stream_bound_elsewhere' }
-  })
-
 /** The owner's Allow on one Pair with IP request (`EnginePeerStore.directChoice`). */
 export interface EngineDirectChoice {
   request: string
@@ -470,9 +464,8 @@ function directChoiceOf(row: Record<string, unknown> | undefined): EngineDirectC
 }
 
 /**
- * The engine's rows in this profile's `net.db`: one per pairing (`net_engine_peers`) and the binding of each
- * stream this computer reads from one of them (`net_engine_streams`). They live in `net/`, so Start over moves
- * them aside with the rest of the network.
+ * The engine's rows in this profile's `net.db`: one per pairing (`net_engine_peers`). They live in `net/`, so Start over
+ * moves them aside with the rest of the network.
  */
 /** The desktop projection of paired and account grants. A row's local id names one pairing incarnation. */
 export class DeviceRegistry {
@@ -514,7 +507,7 @@ export class DeviceRegistry {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL,had_access TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL,had_access TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -802,10 +795,11 @@ export class DeviceRegistry {
     })
   }
 
+  /** Asked several times for every call and every batch of a live view, so it is prepared once. */
+  private byLocalId?: StatementSync
   get(localId: NodeId): EnginePeerRow | undefined {
-    const row = this.db.database
-      .prepare('SELECT * FROM net_engine_peers WHERE local_id=?')
-      .get(localId)
+    this.byLocalId ??= this.db.database.prepare('SELECT * FROM net_engine_peers WHERE local_id=?')
+    const row = this.byLocalId.get(localId)
     return row ? toRow(row) : undefined
   }
 
@@ -1257,11 +1251,13 @@ export class DeviceRegistry {
     this.db.transaction(() => {
       const proven = this.computerColumn(into) ?? others.map((node) => this.computerColumn(node)).find(Boolean)
       for (const other of others) {
-        // Of the lists kept for both, the ones it sent last.
+        // Of the copies kept for both (its lists, a thread), the ones it sent last.
         this.db.database
-          .prepare('DELETE FROM remote_lists_cache WHERE node=? AND saved_at<(SELECT saved_at FROM remote_lists_cache WHERE node=?)')
+          .prepare(
+            'DELETE FROM remote_copies WHERE node=? AND EXISTS (SELECT 1 FROM remote_copies AS newer WHERE newer.node=? AND newer.subject=remote_copies.subject AND newer.saved_at>remote_copies.saved_at)'
+          )
           .run(into, other)
-        for (const table of ['remote_thread_order', 'remote_thread_opened', 'remote_lists_cache']) {
+        for (const table of ['remote_thread_order', 'remote_thread_opened', 'remote_copies']) {
           this.db.database.prepare(`UPDATE OR IGNORE ${table} SET node=? WHERE node=?`).run(into, other)
           this.db.database.prepare(`DELETE FROM ${table} WHERE node=?`).run(other)
         }
@@ -1296,13 +1292,13 @@ export class DeviceRegistry {
   }
 
   /**
-   * The last step of a pairing the other side ended, in one transaction: what that device read and saved here goes;
-   * its access, this computer's own copies of its threads and the row, as `ended`, stay for the next pairing with it.
+   * The last step of a pairing the other side ended, in one transaction: what that device saved here goes;
+   * its access and the row, as `ended`, stay for the next pairing with it.
    */
   endRow(localId: NodeId): void {
     this.db.transaction(() => {
       this.db.charge(16)
-      this.dropRows(localId, true, true)
+      this.dropRows(localId, true)
       this.db.database
         .prepare(
           "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,regrant=NULL,addresses=NULL,reach=NULL,typed=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
@@ -1330,9 +1326,8 @@ export class DeviceRegistry {
   }
 
   /**
-   * The last step of a removal (§5.4 step 3), in one transaction: the pairing's policy, the streams read from it
-   * and their bindings, the private streams it read here, its call aliases, its artifacts and its hub threads go;
-   * the row stays as a `removed` tombstone.
+   * The last step of a removal (§5.4 step 3), in one transaction: the pairing's policy, its call aliases and its
+   * artifacts go; the row stays as a `removed` tombstone.
    *
    * `keepAccess`: nobody removed that computer. Only what linked it here by itself is over (it or this computer left the
    * Mousse ID account, its binding there changed, automatic computers were turned off), so what its owner chose for it is
@@ -1463,32 +1458,8 @@ export class DeviceRegistry {
     })
   }
 
-  /** The pairing a stream is read from, if it is bound to one. */
-  binding(stream: StreamId): NodeId | undefined {
-    return this.db.database
-      .prepare('SELECT peer_local_id FROM net_engine_streams WHERE stream=?')
-      .get(stream)?.peer_local_id as NodeId | undefined
-  }
-
-  /**
-   * Binds `stream` to the pairing `localId`, in the caller's transaction (with the stream's descriptor). A stream
-   * already bound to another pairing is refused with `stream_bound_elsewhere`.
-   */
-  bind(stream: StreamId, localId: NodeId): void {
-    this.db.transaction(() => {
-      const held = this.binding(stream)
-      if (held === localId) return
-      if (held) throw streamBoundElsewhere()
-      this.db.charge(1)
-      this.db.database.prepare('INSERT INTO net_engine_streams VALUES(?,?)').run(stream, localId)
-    })
-  }
-
-  /**
-   * Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. `keepOwn`: not
-   * what this computer keeps for itself of that device's threads.
-   */
-  private dropRows(localId: NodeId, keepPolicy = false, keepOwn = false): void {
+  /** Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. */
+  private dropRows(localId: NodeId, keepPolicy = false): void {
     const database = this.db.database
     const has = (table: string): boolean =>
       !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
@@ -1498,21 +1469,6 @@ export class DeviceRegistry {
     // What the pairing said of itself (its version, whether it updates itself).
     if (has(ENGINE_PRESENCE_TABLE))
       database.prepare(`DELETE FROM ${ENGINE_PRESENCE_TABLE} WHERE node=?`).run(localId)
-    if (!keepOwn) {
-      for (const row of database
-        .prepare('SELECT stream FROM net_engine_streams WHERE peer_local_id=?')
-        .all(localId))
-        streams.add(String(row.stream))
-      database.prepare('DELETE FROM net_engine_streams WHERE peer_local_id=?').run(localId)
-    }
-    if (has('bridge_thread_streams'))
-      for (const row of database
-        .prepare('SELECT thread_id,stream FROM bridge_thread_streams')
-        .all())
-        if (parsePrivateKey(String(row.thread_id))?.reader === localId) {
-          streams.add(String(row.stream))
-          database.prepare('DELETE FROM bridge_thread_streams WHERE thread_id=?').run(row.thread_id)
-        }
     if (has('net_rpc_aliases'))
       database.prepare('DELETE FROM net_rpc_aliases WHERE caller=?').run(localId)
     if (has('net_bridge_artifacts')) {
@@ -1524,8 +1480,6 @@ export class DeviceRegistry {
     }
     if (has('net_bridge_artifact_uploads'))
       database.prepare('DELETE FROM net_bridge_artifact_uploads WHERE caller=?').run(localId)
-    if (!keepOwn && has('net_bridge_hub_threads'))
-      database.prepare('DELETE FROM net_bridge_hub_threads WHERE target=?').run(localId)
     for (const stream of streams) dropStream(this.db, stream)
   }
 }

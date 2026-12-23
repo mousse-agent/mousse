@@ -141,6 +141,11 @@ export class ReplyPages {
     for (const [id, entry] of [...this.held]) if (entry.caller === caller) this.drop(id)
   }
 
+  /** What devices may read changed for more than one: every held result goes. */
+  dropAll(): void {
+    for (const id of [...this.held.keys()]) this.drop(id)
+  }
+
   /** The computers that have a result waiting. */
   callers(): NodeId[] {
     this.expire()
