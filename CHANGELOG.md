@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done there or hand the tab back, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
+- When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done, hand the tab back or the sign-in page closes itself, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
@@ -26,6 +26,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
 - After you pair two computers again, opening something on the other one works right away. Before, it could hang for up to a minute although the computer showed as connected.
+- Pictures in replies from another computer's thread now update when the file changes there, once you open the thread again or scroll back to them.
 - A Claude sign-in of a local proxy that hit its limit no longer shows as "Sign-in expired" when Mousse may not read its usage. It shows its last known limits, or "Limit reached".
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.
 - A computer that another one of your Mousse ID turned away too early now tries again by itself. Before, it stayed offline until Mousse restarted.
@@ -39,6 +40,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Tagging a bot in a Group works also when Mousse was slow to start. Before, the tag could go out as plain words that no bot saw.
 - A bot that an earlier version had silenced in a Group answers again when you tag it. Before, it stayed silent until you removed it and added it again.
 - Phones and computers on other networks connect directly again, instead of always through the relay.
+- On networks with IPv6, your computer no longer gives your paired devices the address it always keeps. It gives them only the one that changes from time to time.
 - Computers paired by invitation over your own relay now connect directly by themselves.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.

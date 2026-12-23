@@ -13,7 +13,8 @@ import type { AgentBrowser, AgentBrowserOptions, AgentBrowserParkedAsk } from '.
  * | dismissed                | the person skipped it                          | free, or still the person's    | told it was not done                 |
  * | withdrawn                | the agent took it back                         | free, or still the person's    | nothing more                         |
  * | closed (stop, archive, delete) | the thread stopped                       | free, or still the person's    | nothing                              |
- * | closed (`tab_closed`, `restarted`) | the tab is gone                      | gone                           | nothing; the thread says why         |
+ * | closed (`tab_closed`)    | the tab closed, by itself or by a person       | gone                           | told once: it may be done; look and go on |
+ * | closed (`restarted`)     | Mousse closed or restarted                     | gone                           | nothing; the thread says why         |
  */
 export function threadBrowserAsks(deps: {
   questions: UserQuestionService
