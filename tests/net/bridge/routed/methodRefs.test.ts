@@ -82,7 +82,7 @@ describe('method declarations', () => {
     expect(PROTOCOL_METHOD_REFS['bots.remote.grantOpen']).toMatchObject({ params: { bots: ['recipients[]'] } })
     for (const method of ['bots.marks.list', 'bots.marks.set'] as const) expect(PROTOCOL_METHOD_REFS[method], method).toMatchObject({ result: { bots: ['marks{}'] } })
     // R11–R13: thread rows' pointers and answering bot, the reordered threads, a transfer's thread.
-    expect(PROTOCOL_METHOD_REFS['threads.list']).toMatchObject({ result: { pointers: expect.arrayContaining(['threads[].runsOn', 'threads[].startedFrom.agent.thread']) } })
+    expect(PROTOCOL_METHOD_REFS['threads.list']).toMatchObject({ result: { pointers: expect.arrayContaining(['threads[].startedFrom.agent.thread']), computers: ['threads[].runsOn'] } })
     expect(PROTOCOL_METHOD_REFS['threads.reorder']).toMatchObject({ result: { threads: ['all[].id'] } })
     expect(PROTOCOL_METHOD_REFS['runs.transfers']).toMatchObject({ result: { threads: ['transfers[].targetThreadId'] } })
     expect(PROTOCOL_METHOD_REFS['threads.create']).toMatchObject({ params: { bots: ['answeredAs.botId'] }, result: { bots: expect.arrayContaining(['thread.answeredAs.botId']) } })

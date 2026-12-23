@@ -442,6 +442,8 @@ export interface PullRequestFoundRow {
   url: string
   /** "#123" */
   number: string
+  /** `owner/repo`, for a pull request that is not of the folder's repository. */
+  repository?: string
   /** The pull request's number, for merging or closing it. */
   value: number
   /** The branch it merges into, as named in the merge prompt. */
@@ -496,7 +498,7 @@ export function pullRequestRow(
   lookup: GitPullRequestLookup | null,
   status: GitStatusSnapshot | null,
   detail: PullRequestDetail | null = null,
-  link: Pick<ThreadPullRequestLink, 'number'> | null = null,
+  link: Pick<ThreadPullRequestLink, 'number' | 'url'> | null = null,
   worktreeThread = false
 ): PullRequestRow | null {
   if (!lookup) return null
@@ -514,7 +516,7 @@ export function pullRequestRow(
 function foundRow(
   pullRequest: GitPullRequestInfo,
   detail: PullRequestDetail | null,
-  link: Pick<ThreadPullRequestLink, 'number'> | null,
+  link: Pick<ThreadPullRequestLink, 'number' | 'url'> | null,
   worktreeThread: boolean
 ): PullRequestFoundRow {
   const open = pullRequest.state === 'open'
@@ -529,7 +531,8 @@ function foundRow(
   const review = verdict && (verdict.key === 'approved' || verdict.key === 'changes_requested' || verdict.key === 'review_required')
     ? { label: verdict.label, tone: verdict.tone }
     : null
-  const linked = link?.number === pullRequest.number
+  // By address as well: another repository can have a pull request of the same number.
+  const linked = link !== null && link.number === pullRequest.number && link.url.toLowerCase() === pullRequest.url.toLowerCase()
   return {
     kind: 'found',
     url: pullRequest.url,
@@ -548,6 +551,13 @@ function foundRow(
     tooltip: [title ? `${number} ${title}` : number, review?.label, checks?.label].filter(Boolean).join('\n'),
     ariaLabel: ['Pull request ' + number, title, suffix?.toLowerCase(), review?.label.toLowerCase(), checks?.spoken].filter(Boolean).join(', ')
   }
+}
+
+/** The row of a linked pull request of another repository: it says which, and has no Merge or Close. */
+export function elsewherePullRequestRow(detail: PullRequestDetail): PullRequestFoundRow {
+  const row = foundRow(detail, detail, null, false)
+  const repository = detail.identity.nameWithOwner
+  return { ...row, repository, merge: null, linked: true, tooltip: `${repository}${row.tooltip}`, ariaLabel: `${row.ariaLabel}, in ${repository}` }
 }
 
 /**
@@ -594,7 +604,7 @@ export function pullRequestRows(
   lookup: GitPullRequestLookup | null,
   status: GitStatusSnapshot | null,
   detail: PullRequestDetail | null = null,
-  link: Pick<ThreadPullRequestLink, 'number'> | null = null,
+  link: Pick<ThreadPullRequestLink, 'number' | 'url'> | null = null,
   worktreeThread = false
 ): PullRequestFoundRow[] {
   const row = pullRequestRow(lookup, status, detail, link, worktreeThread)

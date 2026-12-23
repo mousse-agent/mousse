@@ -4024,7 +4024,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A run named with a thread is that thread's, or there is none.
       const threadId = asOptionalString(p.threadId, 256)
       if (!run || (threadId !== undefined && run.threadId !== threadId)) throw new DomainRpcError('run_not_found', 'Run not found', { runId })
-      return { run }
+      // What the run runs on, once its turn started: a computer that follows it shows that, never its own default.
+      const bound = ctx.mms.runEngine.bindingForRun(runId)
+      if (!bound) return { run }
+      const model = storedSelection(ctx, { instanceId: bound.instanceId, llmProvider: '', model: bound.model, ...(bound.effort ? { effort: bound.effort } : {}) })
+      const name = ctx.mms.harness?.modelName(model.instanceId, model.model)
+      return { run, model: { ...model, ...(name ? { name } : {}) } }
     }
     case 'runs.events': {
       const p = isObject(params) ? params : {}
@@ -4485,29 +4490,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Subagents whose thread is gone come apart from `subagents`, so a client that does not know them lists only
       // live ones; the transcript still draws their cards from them.
-      const callerNode = ctx.connection?.bridgeCaller?.node
-      const localize = <T extends { computer?: { node: string; name: string; online: boolean; ref?: string; lastError?: string; stopRequested?: true; local?: true } }>(rows: readonly T[]): T[] => {
-        if (!callerNode) return [...rows]
-        return rows.map((row) => {
-          const computer = row.computer
-          if (!computer || computer.local) return row
-          const ref = computer.ref ? parseQualifiedId(computer.ref) : undefined
-          const sameRef = ref?.node === callerNode
-          if (computer.node !== callerNode && !sameRef) return row
-          return {
-            ...row,
-            computer: {
-              ...computer,
-              ...(sameRef ? { ref: ref.id } : {}),
-              local: true as const
-            }
-          }
-        })
-      }
       return {
         threadId,
-        subagents: localize(buildSubagentView(sources, threadId)),
-        removed: localize(buildRemovedSubagentView(sources, threadId))
+        subagents: buildSubagentView(sources, threadId),
+        removed: buildRemovedSubagentView(sources, threadId)
       }
     }
     case 'agents.list': {
@@ -6647,12 +6633,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
       }
       // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
-      // thread's messages link.
+      // thread is linked to or its messages link.
       const threadId = asOptionalString(p.threadId, 256)
       if (threadId !== undefined) {
-        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-        if (!await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
-          throw new DomainRpcError('pull_request_not_linked', 'No message of that thread links this pull request.', { threadId })
+        const thread = ctx.mms.threads.getThread(threadId)
+        if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        if (!sameLinkedPullRequest(thread.pullRequest, { host, nameWithOwner, number }) && !await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
+          throw new DomainRpcError('pull_request_not_linked', 'That thread is not linked to this pull request, and none of its messages link it.', { threadId })
       }
       const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
       notePullRequestStates(ctx, [detail])
