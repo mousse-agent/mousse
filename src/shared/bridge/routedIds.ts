@@ -218,15 +218,19 @@ function replaceAt(
 }
 
 /**
- * The record of a thread's `startedFrom` names a project of the computer that asked (`node`), not of
- * the one that runs the thread: it is qualified with that node, and left alone when it is this one.
+ * The computer that started a thread or last sent in it (`startedFrom`, `sentFrom`), as this computer names it: the
+ * owner's `node` is its private pairing id for that computer, and `computer`, the public id, says which one it is, so a
+ * thread started from here is known as this computer's. The project it names is that computer's, not the owner's: it is
+ * qualified with that computer, and left alone when it is this one.
  */
-function qualifyStartedFrom(value: Record<string, unknown>, context: QualifyContext): unknown {
-  const startedFrom = value.startedFrom
-  if (!isRecord(startedFrom) || typeof startedFrom.projectId !== 'string') return value
-  const origin = typeof startedFrom.node === 'string' ? startedFrom.node : undefined
-  if (!origin || origin === context.self || parseQualifiedId(startedFrom.projectId)) return value
-  return { ...value, startedFrom: { ...startedFrom, projectId: qualifyId(origin, startedFrom.projectId) } }
+function qualifyFrom(value: Record<string, unknown>, key: string, context: QualifyContext): Record<string, unknown> {
+  const from = value[key]
+  if (!isRecord(from) || typeof from.node !== 'string') return value
+  const place = typeof from.computer === 'string' ? context.placeOf?.(from.computer) : undefined
+  const node = (place === 'here' ? context.self : place) ?? from.node
+  const projectId = typeof from.projectId === 'string' && node !== context.self ? ensureQualified(node, from.projectId) : from.projectId
+  if (node === from.node && projectId === from.projectId) return value
+  return { ...value, [key]: { ...from, node, ...(projectId === undefined ? {} : { projectId }) } }
 }
 
 /**
@@ -239,6 +243,9 @@ function qualifyStartedFrom(value: Record<string, unknown>, context: QualifyCont
 function isRemoteAgentFrom(parent: Record<string, unknown>, key: string, inner: unknown): boolean {
   return key === ROUTED_KEY_RULE.pointers.agentFrom && parent.kind === 'agent' && isRecord(inner) && typeof inner.node === 'string'
 }
+
+/** The fields `qualifyFrom` names. */
+const FROM_KEYS: readonly string[] = [ROUTED_KEY_RULE.pointers.startedFrom, ROUTED_KEY_RULE.pointers.sentFrom]
 
 /** Keys whose objects are threads or projects, so that their `id` is an id of one. */
 const ID_OBJECT_KEYS = ROUTED_KEY_RULE.objects
@@ -273,7 +280,7 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
       if (next !== inner) set(key, next)
       continue
     }
-    if (key === ROUTED_KEY_RULE.pointers.startedFrom) continue
+    if (FROM_KEYS.includes(key)) continue
     if (isRemoteAgentFrom(value, key, inner)) continue
     // A reference to a thread or project is identified `thread:<id>` / `project:<id>`.
     if (key === ROUTED_KEY_RULE.reference && isRecord(inner) && typeof inner.id === 'string') {
@@ -302,8 +309,7 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
     const next = walk(inner, context, depth + 1, transcript && !TOOL_KEYS.has(key))
     if (next !== inner) set(key, next)
   }
-  const result = out ?? value
-  return ROUTED_KEY_RULE.pointers.startedFrom in result ? qualifyStartedFrom(result, context) : result
+  return FROM_KEYS.reduce((result, key) => (key in result ? qualifyFrom(result, key, context) : result), out ?? value)
 }
 
 function rewritePaths(value: unknown, paths: RefPaths | undefined, context: QualifyContext): unknown {

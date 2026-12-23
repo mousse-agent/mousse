@@ -1701,6 +1701,8 @@ export interface SubagentWorkspaceBinding {
  */
 export interface ThreadStartedFrom {
   node: string
+  /** That device's public id, when it proved one: `node` is this computer's own name for it, which no other computer knows. */
+  computer?: ComputerId
   projectId?: string
   /**
    * Set when an agent on that device started the thread (a routed `threads.create` marked as an agent's): the sender's
@@ -1721,6 +1723,8 @@ export interface ThreadStartedFrom {
 /** The computer a thread's latest routed message came from. */
 export interface ThreadSentFrom {
   node: string
+  /** Its public id, as in `ThreadStartedFrom`. */
+  computer?: ComputerId
 }
 
 /**

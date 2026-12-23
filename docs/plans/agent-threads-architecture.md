@@ -111,7 +111,7 @@ What a marked call does on the owner, compared with the same call from a person:
 | Steer into a run with a looser mode | allowed up to the device limit | refused (`ceiling_exceeded`), as on one computer |
 | `sentFrom` / `run.sent_from`, audit row | written | written, with actor `agent` |
 
-Stored sender for a message from another computer: `origin.from {node, thread, run, title}` with `origin.threadId` unset, and a rewrite rule beside `qualifyStartedFrom`: unchanged on other computers, a plain local id on the computer named by `node`. A thread an agent on another computer started records `startedFrom.agent {thread, title, mode}` and leaves `createdByThreadId` unset; a foreign id there would be rewritten to a thread that does not exist.
+Stored sender for a message from another computer: `origin.from {node, thread, run, title}` with `origin.threadId` unset, and a rewrite rule beside `qualifyFrom`: unchanged on other computers, a plain local id on the computer named by `node`. A thread an agent on another computer started records `startedFrom.agent {thread, title, mode}` and leaves `createdByThreadId` unset; a foreign id there would be rewritten to a thread that does not exist.
 
 **Agent reach**, a per-device setting on the owner (`net_node_policy`): which threads agents on that device may *change*: nothing, threads they started (default), or all threads. It is computed at each call from the owner's own `startedFrom.node`, so a change takes effect at once. It governs marked calls only and is a policy for honest callers, not a boundary. Reads are not marked and follow the device's ordinary read access.
 
