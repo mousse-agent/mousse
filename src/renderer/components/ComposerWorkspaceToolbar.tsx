@@ -23,6 +23,7 @@ import { remoteReason } from '../lib/remoteComputers'
 import { ProjectIcon } from './ProjectIcon'
 import { shortPath } from './newThreadPickerLogic'
 import { shortenPathMiddle } from '../lib/projectTooltip'
+import { openDevice } from '../lib/settingsNavigation'
 import { branchSearchAria, localBranchNames } from './sideCard/gitSectionLogic'
 import '../styles/composer-workspace.css'
 import { errorText } from '../lib/errorText'
@@ -31,7 +32,7 @@ import { errorText } from '../lib/errorText'
 export interface ComposerDeviceProps {
   /** This computer's name. */
   localName: string
-  /** The user's devices; phones and disconnected ones are left out of the menu. */
+  /** The user's devices; phones are left out of the menu. */
   devices: readonly Device[]
   /** Computers that stopped sharing their threads with this one: named in the menu, not offered. */
   notSharing?: ReadonlySet<string>
@@ -708,21 +709,26 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
             <div className="composer-workspace-menu-label" aria-hidden="true">Run on</div>
             {run.map((option, index) => {
               const RowIcon = option.id === LOCAL_RUN_ON_ID ? Laptop : Server
+              const elsewhere = option.fix && !option.active
               return (
                 <button
                   key={option.id}
                   ref={(element) => { menu.itemRefs.current[index] = element }}
                   type="button"
-                  role="menuitemradio"
+                  role={elsewhere ? 'menuitem' : 'menuitemradio'}
                   tabIndex={-1}
-                  aria-checked={option.active}
-                  className="composer-workspace-menu-item"
+                  aria-checked={elsewhere ? undefined : option.active}
+                  className={`composer-workspace-menu-item${option.fix ? ' fix' : ''}`}
                   data-node={option.id === LOCAL_RUN_ON_ID ? '' : option.id}
-                  disabled={option.disabled && !option.offline}
-                  aria-disabled={option.offline}
+                  disabled={option.disabled && !option.note}
+                  aria-disabled={(option.note && !option.fix) ? true : undefined}
                   title={option.reason}
-                  aria-label={option.projects ? menuRowLabel(option.name, option.reason) : undefined}
-                  onClick={option.offline ? undefined : () => {
+                  aria-label={option.projects || option.fix ? menuRowLabel(option.name, option.reason) : undefined}
+                  onClick={option.note && !option.fix ? undefined : () => {
+                    if (option.fix) {
+                      menu.close()
+                      return openDevice(option.id)
+                    }
                     // A computer whose list could not be read: the list is read again, and the menu stays open on it.
                     if (option.projects === 'failed') return device.onRetryProjects?.(option.id)
                     device.onSelect(option.id === LOCAL_RUN_ON_ID ? undefined : option.id as NodeId)
@@ -732,8 +738,8 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   {option.projects === 'loading' ? <Spinner size={14} /> : <RowIcon size={16} aria-hidden="true" />}
                   <span>{option.name}</span>
                   {option.projects === 'failed' && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
-                  {option.offline && <span className="composer-workspace-menu-note composer-workspace-menu-hint">Offline</span>}
-                  {option.active && !option.offline && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                  {option.note && <span className="composer-workspace-menu-note composer-workspace-menu-hint">{option.note}</span>}
+                  {option.active && (!option.note || option.fix) && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )
             })}

@@ -28,7 +28,9 @@ describe('what this computer may do on the other one', () => {
     expect(there({})).toEqual({ kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'], ask: { state: 'none' } })
     expect(there({ heard: known(fields('view')) })).toMatchObject({ level: 'view', lower: ['none'], raise: ['work', 'full'] })
     expect(there({ heard: known(fields('full')) })).toMatchObject({ level: 'full', lower: ['none', 'view', 'work'], raise: [] })
-    expect(there({ heard: known(custom) })).toMatchObject({ level: 'custom', lower: ['none', 'view', 'work'], raise: ['full'] })
+    expect(there({ heard: known(custom) })).toEqual({ kind: 'level', level: 'custom', lower: ['none', 'view', 'work'], raise: ['full'], ask: { state: 'none' } })
+    // Threads can't be started with everything that is a level of its own.
+    expect(there({ heard: known({ ...fields('view'), terminal: true }) })).toMatchObject({ level: 'custom', noWork: true })
   })
 
   it('is none until its owner gives some: a new computer of the Mousse ID, or one that was turned off there', () => {
@@ -70,6 +72,13 @@ describe('what the other device may do here', () => {
     expect(here({ link: 'offline', online: false, open: false })).toEqual({ level: 'work', change: 'now' })
   })
 
+  it('says when what it may do does nothing, as the other one does not use this computer', () => {
+    expect(here({ unused: true })).toEqual({ level: 'work', change: 'now', unused: true })
+    // Nothing it has is left undone while it has nothing, or while the link itself needs something first.
+    expect(here({ unused: true, policy: { ...fields('work'), blocked: true } })).toEqual({ level: 'none', kept: 'work', change: 'now' })
+    expect(here({ unused: true, link: 'pair_again' })).toEqual({ level: 'work', change: 'link' })
+  })
+
   it('is none for one this computer only uses, and says whether it can be let in now', () => {
     expect(here({ granted: false })).toEqual({ level: 'none', change: 'now' })
     expect(here({ granted: false, online: false })).toEqual({ level: 'none', change: 'offline' })
@@ -109,6 +118,7 @@ describe('every mix of facts', () => {
     if (!facts.granted && here.level !== 'none') return 'a level here without being let in'
     if (facts.granted && (here.level === 'none') !== facts.policy.blocked) return 'none here is what switched off means'
     if ((here.kept !== undefined) !== (facts.granted && facts.policy.blocked)) return 'what it gets back is shown with none, and only then'
+    if (!!here.unused !== (!!facts.unused && !first && here.level !== 'none')) return 'access that does nothing is said to, and only that'
     // There.
     if (facts.phone) return there ? 'nothing runs on a phone' : undefined
     if (!there) return 'no state'
@@ -145,9 +155,9 @@ describe('every mix of facts', () => {
     let tried = 0
     for (const link of Object.keys(LINKS) as LinkKind[])
       for (const ssh of bools) for (const uses of bools) for (const online of bools) for (const open of bools)
-        for (const heard of heards) for (const ask of asks) for (const granted of bools) for (const policy of policies)
-          for (const phone of bools) {
-            const facts: AccessFacts = { link, ssh, uses, online, open, ...(heard ? { heard } : {}), ...(ask ? { ask } : {}), granted, policy, phone }
+        for (const heard of heards) for (const ask of asks) for (const granted of bools) for (const unused of bools)
+          for (const policy of policies) for (const phone of bools) {
+            const facts: AccessFacts = { link, ssh, uses, online, open, ...(heard ? { heard } : {}), ...(ask ? { ask } : {}), granted, unused, policy, phone }
             const access = deviceAccess(facts)
             tried++
             seen.add(`${access.there?.kind ?? 'phone'} ${access.here.change}`)

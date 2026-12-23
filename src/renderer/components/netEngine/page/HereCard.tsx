@@ -43,6 +43,10 @@ function offWords({ engine, inside }: DeviceView): string {
   return inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'
 }
 
+/** Its access is on and it isn't using it. One let in starts by itself, unless its Mousse is too old for that. */
+const unusedWords = ({ name, behind }: DeviceView): string =>
+  behind ? `${name} doesn’t use this computer yet. It needs an update first.` : `${name} doesn’t use this computer yet. If it stays like this, update Mousse on ${name}.`
+
 /** What a device's agents may change here, in the order shown. */
 const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
   { value: 'none', label: 'Nothing' },
@@ -205,6 +209,7 @@ function HomePage({
               onChange={pick}
             />
           </Line>
+          {view.engine?.access.here.unused && <p className="dp-muted">{unusedWords(view)}</p>}
           {botsComing && <Line label="Bots" />}
           {!!bots?.length && (
             <Line label="Bots">

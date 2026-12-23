@@ -15,7 +15,7 @@ const asksAs = (method: string, params: Record<string, unknown>): RunningAsk['ch
   if (method === 'bridge.policy') return params.blocked === true ? 'off' : 'lower'
   if (method === 'netEngine.access.lower') return params.level === 'none' ? 'give_up' : 'lower'
   if (method === 'netEngine.access.answer' || method === 'netEngine.access.let') return 'lower'
-  if (method === 'bridge.revoke' || (method === 'netEngine.remove' && params.direction !== 'out')) return 'remove'
+  if (method === 'bridge.revoke' || method === 'netEngine.remove') return 'remove'
   return undefined
 }
 

@@ -34,6 +34,20 @@ const there = (now: Record<string, unknown>, ask: Record<string, unknown> = { st
 const NONE = { kind: 'level', level: 'none', lower: [], raise: ['view', 'work', 'full'] }
 const WORK = { kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'] }
 
+describe('access that is on and does nothing', () => {
+  const here = (more: object) => ({ here: { level: 'work', change: 'now', ...more } }) as unknown as DeviceAccess
+  const card = () => part('What Studio can do on This computer') ?? document.querySelector('.dp-duo')!
+
+  it.each<[string, DeviceAccess, boolean]>([
+    ['the other one uses it', here({}), false],
+    ['the other one doesn’t', here({ unused: true }), true]
+  ])('is said, and only then: %s', async (_, access, said) => {
+    daemon({ devices: [device({ node: 'n1', access: { ...there(WORK), ...access } })] })
+    await page()
+    expect(text(card()).includes('Studio doesn’t use this computer yet')).toBe(said)
+  })
+})
+
 describe('what this computer may do on the other one', () => {
   const card = () => part('What you can do on Studio')!
   const picker = () => part('Your access to Studio')

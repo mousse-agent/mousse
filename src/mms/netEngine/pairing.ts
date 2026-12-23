@@ -2144,8 +2144,6 @@ export class EnginePairing {
         name,
         state: 'connected',
         ...(binding ? { computerBinding: binding } : { ways: 'in' as const }),
-        // Paired by hand now, it is still not used from here until this owner asks for that.
-        ...(older?.ways === 'in' && older.stoppedUsing ? { stoppedUsing: true as const } : {}),
         ...(account ? { source: 'account' as const } : {}),
         ...(older?.addresses?.length ? { addresses: older.addresses } : {}),
         ...(older?.ssh ? { ssh: older.ssh } : {}),
@@ -2531,7 +2529,7 @@ export class EnginePairing {
     // Nobody here let it in but the account: only this computer's own use of it stays, if it has any. A step of the
     // pairing that runs now ends first, so the grant it makes goes too.
     if (row.accountOnly) {
-      const ended = row.ways !== 'in' ? Promise.resolve(this.running.get(node)).then(() => this.removeDirection(node, 'in'))
+      const ended = row.ways !== 'in' ? Promise.resolve(this.running.get(node)).then(() => this.stopLettingIn(node))
         : row.accountGrant === ACCOUNT_PHONE ? this.dropAccountRow(row, true)
           : this.remove(node, undefined, true)
       return void ended.catch(() => undefined)
@@ -3178,39 +3176,28 @@ export class EnginePairing {
     return run
   }
 
-  /**
-   * What the Mousse ID links ends on the account, never here: a computer only it links, and one direction of one paired
-   * by hand as well (removed whole, that pairing ends and the link stays).
-   */
-  refuseManaged(node: NodeId, direction?: EngineWays): void {
-    const row = this.port.peers.serving(node)
-    if (row && (row.source === 'account' || (direction && row.accountGrant && row.accountGrant !== ACCOUNT_PHONE))) throw managedByAccount()
+  /** A computer only the Mousse ID links ends on the account, never here. */
+  refuseManaged(node: NodeId): void {
+    if (this.port.peers.serving(node)?.source === 'account') throw managedByAccount()
   }
 
   /**
-   * Remove on one of a pairing's two rows: only that direction ends. `in` (it uses this computer) revokes the grant
-   * here and keeps the peer record; `out` (this computer uses it) forgets the peer record and keeps the grant. A
-   * pairing with only that direction, or one added over SSH, is removed whole. An owner can't ask it of what the Mousse
-   * ID links (`refuseManaged`); the account's own end of a computer paired by hand as well comes here.
+   * `node` uses this computer no more, and this one goes on using it: its grant here is revoked. A pairing with only
+   * that direction is removed whole. An owner turns its access off instead; this is for one the account no longer lets in.
    */
-  async removeDirection(node: NodeId, direction: EngineWays, ask?: () => void): Promise<void> {
+  async stopLettingIn(node: NodeId): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
-    // It has only the other direction: this one ended already (there, a moment ago, say), and nothing else is asked for.
-    const only = directionOf(row)
-    if (only && only !== direction && isServingState(row.state)) return
-    const both = row.state === 'connected' && !row.ways && row.grant !== '' && !row.source
-    if (!both) return this.remove(node, ask)
+    // It is let in no more already (that ended there a moment ago, say).
+    if (directionOf(row) === 'out' && isServingState(row.state)) return
+    if (row.state !== 'connected' || row.ways || row.grant === '' || row.source) return this.remove(node)
     const under = this.removals.get(node) ?? this.running.get(node)
     if (under) {
       await under.catch(() => undefined)
-      return this.removeDirection(node, direction, ask)
+      return this.stopLettingIn(node)
     }
-    ask?.()
-    const run = (direction === 'in' ? this.endIn(row) : this.endOut(row)).finally(() =>
-      this.removals.delete(node)
-    )
+    const run = this.endIn(row).finally(() => this.removals.delete(node))
     this.removals.set(node, run)
     return run
   }
@@ -3268,15 +3255,6 @@ export class EnginePairing {
     })
   }
 
-  /** This computer no longer uses it: the helper forgets its peer record; it may still use this computer. */
-  private async endOut(row: EnginePeerRow): Promise<void> {
-    const node = row.localId
-    if (!this.stopUsing(row, true)) return
-    this.at('forgetting')
-    await this.port.told?.(node)
-    await this.closeOut(node)
-  }
-
   /**
    * The other computer stopped letting this one in: this computer's use of it ends here too, and starts again by itself
    * when it lets this one in again.
@@ -3284,7 +3262,7 @@ export class EnginePairing {
   endedThere(node: NodeId): void {
     const row = this.port.peers.serving(node)
     if (!row || row.state !== 'connected' || directionOf(row) || !row.grant || row.source) return
-    if (this.removals.has(node) || !this.stopUsing(row, false)) return
+    if (this.removals.has(node) || !this.stopUsing(row)) return
     const run = this.closeOut(node).finally(() => this.removals.delete(node))
     this.removals.set(node, run)
     void run.catch(() => undefined)
@@ -3327,16 +3305,12 @@ export class EnginePairing {
     await telling?.done
   }
 
-  /**
-   * The row uses the device no more, from this write on; its peer record goes next (`closeOut`), a start included.
-   * `here`: this owner ended it, and only this owner starts it again.
-   */
-  private stopUsing(row: EnginePeerRow, here: boolean): boolean {
+  /** The row uses the device no more, from this write on; its peer record goes next (`closeOut`), a start included. */
+  private stopUsing(row: EnginePeerRow): boolean {
     const { peers } = this.port
     const stopped = peers.advance(row.localId, ['connected'], {
       ways: 'in',
       forgetting: true,
-      stoppedUsing: here || null,
       notAccepted: null,
       offered: null,
       reach: null,
@@ -3356,6 +3330,7 @@ export class EnginePairing {
   private async closeOut(node: NodeId): Promise<void> {
     const row = this.port.peers.serving(node)
     if (!row) return
+    this.at('forgetting')
     this.port.helper()?.dropCallBack(row.endpoint)
     this.port.sessions.closeClients(node, 'peer_forgotten')
     await this.finishForget(row).catch(() => this.retryEnd(node))

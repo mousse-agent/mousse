@@ -69,7 +69,7 @@ function crashOnce(on: Computer, step: string): () => boolean {
 
 /**
  * `owner` shows a code and `caller` joins one way: `owner` lets `caller` in and does not use it. Answers each one's
- * id for the other once the exchange is up (the owner's row offers "Use <caller> from here…").
+ * id for the other once the exchange is up (the owner's card offers "Ask for…").
  */
 async function oneWay(fabric: Fabric, owner: Computer, caller: Computer, options: { exchange?: boolean } = {}) {
   const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
@@ -175,12 +175,6 @@ describe('asking for the other direction of a one-way pairing', () => {
       await owner.dispatch('netEngine.address.add', { node: callerOnOwner, address }, true)
       expect(device(owner, callerOnOwner)?.addresses).toEqual([address])
     }
-
-    // Either direction is still removed on its own: the owner stops using the caller, the caller still uses it.
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true)
-    expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' })
-    if (!REAL_HELPER) expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
-    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ blocked: false })
   }, 60_000)
 
   /** `owner` asks to use `caller`; answers the request as `caller`'s owner sees it. */

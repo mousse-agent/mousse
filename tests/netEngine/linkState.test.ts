@@ -7,7 +7,7 @@ import type { NodeId } from '../../src/shared/net'
 import { linkState } from '../../src/shared/netEngine/deviceState'
 import type { Channel } from '../../src/mms/netEngine/session/transport'
 import { type Fabric, eventually, type Computer } from './checks/harness'
-import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
+import { computer, device, fabricOf, leavesUnused, sleep, stopsLettingIn, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -91,7 +91,7 @@ describe('both sides know how a pairing ended', () => {
       caller = await computer(fabric, 'in-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
     // The owner stops letting the caller in, and still uses it.
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'in' }, true)
+    await stopsLettingIn(owner, callerOnOwner)
     await eventually(() => expect(device(caller, ownerOnCaller)?.direction).toBe('in'))
     await fabric.connect(owner, callerOnOwner)
     await eventually(() => {
@@ -107,39 +107,40 @@ describe('both sides know how a pairing ended', () => {
     expect(device(caller, ownerOnCaller)?.direction).toBe('in')
   }, 60_000)
 
-  it('reads a device that stopped using this computer as healthy, and says so', async () => {
+  it('reads a device that does not use this computer as healthy, and says so on its access here', async () => {
     const owner = await computer(fabric, 'out-owner'),
       caller = await computer(fabric, 'out-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true)
+    leavesUnused(owner, callerOnOwner)
     await eventually(() => expect(stored(caller, ownerOnCaller)?.inUnused).toBe(true))
-    expect(device(owner, callerOnOwner)?.direction).toBe('in')
+    // Said once it lasts: a computer just let in is about to use this one.
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now' })
     // Its access here is kept, and the missing connection is nothing wrong, however long it lasts.
     expect(stored(caller, ownerOnCaller)?.grant).not.toBe('')
-    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now' })
     await sleep(600)
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now', unused: true })
     expect(device(caller, ownerOnCaller)?.unreachable).toBeUndefined()
     expect(linkState(device(caller, ownerOnCaller)!).kind).toBe('connected')
     await fabric.restartEngine(caller)
     expect(stored(caller, ownerOnCaller)?.inUnused).toBe(true)
   }, 60_000)
 
-  it('drops "not using it" once the other computer uses this one again', async () => {
+  it('uses a computer that lets it in by itself, also one it was left not using, with nobody asked on either', async () => {
     const owner = await computer(fabric, 'reuse-owner'),
       caller = await computer(fabric, 'reuse-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true)
+    leavesUnused(owner, callerOnOwner)
     await eventually(() => {
       expect(stored(caller, ownerOnCaller)?.inUnused).toBe(true)
       mayAsk(owner, callerOnOwner)
     })
-    // It lets this one in at that level still: nobody is asked.
-    await owner.dispatch('netEngine.access.ask', { node: callerOnOwner, level: 'work' }, true)
+    await fabric.restartEngine(owner)
+    await fabric.connect(caller, ownerOnCaller)
     await eventually(() => {
       expect(device(owner, callerOnOwner)?.direction).toBeUndefined()
       expect(device(owner, callerOnOwner)?.access.there).toMatchObject({ level: 'work', ask: { state: 'none' } })
-      expect(stored(owner, callerOnOwner)?.stoppedUsing).toBeUndefined()
       expect(stored(caller, ownerOnCaller)?.inUnused).toBeUndefined()
+      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now' })
     })
     expect(caller.mms.netEngine.status().accessAsks).toBeUndefined()
   }, 60_000)
@@ -175,13 +176,13 @@ describe('both sides know how a pairing ended', () => {
     await eventually(() => ended(caller, ownerOnCaller))
   }, 60_000)
 
-  it('removes a device that only uses this computer whole when that one direction is ended, as a phone has', async () => {
+  it('removes a device that only uses this computer whole when it is let in no more', async () => {
     const owner = await computer(fabric, 'whole-owner')
     const caller = await computer(fabric, 'whole-caller')
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
     // It is told over its own connection: this computer has none to it.
     await eventually(() => mayAsk(owner, callerOnOwner))
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'in' }, true)
+    await stopsLettingIn(owner, callerOnOwner)
     expect(device(owner, callerOnOwner)).toBeUndefined()
     expect(owner.mms.netEngine.status().ended ?? []).toEqual([])
     await eventually(() => ended(caller, ownerOnCaller))

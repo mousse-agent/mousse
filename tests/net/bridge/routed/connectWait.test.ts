@@ -98,8 +98,8 @@ describe('a call to a computer whose status is not callable', () => {
     ['offline', 'computer_offline', 'ANIMATRIX is offline.'],
     ['update', 'computer_needs_update', 'Update Mousse here to use ANIMATRIX.'],
     ['denied', 'computer_forbidden', 'ANIMATRIX refused this device.'],
-    // Paired one way (it uses this computer, which never calls it): not offline, and never retried as if it were.
-    ['not_used', 'computer_not_used', expect.stringContaining('"Use ANIMATRIX from here…" on its row in Settings → Devices')]
+    // It uses this computer, which has no access to it: not offline, and never retried as if it were.
+    ['not_used', 'computer_not_used', expect.stringContaining("Ask for it on ANIMATRIX's card in Settings → Devices")]
   ] as const)('fails at once when %s, with its kind, and sends nothing', async (kind, code, message) => {
     const c = client(kind)
     for (const attempt of [

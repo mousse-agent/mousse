@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { accessPreset, type AccessPresetId } from '../../src/shared/net/accessPresets'
 import type { AccessLevel } from '../../src/shared/netEngine/deviceAccess'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
-import { Account, computer, device, fabricOf, sleep, stored } from './linkStateKit'
+import { Account, computer, device, fabricOf, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -166,12 +166,10 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
     expect(await opens(desk, attic)).toBeTruthy()
   })
 
-  it('is no computer to remove, or to stop using, while the Mousse ID links it', async () => {
+  it('is no computer to remove while the Mousse ID links it', async () => {
     const { desk, attic } = await working('managed')
     const node = nodeOf(desk, attic)
-    for (const direction of [undefined, 'in', 'out'])
-      await expect(desk.dispatch('netEngine.remove', { node, ...(direction ? { direction } : {}) }, true))
-        .rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
+    await expect(desk.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
     expect(await opens(desk, attic)).toBeTruthy()
   })
 
@@ -198,4 +196,39 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
     })
     await has(desk, attic, 'none')
   })
+
+  /**
+   * Versions up to 387: `mac` had said yes to `pc` on its Mousse ID and was never told to use it back. `pc` let `mac`
+   * work, and its page said that was on.
+   */
+  async function onlyLetIn(name: string) {
+    const { desk: mac, attic: pc, account } = await signedIn(name)
+    account.allow(mac)
+    await has(mac, pc, 'none')
+    await pc.dispatch('bridge.policy', { node: nodeOf(pc, mac), blocked: false }, true)
+    await has(mac, pc, 'work')
+    peersOf(mac).update(nodeOf(mac, pc), { ways: 'in' })
+    peersOf(pc).update(nodeOf(pc, mac), { inUnused: true })
+    fabric.network.forget(mac.endpoint, pc.endpoint)
+    return { mac, pc, account }
+  }
+
+  it.each([['the one let in', false], ['both', true]] as const)(
+    'where one was let in by the other and never used it, work once the update restarts %s',
+    async (_, both) => {
+      const { mac, pc, account } = await onlyLetIn(both ? 'update-both' : 'update-one')
+      const node = nodeOf(mac, pc)
+      expect(stored(mac, node)).toMatchObject({ source: 'account', ways: 'in' })
+      expect(stored(mac, node)?.computerBinding).toBeUndefined()
+      if (both) await fabric.restartEngine(pc)
+      await fabric.restartEngine(mac)
+      account.answers()
+      await has(mac, pc, 'work')
+      expect(nodeOf(mac, pc)).toBe(node)
+      expect(await opens(mac, pc)).toBeTruthy()
+      expect(mac.mms.bridge!.peers.has(node)).toBe(true)
+      expect([...asks(mac), ...asks(pc)]).toEqual([])
+      await eventually(() => expect(stored(pc, nodeOf(pc, mac))?.inUnused).toBeUndefined())
+    }
+  )
 })

@@ -1,5 +1,7 @@
 /** What the tests of a device link's state share: computers on one fake network, and what each keeps of the other. */
+import { vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, type Computer } from './checks/harness'
 
 const FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-local', 'grant-roles', 'grant-add-connected']
@@ -23,6 +25,16 @@ export function fabricOf(): Fabric {
 
 export const device = (on: Computer, node: NodeId) => on.mms.netEngine.status().devices.find((row) => row.node === node)
 export const stored = (on: Computer, node: NodeId) => on.mms.netEngine.peerRows().find((row) => row.localId === node)
+export const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
+/** `on` lets `node` in no more and goes on using it, as when the account that let it in no longer does. */
+export const stopsLettingIn = (on: Computer, node: NodeId) => on.mms.netEngine.pairing().stopLettingIn(node)
+/** `on` lets `node` in and doesn't use it, and stays so: as a version that waited for its owner to ask for that. */
+export function leavesUnused(on: Computer, node: NodeId): void {
+  const access = on.mms.netEngine.access()
+  vi.spyOn(access as unknown as { mayStart(): boolean }, 'mayStart').mockReturnValue(false)
+  peersOf(on).update(node, { ways: 'in' })
+  access.refresh()
+}
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Adds `to` over SSH from `from`, as its window does. */

@@ -259,9 +259,6 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     await bothWork(desk, attic)
     const node = nodeOf(desk, attic)
     expect(device(desk, node)?.onAccount).toBe(true)
-    // One way of it alone is the account's, as the whole of what the account links.
-    for (const direction of ['in', 'out'])
-      await expect(desk.dispatch('netEngine.remove', { node, direction }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
     await desk.dispatch('netEngine.remove', { node }, true)
     // The helper holds no record of it any more, so the account's list lets it in by itself again.
     lets(desk, attic, true)

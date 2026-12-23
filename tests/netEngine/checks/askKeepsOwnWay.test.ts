@@ -4,6 +4,7 @@
  */
 import { afterAll, expect, it } from 'vitest'
 import { accessPreset } from '../../../src/shared/net/accessPresets'
+import { stopsLettingIn } from '../linkStateKit'
 import { CHECK_ROUTE, Fabric, ONE_WAY, eventually, rowFor, type Computer } from './harness'
 
 const fabric = new Fabric()
@@ -57,7 +58,7 @@ it.skipIf(ONE_WAY || CHECK_ROUTE === 'relay')('keeps reaching the other computer
     asker = await fabric.computer('ask-asker')
   await allowed(other, asker)
 
-  await asker.dispatch('netEngine.remove', { node: rowFor(asker, other)!.localId, direction: 'in' }, true)
+  await stopsLettingIn(asker, rowFor(asker, other)!.localId)
   await eventually(() => expect(device(asker, other)?.direction).toBe('out'))
   await answers(asker, other)
 

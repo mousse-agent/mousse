@@ -164,11 +164,6 @@ export interface EnginePeerRow {
    */
   revoking?: string
   /**
-   * This computer's owner removed that it uses the other computer (on a row now `in`): nothing the other computer
-   * says or serves puts that direction back, until this owner asks for it again.
-   */
-  stoppedUsing?: boolean
-  /**
    * The other computer no longer accepts this one (it refused it, or said the pairing ended there): only pairing again
    * helps. Cleared once a connection it accepts is up.
    */
@@ -320,7 +315,6 @@ export type EnginePeerChange = Partial<
   ways?: EngineWays | null
   oneWay?: true | null
   revoking?: string | null
-  stoppedUsing?: true | null
   notAccepted?: true | null
   inUnused?: true | null
   forgetting?: true | null
@@ -337,7 +331,7 @@ export type EnginePeerChange = Partial<
 }
 
 /** What a row says of a use that ended, or was never finished ending, once this computer uses the device again. */
-export const USED_AGAIN = { stoppedUsing: null, forgetting: null, notAccepted: null } as const
+export const USED_AGAIN = { forgetting: null, notAccepted: null } as const
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
   endpoint: 'endpoint',
@@ -362,7 +356,6 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   ways: 'ways',
   oneWay: 'one_way',
   revoking: 'revoking',
-  stoppedUsing: 'stopped_using',
   notAccepted: 'not_accepted',
   inUnused: 'in_unused',
   forgetting: 'forgetting',
@@ -408,7 +401,6 @@ const ADDED_COLUMNS = [
   'ways',
   'one_way',
   'revoking',
-  'stopped_using',
   'retired',
   'own_enrollment',
   'computer',
@@ -512,7 +504,7 @@ export class DeviceRegistry {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL,had_access TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL,had_access TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -537,7 +529,7 @@ export class DeviceRegistry {
       // stop one way, or remove it: the row is a whole link again, and a removed one is swept and written anew from the
       // account's list.
       db.database.exec(
-        'UPDATE net_engine_peers SET ways=NULL,stopped_using=NULL,in_unused=NULL,forgetting=NULL,telling=NULL WHERE computer_binding IS NOT NULL'
+        'UPDATE net_engine_peers SET ways=NULL,in_unused=NULL,forgetting=NULL,telling=NULL WHERE computer_binding IS NOT NULL'
       )
       if (!columns.has('device_key')) {
         const write = db.database.prepare('UPDATE net_engine_peers SET device_key=? WHERE local_id=?')
@@ -619,7 +611,7 @@ export class DeviceRegistry {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment,device_key,computer_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,own_enrollment,device_key,computer_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -644,7 +636,6 @@ export class DeviceRegistry {
           saved.ways ?? null,
           columnValue('oneWay', saved.oneWay || null),
           saved.revoking ?? null,
-          columnValue('stoppedUsing', saved.stoppedUsing || null),
           saved.ownEnrollment,
           DeviceRegistry.deviceKey(saved),
           saved.computerBinding ?? null
@@ -1368,7 +1359,7 @@ export class DeviceRegistry {
       this.dropRows(localId, true)
       this.db.database
         .prepare(
-          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,proof_refused=NULL,regrant=NULL,addresses=NULL,reach=NULL,typed=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
+          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,proof_refused=NULL,regrant=NULL,addresses=NULL,reach=NULL,typed=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
         )
         .run(localId)
     })
@@ -1622,7 +1613,6 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.ways === 'in' || row.ways === 'out' ? { ways: row.ways } : {}),
     ...(row.one_way === 'true' ? { oneWay: true } : {}),
     ...(typeof row.revoking === 'string' ? { revoking: row.revoking } : {}),
-    ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {}),
     ...(row.not_accepted === 'true' ? { notAccepted: true } : {}),
     ...(row.in_unused === 'true' ? { inUnused: true } : {}),
     ...(row.forgetting === 'true' ? { forgetting: true } : {}),

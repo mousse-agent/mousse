@@ -35,6 +35,8 @@ type AccessThereNow =
       lower: AccessLevel[]
       /** The levels it can ask for (`netEngine.access.ask`): none while nothing is open to ask over. */
       raise: AccessPresetId[]
+      /** With `custom`: what it may do there leaves out starting and working on threads. */
+      noWork?: true
     }
   /** "Let my other devices work here" is off there: no computer does anything there, whatever its level. */
   | { kind: 'off' }
@@ -54,6 +56,11 @@ export interface AccessHere {
    * connection; `link`, the pairing itself needs something first; `one_way`, this computer added it over SSH.
    */
   change: 'now' | 'offline' | 'link' | 'one_way'
+  /**
+   * It may do things here and says it doesn't use this computer, for a while already: one let in starts by itself
+   * within moments, but an older Mousse waited for its owner to ask for that there.
+   */
+  unused?: true
 }
 
 export interface DeviceAccess {
@@ -83,6 +90,8 @@ export interface AccessFacts {
   ask?: Exclude<AccessAsk, { state: 'none' }>
   /** It holds a grant of this computer. */
   granted: boolean
+  /** It said it doesn't use this computer, long enough that it isn't just about to (`AccessHere.unused`). */
+  unused?: boolean
   /** Its settings here, and whether they are switched off (`blocked`). */
   policy: AccessPresetFields & { blocked: boolean }
   phone: boolean
@@ -145,7 +154,8 @@ function thereOf(facts: AccessFacts): AccessThereNow {
   if (!heard?.fresh) return { kind: 'reading', ...last }
   if (!level) return { kind: 'off' }
   const { lower, raise } = levelsFrom(level === 'none' || heard.answer.state === 'refused' ? undefined : heard.answer.access)
-  return { kind: 'level', level, lower, raise: facts.open ? raise : [] }
+  const noWork = level === 'custom' && heard.answer.state === 'known' && !heard.answer.access.work
+  return { kind: 'level', level, lower, raise: facts.open ? raise : [], ...(noWork ? { noWork } : {}) }
 }
 
 function hereOf(facts: AccessFacts): AccessHere {
@@ -153,7 +163,9 @@ function hereOf(facts: AccessFacts): AccessHere {
   const link = LINK_FIRST.has(facts.link)
   if (facts.granted) {
     const level = levelOf(policy)
-    return { ...(policy.blocked ? { level: 'none', kept: level } : { level }), change: link ? 'link' : 'now' }
+    const change = link ? 'link' : 'now'
+    if (policy.blocked) return { level: 'none', kept: level, change }
+    return { level, change, ...(facts.unused && !link ? { unused: true } : {}) }
   }
   return { level: 'none', change: link ? 'link' : facts.ssh ? 'one_way' : facts.online && facts.open ? 'now' : 'offline' }
 }

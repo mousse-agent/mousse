@@ -2456,6 +2456,7 @@ export class NetEngineService implements EngineDirectoryPort {
         const outDown = held(`${node} out`, paired && !online) >= stuckMs
         const inDown = held(`${node} in`, paired && !serving && !row.inUnused) >= stuckMs
         const unreachable = outDown && serving ? 'out' : inDown && online ? 'in' : undefined
+        const unused = held(`${node} unused`, state === 'connected' && !!row.inUnused) >= stuckMs
         // The class of the route its connection came up on (§7 `conn.up.route`), this computer's dial first; a
         // relay connection names its relay, a Direct QUIC path reads as QUIC.
         const inUse = started.sessions.inUse(node, row.deviceKind ? 'inbound' : undefined)
@@ -2562,6 +2563,7 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(heard ? { heard } : {}),
           ...(ask ? { ask } : {}),
           granted: !!row.grant || !!row.regrant,
+          unused,
           policy: started.rt.policy.saved(node),
           phone: !!row.deviceKind
         })

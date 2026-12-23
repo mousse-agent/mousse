@@ -111,8 +111,7 @@ export function grantName(name: string, fallback: string): string {
  *   setup and after each change; both false: it removed the pairing. The receiver answers `access.heard`. Nothing a
  *   message says grants anything here: only this owner's Allow does. A message may only narrow: "not granted" ends this
  *   computer's use of a computer paired by hand, "not used" is noted on the row, and a removal ends the pairing. This
- *   computer starts using one that says it lets it in only once a call over the connection was served there, and never
- *   where this owner stopped that, until this owner asks for it again.
+ *   computer starts using one that says it lets it in by itself, once a call over the connection was served there.
  * - What the Mousse ID links is the account's to end, whatever the other computer says.
  * - `access.changed`: what the receiver may do at the sender, or where it can reach it, may have changed, so it asks
  *   again, for what it was refused too. Said after each change, and whenever an exchange opens: the change itself may
@@ -489,7 +488,7 @@ export class EngineAccess {
         }
         this.checking.delete(node)
         if (this.mayStart(node)) {
-          this.port.peers.advance(node, ['connected'], { ways: null, stoppedUsing: null, notAccepted: null })
+          this.port.peers.advance(node, ['connected'], { ways: null, notAccepted: null })
           this.port.changed()
           void this.port.dial(node).catch(() => undefined)
           return
@@ -500,10 +499,7 @@ export class EngineAccess {
       })
   }
 
-  /**
-   * Whether this computer starts using `node` now: it is only let in here, that computer says it lets this one in, and
-   * this owner did not stop using it (a computer of the Mousse ID is used while it is on the account).
-   */
+  /** Whether this computer starts using `node` now: it is only let in here, and that computer says it lets this one in. */
   private mayStart(node: NodeId): boolean {
     const row = this.port.peers.serving(node)
     return (
@@ -514,7 +510,6 @@ export class EngineAccess {
       row.source !== 'ssh' &&
       !row.revoking &&
       !row.forgetting &&
-      (!row.stoppedUsing || row.source === 'account' || !!row.accountGrant) &&
       this.links(node).some((link) => link.granted)
     )
   }
@@ -550,8 +545,6 @@ export class EngineAccess {
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     if (row.deviceKind || (row.source === 'ssh' && directionOf(row) === 'in')) throw new NetError('bad_request', "This device can't be asked.")
     if (row.state !== 'connected' || !this.open(node)) throw new NetError('peer_offline', 'Not connected right now.')
-    // This owner wants to use it again: it may let this computer in already.
-    if (row.stoppedUsing) this.port.peers.advance(node, ['connected'], { stoppedUsing: null })
     this.asking.ask(node, level)
   }
 

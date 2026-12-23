@@ -227,13 +227,6 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   if (method === 'netEngine.join' && fields.back !== undefined && typeof fields.back !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} takes back as true or false`)
   if (
-    method === 'netEngine.remove' &&
-    fields.direction !== undefined &&
-    fields.direction !== 'in' &&
-    fields.direction !== 'out'
-  )
-    throw new DomainRpcError('bad_request', `${method} takes direction "in" or "out"`)
-  if (
     (method === 'netEngine.join' ||
       method === 'netEngine.join.check' ||
       method === 'netEngine.join.probe') &&
@@ -376,23 +369,19 @@ export function registerNetEngineMethods(
               await engine.retry(p.node)
               return engine.status()
             case 'netEngine.remove':
-              engine.pairing().refuseManaged(p.node, p.direction)
-              // This computer uses it no more: what the device runs here is not touched.
-              if (p.direction === 'out') await engine.pairing().removeDirection(p.node, 'out')
-              else
-                await removal(binding!.profileId, {
-                  node: p.node,
-                  running: p.running,
-                  remove: async (ask) => {
-                    // "Also from": taken off the owner's other computers first, while its id is still known here.
-                    if (p.hosts) {
-                      const { identity, name } = engine.device(p.node)
-                      await engine.plus.removeEverywhere(identity, name, p.hosts)
-                    }
-                    if (p.direction === 'in') await engine.pairing().removeDirection(p.node, 'in', ask)
-                    else await engine.removeDevice(p.node, ask)
+              engine.pairing().refuseManaged(p.node)
+              await removal(binding!.profileId, {
+                node: p.node,
+                running: p.running,
+                remove: async (ask) => {
+                  // "Also from": taken off the owner's other computers first, while its id is still known here.
+                  if (p.hosts) {
+                    const { identity, name } = engine.device(p.node)
+                    await engine.plus.removeEverywhere(identity, name, p.hosts)
                   }
-                })
+                  await engine.removeDevice(p.node, ask)
+                }
+              })
               return engine.status()
             case 'netEngine.address.add':
               if (p.replaces !== undefined && typeof p.replaces !== 'string') throw new NetError('bad_request', 'replaces must be an address.')

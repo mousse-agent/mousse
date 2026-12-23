@@ -2,7 +2,8 @@ import type { NodeId } from '../../../shared/net'
 import type { ProjectListFailure } from '../../../shared/bridge/computerProjects'
 import type { DraftProjectPlaces } from '../../lib/addToMachine'
 import { computerProjectsOf, type ComputerListsView } from '../../lib/computerProjects'
-import { isOtherComputer } from '../../lib/computers'
+import { cannotRun } from '../../lib/cannotRun'
+import { isKnownComputer, isOtherComputer } from '../../lib/computers'
 import { worksOnThreads, type Device } from '../../lib/netDevices'
 import type { ComposerWorkspace } from '../../lib/newThread'
 
@@ -19,7 +20,10 @@ export interface RunOnOption {
   /** Where the thread will run. */
   active: boolean
   disabled: boolean
-  offline?: true
+  /** What stands in the way, in a word or two at the row's end (`cannotRun`): Offline, No access, Asked. */
+  note?: string
+  /** What to do about that is on its card in Settings → Devices, which picking the row opens. */
+  fix?: true
   /** Why the row cannot be picked; shown as its tooltip and accessible name. */
   reason?: string
   /**
@@ -46,11 +50,6 @@ export interface DeviceMenuModel {
 /** Name shown for this computer. */
 export function localDeviceName(deviceName: string | undefined | null): string {
   return deviceName?.trim() || LOCAL_DEVICE_FALLBACK_NAME
-}
-
-/** The user's other computers (`isOtherComputer`) that are connected right now. */
-export function connectedRemoteDevices(devices: readonly Device[]): Device[] {
-  return devices.filter((device) => isOtherComputer(device) && device.state === 'open')
 }
 
 function isOfflineRemoteComputer(device: Device): boolean {
@@ -80,7 +79,10 @@ export function notSharingReason(name: string): string {
   return `${name} is not sharing its threads with this computer. Turn on "Let my other devices work here" on ${name}, in Settings, Devices, or unblock this computer there.`
 }
 
-/** The Run on rows: this computer first, then connected computers, then offline computers. */
+/**
+ * The Run on rows: this computer first, then the computers a chat can run on, the ones that need something first, with
+ * what and where that is done, and the ones to wait for (offline, still connecting).
+ */
 export function buildRunOnOptions(input: {
   localName: string
   devices: readonly Device[]
@@ -88,28 +90,25 @@ export function buildRunOnOptions(input: {
   /** Computers whose rows say they stopped sharing their threads with this one. */
   notSharing?: ReadonlySet<string>
 }): RunOnOption[] {
-  const remote = connectedRemoteDevices(input.devices)
   // Routing checks the caller's own grant (this computer's row of `bridge.nodes`); a list without this row is from an older daemon.
   const self = input.devices.find((device) => device.self)
   const granted = !self || worksOnThreads(self)
+  const rows = input.devices.filter(isKnownComputer).map((device): RunOnOption => {
+    const { node: id, name } = device
+    const active = id === input.node
+    const row = { id, name, active }
+    const why = cannotRun(device)
+    if (why) return { ...row, disabled: true, note: why.note, reason: why.fix ? `${why.reason}. Click to open its card in Settings, Devices.` : why.reason, ...(why.fix ? { fix: true } : {}) }
+    // A pick that is already made stays, so a person can see where the chat runs and leave it.
+    if (active) return { ...row, disabled: false }
+    if (!granted) return { ...row, disabled: true, reason: thisComputerLacksGrant(input.localName) }
+    if (input.notSharing?.has(id)) return { ...row, disabled: true, reason: notSharingReason(name) }
+    return { ...row, disabled: false }
+  })
+  const rank = ({ note, fix }: RunOnOption) => (fix ? 1 : note ? 2 : 0)
   return [
     { id: LOCAL_RUN_ON_ID, name: input.localName, active: !input.node, disabled: false },
-    ...remote.map((device): RunOnOption => {
-      const active = device.node === input.node
-      // A pick that is already made stays, so a person can see where the chat runs and leave it.
-      if (active) return { id: device.node, name: device.name, active, disabled: false }
-      if (!granted) return { id: device.node, name: device.name, active, disabled: true, reason: thisComputerLacksGrant(input.localName) }
-      if (input.notSharing?.has(device.node)) return { id: device.node, name: device.name, active, disabled: true, reason: notSharingReason(device.name) }
-      return { id: device.node, name: device.name, active, disabled: false }
-    }),
-    ...input.devices.filter(isOfflineRemoteComputer).map((device): RunOnOption => ({
-      id: device.node,
-      name: device.name,
-      active: device.node === input.node,
-      disabled: true,
-      offline: true,
-      reason: `${device.name} is offline`
-    }))
+    ...rows.sort((one, other) => rank(one) - rank(other))
   ]
 }
 
@@ -120,7 +119,7 @@ export function canMoveTo(devices: readonly Device[], notSharing: ReadonlySet<st
 
 /** Show Run on when there is another computer to list or the draft already names one. */
 export function canPickComputer(devices: readonly Device[], node: NodeId | undefined): boolean {
-  return Boolean(node) || connectedRemoteDevices(devices).length > 0 || devices.some(isOfflineRemoteComputer)
+  return Boolean(node) || devices.some(isKnownComputer)
 }
 
 /** The workspace choice a draft stands for. A worktree needs a project, as in the composer toolbar. */
@@ -133,10 +132,10 @@ export function workspaceDraftForChoice(workspace: ComposerWorkspace, choice: Wo
   return { ...workspace, worktreeEnabled: choice === 'worktree', worktreePicked: true }
 }
 
-/** True when the menu offers a choice or shows an offline computer. */
+/** True when the menu offers a choice or shows why a computer can't be picked. */
 export function hasDeviceChoices(model: DeviceMenuModel): boolean {
   return model.workspace.some((option) => !option.disabled) ||
-    (model.runOn ?? []).some((option) => option.offline || (!option.disabled && !option.active))
+    (model.runOn ?? []).some((option) => option.note || (!option.disabled && !option.active))
 }
 
 /** Accessible name of a row: its label, plus why it is unavailable. */
@@ -178,7 +177,8 @@ export function unreadComputers(devices: readonly Device[], lists: ComputerLists
 /**
  * The Run on rows for a draft with a project: the computers that have it and the ones whose list is
  * loading (disabled, with a spinner) or failed (picking it reads the list again). The computer picked stays listed, so
- * a person can see where the chat runs and leave it.
+ * a person can see where the chat runs and leave it. One that needs something first keeps its row while whether it has
+ * the project can't be known.
  */
 export function runOnWithProject(options: readonly RunOnOption[], places: DraftProjectPlaces): RunOnOption[] {
   const rows: RunOnOption[] = []
@@ -191,8 +191,8 @@ export function runOnWithProject(options: readonly RunOnOption[], places: DraftP
       ? (places.here ? 'yes' : 'no')
       : places.computers.get(option.id) ?? places.unlisted
     if (place === 'yes') rows.push(option)
-    // An offline computer can only be shown for a project it was last known to have.
-    else if (option.offline) continue
+    // One to wait for can only be shown for a project it was last known to have.
+    else if (option.note && !option.fix) continue
     // A row that cannot be picked for another reason keeps that reason.
     else if (place === 'loading') rows.push(option.disabled ? option : { ...option, disabled: true, projects: 'loading', reason: readingProjects(option.name) })
     else if (place === 'failed') rows.push(option.disabled ? option : { ...option, projects: 'failed', reason: `${projectsUnread(option.name)}. Click to try again.` })

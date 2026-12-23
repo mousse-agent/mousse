@@ -13,7 +13,7 @@ import { NetDatabase } from '../../src/mms/net/store/database'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, type Computer } from './checks/harness'
-import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
+import { computer, device, fabricOf, leavesUnused, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -23,7 +23,6 @@ vi.hoisted(() => {
 })
 
 const eventually = (check: () => void) => waitFor(check, 10_000)
-const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 const devices = (on: Computer) => on.mms.netEngine.status().devices
 
 describe('a hand-made pairing the account lists too', () => {
@@ -81,8 +80,7 @@ describe('a hand-made pairing the account lists too', () => {
     takeOver(owner, caller, 9406)
     await eventually(() => expect(devices(owner)).toHaveLength(1))
     const [{ node }] = devices(owner) as [{ node: string }]
-    for (const direction of [undefined, 'in', 'out'])
-      await expect(owner.dispatch('netEngine.remove', { node, ...(direction ? { direction } : {}) }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
+    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
     expect(devices(owner)).toEqual([expect.objectContaining({ node, automaticComputer: true })])
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     fabric.network.revoke(owner.endpoint, 9406)
@@ -130,13 +128,13 @@ describe('a Mousse ID computer that lets this one in and does not use it', () =>
   const fabric = fabricOf()
   afterAll(() => fabric.close(), 60_000)
 
-  /** The caller holds the owner as a computer of the account, both ways; the owner stops using the caller. */
+  /** The caller holds the owner as a computer of the account, both ways; the owner was left not using the caller. */
   async function unused(name: string) {
     const owner = await computer(fabric, `${name}-owner`),
       caller = await computer(fabric, `${name}-caller`)
     const pair = await fabric.pair(owner, caller)
     peersOf(caller).update(pair.ownerOnCaller, { source: 'account' })
-    await owner.dispatch('netEngine.remove', { node: pair.callerOnOwner, direction: 'out' }, true)
+    leavesUnused(owner, pair.callerOnOwner)
     await eventually(() => expect(stored(caller, pair.ownerOnCaller)?.inUnused).toBe(true))
     return { owner, caller, ...pair }
   }
@@ -148,23 +146,10 @@ describe('a Mousse ID computer that lets this one in and does not use it', () =>
     expect(device(caller, ownerOnCaller)?.unreachable).toBeUndefined()
     // Its access here is the account's to end, not a message's.
     expect(stored(caller, ownerOnCaller)?.grant).not.toBe('')
-    peersOf(owner).update(callerOnOwner, { ways: null, stoppedUsing: null })
+    peersOf(owner).update(callerOnOwner, { ways: null })
     await fabric.restartEngine(owner)
     await fabric.connect(caller, ownerOnCaller)
     await eventually(() => expect(stored(caller, ownerOnCaller)?.inUnused).toBeUndefined())
-  }, 60_000)
-
-  it('uses this one by itself again once the account links the two there too, whatever was stopped before', async () => {
-    const { owner, caller, callerOnOwner, ownerOnCaller } = await unused('by-account')
-    expect(stored(owner, callerOnOwner)).toMatchObject({ ways: 'in', stoppedUsing: true })
-    peersOf(owner).update(callerOnOwner, { source: 'account' })
-    owner.mms.netEngine.access().refresh()
-    await eventually(() => {
-      expect(device(owner, callerOnOwner)).toMatchObject({ fromAccount: true, state: 'connected' })
-      expect(device(owner, callerOnOwner)?.direction).toBeUndefined()
-      expect(stored(owner, callerOnOwner)?.stoppedUsing).toBeUndefined()
-      expect(stored(caller, ownerOnCaller)?.inUnused).toBeUndefined()
-    })
   }, 60_000)
 })
 
