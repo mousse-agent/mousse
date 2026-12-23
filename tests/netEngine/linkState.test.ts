@@ -6,7 +6,9 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import { linkState } from '../../src/shared/netEngine/deviceState'
+import type { HeardAccess } from '../../src/mms/netEngine/accessHeard'
 import type { Channel } from '../../src/mms/netEngine/session/transport'
+import type { EngineSessions } from '../../src/mms/netEngine/sessions'
 import { type Fabric, eventually, type Computer } from './checks/harness'
 import { computer, device, fabricOf, leavesUnused, peersOf, sleep, stopsLettingIn, stored } from './linkStateKit'
 
@@ -242,16 +244,24 @@ describe('both sides know how a pairing ended', () => {
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
     const level = () => (device(caller, ownerOnCaller)?.access.there as { level?: string } | undefined)?.level
     await eventually(() => expect(level()).toBe('work'))
-    const { started } = caller.mms.netEngine as unknown as { started: { sessions: { clients: Map<NodeId, Set<unknown>> } } }
+    const { started, accessHeard } = caller.mms.netEngine as unknown as {
+      started: { sessions: EngineSessions }
+      accessHeard: HeardAccess
+    }
+    const inUse = () => Number(started.sessions.client(ownerOnCaller).connection.id)
+    // The caller moves to a new connection, and the one before stays to fall back on. From here on it hears nothing of
+    // a change, so only the move back can make it read again.
+    vi.spyOn(accessHeard, 'changedThere').mockResolvedValue({ state: 'not_connected' })
+    const before = inUse()
     fabric.network.dial(caller.fake!, owner.endpoint)
-    await eventually(() => expect(started.sessions.clients.get(ownerOnCaller)?.size).toBe(2))
-    // The owner lowers it, and saying so is lost with the connection.
-    const { accessHeard } = caller.mms.netEngine as unknown as { accessHeard: { changedThere(node: NodeId): Promise<unknown> } }
-    const lost = vi.spyOn(accessHeard, 'changedThere').mockResolvedValue(undefined)
+    await eventually(() => {
+      expect(inUse()).not.toBe(before)
+      expect(accessHeard.of(ownerOnCaller)?.fresh).toBe(true)
+    })
+    // Both in one turn: a move or a read in between would show the new level before the cut.
     owner.mms.net.runtime().policy.set(callerOnOwner, accessPreset('view').fields)
-    await eventually(() => expect(lost).toHaveBeenCalled())
     expect(level()).toBe('work')
-    fabric.network.cutNewest(caller.endpoint, owner.endpoint)
+    fabric.network.cutOne(caller.endpoint, inUse())
     await eventually(() => expect(level()).toBe('view'))
     expect(caller.mms.netEngine.online(ownerOnCaller)).toBe(true)
   }, 60_000)
