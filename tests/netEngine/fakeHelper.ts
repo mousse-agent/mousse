@@ -293,7 +293,7 @@ export class FakeNetwork {
   /**
    * The helper's own redial, off unless a test sets it: a computer whose connection closed dials again by itself. A
    * refusal is what the other side held when that dial came in, and is told only once `told` resolves (the helper waits
-   * out its proof window first); after it nothing dials until the app does.
+   * out its proof window first); after it nothing dials until the app does. One that isn't there is tried again.
    */
   keeper?: { told(): Promise<void> }
   /** Identities that can't be told of an end by a call to them, though they can be dialled. */
@@ -595,11 +595,13 @@ export class FakeNetwork {
     const held = this.accountGrants.has(String(grant)) ? this.accountHeld.get(host) : this.grants.get(host)
     for (const [caller, given] of held ?? [])
       if (String(given) === String(grant)) {
+        // Only the connections it was let in on under this grant: the pairing's own goes on when the account's ends.
+        const under = String(this.served(host, caller)) === String(grant)
         held!.delete(caller)
         this.receipts.delete(String(given))
         this.roles.delete(String(given))
         for (const conn of [...this.conns])
-          if (conn.a.identity === caller && conn.b.identity === host) this.down(conn, 'grant_revoked')
+          if (under && conn.a.identity === caller && conn.b.identity === host) this.down(conn, 'grant_revoked')
         return caller
       }
     return undefined
@@ -767,7 +769,7 @@ export class FakeNetwork {
     this.keep(conn.a, conn.b.identity)
   }
 
-  private keep(from: FakeHelper, to: string): void {
+  private keep(from: FakeHelper, to: string, wait = 1): void {
     const { keeper } = this
     if (!keeper) return
     setTimeout(() => {
@@ -778,8 +780,9 @@ export class FakeNetwork {
         const why = (error as { code?: string }).code
         if (why === 'not_authorized')
           void keeper.told().then(() => from.emit({ ev: 'dial.failed', identity: to, why, reason: 'closed by the peer', routes_tried: [], retry_ms: null }))
+        else if (why === 'unreachable') this.keep(from, to, 50)
       }
-    }, 1)
+    }, wait).unref()
   }
 
   /**
