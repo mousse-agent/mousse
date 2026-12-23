@@ -434,8 +434,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       }
       if (manifest.state === 'unknown-effect') {
         if (owner.reconcile === 'abandon') {
-          this.store.setState(manifest, 'failed', this.iso(), 'unknown effect abandoned')
-          this.store.writeManifest(manifest, lease.token)
+          this.end(manifest, lease.token, 'failed', 'unknown effect abandoned')
           return this.snapshot(runId)
         }
         if (owner.reconcile !== 'retry') return this.snapshot(runId)
@@ -499,8 +498,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         for (const open of this.approvals.listOpen(this.profileId, runId)) {
           this.approvals.revoke(open.approvalId, this.profileId, this.iso())
         }
-        this.store.setState(manifest, 'failed', this.iso(), 'approval denied')
-        this.store.writeManifest(manifest, lease.token)
+        this.end(manifest, lease.token, 'failed', 'approval denied')
         this.cancellation.restore(this.profileId, manifest.cancellationId)
         this.cancellation.abort(this.profileId, manifest.cancellationId, 'approval denied')
         const denied = this.snapshot(runId)
@@ -597,8 +595,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       for (const open of this.approvals.listOpen(this.profileId, runId)) {
         this.approvals.revoke(open.approvalId, this.profileId, this.iso())
       }
-      this.store.setState(manifest, 'cancelled', this.iso(), reason)
-      this.store.writeManifest(manifest, lease.token)
+      this.end(manifest, lease.token, 'cancelled', reason)
       snapshot = this.snapshot(runId)
     } finally {
       this.store.release(runId, lease.token)
@@ -2769,6 +2766,13 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       return false
     }
     return true
+  }
+
+  /** Ends a run that nothing drives, and tells its listeners as the end of a drive does. */
+  private end(manifest: WorkflowRunManifest, token: string, state: 'failed' | 'cancelled', reason: string): void {
+    this.store.setState(manifest, state, this.iso(), reason)
+    this.store.writeManifest(manifest, token)
+    this.emit(manifest.runId)
   }
 
   private emit(runId: string): void {

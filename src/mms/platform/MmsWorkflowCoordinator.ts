@@ -177,8 +177,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
       .sort((a, b) => Number(Boolean(a.parentRunId)) - Number(Boolean(b.parentRunId)))
     for (const run of runs) {
       try {
-        // As any run that ends: its snapshot, wake timer and subscription go, and its parent is told.
-        this.scheduleWake(await this.runtime.cancel(run.runId, { profileId: this.profileId }, reason))
+        await this.runtime.cancel(run.runId, { profileId: this.profileId }, reason)
       } catch (error) {
         this.options.onError?.(run.runId, error)
       }

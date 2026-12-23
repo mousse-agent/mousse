@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { MmsWorkflowCoordinator } from '../src/mms/platform/MmsWorkflowCoordinator'
@@ -37,7 +37,7 @@ function bundle(node?: WorkflowNode, assets: WorkflowBundle['assets'] = []): Wor
     schemaVersion: 1, id: randomUUID(), name: 'Coordinator fixture', slug: 'coordinator-fixture', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, entryNodeId: 'start',
     permissions: { capabilities: node?.type === 'script' ? ['script.trusted-local', 'workspace.read'] : [] },
     nodes: [{ id: 'start', type: 'start', version: 1, config: {} }, ...(node ? [node] : []), { id: 'end', type: 'end', version: 1, config: {}, inputs: { result: node?.type === 'script' ? { ref: 'node', nodeId: node.id, pointer: '' } : { ref: 'input', pointer: '' } } }],
-    edges: node ? [{ from: 'start', port: 'next', to: node.id }, { from: node.id, port: 'success', to: 'end' }] : [{ from: 'start', port: 'next', to: 'end' }]
+    edges: node ? [{ from: 'start', port: 'next', to: node.id }, ...(node.type === 'approval' ? ['approved', 'denied'] : ['success']).map((port) => ({ from: node.id, port, to: 'end' }))] : [{ from: 'start', port: 'next', to: 'end' }]
   } }
 }
 function publish(f: ReturnType<typeof setup>, content = bundle()) {
@@ -241,6 +241,61 @@ describe('production workflow coordinator', () => {
     const child = await coordinator.runtime.get(childId!, { profileId: f.profileId })
     expect(parent.manifest.state).toBe('cancelled')
     expect(child.manifest.state).toBe('cancelled')
+    expect(f.errors).toEqual([])
+  }, 12_000)
+
+  const approval: WorkflowNode = { id: 'approval', type: 'approval', version: 1, config: { action: 'write', proposal: 'Allow it' } }
+  const decide = async (coordinator: MmsWorkflowCoordinator, runId: string, approved: boolean) => {
+    const { pendingApprovalId } = await coordinator.runtime.get(runId, { profileId: coordinator.profileId })
+    await coordinator.runtime.approve(runId, { profileId: coordinator.profileId }, { approvalId: pendingApprovalId!, approved, actorId: admission.connectionId })
+  }
+
+  it.each<[string, WorkflowBundle, string, (coordinator: MmsWorkflowCoordinator, runId: string) => Promise<unknown>]>([
+    ['cancelled while it waits', bundle(approval), 'cancelled', (c, runId) => c.runtime.cancel(runId, { profileId: c.profileId })],
+    ['refused an approval', bundle(approval), 'failed', (c, runId) => decide(c, runId, false)],
+    ['marked failed after a step nobody knows the effect of', bundle({ id: 'agent', type: 'agent', version: 1, effect: 'external', config: { agent: { kind: 'main' }, instructions: 'Do work' } }), 'failed', (c, runId) => c.runtime.resume(runId, { profileId: c.profileId, reconcile: 'abandon' })]
+  ])('tells once of a run that is %s, and its thread can be deleted at once', async (_how, content, ends, end) => {
+    const f = setup()
+    content.manifest.permissions = { capabilities: ['human.approval', 'model.invoke'] }
+    const coordinator = f.create()
+    coordinator.configureAdapters({ agent: { kind: 'agent', invoke: async () => { throw new Error('The answer was lost') } } })
+    const { manifest: { runId, threadId } } = await coordinator.start(publish(f, content).request, admission)
+    await state(coordinator, runId, 'waiting-approval')
+    if (content.manifest.nodes.some((node) => node.type === 'agent')) {
+      await decide(coordinator, runId, true)
+      await state(coordinator, runId, 'unknown-effect')
+    }
+    const lifecycle = new ResourceLifecycleCoordinator(f.threads.lifecycleStore, {
+      assertCanTrash: (record) => coordinator.assertLifecycleIdle(new Set([record.taskId])),
+      drain: async () => undefined,
+      settleMutationOwnership: async (record) => settleThreadMutationOwnership(record.location),
+      projectIndex: (record) => f.threads.projectLifecycleIndex(record)
+    })
+    const remove = () => lifecycle.trash({ taskId: threadId, operationId: randomUUID() })
+    await expect(remove()).rejects.toMatchObject({ code: 'busy' })
+    const told: string[] = []
+    coordinator.runtime.subscribe(runId, { profileId: f.profileId }, (snapshot) => told.push(snapshot.manifest.state))
+    await end(coordinator, runId)
+    expect(told).toEqual([ends])
+    await remove()
+    expect(f.threads.listAllThreads()).toHaveLength(0)
+    expect(f.errors).toEqual([])
+  }, 12_000)
+
+  it.each<[string, (coordinator: MmsWorkflowCoordinator, runId: string) => Promise<unknown>]>([
+    ['cancelled', (c, runId) => c.runtime.cancel(runId, { profileId: c.profileId })],
+    ['refused', (c, runId) => decide(c, runId, false)]
+  ])('goes on once with a parent whose child is %s while both wait', async (_how, end) => {
+    const f = setup()
+    const { request } = publishChild(f, approval, ['human.approval'])
+    const coordinator = f.create()
+    const { manifest: { runId, threadId } } = await coordinator.start(request, admission)
+    const childId = (await waitForChildWait(coordinator, runId)).pendingWaits!.find((wait) => wait.childRunId)!.childRunId!
+    const resume = vi.spyOn(coordinator.runtime, 'resume')
+    await end(coordinator, childId)
+    await vi.waitFor(async () => expect((await coordinator.runtime.get(runId, { profileId: f.profileId })).manifest.state).toBe('failed'), 8000)
+    await vi.waitFor(() => coordinator.assertLifecycleIdle(new Set([threadId])))
+    expect(resume.mock.calls.filter(([id]) => id === runId)).toHaveLength(1)
     expect(f.errors).toEqual([])
   }, 12_000)
 })
