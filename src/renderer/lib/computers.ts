@@ -204,6 +204,15 @@ export function threadComputerState(
   return 'online'
 }
 
+/**
+ * The name of the other computer `thread` is on while that computer is offline, else undefined. What such a thread last
+ * said it was doing (Working) may be over by now, so nothing shows it as still going on.
+ */
+export function useOfflineComputerName(thread: Pick<Thread, 'node' | 'offline' | 'notShared'> | undefined): string | undefined {
+  const computer = useComputer(thread?.node)
+  return thread?.node && threadComputerState(thread, computer) === 'offline' ? computer?.name ?? UNKNOWN_COMPUTER_NAME : undefined
+}
+
 /** What a thread that runs on the computer the person is at says, where one on another computer names it. */
 export const THIS_COMPUTER_NAME = 'This computer'
 
@@ -415,12 +424,13 @@ export function useSelfComputerKnown(): void {
 }
 
 /**
- * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until the
- * devices are read, and while threads of other computers are not routed. A view re-renders only when the node changes.
+ * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until it is
+ * read. The new networking lists no device for this computer, so it is the one `net.status` names. A view re-renders only
+ * when the node changes.
  */
 export function useSelfNode(enabled: boolean): string | undefined {
   useComputersKeptCurrent(enabled)
-  return useComputersStore((state) => state.devices.find((device) => device.self)?.node)
+  return useComputersStore((state) => state.selfNode ?? state.devices.find((device) => device.self)?.node)
 }
 
 /**

@@ -1,5 +1,6 @@
 import { ACCESS_PRESETS, accessPreset, accessPresetOf, type AccessPresetFields, type AccessPresetId } from '../../../../shared/net/accessPresets'
 import type { BridgeAccessThere, BridgeNodePolicy } from '../../../../shared/net/local'
+import type { AccessLevelNow } from '../../../../shared/netEngine/deviceAccess'
 import type { SelectOption } from '../../ui/Select'
 
 export type AccessChoice = AccessPresetId | 'custom'
@@ -17,6 +18,20 @@ export const accessOptions = (phone: boolean, value: AccessChoice): SelectOption
     : [...PRESET_OPTIONS, { value: 'custom', label: value === 'custom' ? 'Custom' : 'Custom…', textValue: 'Custom' }]
 
 export const accessName = (choice: AccessChoice): string => (choice === 'custom' ? 'Custom' : accessPreset(choice).label)
+
+/** A level of access as the page says it, no access included. */
+export const levelName = (level: AccessLevelNow): string => (level === 'none' ? 'No access' : accessName(level))
+
+const LEVELS: readonly AccessLevelNow[] = ['none', 'view', 'work', 'custom', 'full']
+export const levelsInOrder = (levels: readonly AccessLevelNow[]): AccessLevelNow[] => LEVELS.filter((level) => levels.includes(level))
+
+/** What another computer's request for `level` asks this owner, by what it may do here now. */
+export function asksForWords(level: AccessPresetId, now: AccessLevelNow): { question: (name: string) => string; line: string } {
+  const wants = `“${levelName(level)}”`
+  return now === 'none'
+    ? { question: (name) => `Let ${name} use this computer?`, line: `It asks for ${wants}.` }
+    : { question: (name) => `Let ${name} do more here?`, line: `It has “${levelName(now)}” and asks for ${wants}.` }
+}
 
 /** What a device may do here, as its Access shows it. A phone shows the nearest: it has no Custom. */
 export function accessChoice(policy: BridgeNodePolicy, phone: boolean): AccessChoice {

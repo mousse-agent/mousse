@@ -18,7 +18,7 @@ import { hostLabel } from './plusRows'
 import { useEngineStatus } from './useEngineStatus'
 import { plusWhenOn } from './usePlusAccount'
 import { AddDevice } from './page/AddDevice'
-import { DEFAULT_ANSWER, deviceAsks, type DeviceAsk } from './page/asks'
+import { deviceAsks, firstAnswer, type DeviceAsk } from './page/asks'
 import { runFix } from './page/Between'
 import { DevicePills, type Pill } from './page/DevicePills'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -32,12 +32,11 @@ import { OpenLinks } from './page/OpenLinks'
 import { PageProvider, type PageApi } from './page/pageApi'
 import { AskView, PairView } from './page/PairView'
 import { RemoveCard } from './page/RemoveCard'
-import { seenId, useSeenDevices } from './page/seenDevices'
+import { seenId, useKeptDevices } from './page/seenDevices'
 import { useDeviceUpdates } from './page/useDeviceUpdates'
 import { useDeviceViews } from './page/useDeviceViews'
 import { RunningDialog } from './page/RunningDialog'
 import { usePageRequests } from './page/usePageRequests'
-import { endOnlyShown } from './page/useShownInvite'
 import '../../styles/devices.css'
 import './engine.css'
 import './page/devices-page.css'
@@ -88,6 +87,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const { act, busy } = requests
 
   const asks = useMemo(() => deviceAsks(status), [status])
+  const askedOn = useRef<ReadonlySet<string | undefined>>(new Set())
+  askedOn.current = new Set(asks.map((ask) => ask.invitation))
   const editorAsks = useEditorAskStore((state) => state.asks)
   const answerEditor = useEditorAskStore((state) => state.answer)
   const [selected, setSelected] = useState<string>()
@@ -159,25 +160,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     show(next)
   }, [here, adding, show])
 
-  // A device came in and Add a device closed: what it showed and nobody took is not left open.
-  const addShown = !!status?.on && (adding || !here.length)
-  const beforeAdd = useRef<ReadonlySet<string> | undefined>(undefined)
-  useEffect(() => {
-    if (!status) return
-    if (addShown) {
-      beforeAdd.current ??= new Set(views.map((view) => view.node))
-      return
-    }
-    if (!beforeAdd.current || !views.some((view) => !beforeAdd.current!.has(view.node))) return
-    beforeAdd.current = undefined
-    endOnlyShown(status, new Set(asks.map((ask) => ask.invitation)))
-  }, [addShown, status, views, asks])
-
-  const seen = useSeenDevices(
-    profile,
-    useMemo(() => views.map(seenId), [views]),
-    !!status?.on
-  )
+  const seen = useKeptDevices(profile)
   const updates = useDeviceUpdates(nodes, current, reload)
   const cutOff = (status?.devices ?? [])
     .filter((device) => device.needsUpdate)
@@ -215,7 +198,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
   const answer = (ask: DeviceAsk, yes: boolean) => {
     if (yes) follow()
-    void sendAnswer(page, ask, yes && DEFAULT_ANSWER)
+    void sendAnswer(page, ask, yes && firstAnswer(ask))
   }
   const fix = (view: DeviceView) => runFix(page, view)
   // The pairing a device was opened by may since be kept under another one of the same device.
@@ -231,8 +214,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     editorAsks: editorAsks.filter((ask) => ask.expiresAt > Date.now()),
     now: Date.now(),
     seen: {
-      isKnown: (view) => seen.isKnown(seenId(view)),
-      know: (view) => seen.know(seenId(view)),
       isKept: (view) => seen.isKept(seenId(view), view.lastSeenAt),
       keep: (view) => seen.keep(seenId(view))
     },
@@ -330,6 +311,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             first={pills.length === 0}
             initialLink={link}
             initialWay={way}
+            mine={views.filter((item) => item.fromAccount)}
+            asked={askedOn}
+            onOpen={show}
             signIn={status!.plus?.configured ? <EnginePlusGroup status={status!} read={read} /> : undefined}
             onBack={() => {
               before.current = undefined
@@ -367,7 +351,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             )}
           </>
         )}
-        {status && <OpenLinks status={status} oneShown={addPage} />}
+        {status && <OpenLinks status={status} />}
         {!addOnly &&
           blocked.map((phone) => (
             <p key={phone.id} className="dp-note">

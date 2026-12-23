@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { UIMessage, ChatStatus } from 'ai'
 import { isTurnActivePhase } from '../../../shared/types'
 import { useAppStore } from '../../stores/appStore'
+import { useOfflineComputerName } from '../../lib/computers'
 import { X } from '../../lib/icons'
 import { PromptUndoProvider } from '../../components/PromptUndoControls'
 import { useSubagentCardModels } from '../../hooks/useSubagentCards'
@@ -101,10 +102,11 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
     const wait = threadId ? state.turnStates[threadId]?.steerWait : undefined
     return wait?.reason.kind === 'turn_end' ? 'turn_end' : wait?.reason.kind === 'tool'
   })
+  const offlineComputer = useOfflineComputerName(useAppStore(state => (threadId ? state.threads.find(thread => thread.id === threadId) : undefined)))
   const startedAt = turnStartedAt ?? startingSince
   const turnProgress = useMemo<TurnProgressState>(
-    () => ({ phase: turnPhase, step: turnStep, stopping, threadId, startedAt, updatedAt: turnUpdatedAt, steerHeld }),
-    [turnPhase, turnStep, stopping, threadId, startedAt, turnUpdatedAt, steerHeld]
+    () => ({ phase: turnPhase, step: turnStep, stopping, threadId, startedAt, updatedAt: turnUpdatedAt, steerHeld, offlineComputer }),
+    [turnPhase, turnStep, stopping, threadId, startedAt, turnUpdatedAt, steerHeld, offlineComputer]
   )
   return <TurnProgressContext.Provider value={turnProgress}>{children}</TurnProgressContext.Provider>
 }

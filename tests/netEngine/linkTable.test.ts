@@ -28,12 +28,14 @@ interface Expected {
   there: 'device' | 'removed_there' | 'nothing'
   /** The access of `there` at `here` after pairing again by hand: what it had, or a new device's. */
   access: 'kept' | 'new'
+  /** Whether its row at `here` is the same one after that. */
+  row: 'same' | 'new'
 }
 /** How it was made, whether it is blocked and whether the other one was reachable never change what is listed. */
 const EXPECTED: Record<Ended, Expected> = {
-  here: { here: 'nothing', there: 'removed_there', access: 'new' },
-  there: { here: 'removed_there', there: 'nothing', access: 'kept' },
-  not: { here: 'device', there: 'device', access: 'new' }
+  here: { here: 'nothing', there: 'removed_there', access: 'new', row: 'new' },
+  there: { here: 'removed_there', there: 'nothing', access: 'kept', row: 'same' },
+  not: { here: 'device', there: 'device', access: 'kept', row: 'new' }
 }
 
 const CASES = (['by hand', 'by Mousse ID', 'by both'] as Made[]).flatMap((made) =>
@@ -208,7 +210,7 @@ describe('every way a link is made and ends', () => {
       })
     }
     const again = rowFor(here!, there!)!.localId
-    expect(again === node).toBe(want.access === 'kept')
+    expect(again === node).toBe(want.row === 'same')
     expect(policy(here!, again).terminal).toBe(want.access === 'kept')
     for (const [on, to] of [[here!, there!], [there!, here!]] as const)
       expect(await on.dispatch('projects.open', { node: rowFor(on, to)!.localId, path: fabric.folder() })).toBeTruthy()

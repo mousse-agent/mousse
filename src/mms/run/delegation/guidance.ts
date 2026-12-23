@@ -68,7 +68,7 @@ export function subagentPreamble(parentTitle?: string, parentRef?: string): stri
 /**
  * The first prompt of a remote subagent (issue #469): it runs as an ordinary thread on another computer,
  * so it is told where its result goes and that a person there, not its parent, answers its questions.
- * `parentRef` is the parent thread as that computer names it (`<this computer's node>:<id>`).
+ * `parentRef` is the parent thread by an id that opens there (`outgoingThreadName`).
  */
 export function remoteSubagentPreamble(parentTitle?: string, parentRef?: string): string {
   return [

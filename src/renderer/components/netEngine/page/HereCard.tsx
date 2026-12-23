@@ -6,8 +6,9 @@ import { ChevronRight, Settings } from '../../../lib/icons'
 import { Switch } from '../../settings/SettingsRow'
 import { Select } from '../../ui/Select'
 import { useShownInvitation } from '../inviteAsks'
-import { accessChange, accessChoice, accessName, accessOptions, before, type AccessChoice } from './accessWords'
-import { answerCall, answerFields, DEFAULT_ANSWER, type AskAnswer, type DeviceAsk } from './asks'
+import { accessChange, accessChoice, accessName, accessOptions, asksForWords, before, levelName, type AccessChoice } from './accessWords'
+import { accessPresetOf, type AccessPresetFields } from '../../../../shared/net/accessPresets'
+import { answerCall, answerFields, firstAnswer, type AskAnswer, type DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
 import { DeviceIcon } from './marks'
 import { usePage, type PageCall } from './pageApi'
@@ -19,6 +20,28 @@ import { shortVersion } from './versions'
 export type HerePage = 'home' | 'bots' | 'advanced'
 
 const SELECT = 'dp-select'
+
+/** What a device let in with the switch may do here: what was chosen for it before, else Work on threads. */
+const letAccess = (policy: DeviceView['policy']): AccessPresetFields => {
+  const fields = answerFields('work')
+  return policy ? { ...fields, ...before(policy, fields) } : fields
+}
+
+/** Why a device that was never let in can't be let in now (`AccessHere.change`). */
+const cannotWords = {
+  now: (name: string) => name,
+  offline: (name: string) => `${name} needs to be connected first.`,
+  link: (name: string) => `${name} needs pairing first.`,
+  one_way: (name: string) => `You added ${name} over SSH. That lets you use it, not the other way round.`
+}
+
+/** Under the switch while it is off: what turning it on gives, as far as that is chosen already. */
+function offWords({ engine, inside }: DeviceView): string {
+  const here = engine?.access.here
+  if (here?.kept && here.kept !== 'none') return `It can’t do anything here. Turned on, it has “${levelName(here.kept)}”.`
+  if (here?.change === 'one_way') return 'It can’t do anything here: only you use it.'
+  return inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'
+}
 
 /** What a device's agents may change here, in the order shown. */
 const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
@@ -123,10 +146,11 @@ function HomePage({
   const { name, phone, policy, node } = view
   const on = view.inside === 'on'
   const here = place?.name ?? 'this computer'
-  const cannotLet = view.inside === 'never' && view.engine?.access.here.change !== 'now'
+  const change = view.engine?.access.here.change
+  const cannotLet = view.inside === 'never' && change !== undefined && change !== 'now'
   const flip = (next: boolean) => {
     if (view.inside === 'never') {
-      void page.change(`${name} can use ${here}`, { method: 'netEngine.access.let', params: { node, access: answerFields('work') } })
+      void page.change(`${name} can use ${here}`, { method: 'netEngine.access.let', params: { node, access: letAccess(policy) } })
       return
     }
     const call = (blocked: boolean): PageCall => ({ method: 'bridge.policy', params: { node, blocked } })
@@ -154,7 +178,7 @@ function HomePage({
           </IconButton>
         </ThisHead>
       )}
-      <Line big label={<Fade text={`${name} can use it`} />} title={cannotLet ? `${name} needs to be connected first.` : `${name} can use ${here}`}>
+      <Line big label={<Fade text={`${name} can use it`} />} title={cannotLet ? cannotWords[change!](name) : `${name} can use ${here}`}>
         <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
       </Line>
       {on && policy ? (
@@ -220,7 +244,7 @@ function HomePage({
           )}
         </>
       ) : (
-        <p className="dp-muted">{view.inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}</p>
+        <p className="dp-muted">{offWords(view)}</p>
       )}
     </>
   )
@@ -332,7 +356,10 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
   const page = usePage()
   // It is asked right here: no notification for it.
   useShownInvitation(ask.invitation)
-  const [answer, setAnswer] = useState<AskAnswer>(DEFAULT_ANSWER)
+  const [answer, setAnswer] = useState<AskAnswer>(firstAnswer(ask))
+  const kept: AccessChoice = (ask.access && accessPresetOf(ask.access)) ?? 'custom'
+  const shown = answer === 'keep' ? kept : answer
+  const words = ask.wants && asksForWords(ask.wants, ask.has ?? 'none')
   const [waiting, setWaiting] = useState(false)
   const send = async (yes: boolean) => {
     setWaiting(true)
@@ -344,17 +371,18 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
     <Side id="here" label="This computer">
       <div className="dp-page asking" data-move="here-page" data-move-as="swap" data-mousse-decision="">
         <ThisHead />
-        <p className="dp-ask">Let {ask.name} use this computer?</p>
+        <p className="dp-ask">{words?.question(ask.name) ?? `Let ${ask.name} use this computer?`}</p>
+        {words && <p className="dp-muted">{words.line}</p>}
         <Line label="Access">
           <Select<AccessChoice>
             size="small"
             align="end"
             className={SELECT}
             ariaLabel="Access"
-            value={answer}
-            options={accessOptions(phone, answer).filter((option) => option.value !== 'custom')}
+            value={shown}
+            options={accessOptions(phone, kept).filter((option) => option.value !== 'custom' || (ask.access && kept === 'custom'))}
             disabled={busy}
-            onChange={(access) => access !== 'custom' && setAnswer(access)}
+            onChange={(access) => setAnswer(access === 'custom' || (ask.access && access === kept) ? 'keep' : access)}
           />
         </Line>
         <div className="dp-actions end">

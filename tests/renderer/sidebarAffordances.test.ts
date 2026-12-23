@@ -113,6 +113,17 @@ const row = (id: string) => host.querySelector<HTMLButtonElement>(`button[data-t
 const byLabel = (label: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
 const menuItem = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === label)!
 
+describe('a thread that worked when its computer went offline', () => {
+  it.each(['projects', 'threads'] as const)('has no Working mark in the %s tab, unlike one that is still reached', (view) => {
+    const running: Partial<Thread> = { node: 'node-far', projectId: 'r1' }
+    show([thread('away', 'Far work', { ...running, offline: true }), thread('near', 'Near work', running)], { view, projects: [{ ...project('r1', 'Shared'), node: 'node-far' }], active: 'near' })
+    act(() => useAppStore.setState({ threadActivity: { away: 'processing', near: 'processing' } as never, sidebarAnimations: false }))
+    const working = (id: string) => row(id).querySelector('.threads-sidebar-status-dot') !== null
+    expect(working('near')).toBe(true)
+    expect(working('away')).toBe(false)
+  })
+})
+
 describe('the footer', () => {
   // Visible-row windowing, scrolling, kept focus and the last row's menu need layout: archived-list-electron.test.ts.
   it('builds no archived card while Archived is closed, and Delete all archived still acts on the whole list', async () => {

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * The Mousse ID card of Settings → Devices: the page a sign-in opens, the code pasted back, signing out, signing in
- * while networking is off, what is left of the Mousse relay, and choosing the account's picture. The daemon is stubbed
- * at `platformRequest`.
+ * The Mousse ID of Settings → Devices: the page a sign-in opens, the code pasted back, signing out, signing in while
+ * networking is off, how much of the Mousse relay is used, and changing the account's picture and username. The daemon
+ * is stubbed at `platformRequest`.
  */
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,10 +10,15 @@ import type { NetEnginePlus } from '../../src/shared/netEngine/local'
 import { button, click, daemon, flush, mount, part, render, text, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { mousseRelayLine, planLine } = await import('../../src/renderer/components/netEngine/plusRows')
+const { closestUse, planLine, plusDevices, plusUse, percentUsed } = await import('../../src/renderer/components/netEngine/plusRows')
 
 const page = () => createElement(EngineDevicesSection)
 const card = () => part('Mousse ID')!
+const win = () => document.querySelector('[role="dialog"][aria-label="Mousse ID"]')!
+const openTab = async (name: string) => {
+  await click(button('Manage Mousse ID'))
+  await click([...win().querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => text(tab) === name))
+}
 const alert = () => document.querySelector('[role="alert"]')?.textContent
 const fails = (message: string) => () => {
   throw new Error(message)
@@ -29,6 +34,18 @@ const PENDING: NetEnginePlus = {
 }
 
 afterEach(unmount)
+
+it('lists every computer of the account once, also two with the same name', () => {
+  const linked = { node: 'a', shortId: 'AA11', name: 'Windows PC', automaticComputer: true, online: true }
+  const status = {
+    devices: [linked],
+    account: { state: 'active', phones: [], computers: [{ endpoint: 'e1', name: 'Windows PC', device: 'aa11' }, { endpoint: 'e2', name: 'Windows PC', device: 'bb22' }] }
+  }
+  expect(plusDevices(status as never).map((device) => [device.id, device.online])).toEqual([
+    ['a', true],
+    ['e2', undefined]
+  ])
+})
 
 describe('signing in', () => {
   // The page's address holds the sign-in's secret: it opens exactly as Plus gave it, and nothing but a web page opens.
@@ -110,31 +127,37 @@ describe('signed in', () => {
   it('keeps the account’s email off the page', async () => {
     daemon({ plus: { ...SIGNED_IN, linkedAccount: 'ada@example.com' } })
     await mount(page())
-    expect(card().querySelector('.hidden-email')).toBeTruthy()
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
+    await openTab('Account')
+    expect(win().querySelector('.hidden-email')).toBeTruthy()
     expect(document.body.innerHTML).not.toContain('ada@example.com')
   })
 
   it('signs out only on the second click', async () => {
     const d = daemon({ plus: SIGNED_IN })
     await mount(page())
-    await click(button('Sign out'))
+    await openTab('Account')
+    await click(button('Sign out', win()))
     expect(d.called('netEngine.plus.signOut')).toEqual([])
-    await click([...card().querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === 'Sign out'))
+    await click(button('Sign out', win()))
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
   })
 })
 
-describe('what is left of the Mousse relay', () => {
+describe('how much of the Mousse relay is used', () => {
   const GB = 1024 ** 3
-  // Copies and typing can't pay for each other: adding them up would promise data that isn't there.
+  // Copies and typing can't pay for each other: the bar shows the one that runs out first, never their sum.
   it.each([
-    ['nothing used: the whole allowance', { interactive: { allowance: GB, used: 0, available: GB }, bulk: { allowance: 10 * GB, used: 0, available: 10 * GB } }, '10.00 GB of 10.00 GB left', false],
-    ['copies closer to running out', { interactive: { allowance: GB, used: GB / 2, available: GB / 2 }, bulk: { allowance: 10 * GB, used: 8 * GB, available: 2 * GB } }, '2.00 GB of 10.00 GB left', true],
-    ['typing closer to running out, named', { interactive: { allowance: GB, used: 0.875 * GB, available: 0.125 * GB }, bulk: { allowance: 10 * GB, used: GB, available: 9 * GB } }, 'Typing: 128.0 MB of 1.00 GB left', true],
-    ['the reported use counts, not what open transfers hold', { bulk: { allowance: 10 * GB, used: GB, available: 7 * GB } }, '9.00 GB of 10.00 GB left', false],
-    ['copies used up', { interactive: { allowance: GB, available: GB }, bulk: { allowance: 10 * GB, used: 10 * GB, available: 0 } }, 'Copies used up', true]
-  ])('%s', (_name, pools, line, warn) => {
-    expect(mousseRelayLine({ ...SIGNED_IN, ...pools })).toEqual({ line, warn })
+    ['nothing used: the whole allowance', { interactive: { allowance: GB, used: 0, available: GB }, bulk: { allowance: 10 * GB, used: 0, available: 10 * GB } }, 'Threads and typing', '0%'],
+    ['copies closer to running out', { interactive: { allowance: GB, used: GB / 2, available: GB / 2 }, bulk: { allowance: 10 * GB, used: 8 * GB, available: 2 * GB } }, 'File copies', '80%'],
+    ['typing closer to running out', { interactive: { allowance: GB, used: 0.875 * GB, available: 0.125 * GB }, bulk: { allowance: 10 * GB, used: GB, available: 9 * GB } }, 'Threads and typing', '88%'],
+    ['the reported use counts, not what open transfers hold', { bulk: { allowance: 10 * GB, used: GB, available: 7 * GB } }, 'File copies', '10%'],
+    ['copies used up', { interactive: { allowance: GB, available: GB }, bulk: { allowance: 10 * GB, used: 10 * GB, available: 0 } }, 'File copies', '100%'],
+    ['a little never reads as nothing, nor nearly all as all of it', { interactive: { allowance: GB, used: 1024, available: GB }, bulk: { allowance: 0, used: 0, available: 0 } }, 'Threads and typing', '<1%'],
+    ['nearly all', { bulk: { allowance: 10 * GB, used: 9.999 * GB, available: 0.001 * GB } }, 'File copies', '99%']
+  ])('%s', (_name, pools, name, percent) => {
+    const use = closestUse(plusUse({ ...SIGNED_IN, ...pools } as NetEnginePlus))!
+    expect([use.name, percentUsed(use.share)]).toEqual([name, percent])
   })
 
   it('a free account never reads as Plus or as renewing, although its period is active', () => {
@@ -173,8 +196,8 @@ describe('choosing the Mousse ID picture', () => {
       }
     )
     await mount(page())
-    await click(button('Mousse ID settings'))
-    await click(button('Change picture'))
+    await openTab('Profile')
+    await act(async () => document.querySelector<HTMLElement>('.plus-picture-grid [aria-checked="true"]')!.focus())
     expect(marked()).toBe('Lagoon')
     return d
   }
@@ -204,5 +227,29 @@ describe('choosing the Mousse ID picture', () => {
     expect(d.called('netEngine.plus.setPicture')).toHaveLength(1)
     expect(alert()).toBe(gone)
     expect(marked()).toBe('Lagoon')
+  })
+})
+
+describe('changing the Mousse ID username', () => {
+  const PROFILED: NetEnginePlus = { ...SIGNED_IN, profile: { username: 'ada', avatarUrl: 'https://plus.test/v1/avatars/lagoon.webp', revision: 3 } }
+  const rest = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 400))))
+  const field = () => win().querySelector<HTMLInputElement>('input[maxlength="24"]')
+
+  it('offers Save only for the name Mousse ID called free, never for one typed since', async () => {
+    const d = daemon({ plus: PROFILED }, { 'netEngine.plus.checkUsername': ({ username }) => ({ available: username === 'grace' }) })
+    await mount(page())
+    await openTab('Profile')
+    await type(field(), 'grace')
+    await rest()
+    expect(button('Save', win())).toBeTruthy()
+    await type(field(), 'gracie')
+    expect(button('Save', win())).toBeUndefined()
+    await rest()
+    expect(button('Save', win())).toBeUndefined()
+    expect(text(win())).toContain('That username is taken.')
+    await type(field(), 'grace')
+    await rest()
+    await click(button('Save', win()))
+    expect(d.called('netEngine.plus.setUsername')).toEqual([{ username: 'grace' }])
   })
 })

@@ -1,4 +1,4 @@
-import type { AccessPresetId } from '../net/accessPresets'
+import type { AccessPresetFields, AccessPresetId } from '../net/accessPresets'
 import type { DeviceAccess } from './deviceAccess'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
@@ -44,6 +44,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
   'netEngine.way.set',
   'netEngine.ended.dismiss',
+  'netEngine.accessNotice.dismiss',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -358,6 +359,8 @@ export interface NetEngineDevice {
   online: boolean
   /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
   notAccepted?: boolean
+  /** What it could do here before it was paired again, while it may do less now and its owner has not read so. */
+  hadAccess?: AccessPresetFields
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
@@ -594,6 +597,8 @@ export interface NetEngineInviteApproval {
   device: string
   /** Its endpoint id, when the helper names it. */
   identity?: string
+  /** What it may do here already, or could when it was last paired: an Allow that picks nothing keeps that. */
+  access?: AccessPresetFields
   /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
   kind?: 'direct'
   /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */

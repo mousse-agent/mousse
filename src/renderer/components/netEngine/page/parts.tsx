@@ -108,17 +108,6 @@ export const Line = ({ label, title, big, children }: { label: ReactNode; title?
   </div>
 )
 
-/** One setting of a panel under the cards: its name, a short line about it, and its control. */
-export const PanelRow = ({ title, text, children }: { title: ReactNode; text?: ReactNode; children?: ReactNode }) => (
-  <div className="dp-panel-row">
-    <span className="dp-panel-text">
-      <b>{title}</b>
-      {text && <small>{text}</small>}
-    </span>
-    {children}
-  </div>
-)
-
 /** Text that changes in place: the old words fade out while the new ones fade in. */
 export const Fade = ({ text, title }: { text: string; title?: string }) => (
   <span key={text} className="dp-tx" title={title}>
@@ -132,18 +121,21 @@ export function Side({
   label,
   shape,
   node,
+  dim,
   children
 }: {
   id: 'here' | 'there'
   label: string
+  /** What it shows doesn't matter now. */
+  dim?: boolean
   /** A phone's or a tablet's own outline; without one it is a card. */
   shape?: 'phone' | 'tablet'
   node?: string
   children: ReactNode
 }) {
   return (
-    <section className={`dp-side ${id}${shape ? ` device ${shape}` : ''}`} aria-label={label} data-device-node={node}>
-      <span className="dp-surface" data-move={`side-${id}`} data-move-as="size" aria-hidden="true">
+    <section className={`dp-side ${id}${shape ? ` device ${shape}` : ''}${dim ? ' dim' : ''}`} aria-label={label} data-device-node={node}>
+      <span className="dp-surface" data-move={`side-${id}`} data-move-as="card" aria-hidden="true">
         <i className="dp-camera" />
         <i className="dp-home" />
         <i className="dp-key" />
@@ -229,7 +221,10 @@ export function Popup({ label, end, form, onClose, children }: { label: string; 
       document.removeEventListener('keydown', key, true)
     }
   }, [])
-  useEffect(() => box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }), [])
+  // In braces: the scroll answers with a promise, which an effect must not return.
+  useEffect(() => {
+    void box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  }, [])
   return (
     <div ref={box} className={`dp-pop${end ? ' end' : ''}${form || end ? ' form' : ''}`} role="dialog" aria-label={label} data-move="pop" data-move-as="pop">
       <div className="dp-pop-in">{children}</div>

@@ -9,6 +9,7 @@ import { motionOff, scaleMotionMs } from '../../../lib/motion'
  * - nothing: it moves.
  * - `scale`: it moves and grows from its middle (a mark, a face).
  * - `size`: its box changes (a surface behind other content; it must be absolutely positioned).
+ * - `card`: the same, and what stands on it, beside it in the page, travels along.
  * - `line`: it moves and stretches sideways.
  * - `clip`: its content is cut to the changing box of the surface behind it.
  * - `pop`: a popup, which travels from one button to the next with new words in it.
@@ -64,6 +65,8 @@ export function followMoves(root: HTMLElement): () => void {
   let places = new Map<Element, Place>()
   let named = new Map<string, Place>()
   let moves = new Map<string, Move>()
+  /** What travels along with a card, and from how far. */
+  let aboard = new Map<Element, { by: readonly [number, number]; animation: Animation }>()
   let running: Animation[] = []
   let hold: Animation | undefined
 
@@ -88,6 +91,7 @@ export function followMoves(root: HTMLElement): () => void {
     for (const animation of running) animation.cancel()
     running = []
     moves = new Map()
+    aboard = new Map()
   }
   const busy = () => running.some((animation) => animation.playState === 'running')
 
@@ -120,11 +124,25 @@ export function followMoves(root: HTMLElement): () => void {
 
     // Where each part is seen now, part of the way there while it still moves.
     const seen = new Map(named)
-    for (const [id, { from, to, animation }] of moves) seen.set(id, between(from, to, animation.effect?.getComputedTiming().progress ?? 1))
+    const progress = (animation: Animation) => animation.effect?.getComputedTiming().progress ?? 1
+    if (aboard.size)
+      for (const [el, place] of places) {
+        const id = idOf(el)
+        if (!id || !named.has(id)) continue
+        for (let up: Element | null = el; up && up !== root; up = up.parentElement) {
+          const ride = aboard.get(up)
+          if (!ride) continue
+          const share = 1 - progress(ride.animation)
+          seen.set(id, { ...place, left: place.left + ride.by[0] * share, top: place.top + ride.by[1] * share })
+          break
+        }
+      }
+    for (const [id, { from, to, animation }] of moves) seen.set(id, between(from, to, progress(animation)))
     const before = places
     const targets = named
     const paused = running.filter((animation) => animation.playState === 'running').map((animation) => [animation, animation.currentTime] as const)
     const were = moves
+    const rode = aboard
     const tall = root.offsetHeight
     stop()
     measure()
@@ -132,6 +150,7 @@ export function followMoves(root: HTMLElement): () => void {
     if (settled && !came.size && !left.size) {
       // Nothing went anywhere: what still moved goes on.
       moves = were
+      aboard = rode
       running = paused.map(([animation, time]) => {
         animation.play()
         animation.currentTime = time
@@ -162,6 +181,15 @@ export function followMoves(root: HTMLElement): () => void {
       if (as === 'scale') travel.set(el, [midX(from) - midX(to), midY(from) - midY(to)])
       else if (!as || as === 'pop' || as === 'swap') travel.set(el, [midX(from) - midX(to), from.top - to.top])
     }
+    for (const { el, from, to } of parts) {
+      const by = [from.left - to.left, from.top - to.top] as const
+      if (asOf(el) !== 'card' || Math.abs(by[0]) + Math.abs(by[1]) <= 0.5) continue
+      for (const beside of el.parentElement!.children) {
+        if (beside === el || isGhost(beside) || travel.has(beside)) continue
+        travel.set(beside, by)
+        aboard.set(beside, { by, animation: run(beside, [{ transform: `translate(${by.join('px, ')}px)` }, { transform: 'none' }]) })
+      }
+    }
     const carried = (start: Element | null): readonly [number, number] => {
       for (let up = start; up && up !== root; up = up.parentElement) if (travel.has(up)) return travel.get(up)!
       return [0, 0]
@@ -171,7 +199,12 @@ export function followMoves(root: HTMLElement): () => void {
       if (!far(from, to)) continue
       const as = asOf(el)
       let animation: Animation | undefined
-      if (as === 'size') {
+      if (as === 'card') {
+        // It goes there the same way as what stands on it, so a busy moment can't pull the two apart.
+        const box = ({ width, height }: Place) => ({ width: `${width}px`, height: `${height}px`, right: 'auto', bottom: 'auto' })
+        run(el, [box(from), box(to)])
+        animation = run(el, [{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }])
+      } else if (as === 'size') {
         const host = el.offsetParent && places.get(el.offsetParent)
         const at = host ?? { left: 0, top: 0 }
         const box = (place: Place) => ({
@@ -226,7 +259,7 @@ export function followMoves(root: HTMLElement): () => void {
         return void (known
           ? el.firstElementChild && run(el.firstElementChild, [{ opacity: 0 }, { opacity: 1 }], { duration: scaleMotionMs(220), delay: scaleMotionMs(60), fill: 'backwards' })
           : popIn(el))
-      const slide = !known && !el.matches('.dp-tx, i, img, svg') && getComputedStyle(el).transform === 'none'
+      const slide = !known && !travel.has(el) && !el.matches('.dp-tx, i, img, svg') && getComputedStyle(el).transform === 'none'
       run(el, [{ opacity: 0, ...(slide ? { transform: 'translateY(6px)' } : {}), offset: 0 }], {
         duration: scaleMotionMs(280),
         delay: scaleMotionMs(80),

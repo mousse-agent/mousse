@@ -204,7 +204,7 @@ describe("Roll back to <version> on a failed turn of another computer's thread",
 })
 
 describe("a send another computer's thread did not confirm", () => {
-  const unconfirmed = () => ({ message: '', actions: [], requestAcknowledged: false, error: { code: 'outcome_uncertain', message: 'Studio did not confirm this. It may have happened.', details: { node: STUDIO } } })
+  const unconfirmed = () => ({ message: '', actions: [], requestAcknowledged: false, error: { code: 'outcome_uncertain', message: 'Studio did not confirm this. It may have happened.', details: { node: STUDIO, name: 'Studio' } } })
 
   it('is asked about again once that computer is back, and a message it never got leaves and comes back to the composer', async () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -225,6 +225,7 @@ describe("a send another computer's thread did not confirm", () => {
     // Nothing is known yet: the message stays as it was shown.
     expect(sent()).toHaveLength(1)
     expect(box().value).toBe('')
+    expect(host.textContent).toContain('No answer from Studio yet.')
 
     // Back online, and read: the message is not there.
     select.mockResolvedValue(undefined)
@@ -232,7 +233,9 @@ describe("a send another computer's thread did not confirm", () => {
     await settle(30)
     expect(sent()).toHaveLength(0)
     expect(box().value).toBe('hello there')
-    expect(host.textContent).toContain('It did not arrive, so it is back in the composer.')
+    // Once it is known, only that is said.
+    expect(host.querySelector('.composer-notice')?.textContent).toContain('Your message didn’t reach Studio. It’s back in the message box.')
+    expect(host.textContent).not.toContain('may have happened')
   })
 })
 

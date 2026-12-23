@@ -66,8 +66,8 @@ export interface DeliveryControllerOptions {
   consume(items: QueuedMessage[], token: string): void
   /** What a message a person typed takes along into the turn (a subagent's takeaway), claimed under the batch's token. */
   extras?: DeliveryExtras
-  /** What waits now, and why; undefined once nothing waits. */
-  publish(state: SteerWaitState | undefined): void
+  /** What waits now, and why (undefined once nothing waits), and the messages the provider works on but has not answered yet. */
+  publish(state: SteerWaitState | undefined, taken: string[]): void
   now?: () => number
   /** A new batch's token (a random UUID by default). */
   newToken?: () => string
@@ -95,6 +95,8 @@ interface Pending {
   accepted?: boolean
   /** Owned, but the provider takes it only at its turn's end (`providerOwned` `until: 'turn_end'`): it still waits. */
   untilTurnEnd?: true
+  /** The provider works on it now (`taken`): not read yet, and no longer waiting. */
+  taken?: true
   /** What ran and which messages it carried when it was offered (`autoKey`): a refusal is answered by no automatic interrupt for that. */
   attempt: string
   /** An automatic interrupt (`interruptsNow`), not a person's click: it must not stop the turn's background work. */
@@ -120,6 +122,7 @@ export class DeliveryController implements TurnDeliveryPort {
   /** Every token of this turn not yet read, refused or settled for good (provider-owned ones included). */
   private readonly batches = new Map<string, Pending>()
   private state: SteerWaitState | undefined
+  private takenIds: string[] = []
   private waitKey = ''
   private waitRev = 0
   private evaluating = false
@@ -195,6 +198,13 @@ export class DeliveryController implements TurnDeliveryPort {
     if (opts?.until === 'turn_end') pending.untilTurnEnd = true
     else delete pending.untilTurnEnd
     this.settle(pending)
+  }
+
+  taken(token: string): void {
+    const pending = this.batches.get(token)
+    if (!pending || pending.taken) return
+    pending.taken = true
+    this.wake()
   }
 
   consumed(token: string): void {
@@ -345,6 +355,15 @@ export class DeliveryController implements TurnDeliveryPort {
   private heldToTurnEnd(id: string): boolean {
     for (const pending of this.batches.values()) if (pending.untilTurnEnd && pending.rows.some((item) => item.id === id)) return true
     return false
+  }
+
+  /**
+   * The messages the provider works on now. None while it compacts, a person is asked or a call runs: it has not got to
+   * them yet, and they wait for that like any other.
+   */
+  private takenNow(): Set<string> {
+    if (this.closed || this.compacting || this.options.asking() || this.options.foreground().length) return new Set()
+    return new Set([...this.batches.values()].flatMap((pending) => (pending.taken ? pending.rows.map((item) => item.id) : [])))
   }
 
   /** A message a person typed: only that may interrupt the turn by itself (a bot's note or a notice never does). */
@@ -556,7 +575,8 @@ export class DeliveryController implements TurnDeliveryPort {
   }
 
   private computeState(): SteerWaitState | undefined {
-    const unread = this.rows().filter((row) => row.state === 'queued' || row.state === 'dispatched' || row.state === 'provider_owned')
+    const taken = this.takenNow()
+    const unread = this.rows().filter((row) => (row.state === 'queued' || row.state === 'dispatched' || row.state === 'provider_owned') && !taken.has(row.item.id))
     if (!unread.length) return undefined
     const person = unread.some((row) => this.isPerson(row.item))
     // While an offer is on its way nothing can be interrupted for it: the click would be refused as stale.
@@ -591,10 +611,12 @@ export class DeliveryController implements TurnDeliveryPort {
 
   private publishState(state: SteerWaitState | undefined): void {
     if (!state) this.waitKey = ''
-    if (JSON.stringify(state) === JSON.stringify(this.state)) return
+    const taken = [...this.takenNow()]
+    if (JSON.stringify([state, taken]) === JSON.stringify([this.state, this.takenIds])) return
     this.state = state
+    this.takenIds = taken
     try {
-      this.options.publish(state)
+      this.options.publish(state, taken)
     } catch (error) {
       console.warn('what a steer waits for could not be shown', { threadId: this.options.threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -611,6 +633,7 @@ export function noDelivery(): TurnDeliveryPort {
     register: () => () => {},
     atBoundary: async () => false,
     providerOwned: () => {},
+    taken: () => {},
     consumed: () => {},
     rejected: () => {},
     uncertain: () => {},

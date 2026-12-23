@@ -8,6 +8,7 @@ import type { DeviceWay, NetEngineDevice, NetEngineStatus } from '../../src/shar
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { BridgeAccessMine, BridgeNodePolicy } from '../../src/shared/net/local'
 import { accessChoice, accessOptions, accessThereWords } from '../../src/renderer/components/netEngine/page/accessWords'
+import { connectionReport } from '../../src/renderer/components/netEngine/page/diagnostics'
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
 import { pairLine } from '../../src/renderer/components/netEngine/page/pairState'
@@ -68,15 +69,15 @@ describe('the ways between this computer and a device', () => {
   })
 
   it.each<[string, string, Partial<NetEngineDevice>, NetEngineStatus?]>([
-    ['answers over Tailscale too', 'Works anywhere', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: TAILNET, ms: 12 }] } }],
+    ['answers over Tailscale too', 'Connected', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: TAILNET, ms: 12 }] } }],
     ['has only the same network', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN] }],
-    ['is let in here and could come over the Mousse relay', 'Works anywhere', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, signedIn],
+    ['is let in here and could come over the Mousse relay', 'Connected', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, signedIn],
     ['is let in here while the Mousse relay can’t be reached', 'Only on this network', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, status({ plus: { configured: true, state: 'degraded' } })],
     ['has the Mousse relay while Mousse’s servers are away', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN], relay: relay(MOUSSE, 'mousse') }, status({ plus: { configured: true, state: 'offline', since: 1 } })],
-    ['runs over the Mousse relay all the same', 'Works anywhere', { route: 'relay', viaKind: 'mousse', viaDestination: MOUSSE, relay: relay(MOUSSE, 'mousse') }, status({ plus: { configured: true, state: 'degraded' } })],
-    ['is let in over an own relay this computer is at', 'Works anywhere', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, ownRelay('registered')],
+    ['runs over the Mousse relay all the same', 'Connected', { route: 'relay', viaKind: 'mousse', viaDestination: MOUSSE, relay: relay(MOUSSE, 'mousse') }, status({ plus: { configured: true, state: 'degraded' } })],
+    ['is let in over an own relay this computer is at', 'Connected', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, ownRelay('registered')],
     ['is let in over an own relay this computer can’t reach', 'Only on this network', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, ownRelay('retrying')],
-    ['has an own relay of its own, whatever this computer’s does', 'Works anywhere', { route: 'lan', routeAddress: LAN, addresses: [LAN], relay: relay(OWN, 'own') }, ownRelay('retrying')],
+    ['has an own relay of its own, whatever this computer’s does', 'Connected', { route: 'lan', routeAddress: LAN, addresses: [LAN], relay: relay(OWN, 'own') }, ownRelay('retrying')],
     ['is let in here over Tailscale, which only it can try', 'Connected', { direction: 'in', inbound: { ways: ['lan', 'tailnet'], route: 'lan' } }],
     ['gave a Tailscale address that can’t be reached from here', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], reach: { addresses: [TAILNET], off: [] }, routeChoice: { checks: [{ key: TAILNET, failed: true }] } }]
   ])('a device that %s: %s', (_what, text, fields, here = status()) => {
@@ -183,6 +184,30 @@ describe('what can be added', () => {
 
   it('a phone never gets SSH', () => {
     expect(how(device({ direction: 'in', deviceKind: 'phone' })).ssh).toBe('none')
+  })
+})
+
+describe('the report to hand to an agent', () => {
+  it('names no address unless asked to, wherever one can stand', () => {
+    const item = device({
+      route: 'relay',
+      transport: 'tcp',
+      rttMs: 220,
+      viaKind: 'own',
+      viaDestination: OWN,
+      relay: relay(OWN, 'own'),
+      addresses: [LAN, TAILNET, 'tcp://203.0.113.7:47100', 'wss://t.example/a/mousse-net/1'],
+      routeAddress: 'relay-address.example',
+      routeChoice: { checks: [{ key: LAN, failed: true }] },
+      ssh: 'me@box.example',
+      directMisses: [{ kind: 'quic', why: 'timeout', at: 1_000, routeAddress: '198.51.100.4:9', reason: 'dial 198.51.100.4: no answer' }]
+    } as never)
+    const view = engineView({ device: item, others: [] }, undefined, { status: status(), now: 61_000 })
+    const report = (addresses: boolean) => connectionReport(view, { platform: 'Linux', current: '1.2.3' }, { addresses, now: 61_000 })
+    const named = /192\.168|100\.101|203\.0|198\.51|\.example|me@box/
+    expect(report(false)).toMatch(/Connection: relay, over tcp, 220 ms.*\n[^]*QUIC: failed \(timeout\), 60 s ago/)
+    expect(report(false)).not.toMatch(named)
+    expect(report(true)).toMatch(/192\.168\.1\.20[^]*dial 198\.51\.100\.4/)
   })
 })
 

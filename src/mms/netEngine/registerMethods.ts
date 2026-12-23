@@ -49,6 +49,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.route.remove': ['node', 'destination'],
   'netEngine.way.set': ['node'],
   'netEngine.ended.dismiss': ['node'],
+  'netEngine.accessNotice.dismiss': ['node'],
   'netEngine.address.use': ['node'],
   'netEngine.join.preview': ['ticket'],
   'netEngine.join.check': ['ticket'],
@@ -367,6 +368,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.ended.dismiss':
               engine.dismissEnded(p.node)
+              return engine.status()
+            case 'netEngine.accessNotice.dismiss':
+              engine.dismissAccessNotice(p.node)
               return engine.status()
             case 'netEngine.retry':
               await engine.retry(p.node)

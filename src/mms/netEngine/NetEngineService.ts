@@ -32,6 +32,7 @@ import {
   type NetEngineDevice,
   type NetEngineEnded,
   type NetEngineInbound,
+  type NetEngineInviteApproval,
   type NetEngineJoinCheck,
   type NetEngineJoinPreview,
   type NetEngineJoinProbe,
@@ -40,7 +41,7 @@ import {
   type NetEngineStatus,
   type NetEngineWayReadiness
 } from '../../shared/netEngine/local'
-import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
+import { accessLowered, accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
 import {
   ownerRoute,
   parseRoute,
@@ -713,7 +714,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.endedPairings().length ? { ended: this.endedPairings() } : {}),
       ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
       ...this.resetLoses(),
-      approvals: [...(this.started?.pairing.pendingApprovals() ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
+      approvals: [...(this.started?.pairing.pendingApprovals().map((approval) => this.withAccess(approval)) ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
       ...(this.started?.access.pending().length ? { accessAsks: this.started.access.pending() } : {}),
       ...(this.routes().length ? { routes: this.routes() } : {}),
       ...(this.sharedAccount() ? { sharedAccount: true } : {}),
@@ -1748,8 +1749,12 @@ export class NetEngineService implements EngineDirectoryPort {
         }
       },
       writeOwnRow: (request) => {
-        // Only the overwrite control reaches here with a row for A: it is lost, as an overwrite would lose it.
+        // Only the overwrite control reaches here with a row for A: it is lost, as an overwrite would lose it. The
+        // access its owner chose is not.
         const earlier = started.peers.byEndpoint(request.joiner)
+        const from = started.peers.earlierAccess(request.joiner)
+        const kept = from && started.peers.savedAccess(from)
+        const lost = from && started.peers.lostAccess(from)
         if (earlier) started.peers.prune(earlier.localId)
         started.pairing.forgetOwed(request.joiner)
         const row = started.peers.add({
@@ -1764,7 +1769,8 @@ export class NetEngineService implements EngineDirectoryPort {
           pairedAt: Date.now()
         })
         // A computer that added this one over SSH starts at Full control, saved before its grant.
-        started.rt.policy.set(row.localId, { ...accessPreset('full').fields, blocked: false })
+        started.rt.policy.set(row.localId, { ...(kept ?? accessPreset('full').fields), blocked: false })
+        if (lost) started.peers.update(row.localId, { hadAccess: lost })
         this.helper?.claim(request.joiner)
         this.changed()
         return row.localId
@@ -1796,6 +1802,7 @@ export class NetEngineService implements EngineDirectoryPort {
             grant,
             inUnused: null,
             accountGrant: null,
+            accountOnly: null,
             ...(row.source === 'ssh' ? { source: null, state: 'connected' as const } : {}),
             ...(row.state === 'consented'
               ? { state: 'connected' as const, ways: 'in' as const, oneWay: null, ticket: null, arrival: null, confirmed: null, link: null }
@@ -2338,6 +2345,14 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
   }
 
+  /** The owner read that `node` may do less here than before it was paired again: it is said no more. */
+  dismissAccessNotice(node: NodeId): void {
+    const { peers } = this.require()
+    if (!peers.get(node)?.hadAccess) return
+    peers.update(node, { hadAccess: null })
+    this.changed()
+  }
+
   /**
    * Remove: this computer and the device use each other no more, whichever way it was added. One paired before this
    * networking is revoked there. `ask` is called right before the device is served nothing more, and can refuse.
@@ -2354,6 +2369,14 @@ export class NetEngineService implements EngineDirectoryPort {
     started?.peers.dropKeptAccess(node)
     if (!started?.rt.policy.isBlocked(node)) return
     started.rt.policy.set(node, { blocked: false })
+  }
+
+  /** `approval` with what its device may do here already, which an Allow keeps. */
+  private withAccess(approval: NetEngineInviteApproval): NetEngineInviteApproval {
+    const peers = this.started?.peers
+    const node = approval.identity && peers?.earlierAccess(approval.identity)
+    const access = node && peers?.savedAccess(node)
+    return access ? { ...approval, access } : approval
   }
 
   private devices(): NetEngineDevice[] {
@@ -2478,6 +2501,7 @@ export class NetEngineService implements EngineDirectoryPort {
           // None before it is known which computer it is (an add over SSH under way).
           shortId: /^[0-9a-f]+$/i.test(row.endpoint) ? shortDeviceId(row.endpoint) : '',
           ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
+          ...(row.hadAccess && accessLowered(row.hadAccess, started.rt.policy.saved(node)) ? { hadAccess: row.hadAccess } : {}),
           ...((started.pairing.accepted(node) || row.source === 'account') && !row.ssh?.removed ? {} : { notAccepted: true }),
           ...(direction ? { direction } : {}),
           ...(waysOff.length ? { waysOff } : {}),
@@ -2781,8 +2805,23 @@ export class NetEngineService implements EngineDirectoryPort {
       }
     }
     const mergeAccess = (from: readonly NodeId[], to: NodeId, blocks: readonly NodeId[] = []): void => {
-      const access = commonAccess(from.map((node) => policyView(rt.policy.saved(node))))
-      rt.policy.set(to, { ...access, blocked: access.blocked || blocks.some((node) => rt.policy.isBlocked(node)) })
+      // Only what somebody chose narrows: a pairing with none saved has the default.
+      const chosen = from.filter((node) => peers.hasAccess(node))
+      const blocked = [...from, ...blocks].some((node) => rt.policy.isBlocked(node))
+      if (!chosen.length) {
+        if (blocked) rt.policy.set(to, { blocked })
+        return
+      }
+      const common = commonAccess(chosen.map((node) => policyView(rt.policy.saved(node))))
+      const access = { ...common, work: common.work === true, agentReach: common.agentReach ?? 'none' }
+      const lost = [to, ...from].map((node) => peers.lostAccess(node)).find(Boolean)
+      const had = lost ?? chosen.map((node) => peers.savedAccess(node)!).find((each) => accessLowered(each, access))
+      rt.policy.set(to, { ...access, blocked })
+      if (had && peers.get(to)) peers.update(to, { hadAccess: had })
+    }
+    const keepAccess = (from: NodeId, to: NodeId, byHand: boolean): void => {
+      if (!byHand && peers.hasAccess(to)) mergeAccess([from, to], to)
+      else peers.carryAccess(from, to, byHand)
     }
     const proof = this.options.computer
       ? helloProofPort({
@@ -2792,7 +2831,7 @@ export class NetEngineService implements EngineDirectoryPort {
           // Retired only when it is not connected now; a live one is the "two computers say they are" conflict.
           holder: {
             mayRetire: (holder) => !sessions.online(holder) && !sessions.serving(holder),
-            carry: (holder, to) => mergeAccess([holder, to], to),
+            carry: keepAccess,
             retired: (holder) => pairing.retiredOlder(holder)
           },
           changed: () => this.changed()
@@ -2964,19 +3003,19 @@ export class NetEngineService implements EngineDirectoryPort {
       stopServing: (node) => this.stopServing(node),
       told: (node, ended) => access.told(node, ended),
       // The access the owner picked in Allow, saved under the id its row takes before its grant exists.
-      applyAccess: (node, access, returning) => {
-        // A computer blocked when it comes back stays so, with the settings it had.
-        if (returning && rt.policy.isBlocked(node)) return
+      applyAccess: (node, access) => {
         rt.policy.set(node, access)
       },
+      keepAccess,
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
       unblock: (node) => this.unblock(node),
       // A row that became a Plus computer's: its managed relay may now be allowed without asking.
       grantsReconciled: () => this.autoAllowRelays(),
-      copyAccess: (from, to) => {
+      copyAccess: (from, to, byHand) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
-        // A pairing blocked here keeps its settings with its block; only its own switch changes them.
-        if (saved && !rt.policy.saved(to).blocked)
+        // A pairing blocked here keeps its settings with its block; only its own switch changes them, or its owner
+        // letting that device in again: the block ends in the same write as the new level, never before it.
+        if (saved && (byHand || !rt.policy.saved(to).blocked))
           rt.policy.set(to, {
             work: saved.work,
             terminal: saved.terminal,
@@ -2984,7 +3023,7 @@ export class NetEngineService implements EngineDirectoryPort {
             maxPermissionMode: saved.maxPermissionMode,
             agentReach: saved.agentReach,
             // Blocked while it waited: the pairing it joins is, with those settings.
-            ...(saved.blocked ? { blocked: true } : {})
+            ...(byHand ? { blocked: false } : saved.blocked ? { blocked: true } : {})
           })
       },
       mergeAccess,
@@ -3059,6 +3098,7 @@ export class NetEngineService implements EngineDirectoryPort {
       helper: () => this.helper,
       policy: (node) => rt.policy.saved(node),
       applyAccess: (node, fields) => {
+        if (peers.get(node)?.hadAccess) peers.update(node, { hadAccess: null })
         rt.policy.set(node, { ...fields, blocked: false })
       },
       granted: (node) => this.granted(node),
@@ -3453,7 +3493,14 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     check?.()
     const blocking = change.blocked === true ? nodes.filter((each) => !policy.isBlocked(each)) : []
-    const [saved] = db.transaction(() => nodes.map((each) => policy.set(each, change)))
+    // Its access is chosen anew: what it had before is no news any more.
+    const chosen = Object.keys(change).some((key) => key !== 'blocked')
+    const [saved] = db.transaction(() =>
+      nodes.map((each) => {
+        if (chosen && started.peers.get(each)?.hadAccess) started.peers.update(each, { hadAccess: null })
+        return policy.set(each, change)
+      })
+    )
     for (const each of blocking) this.stopServing(each)
     return { policy: policyView(saved!) }
   }

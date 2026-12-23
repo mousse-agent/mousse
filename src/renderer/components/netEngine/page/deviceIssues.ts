@@ -1,13 +1,13 @@
 import type { DeviceView } from './deviceView'
 
-/** What the page asks this owner about one device. A device can have more than one. */
+/** What the page asks this owner about one device. */
 export type DeviceIssue =
   /** Nothing connects until someone does the one thing `view.fix` says. */
   | { kind: 'fix' }
   /** Every way to it is off. */
   | { kind: 'no_way' }
-  /** The Mousse ID linked it and this owner hasn't said it's theirs. */
-  | { kind: 'new' }
+  /** Paired again, it may do less here than before, and nobody was asked. */
+  | { kind: 'less' }
   /** Another device here has its name and is newer: this one may be what is left of it from before. */
   | { kind: 'old_copy' }
   | { kind: 'stale' }
@@ -16,7 +16,7 @@ export type DeviceIssue =
 export const ISSUE_ORDER: Readonly<Record<DeviceIssue['kind'], 1 | 2 | 3>> = Object.freeze({
   fix: 1,
   no_way: 1,
-  new: 2,
+  less: 2,
   old_copy: 2,
   stale: 3
 })
@@ -27,7 +27,7 @@ export const ISSUE_ORDER: Readonly<Record<DeviceIssue['kind'], 1 | 2 | 3>> = Obj
  */
 export function deviceIssues(
   view: DeviceView,
-  { isNew, kept, oldCopy = false }: { isNew: boolean; kept: boolean; oldCopy?: boolean }
+  { kept, oldCopy = false }: { kept: boolean; oldCopy?: boolean }
 ): DeviceIssue[] {
   if (view.state?.kind === 'removing') return []
   // What is left of a device from before is only in the way: nothing else about it matters.
@@ -36,7 +36,7 @@ export function deviceIssues(
   const issues: DeviceIssue[] = []
   if (view.state?.kind === 'no_way') issues.push({ kind: 'no_way' })
   else if (view.stale && !kept) issues.push({ kind: 'stale' })
-  if (isNew) issues.push({ kind: 'new' })
+  if (view.engine?.hadAccess) issues.push({ kind: 'less' })
   return issues
 }
 

@@ -40,6 +40,14 @@ describe('optimistic Stop', () => {
     expect(phase()).toBe('stopped')
   })
 
+  it('a turn that has not started is gone at the click: the chat shows none of it, so nothing there was stopped', () => {
+    store.getState().setTurnState(turn('queued', 'turn-2'))
+    store.getState().markStopRequested('t1')
+    expect(phase()).toBe('idle')
+    store.getState().setTurnState({ ...turn('queued', 'turn-2'), step: { kind: 'preparing', what: 'worktree' } })
+    expect(phase()).toBe('idle')
+  })
+
   it('keeps showing stopped while the daemon still reports the stopped turn, until it ends', () => {
     expect(store.getState().markStopRequested('t1')).toBeTypeOf('number')
     store.getState().setTurnState(turn('tool_running'))

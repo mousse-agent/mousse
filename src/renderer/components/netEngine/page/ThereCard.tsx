@@ -1,28 +1,13 @@
 import type { ReactNode } from 'react'
-import { useShallow } from 'zustand/react/shallow'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
-import { useBotsStore } from '../../../stores/botsStore'
-import { Switch } from '../../settings/SettingsRow'
-import { accessThereWords } from './accessWords'
 import type { DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
 import { DetailsBox, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
 import { usePage } from './pageApi'
-import { Faces, Fade, IconButton, Line, Popup, Side, SideName, TextButton } from './parts'
+import { Fade, IconButton, Popup, Side, SideName, TextButton } from './parts'
 import { RemoveBox } from './RemoveCard'
-import { offThere, useAccessThere } from './useAccessThere'
-
-/** The line under "You can use it" while that is off: what turning it on does, or why it can't be turned on now. */
-export function notUsedLine(view: DeviceView): string {
-  const { name, outside } = view
-  const there = view.engine?.access.there
-  if (outside === 'asking') return `Someone has to say yes on ${name}.`
-  if (there?.kind !== 'level') return `${name} isn’t connected right now.`
-  if (there.ask.state === 'expired') return `No one said yes on ${name}.`
-  if (there.ask.state === 'declined') return `${name} said no.`
-  return `${name} is asked first.`
-}
+import { Uses } from './Uses'
 
 /** What can be open at the device's own card. */
 export type ThereBox = 'details' | 'remove'
@@ -121,63 +106,6 @@ export function ThereCard({
         )}
       </Manage>
     </Side>
-  )
-}
-
-/** What this computer can do on another one: whether it uses it at all, and what that one allows. */
-function Uses({ view }: { view: DeviceView }) {
-  const page = usePage()
-  const { name, node, outside } = view
-  const there = useAccessThere(outside === 'on' && view.online ? node : undefined, view.online, JSON.stringify(view.engine?.access.there))
-  const words = accessThereWords(there)
-  const off = offThere(there)
-  const bots = useBotsStore(useShallow((state) => state.bots.filter((bot) => bot.lives?.node === node)))
-  const flip = (next: boolean) => {
-    if (next) return void page.act('netEngine.access.ask', { node, level: 'work' })
-    if (view.fromAccount) return void page.act('netEngine.access.lower', { node, level: 'none' })
-    // This was the only direction: there is nothing left to keep, so it is a Remove.
-    if (view.inside === 'never') return page.remove(node)
-    void page.change(`You stopped using ${name}`, { method: 'netEngine.remove', params: { node, direction: 'out' } })
-  }
-  return (
-    <div className="dp-uses">
-      <Line big label="You can use it" title={off ? `Turned off on ${name}` : undefined}>
-        {outside === 'asking' ? (
-          <span className="dp-value">
-            <span className="dp-muted">Asking…</span>
-            <TextButton title="Takes the request back" disabled={page.busy} onClick={() => void page.act('netEngine.access.cancel', { node })}>
-              Cancel
-            </TextButton>
-          </span>
-        ) : (
-          <Switch
-            checked={outside === 'on' && !off}
-            label={`You can use ${name}`}
-            disabled={page.busy || off || !!view.legacy || (outside !== 'on' && (view.engine?.access.there?.kind !== 'level'))}
-            onChange={flip}
-          />
-        )}
-      </Line>
-      {off ? (
-        <p className="dp-muted">{name} turned this off. It can be turned on there.</p>
-      ) : outside === 'on' ? (
-        <>
-          {words && (
-            <>
-              <Line label="Access" title={`${name} decides this`}>
-                <b>{words}</b>
-              </Line>
-              <Line label="Bots" title={`${name} decides which of its bots you can use`}>
-                {bots.length ? <Faces of="there" bots={bots} /> : <b>None</b>}
-              </Line>
-            </>
-          )}
-          {view.legacy && <p className="dp-muted">{view.removable ? 'Remove it to stop using it.' : 'Remove it on the computer that paired it to stop using it.'}</p>}
-        </>
-      ) : (
-        <p className="dp-muted">{notUsedLine(view)}</p>
-      )}
-    </div>
   )
 }
 

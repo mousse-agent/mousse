@@ -9,7 +9,7 @@ import { HiddenEmail } from '../ui/HiddenEmail'
 import { DeviceIcon } from './page/marks'
 import { deliberate, IconButton } from './page/parts'
 import { PlusPicturePicker } from './PlusPicturePicker'
-import { planLine, plusDevices, plusNotices, plusUse, usageReset, usePercent, USAGE_WARN_SHARE } from './plusRows'
+import { planLine, plusDevices, plusNotices, plusUse, usageReset, percentUsed, USAGE_WARN_SHARE } from './plusRows'
 import { PlusUsername } from './PlusUsername'
 import { openPlusDashboard, openPlusDevices } from './usePlusAccount'
 
@@ -53,7 +53,7 @@ export function UsagePage({ plus }: PlusApi) {
           <span className={`plus-meter${share >= USAGE_WARN_SHARE ? ' warn' : ''}`} aria-hidden="true">
             {share > 0 && <i style={{ width: `${share * 100}%` }} />}
           </span>
-          <span className="plus-number">{usePercent(share)}</span>
+          <span className="plus-number">{percentUsed(share)}</span>
         </Row>
       ))}
       {plusNotices(plus).map((notice) => (

@@ -1,6 +1,6 @@
 import { ROUTED_KEY_RULE } from '../../shared/bridge/refDeclarations'
 import type { NodeId } from '../../shared/net'
-import { isComputerId, parseRef, threadRefLink, type ComputerId, type Ref } from '../../shared/ref'
+import { formatRef, isComputerId, isLocalId, parseRef, threadRefLink, type ComputerId, type Ref } from '../../shared/ref'
 import { threadLink } from '../../shared/threadLink'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -116,6 +116,20 @@ export function agentThreadRefLink(places: ThreadRefPlaces, threadId: string, ot
     if (!computers || !others()?.some((node) => computers.computerOf(node as NodeId))) return undefined
   }
   return knownThreadRefLink(places, threadId)
+}
+
+/**
+ * What text sent to `target` (another computer, by this computer's pairing id) calls this computer's thread `threadId`,
+ * or undefined when no thread here has that id (`deletedHere`), so the text keeps it as written. A computer paired on the
+ * new networking names this one by an id of its own, so only the reference `cmp_<computer>:<thread>` opens there; one of
+ * the old networking knows this one by its node (`agentThreadRefLink` chooses the same way).
+ */
+export function outgoingThreadId(places: ThreadRefPlaces, target: string, threadId: string): string | undefined {
+  if (!isLocalId(threadId) || places.deletedHere?.(threadId)) return undefined
+  const computer = places.computers?.()?.computerOf(target as NodeId) ? places.self() : null
+  if (computer) return formatRef({ computer, id: threadId })
+  const node = places.selfNode?.()
+  return node ? qualifyId(node, threadId) : undefined
 }
 
 /** Where `ref` opens: here, through this computer's pairing with its computer, or the reason it can't. */

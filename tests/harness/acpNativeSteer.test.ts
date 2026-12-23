@@ -199,6 +199,9 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     await new Promise((resolve) => setTimeout(resolve, 50))
     // The first prompt's answer is not the turn's end: the work goes on under the steer's prompt.
     expect(turn.settled()).toBe(false)
+    // The agent has it, and gets to it once its tool ends: it still waits for that.
+    expect(turn.hold.wait()?.reason.kind).toBe('tool')
+    expect(turn.hold.taken()).toEqual([])
     finish.open()
     expect((await turn.result).text).toBe(`then ${STEER}\n\nAll done.`)
     expect(agent.cancels).toEqual([])
@@ -320,6 +323,37 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     expect(agent.prompts[1]).toEqual({ text: STEER, whileRunning: false })
     expect(agent.answers).toEqual(['prompt-1:end_turn', 'prompt-2:end_turn'])
     expect(turn.hold.read).toEqual([STEER])
+  })
+
+  it('a prompt that carries a steer and has no answer yet: the steer no longer waits, and is read only when the agent answers', async () => {
+    const writing = gate()
+    const goOn = gate()
+    const agent = agyAgent({
+      version: '1.6.1',
+      work: async (work) => {
+        if (work.text !== 'work') {
+          await goOn.opened
+          await work.notify(`then ${work.text}`)
+          return 'end_turn'
+        }
+        await work.notify('On it.')
+        writing.open()
+        await work.cancelled
+        return 'cancelled'
+      }
+    })
+    const turn = agyTurn(agent)
+    await writing.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('On it.'))).toBe(true))
+    const item = turn.hold.steer(STEER)
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+    await vi.waitFor(() => expect(turn.hold.taken()).toEqual([item.id]))
+    expect(turn.hold.wait()).toBeUndefined()
+    expect(turn.hold.read).toEqual([])
+    goOn.open()
+    await turn.result
+    expect(turn.hold.read).toEqual([STEER])
+    expect(turn.hold.taken()).toEqual([])
   })
 
   it("a second prompt the agent refuses: the steer waits for the running tool only, then goes in by Send now's path as the next prompt", async () => {

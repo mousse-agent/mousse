@@ -6,12 +6,13 @@ import type { ThreadRunsOn } from '../../shared/types'
 import type { ModelOverride } from '../../shared/providerInstances'
 import { notice } from '../../shared/mousseContext'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import type { RemoteComputer, RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputer, type RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteSubagentOverlay, RemoteSubagentRecord } from '../run/delegation/remoteSubagents'
 import type { RunEngine } from '../run/RunEngine'
 import type { RunTerminalStatus } from '../run/terminal'
 import { TERMINAL_RUN_STATUSES, type RunOutcome, type RunStatus } from '../run/types'
 import { remoteReachRefusal } from './RemoteLaunchedThreads'
+import { remoteThreadRefusal } from './remoteThreadRequest'
 import { isUnreachedCode } from '../../shared/bridge/computerErrors'
 import { readOnlyOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
 
@@ -58,6 +59,8 @@ export interface RemoteSubagentsDeps {
   titleOf: (threadId: string) => string | undefined
   /** Records the stand-in's link to the far thread. */
   setRunsOn: (threadId: string, runsOn: ThreadRunsOn) => void
+  /** A task got its mode there; `runsOn.modeLimit` says when that computer's limit made it stricter than was asked. */
+  modeSet?: (threadId: string, runsOn: ThreadRunsOn) => void
   /** Records what the far run runs on, as the stand-in's own model (it has none until that computer said). */
   setModel: (threadId: string, model: ModelOverride) => void
   /** Shows what was answered in the stand-in's transcript; never sent to a model. */
@@ -578,6 +581,10 @@ export class RemoteSubagents {
           this.deps.setRunsOn(record.childThreadId, { ...this.runsOn(record.node), ref: qualifyId(record.node, id) })
         }
       })
+      // The person sees it on the subagent and in the chat that started it; the agent, in the answer of its call.
+      const runsOn: ThreadRunsOn = { ...this.runsOn(record.node), ref: qualifyId(record.node, started.remoteThreadId), ...(started.modeLimit ? { modeLimit: started.modeLimit } : {}) }
+      this.deps.setRunsOn(record.childThreadId, runsOn)
+      this.deps.modeSet?.(record.childThreadId, runsOn)
       const runId = sentRunId(started.sent)
       if (!runId) {
         const refused = sendRefusal(started.sent, name)
@@ -593,7 +600,7 @@ export class RemoteSubagents {
       return { ok: true, remoteThreadId: started.remoteThreadId, remoteRunId: runId }
     } catch (error) {
       const code = codeOf(error)
-      const message = messageOf(error)
+      const message = code === 'agent_reach' ? remoteThreadRefusal(error, name).message : messageOf(error)
       this.records.update(record.delegationId, { lastError: message })
       if (REMOTE_START_TRANSIENT.has(code)) return { ok: 'pending', message }
       // Refused for good: the task ends here with the reason, and a thread made for it there is archived. Deleting
@@ -796,8 +803,7 @@ export class RemoteSubagents {
 
   /** The task's computer and this one, which name the threads in what is sent there and read from there. */
   private context(node: string): QualifyContext {
-    const self = this.deps.port()?.self?.()
-    return { node, ...(self ? { self } : {}) }
+    return outgoingTo(this.deps.port(), node)
   }
 
   /**

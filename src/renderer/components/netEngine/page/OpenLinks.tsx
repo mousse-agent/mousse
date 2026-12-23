@@ -4,7 +4,7 @@ import { usePage } from './pageApi'
 import { TextButton } from './parts'
 import { WayIcon } from './marks'
 import { inWayName } from './pairWays'
-import { copiedInvite } from './useShownInvite'
+import { copiedInvite, useOnlyShown } from './useShownInvite'
 
 const minutes = (expiresAt: number, now: number): string => {
   const left = Math.max(1, Math.ceil(((expiresAt < 1e12 ? expiresAt * 1000 : expiresAt) - now) / 60_000))
@@ -18,15 +18,16 @@ async function copy(invitation: string): Promise<void> {
 }
 
 /**
- * The links and codes this computer gave out that still work, each with Copy and Cancel. Under Add a device, which
- * shows one of them itself (`oneShown`), only when there are more.
+ * The links and codes this computer gave out that still work, each with Copy and Cancel. The ones Add a device made
+ * only to show them are not among them: they end by themselves.
  */
-export function OpenLinks({ status, oneShown }: { status: NetEngineStatus; oneShown: boolean }) {
+export function OpenLinks({ status }: { status: NetEngineStatus }) {
   const page = usePage()
   const [shown, setShown] = useState(false)
   const [copied, setCopied] = useState<{ invitation: string; word: string }>()
-  const invites = status.on ? (status.invites ?? []) : []
-  if (invites.length <= (oneShown ? 1 : 0)) return null
+  const onlyShown = useOnlyShown()
+  const invites = (status.on ? (status.invites ?? []) : []).filter((invite) => !onlyShown.has(invite.invitation))
+  if (!invites.length) return null
   if (!shown)
     return (
       <div data-settings-anchor="active-invites">
