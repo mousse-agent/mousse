@@ -17,7 +17,7 @@ beforeAll(async () => {
 afterAll(cleanupAll)
 
 /** What the owner lets the caller do, set on the owner as its own Devices page would. */
-const level = (id: AccessPresetId) => t.owner.net.request('bridge.policy', { node: t.callerNode, ...accessPreset(id).fields })
+const level = (id: AccessPresetId) => t.policy({ ...accessPreset(id).fields })
 const stored = () => t.owner.net.runtime().policy.get(t.callerNode)
 const read = () => t.dispatch('devices.read', { node: t.node }) as Promise<RemoteDevicesView>
 const callerRow = async () => (await read()).devices.find((row) => row.caller)!
@@ -26,7 +26,7 @@ const write = (method: string, params: Record<string, unknown>) =>
 
 beforeEach(async () => {
   await level('full')
-  await t.owner.net.request('bridge.workOnThreads', { enabled: true })
+  await t.workOnThreads(true)
 })
 
 describe('Settings → Devices of another computer', () => {

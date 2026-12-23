@@ -414,6 +414,7 @@ export function sameThreadSnapshot(a: Thread[], b: Thread[]): boolean {
       left.firstSendPending !== right.firstSendPending ||
       // Why its last message did not start: saved without touching `updatedAt`; each failure has its own time.
       left.setupFailure?.at !== right.setupFailure?.at ||
+      left.setupFailure?.passed !== right.setupFailure?.passed ||
       // Why the archive its agent asked for was kept: saved without touching `updatedAt`; each has its own time.
       left.archiveKept?.at !== right.archiveKept?.at ||
       // A thread of another computer going offline (or coming back) changes its row.
