@@ -21,7 +21,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A queued message you stop before its turn has started goes back into the queue and waits for you there. Before, it was gone.
 - Stopping a message before its turn has started no longer marks the reply before it as interrupted.
 - After a Stop, a waiting message you send with Send now is no longer held again when the turn it was to join fails to start.
-- A message you send from your phone after a Stop now runs right away, and what waited in the queue follows. Before, it waited with the rest until you started something on the computer.
+- A message you send from your phone after a Stop now runs right away, and what waited in the queue follows. Before, it only joined the waiting messages, and nothing ran.
 - A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
 - When you stop a bot in a Group, it no longer answers that same message again after Mousse restarts.
 - On Linux, a Mousse you start from another app's terminal now opens itself. Before, when that app was an AppImage, that app could open instead.
