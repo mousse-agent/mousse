@@ -4173,7 +4173,7 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting (`only`: a tab that is
    * gone closes the request made there): nothing would act on their answers. The thread keeps which were closed, but for
-   * a tab that closed by itself: its agent is told, and says how it goes on.
+   * a tab that closed while Mousse ran: its agent is told, and says how it goes on.
    */
   closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason, only?: readonly OpenQuestionRecord[]): void {
     try {

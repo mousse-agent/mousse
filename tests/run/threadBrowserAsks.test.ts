@@ -48,6 +48,12 @@ describe('a step a thread asks a person to do in its browser', () => {
         const ok = (result: unknown) => transport.respond('main', 'p1', 1, { hostSessionId, requestId: message.requestId, ok: true, result } as never)
         await Promise.resolve()
         if (message.op === 'listTabs') ok({ tabs: tabs.map((tab) => ({ ...tab })) })
+        if (message.op === 'closeTab') {
+          // As the desktop does: a tab's sign-in windows close with it.
+          const { tabId } = message.params
+          tabs.splice(0, tabs.length, ...tabs.filter((tab) => tab.id !== tabId && !(tab.tied && tab.openerId === tabId)))
+          ok({ closed: { tabId } })
+        }
         if (message.op === 'openTab') {
           const tab: BrowserHostLiveTab = { id: `tab-${tabs.length + 1}`, threadId: message.params.threadId, url: message.params.url ?? '', title: 'Private title', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 }
           tabs.push(tab)
@@ -270,6 +276,23 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(w.d.engine.inbox.listForThread(w.thread.id)).toMatchObject([{ payload: { kind: 'question_answer', tabClosed: true } }])
     endTurn()
     await w.idle()
+  })
+
+  it('agents leave the page alone whose sign-in window waits for the person', async () => {
+    const w = world()
+    const id = await w.asked()
+    w.tabs[0] = { ...w.tabs[0]!, openerId: 'opener', tied: true }
+    w.tabs.unshift({ ...w.tabs[0]!, id: 'opener', openerId: undefined, tied: undefined })
+    const later = { threadId: w.thread.id, runId: 'later' }
+    await w.browser.observe(later, 'tab-1', { mayAct: true, signal: never })
+    await expect(w.browser.close(later, 'opener', never)).rejects.toMatchObject({ code: 'refused' })
+    w.browser.runEnded('later')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await w.transport.listTabs()
+    expect(w.tabs.map((tab) => tab.id)).toEqual(['opener', 'tab-1'])
+    expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'open' })
+    await w.answer(id, 'done')
+    await w.browser.close({ ...later, runId: 'last' }, 'opener', never)
   })
 
   it.each([

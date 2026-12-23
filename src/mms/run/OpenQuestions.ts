@@ -17,7 +17,7 @@ import type { InboxRecord } from './types'
  * - `dismissed`: the person closed it without answering; the agent is told the same way;
  * - `withdrawn`: the agent no longer needs it;
  * - `closed`: the thread was stopped, archived or deleted, or the browser tab it asked about is gone (`close_reason`).
- *   The agent is told only of a tab that closed by itself (`tab_closed`): a sign-in window often closes once it is done.
+ *   The agent is told only of a tab that closed (`tab_closed`): a sign-in window often closes itself once it is done.
  *
  * A request for a step in the thread's browser (`browser_request_human`) is such a question too (`UserQuestion.browser`).
  */
