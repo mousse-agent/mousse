@@ -9,6 +9,7 @@ import { useComputers, UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { openRemoteProject, remoteErrorMessage, remoteReason } from '../lib/remoteComputers'
 import { withProjectReplyOrigin } from '../lib/projectGroups'
 import { noteGitHub, refreshGitHubRepositories, sourceControlClient, useComputerSourceControl, type BrowsedFolders } from '../lib/sourceControl'
+import { fullPathOn, useTypedFolders } from '../lib/typedFolders'
 import { CloneFailure, cloneKey, cloneOn, useRunningClone } from '../lib/clone'
 import { cancelGitOperation } from '../stores/gitOperationStore'
 import { openSettingsSection } from '../lib/settingsNavigation'
@@ -21,7 +22,7 @@ import type { SourceControlProviderStatus } from '../../shared/sourceControl'
 import { showToast } from './ui/Toast'
 import { Select, type SelectOption } from './ui/Select'
 import { Spinner } from './ui/Spinner'
-import { browseRows, joinFolder, newProjectRows, projectFolders, sameFolder, usualParent, withExisting, withRepositories, type NewProjectRow } from './newProjectLogic'
+import { browseRows, joinFolder, newProjectRows, projectFolders, sameFolder, usualParent, withExisting, withFolders, withRepositories, type NewProjectRow } from './newProjectLogic'
 import { GitHubCode } from './GitHubCode'
 import { CloneError, CloneProgress } from './CloneProgress'
 import { shortPath } from './newThreadPickerLogic'
@@ -108,8 +109,8 @@ function listedProject(summary: Pick<Project, 'id' | 'name' | 'path' | 'reposito
 /**
  * New project, from New project… under the title bar's pencil: one field takes a GitHub repository to clone, a folder to add, or a
  * name for a new empty project, with the system's folder picker one row away. On another computer it clones there, or
- * adds a folder that is already there, picked by browsing that computer's folders or by its path. The new project opens
- * with a new thread.
+ * adds a folder that is already there, picked by browsing that computer's folders or by its path. A path typed lists the
+ * folders it can go on to. The new project opens with a new thread.
  */
 export function NewProjectDialog() {
   const open = useAppStore((state) => state.newProjectOpen)
@@ -126,9 +127,10 @@ function NewProjectPanel() {
   const task = useProjectTask()
   const clone = useRunningClone(task.clone?.on ?? null)
   const [query, setQuery] = useState('')
+  const [filled, setFilled] = useState(false)
   const [computer, setComputer] = useState(THIS_COMPUTER)
   const [hint, setHint] = useState<'clone' | 'new' | null>(initialHint)
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [highlight, setHighlight] = useState<{ index: number; folder?: string }>({ index: 0 })
   const inputRef = useRef<HTMLInputElement>(null)
   const listId = useId()
   const [browser, setBrowser] = useState<Browser | null>(null)
@@ -142,6 +144,8 @@ function NewProjectPanel() {
   const computerName = remote ? byNode[computer]?.name ?? UNKNOWN_COMPUTER_NAME : 'This computer'
   const theirs = useMemo(() => projects.filter((project) => (remote ? project.node === computer : !project.node)), [projects, remote, computer])
   const parent = remote ? remoteParent ?? usualParent(theirs.map((project) => project.path)) : chosenParent ?? usualParent(theirs.map((project) => project.path))
+  // The folders of the path typed; browsing shows its own.
+  const folders = useTypedFolders(account, remote ? computerName : 'this computer', browser ? '' : query, filled)
   const groups = useMemo(() => {
     if (browser) return browser.view ? browseRows(browser.view, query, computerName, { adding: browser.pending === 'add' }) : []
     const base = remote
@@ -149,10 +153,16 @@ function NewProjectPanel() {
       : newProjectRows(query, { remote: false, parent })
     const connected = github ? github.state === 'connected' : null
     const rows = withRepositories(base, query, { repositories, parent, cloning: hint === 'clone', connected })
-    return withExisting(rows, (path) => theirs.find((project) => sameFolder(project.path, path)))
-  }, [browser, query, remote, computerName, theirs, parent, github, repositories, hint])
+    return withExisting(withFolders(rows, folders.listed, folders.missing), (path) => theirs.find((project) => sameFolder(project.path, path)))
+  }, [browser, query, remote, computerName, theirs, parent, github, repositories, hint, folders.listed, folders.missing])
   const rows = useMemo(() => groups.flatMap((group) => group.rows), [groups])
-  const active = Math.min(activeIndex, Math.max(rows.length - 1, 0))
+  // The highlight stays on its folder when a list that arrives puts others above it.
+  const held = highlight.folder === undefined ? -1 : rows.findIndex((row) => row.kind === 'suggest' && row.path === highlight.folder)
+  const active = held >= 0 ? held : Math.min(highlight.index, Math.max(rows.length - 1, 0))
+  const setActiveIndex = (index: number) => {
+    const row = rows[index]
+    setHighlight({ index, ...(index > 0 && row?.kind === 'suggest' ? { folder: row.path } : {}) })
+  }
 
   // The computer menu: this computer and the others this one knows.
   const computerOptions = useMemo((): SelectOption[] => {
@@ -194,8 +204,9 @@ function NewProjectPanel() {
     if (!task.label) inputRef.current?.focus()
   }, [task.label])
 
-  const edit = (text: string) => {
+  const edit = (text: string, fill = false) => {
     setQuery(text)
+    setFilled(fill)
     setActiveIndex(0)
     if (task.error) useProjectTask.setState({ error: '' })
   }
@@ -285,7 +296,7 @@ function NewProjectPanel() {
       if (!node) throw new Error(`${computerName} is not connected`)
       let opened: Awaited<ReturnType<typeof openRemoteProject>>
       try {
-        opened = await openRemoteProject(node, path)
+        opened = await openRemoteProject(node, await fullPathOn(computer, path))
       } catch (error) {
         throw new Error(remoteErrorMessage(error, computerName))
       }
@@ -314,7 +325,7 @@ function NewProjectPanel() {
         inputRef.current?.focus()
         return
       case 'suggest':
-        edit(row.path)
+        edit(row.path, true)
         inputRef.current?.focus()
         return
       case 'not-github':
@@ -341,6 +352,7 @@ function NewProjectPanel() {
         return runTask(`Making ${row.name}…`, () => window.mousse.projects.open({ path: destination, create: true }))
       }
       case 'add-path':
+        if (row.missing) return
         if (!remote) return runTask(`Adding ${row.path}…`, () => window.mousse.projects.open({ path: row.path }))
         return addThere(row.path)
     }
@@ -363,9 +375,15 @@ function NewProjectPanel() {
     } else if (event.key === 'Enter' && rows[active]) {
       event.preventDefault()
       void choose(rows[active]!)
-    } else if (event.key === 'Tab' && !event.shiftKey && rows[active]?.kind === 'suggest') {
+    } else if (event.key === 'Tab' && !event.shiftKey) {
+      // On the path typed itself, Tab completes it to the first folder that starts with it.
+      const typed = query.trim().toLowerCase()
+      const row = rows[active]?.kind === 'add-path'
+        ? rows.find((other) => other.kind === 'suggest' && other.path.toLowerCase().startsWith(typed) && other.path.length > typed.length)
+        : rows[active]
+      if (row?.kind !== 'suggest') return
       event.preventDefault()
-      void choose(rows[active]!)
+      void choose(row)
     }
   }
 
@@ -458,13 +476,14 @@ function NewProjectPanel() {
             <div className="thread-search-empty">
               {browser ? 'No folders here' : remote ? `Paste a GitHub URL, or a folder’s full path on ${computerName}` : 'Not a GitHub repository, a folder path or a project name'}
             </div>
-          ) : groups.map((group) => (
+          ) : groups.map((group, groupIndex) => (
             <div key={group.label} className="thread-search-group" role="group" aria-label={group.label}>
               <div className="thread-search-group-label" aria-hidden="true">{group.label}</div>
               {group.rows.map((row) => {
                 const index = position++
                 const view = rowView(row, remote, computerName, github)
                 const isActive = index === active
+                const isMuted = row.kind === 'not-github' || (row.kind === 'add-path' && row.missing === true)
                 return (
                   <div key={`${row.kind}-${index}`} className="new-project-row">
                     <button
@@ -473,8 +492,8 @@ function NewProjectPanel() {
                       role="option"
                       tabIndex={-1}
                       aria-selected={isActive}
-                      aria-disabled={row.kind === 'not-github' || undefined}
-                      className={`thread-search-result palette-result${isActive ? ' active' : ''}${row.kind === 'not-github' ? ' new-project-row-muted' : ''}`}
+                      aria-disabled={isMuted || undefined}
+                      className={`thread-search-result palette-result${isActive ? ' active' : ''}${isMuted ? ' new-project-row-muted' : ''}`}
                       onMouseMove={() => { if (!isActive) setActiveIndex(index) }}
                       onClick={() => void choose(row)}
                     >
@@ -484,6 +503,7 @@ function NewProjectPanel() {
                         {view.meta && <span className="thread-search-result-meta">{view.meta}</span>}
                       </span>
                       {view.end && <span className="palette-result-end"><span className="palette-result-category">{view.end}</span></span>}
+                      {row.kind === 'add-path' && folders.loading && <span className="palette-result-end new-project-reading"><Spinner size={13} /></span>}
                     </button>
                     {((row.kind === 'clone' && (!row.owned || isActive)) || row.kind === 'create') && (
                       <button type="button" className="new-project-change" tabIndex={-1} onClick={() => (remote ? openBrowser(null) : void chooseParent())}>
@@ -493,6 +513,7 @@ function NewProjectPanel() {
                   </div>
                 )
               })}
+              {groupIndex === 0 && folders.note && <div className="new-project-note" role="status">{folders.note}</div>}
             </div>
           ))}
         </div>
@@ -500,7 +521,7 @@ function NewProjectPanel() {
         <div className="thread-search-footer">
           <span className="thread-search-hint"><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
           <span className="thread-search-hint"><kbd>↵</kbd> choose</span>
-          {remote && !browser && <span className="thread-search-hint"><kbd>⇥</kbd> fill</span>}
+          {!task.label && rows.some((row) => row.kind === 'suggest') && <span className="thread-search-hint"><kbd>⇥</kbd> fill</span>}
           <span className="thread-search-hint"><kbd>esc</kbd> {task.label ? 'hide' : browser ? 'back' : 'close'}</span>
         </div>
       </div>
@@ -553,9 +574,9 @@ function rowView(row: NewProjectRow, remote: boolean, computer: string, github: 
     case 'create':
       return { icon: <FolderPlus size={15} strokeWidth={2} />, title: `New empty project “${row.name}”`, meta: into(row.destination) }
     case 'add-path':
-      return { icon: remote ? <Monitor size={15} strokeWidth={2} /> : <Laptop size={15} strokeWidth={2} />, title: `Add ${row.path}`, meta: remote ? `On ${computer}` : undefined }
+      return { icon: remote ? <Monitor size={15} strokeWidth={2} /> : <Laptop size={15} strokeWidth={2} />, title: `${row.missing ? 'No folder' : 'Add'} ${row.path}`, meta: remote ? `On ${computer}` : undefined }
     case 'suggest':
-      return { icon: <Folder size={15} strokeWidth={2} />, title: row.path }
+      return { icon: <Folder size={15} strokeWidth={2} />, title: row.name ?? row.path }
     case 'not-github':
       return { icon: <AlertTriangle size={15} strokeWidth={2} />, title: 'Only GitHub repositories can be cloned' }
     case 'existing':

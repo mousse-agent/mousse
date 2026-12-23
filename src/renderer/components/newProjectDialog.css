@@ -49,6 +49,23 @@
   color: var(--text-secondary);
 }
 
+/* Why the folders of a typed path do not show, or not all: one quiet line under its row, in line with its text. */
+.new-project-note {
+  padding: 4px var(--ui-menu-row-x) 2px calc(var(--ui-menu-row-x) + 38px);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* A computer is being asked for its folders: shown only when the answer takes a moment. */
+.new-project-reading {
+  color: var(--text-secondary);
+  animation: new-project-reading 0.12s 0.16s both;
+}
+
+@keyframes new-project-reading {
+  from { opacity: 0; }
+}
+
 .new-project-change {
   position: absolute;
   top: 50%;
