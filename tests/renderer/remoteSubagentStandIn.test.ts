@@ -8,6 +8,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { DeviceSection } from '../../src/renderer/components/sideCard/DeviceSection'
 import { SideThreadColumn } from '../../src/renderer/components/sideChats/SideThreadColumn'
 import { threadModelOf } from '../../src/renderer/components/ThreadRowDetails'
 import { useComputersStore } from '../../src/renderer/lib/computers'
@@ -98,6 +99,20 @@ it('names the computer the subagent runs on, the same in the badge and in the li
   expect(await show(standIn({ runsOn: { node: newId('node'), computerName: 'Server', unpaired: true } }))).toMatchObject({
     badge: 'Server', line: expect.stringContaining('runs on Server. This computer isn\'t connected to it'), opens: false
   })
+})
+
+it('names that computer at the top of the card beside the thread too, and never as offline for the one that lists it', async () => {
+  const card = async (thread: Thread) => {
+    useAppStore.setState({ threads: [thread], activeThreadId: STAND_IN, messages: [{ id: 'm1' }] as never })
+    await act(async () => { root.render(createElement(DeviceSection, { threadId: STAND_IN, projectId: null })) })
+    return host.querySelector('.side-card-header-row')?.textContent
+  }
+  expect(await card(standIn({ offline: true }))).toBe('This computer')
+  expect(await card(standIn({ offline: true, runsOn: ON_STUDIO }))).toBe('Studio')
+  useComputersStore.setState({ byNode: { [STUDIO]: { node: STUDIO, name: 'Studio', online: false } as never } })
+  expect(await card(standIn({ runsOn: ON_STUDIO }))).toBe('Studiooffline')
+  // Any other thread names the computer that lists it, which runs it.
+  expect(await card(standIn({ offline: true, runsOn: undefined }))).toContain('offline')
 })
 
 it('shows the model the subagent runs on, never one of its own, and none until it is known', async () => {

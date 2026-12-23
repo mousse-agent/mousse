@@ -209,11 +209,14 @@ export const THIS_COMPUTER_NAME = 'This computer'
 
 /**
  * The other computer a thread's turns run on, and what it was called: a subagent's stand-in runs where its real thread
- * is (`Thread.runsOn`), whichever computer lists it. No `node`: they run on this computer.
+ * is (`Thread.runsOn`), whichever computer lists it. No `node`: they run on this computer. `offline` and `notShared` are
+ * the thread's marks (`threadComputerState`), which on a stand-in are about the computer that lists it, so it has none.
  */
-export function computerOfTurns(thread: Pick<Thread, 'node' | 'runsOn'>): { node?: string; name?: string } {
-  const { runsOn } = thread
-  if (!runsOn) return thread.node ? { node: thread.node } : {}
+export function computerOfTurns(
+  thread: Pick<Thread, 'node' | 'runsOn' | 'offline' | 'notShared'>
+): { node?: string; name?: string } & Pick<Thread, 'offline' | 'notShared'> {
+  const { node, runsOn, offline, notShared } = thread
+  if (!runsOn) return node ? { node, offline, notShared } : {}
   return runsOn.local ? {} : { node: runsOn.node, name: runsOn.computerName }
 }
 

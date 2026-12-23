@@ -79,7 +79,7 @@ export function ThreadComputerBadge({ thread, withName, of, tooltip, className }
   const on = computerOfTurns(thread)
   const computer = useComputer(on.node)
   if (!on.node) return null
-  let state = threadComputerState(thread, computer)
+  let state = threadComputerState(on, computer)
   if (of === 'project' && computer) {
     // A current connection status wins over a cached project's offline flag.
     const isOffline = computer.status ? computer.status.kind === 'offline' : !computer.online

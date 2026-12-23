@@ -175,7 +175,7 @@ export function ThreadHoverCard({ thread, project, anchorRef }: {
   const model = useThreadModel(thread)
   const computerName = on.node ? computer?.name ?? on.name ?? UNKNOWN_COMPUTER_NAME : deviceName || THIS_COMPUTER_NAME
   // The row's computer badge has no tooltip of its own: a computer it cannot reach says why here.
-  const computerState = on.node ? threadComputerState(thread, computer) : 'online'
+  const computerState = on.node ? threadComputerState(on, computer) : 'online'
   const computerNote = computerState === 'not-shared' ? 'not sharing' : computerState === 'offline' ? offlineLabel(computer, Date.now()) : null
   return (
     <FloatingPortal>

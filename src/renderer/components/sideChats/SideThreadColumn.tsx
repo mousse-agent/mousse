@@ -97,7 +97,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
                 {(turns.node || thread?.runsOn) && (
                   <ComputerBadgeView
                     name={turns.node ? remoteComputer?.name ?? turns.name ?? UNKNOWN_COMPUTER_NAME : THIS_COMPUTER_NAME}
-                    state={!turns.node || remoteComputer?.online ? 'online' : 'offline'}
+                    state={!turns.node || thread?.runsOn?.unpaired || remoteComputer?.online ? 'online' : 'offline'}
                     offline="Offline"
                     withName
                     className="side-thread-computer"

@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A subagent that runs on another of your computers now shows its real agent and model and the computer it really runs on, and clicking it opens its thread, also when it was started by a thread on a third computer. Before, it could show no icon, a wrong model, the wrong computer, and "Couldn't reach Another computer".
+- A subagent that runs on another of your computers now shows its real agent, model and computer, and clicking it opens its thread.
 - Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
