@@ -41,7 +41,7 @@ export type RemoteLaunchOutcome =
   /** Nothing is confirmed there yet; later passes (or a retry with the same key) find out. */
   | { ok: 'pending'; code: string; message: string; record: RemoteLaunchRecord }
   /** Refused for good; nothing runs there. */
-  | { ok: false; code: string; message: string; record: RemoteLaunchRecord }
+  | { ok: false; code: string; message: string; details?: unknown; record: RemoteLaunchRecord }
 
 const CALL_TIMEOUT_MS = 20_000
 const codeOf = (error: unknown): string => (error instanceof DomainRpcError ? error.code : 'remote_error')
@@ -226,7 +226,7 @@ export class RemoteThreadLaunches {
         const updated = this.deps.records.update(key, { lastError: message })!
         return remoteThreadId ? { ok: true, record: updated } : { ok: 'pending', code, message, record: updated }
       }
-      return this.abandon(record, remoteThreadId, message, code)
+      return { ...(await this.abandon(record, remoteThreadId, message, code)), ...(error instanceof DomainRpcError && error.details ? { details: error.details } : {}) }
     }
   }
 
