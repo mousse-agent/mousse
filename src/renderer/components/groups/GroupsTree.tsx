@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User } from '../../l
 import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
-import { canApprove, canCreate, offers, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { GroupDeparture } from './GroupDeparture'
 import '../../styles/groups.css'
 
@@ -61,7 +61,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
   useEffect(() => {
     if (!approvals || !online) return
     for (const group of groups)
-      if (canApprove(group) && !useGroupsStore.getState().requests.has(group.groupId))
+      if (canApprove(group) && !group.unreachable && !useGroupsStore.getState().requests.has(group.groupId))
         void loadRequests(group.groupId)
   }, [approvals, online, groups, loadRequests])
   const open = useChatsStore((s) => s.openGroup)
@@ -83,11 +83,13 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
       <GroupDeparture />
       {filteredGroups.map(({ group, channels }) => {
-        const { groupId, name, discovered } = group
-        const unfolded = !discovered && (filtering || expanded.has(groupId))
+        const { groupId, name, discovered, unreachable } = group
+        // Only offered, or never read here: nothing to unfold.
+        const bare = !group.channels.length
+        const unfolded = !bare && (filtering || expanded.has(groupId))
         const Toggle = unfolded ? ChevronDown : ChevronRight
-        const unread = discovered ? 0 : group.channels.reduce((sum, c) => sum + c.unread, 0)
-        const waiting = !discovered && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
+        const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
+        const waiting = !unreachable && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
           <section key={groupId} aria-label={name}>
             <div className="group-line">
@@ -98,6 +100,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                     ? 'Open ' + name
                     : 'Group info for ' +
                       name +
+                      (unreachable ? ', not reachable right now: ' + unreachableWords(unreachable) : '') +
                       (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
                 }
                 onClick={() => void open(groupId, undefined, discovered ? undefined : 'group')}
@@ -106,7 +109,8 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                   <Hash size={16} />
                 </span>
                 <span className="chat-list-name">{name}</span>
-                {!discovered && !unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
+                {unreachable && <span className="group-off">{unreachableWords(unreachable)}</span>}
+                {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
                 {waiting > 0 && (
                   <small
                     className="group-requests-count"
@@ -118,7 +122,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                   </small>
                 )}
               </button>
-              {!discovered && (
+              {!bare && (
                 <button
                   className="settings-icon-btn"
                   title={unfolded ? 'Collapse' : 'Expand'}

@@ -195,6 +195,10 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: 'You are offline. Reconnect to open this channel.', retryable: true, denied: false, malformed: false }
   if (code === 'unavailable' || code === 'timeout')
     return { message: "Could not reach this Group's server right now.", retryable: true, denied: false, malformed: false }
+  if (code === 'no_capacity' || code === 'issuer_not_ready' || code === 'conflict' || code === 'internal')
+    return { message: "This Group's server is not ready right now.", retryable: true, denied: false, malformed: false }
+  if (code === 'not_plus')
+    return { message: 'This Group needs a Mousse Plus plan, and its owner has none right now.', retryable: true, denied: false, malformed: false }
   if (code === 'busy' || code === 'rate_limited')
     return { message: 'The Group server is busy right now.', retryable: true, denied: false, malformed: false }
   if (code === 'trust_failed')
@@ -213,6 +217,26 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
   if (code === 'update_required')
     return { message: 'This Group needs a newer version of Mousse.', retryable: false, denied: false, malformed: false }
   return { message: 'Could not open this channel.', retryable: false, denied: false, malformed: false }
+}
+
+const SHORT: Record<string, string> = {
+  not_plus: 'No Plus plan',
+  trust_failed: 'Not trusted',
+  pass_expired: 'Check the clock',
+  access_denied: 'No access',
+  update_required: 'Update Mousse',
+  unavailable: 'No answer',
+  timeout: 'No answer',
+  no_capacity: 'Not ready',
+  conflict: 'Not ready',
+  issuer_not_ready: 'Not ready',
+  internal: 'Not ready',
+  rate_limited: 'Not ready'
+}
+
+/** Why a Group cannot be read, in two or three words for its row. Opening it says the rest. */
+export function unreachableWords(code: string): string {
+  return SHORT[code] ?? 'Not reachable'
 }
 
 function uniqueIds(ids: string[]) {
@@ -235,7 +259,7 @@ const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
 })
 
 function checkSummary(group: GroupSummary) {
-  if (group.discovered) {
+  if (group.discovered || group.unreachable) {
     if (group.channels.length !== 0) throw new Error()
     return
   }
@@ -896,8 +920,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     const prevView = get().view
     if (list) {
       try {
-        const rows = await collectGroups(port, () => token === read, token)
-        if (!rows || token !== read) return
+        const collected = await collectGroups(port, () => token === read, token)
+        if (!collected || token !== read) return
+        // One that cannot be read right now keeps what was last read of it, unless this device was refused.
+        const rows = collected.map((row) => {
+          const known = row.unreachable && row.unreachable !== 'access_denied' && [...groups, carried].find((g) => g?.groupId === row.groupId && g.channels.length)
+          return known ? { ...known, unreachable: row.unreachable } : row
+        })
         const listed = target && groups.find((g) => g.groupId === target!.groupId)
         const before = listed ?? (carried?.groupId === target?.groupId ? carried : undefined)
         if (before && !before.discovered && !partialList && !rows.some((g) => g.groupId === before.groupId)) {
@@ -953,6 +982,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     if (unanswered) return failedRead(unanswered.error, false)
     const { groupId, channelId } = target
     const group = groups.find((g) => g.groupId === groupId)
+    if (list && group?.unreachable) return failedRead({ code: group.unreachable }, false)
     const selected = group?.channels.find((c) => c.channelId === channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
     if (!group || !channel) {
@@ -1644,7 +1674,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channelId ??
         group.channels.find((c) => c.channelId === remembered)?.channelId ??
         group.channels.find((c) => c.isGeneral)?.channelId
-      if (!id) return
+      if (!id && !group.unreachable) return
       const key = `${groupId}/${id}`
       if (
         inFlightOpen &&
@@ -1662,7 +1692,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       resetRetry()
       navigation++
       expand(groupId, true)
-      const target = { groupId, channelId: id }
+      const target = { groupId, channelId: id ?? '' }
       set({
         target,
         panel,
@@ -1678,7 +1708,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         nav: navigation,
         promise: Promise.resolve()
       }
-      flight.promise = load(target, false).finally(() => {
+      // One that could not be read is listed anew: that says whether it can be now, or why not.
+      flight.promise = load(target, !!group.unreachable).finally(() => {
         if (inFlightOpen === flight) inFlightOpen = null
       })
       inFlightOpen = flight

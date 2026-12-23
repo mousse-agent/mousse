@@ -1039,7 +1039,8 @@ export class GroupService {
   /**
    * Runs one request and answers its pass events. A `pass_required` refusal is retried once after a pass was
    * supplied, and so is that of its guard's read; events beside a result (an early renewal) are answered after it,
-   * without delaying the caller.
+   * without delaying the caller. A list goes on without the Group it can have no pass for: the client is asked for the
+   * same page again and told why.
    */
   private async passing<T>(
     session: Session,
@@ -1050,15 +1051,23 @@ export class GroupService {
     guard?: GroupSendGuard
   ): Promise<T> {
     const renewed = { read: false, request: false }
+    let sent = input
     for (;;) {
       try {
-        const { result, events } = await session.call(op, input, requireChat, valid, guard)
+        const { result, events } = await session.call(op, sent, requireChat, valid, guard)
         if (events.length && this.broker) void this.broker(events).catch(() => undefined)
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
         const part = error.unsent ? 'read' : 'request'
         const refuse = (code: string) => (error.unsent ? new Unsent(code) : failure(code))
+        const [event] = error.events
+        const without = (code?: string) => {
+          if (op !== 'groups.list' || error.code !== 'pass_required' || !event?.groupId || sent !== input) return false
+          const known = typeof code === 'string' && /^[a-z0-9_]{1,40}$/.test(code)
+          sent = { ...(input as object), unreachable: { groupId: event.groupId, code: known ? code : 'unavailable' } }
+          return true
+        }
         if (error.code === 'pass_required' && !renewed[part] && error.events.length && this.broker) {
           renewed[part] = true
           try {
@@ -1069,19 +1078,16 @@ export class GroupService {
           try {
             await this.broker(error.events)
           } catch (refusal) {
-            const [event] = error.events
-            const refusalCode = (refusal as { code?: string })?.code
-            if (op === 'groups.list' && error.events.length === 1 && event.purpose === 'open' &&
-                event.groupId && refusalCode === 'not_found') {
-              const page = { groups: [], next: event.groupId }
-              if (valid(page)) return page
-            }
+            const { code: refusalCode, everyGroup } = (refusal ?? {}) as { code?: string; everyGroup?: boolean }
+            if (!everyGroup && refusalCode !== 'stale_generation' && without(refusalCode)) continue
             if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw new Unsent('access_denied')
             if (refusalCode === 'stale_generation') throw new Unsent('stale_generation')
             throw new Unsent('pass_required')
           }
           continue
         }
+        // The node refuses the pass it was just given.
+        if (renewed[part] && without('access_denied')) continue
         if (error.code === 'busy') console.warn('[groups] server busy', { op })
         // Only the fixed code leaves this process; events stay here.
         throw refuse(error.code)

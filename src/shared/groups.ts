@@ -19,6 +19,8 @@ export type GroupSummary = {
   hosted?: true
   // Read-only discovered hosted Space row from /v1/spaces/list before enrolling on this device.
   discovered?: true
+  /** Why the Group cannot be read right now (a code). From the client it then has no more than its last known name. */
+  unreachable?: string
   spaceId?: string
   owned?: boolean
   epoch?: number

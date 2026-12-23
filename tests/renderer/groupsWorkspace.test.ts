@@ -4662,6 +4662,23 @@ it('keeps the messages of a newer read when an older one is refused late', async
   expect(host.textContent).toContain('Notes for design')
 })
 
+it('keeps unsent text for a Group that was missing from the list, and cannot be read when it is back', async () => {
+  profileClient()
+  await openDesign()
+  await typeMessage('Not sent yet')
+  const { chat, open, refresh } = useGroupsStore.getState()
+  await act(async () => open('second'))
+  const list = vi.spyOn(api, 'groups.list').mockResolvedValue({ groups: [api.other] })
+  await act(async () => refresh())
+  const row = { groupId: 'atlas', name: 'Atlas', unreachable: 'no_capacity', channels: [] } as never
+  list.mockResolvedValue({ groups: [row, api.other] })
+  await act(async () => refresh())
+  expect(useGroupsStore.getState().groups.map((g) => g.unreachable)).toEqual(['no_capacity', undefined])
+  list.mockRestore()
+  await act(async () => refresh())
+  expect([...chat!.store.getState().drafts.values()]).toEqual(['Not sent yet'])
+})
+
 /** The hosted state as MMS tells it. `owner`: whose Groups this computer holds, or null while it can't tell. */
 const accountIs = (owner: string | null, helper: 'named' | 'reading' | 'away' = 'named'): HostedGroupsState => ({
   available: helper !== 'away', linked: helper === 'named' && owner !== 'local', groupsOwner: owner,

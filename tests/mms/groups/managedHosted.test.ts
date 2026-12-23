@@ -1,6 +1,6 @@
 import { createECDH, createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -214,9 +214,40 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect((decodeCbor(post.mock.calls[0][1]) as CborMap).get(2)).toBe('cancel')
   })
 
-  it('continues past an inaccessible Group', async () => {
-    const { groups } = setup(() => ({ events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }))
-    await expect(groups.call('groups.list', {})).resolves.toEqual({groups: [], next: GROUP})
+  // The client's list with one hosted Group it has no pass for, as mousse-spaces answers it.
+  const listing = (req: Req) => {
+    if (req.op === 'groups.pass.supply') return { result: {} }
+    const { unreachable } = req.input as { unreachable?: { groupId: string; code: string } }
+    if (!unreachable)
+      return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], error: 'pass_required' }
+    const row = { groupId: GROUP, name: 'Atlas', unreachable: unreachable.code, channels: [] }
+    return { result: { groups: unreachable.code === 'not_found' ? [] : [row], next: GROUP } }
+  }
+  it.each([
+    [404, 'not_found', []],
+    [503, 'no_capacity', ['no_capacity']],
+    [503, 'issuer_not_ready', ['issuer_not_ready']],
+    [409, 'conflict', ['conflict']],
+    [402, 'not_plus', ['not_plus']],
+    [500, 'internal', ['internal']],
+    // Plus gives a pass and the node refuses it.
+    [200, '', ['access_denied']]
+  ])('goes on to the other Groups when Plus answers %s %s for one', async (status, code, listed) => {
+    const { groups, plus, dir } = setup(listing)
+    if (status !== 200) vi.spyOn(plus.transport, 'post').mockResolvedValue({ status, body: encodeCbor(new Map([[1, code]])) })
+    const page = await groups.call('groups.list', {})
+    expect(page.next).toBe(GROUP)
+    expect(page.groups.map((g) => g.unreachable)).toEqual(listed)
+    // What cannot be read does not show that this device joined it.
+    expect(existsSync(join(dir, 'managed.json')) ? readFileSync(join(dir, 'managed.json'), 'utf8') : '').not.toContain('joined')
+  })
+  it.each([
+    ['no answer', () => Promise.reject(new SpacesTransportError('unreachable')), 'pass_required'],
+    ['a refused sign-in', async () => ({ status: 401, body: encodeCbor(new Map([[1, 'unauthorized']])) }), 'access_denied']
+  ])('fails the list on %s, which concerns every Group', async (_what, post, code) => {
+    const { groups, plus } = setup(listing)
+    vi.spyOn(plus.transport, 'post').mockImplementation(post)
+    await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code })
   })
 
   it('retries initialization when the node has not loaded its assignment', async () => {
