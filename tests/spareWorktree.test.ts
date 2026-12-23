@@ -8,7 +8,6 @@ import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { trustRepositoryPrograms } from '../src/mms/git/repoPrograms'
 import { writeRepoTrust } from '../src/mms/git/repoTrust'
-import * as folderMove from '../src/mms/lifecycle/renameFolder'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { spareDrive } from '../src/mms/worktree/spareLimits'
@@ -18,6 +17,22 @@ import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, set
 import { actionOptions } from './fixtures/gitFoundation'
 import { crashChild } from './support/build'
 import { pressed } from './support/userRequest'
+
+/** Every move out of a spare into a worktree asks this first; it throws to make the move fail. */
+const moves = vi.hoisted(() => ({ before: undefined as ((kind: 'folder' | 'file', from: string) => void) | undefined, into: 0 }))
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>()
+  const inSpare = /[\\/]spare[\\/][^\\/]+[\\/]files[\\/]/
+  const watched = (kind: 'folder' | 'file', from: string, to: string): void => {
+    if (inSpare.test(to)) moves.into++
+    if (inSpare.test(from)) moves.before?.(kind, from)
+  }
+  return {
+    ...real,
+    rename: async (from: string, to: string) => { watched('folder', from, to); return real.rename(from, to) },
+    link: async (from: string, to: string) => { watched('file', from, to); return real.link(from, to) }
+  }
+})
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
 
@@ -58,7 +73,7 @@ beforeEach(async () => {
   await setSpareWorktrees(true)
 })
 afterEach(async () => {
-  spareProbe.step = undefined
+  spareProbe.step = undefined; moves.before = undefined
   await setSpareWorktrees(false)
   Object.assign(SPARE_TIMING, timing)
   vi.restoreAllMocks()
@@ -174,7 +189,7 @@ async function fresh(start?: string) {
   } finally { await setSpareWorktrees(true) }
 }
 
-const moves: Array<{ name: string; move: () => void }> = [
+const projectMoves: Array<{ name: string; move: () => void }> = [
   { name: 'nothing', move: () => undefined },
   {
     name: 'added, changed, deleted and renamed files', move: () => {
@@ -197,7 +212,7 @@ const settings: Array<{ name: string; set: () => void }> = [
 ]
 
 describe('a worktree made from a spare', () => {
-  it.each(settings.flatMap(({ name, set }) => moves.map((move) => ({ settings: name, set, since: move.name, move: move.move }))))('is the one a checkout makes, with $settings and $since since', async ({ set, move }) => {
+  it.each(settings.flatMap(({ name, set }) => projectMoves.map((move) => ({ settings: name, set, since: move.name, move: move.move }))))('is the one a checkout makes, with $settings and $since since', async ({ set, move }) => {
     set()
     await withSpare()
     // The project moves while nobody watches it, so the thread brings the spare up to date itself.
@@ -386,15 +401,15 @@ const making = (): string => join(dirname(spareBase()), 'threads', `t${threads}`
 
 describe('when a file cannot be moved into the worktree', () => {
   const entries = (): number => readdirSync(join(ready(), 'files')).length - 1
-  /** Makes the moves out of a spare fail from the `nth` on; `failed` runs at each. Counts all of them. */
-  function failMoves(nth: number, failed?: () => void): { moves: number; into: number } {
-    const rename = folderMove.renameFolderAsync
-    const count = { moves: 0, into: 0 }
-    vi.spyOn(folderMove, 'renameFolderAsync').mockImplementation(async (from, to) => {
-      if (basename(dirname(to)) === 'files') count.into++
-      if (basename(dirname(from)) === 'files' && ++count.moves >= nth) { failed?.(); throw Object.assign(new Error('in use'), { code: 'EBUSY' }) }
-      return rename(from, to)
-    })
+  /** Makes the moves of these kinds fail from the `nth` on; `failed` runs at each. */
+  function failMoves({ nth = 1, kinds = ['folder', 'file'], failed }: { nth?: number; kinds?: Array<'folder' | 'file'>; failed?: () => void } = {}): { failed: number } {
+    const count = { all: 0, failed: 0 }
+    moves.into = 0
+    moves.before = (kind) => {
+      if (++count.all < nth || !kinds.includes(kind)) return
+      count.failed++; failed?.()
+      throw Object.assign(new Error('refused'), { code: 'EIO' })
+    }
     return count
   }
 
@@ -410,13 +425,19 @@ describe('when a file cannot be moved into the worktree', () => {
     { name: 'Git LFS', set: () => lfsFilter() },
     { name: 'a split index and an untracked cache', set: () => { git(repo, 'config', 'core.splitIndex', 'true'); git(repo, 'config', 'core.untrackedCache', 'true') }, windows: true }
   ]
-  it.each(projects.filter(({ windows }) => windows || process.platform !== 'win32').flatMap((project) => [{ ...project, which: 'first' }, { ...project, which: 'last' }]))('from the $which on, the rest is copied, in a project with $name', async ({ set, which }) => {
+  it.each(projects.filter(({ windows }) => windows || process.platform !== 'win32').flatMap((project) => [
+    { ...project, which: 'every folder', fail: () => failMoves({ kinds: ['folder'] }) },
+    { ...project, which: 'everything', fail: () => failMoves() },
+    // By then some folders and files are in the worktree.
+    { ...project, which: 'everything from the fifth on', fail: () => failMoves({ nth: 5 }) }
+  ]))('and $which cannot, the worktree is the one a checkout makes, in a project with $name', async ({ set, fail }) => {
     set()
     await withSpare()
-    const all = entries()
-    const count = failMoves(which === 'last' ? all : 1)
+    const count = fail()
     const made = await newThread().provision()
-    expect(count).toEqual({ moves: all, into: 0 })
+    moves.before = undefined
+    expect(count.failed).toBeGreaterThan(0)
+    expect(moves.into).toBe(0)
     expect(made.from).toBe('spare')
     const state = stateOf(made.cwd)
     expect(state.status).toBe('')
@@ -427,10 +448,10 @@ describe('when a file cannot be moved into the worktree', () => {
     // Two, as one can be the first to go.
     { what: 'a file cannot be copied either', step: 'claim-moving' as const, change: (folder: string) => { for (const name of ['run.sh', 'windows.txt']) rmSync(join(folder, 'files', name), { force: true }) } },
     ...process.platform === 'win32' ? [] : [{ what: 'a file deep in a folder cannot be copied either', step: 'claim-written' as const, change: (folder: string) => chmodSync(join(folder, 'files', 'app', 'deep', 'b.txt'), 0) }],
-    { what: 'the index cannot be put in place', step: 'claim-copied' as const, change: (folder: string) => rmSync(join(folder, 'git', 'index'), { force: true }) }
+    { what: 'the index cannot be put in place', step: 'claim-moving' as const, change: (folder: string) => rmSync(join(folder, 'git', 'index'), { force: true }) }
   ])('and $what, the files are checked out', async ({ step, change }) => {
     await withSpare()
-    failMoves(1)
+    failMoves()
     spareProbe.step = (at, folder) => { if (at === step) change(folder) }
     const made = await newThread().provision()
     expect(made.from).toBe('checkout')
@@ -443,14 +464,15 @@ describe('when a file cannot be moved into the worktree', () => {
   ])('$what someone put in the place of a folder stays, nothing is written through it, and the thread says so', async ({ put }) => {
     mkdirSync(join(base, 'elsewhere'))
     await withSpare()
-    failMoves(1, () => { if (!existsSync(join(making(), 'app'))) put(join(making(), 'app')) })
+    failMoves({ failed: () => { if (!existsSync(join(making(), 'app'))) put(join(making(), 'app')) } })
     await expect(newThread().provision()).rejects.toThrow(/would be (?:overwritten|removed)|lose untracked files/)
     expect(lstatSync(join(making(), 'app')).isDirectory()).toBe(false)
     expect(readdirSync(join(base, 'elsewhere'))).toEqual([])
   })
 
-  it('a file someone wrote between two moves stays, as their change', async () => {
+  it.each([{ how: 'moved', fail: () => undefined }, { how: 'copied', fail: () => failMoves({ kinds: ['file'] }) }])('a file someone wrote between two moves stays, as their change, when files are $how', async ({ fail }) => {
     await withSpare()
+    fail()
     // Those of these that have not moved yet, which is one at least.
     const mine: string[] = []
     spareProbe.step = (step, folder) => {
@@ -463,6 +485,24 @@ describe('when a file cannot be moved into the worktree', () => {
     for (const name of mine) expect(readFileSync(join(made.cwd, name), 'utf8')).toBe('mine\n')
     expect(git(made.cwd, 'diff', '--name-only').split('\n')).toEqual(mine)
     git(made.cwd, 'checkout', '--', ...mine)
+    expect(stateOf(made.cwd)).toEqual(await fresh())
+  })
+
+  it('a file someone wrote at the last moment stays, in the place of a file and of a folder', async () => {
+    write('zz/one.txt', 'one\n'); commit('zz')
+    await withSpare()
+    // After Mousse looked, and before the system moves.
+    moves.before = (_kind, from) => {
+      const name = basename(from), to = join(making(), name)
+      if (dirname(from).endsWith('files') && ['empty', 'windows.txt', 'zz'].includes(name) && !existsSync(to)) {
+        if (name === 'zz') { mkdirSync(to); writeFileSync(join(to, 'one.txt'), 'mine\n') } else writeFileSync(to, 'mine\n')
+      }
+    }
+    const made = await newThread().provision()
+    moves.before = undefined
+    expect(made.from).toBe('spare')
+    for (const path of ['empty', 'windows.txt', 'zz/one.txt']) expect(readFileSync(join(made.cwd, path), 'utf8')).toBe('mine\n')
+    git(made.cwd, 'checkout', '--', '.')
     expect(stateOf(made.cwd)).toEqual(await fresh())
   })
 
@@ -480,14 +520,13 @@ describe('when a file cannot be moved into the worktree', () => {
           mine.push(path)
         }
       }
-      const count = failMoves(nth, writeMine)
+      failMoves({ nth, failed: writeMine })
       const steps: SpareStep[] = []
-      spareProbe.step = (step) => { steps.push(step); if (step === 'claim-moving' || step === 'claim-copied') writeMine() }
+      spareProbe.step = (step) => { steps.push(step); if (step === 'claim-moving' || step === 'claim-parts') writeMine() }
       const made = await newThread().provision()
       expect(made.cwd).toBe(making())
-      expect([made.from, count.into, steps.includes('claim-copied')]).toEqual(['spare', 0, true])
-      spareProbe.step = undefined
-      vi.mocked(folderMove.renameFolderAsync).mockRestore()
+      expect([made.from, moves.into, steps.includes('claim-parts')]).toEqual(['spare', 0, true])
+      spareProbe.step = undefined; moves.before = undefined
       expect(mine.length).toBeGreaterThan(8)
       for (const path of mine) expect(readFileSync(join(made.cwd, path), 'utf8')).toBe(path)
       for (const path of mine) rmSync(join(made.cwd, path))
@@ -672,7 +711,7 @@ describe('two spellings of one name', () => {
 
 describe('the next start', () => {
   const CHILD = { format: 'esm' as const, packages: 'external' as const, banner: { js: 'import { createRequire as fixtureRequire } from "node:module"; const require = fixtureRequire(import.meta.url); const __dirname = import.meta.dirname; const __filename = import.meta.filename;' } }
-  const steps: SpareStep[] = ['build-made', 'build-written', 'refresh-taken', 'refresh-written', 'claim-taken', 'claim-written', 'claim-moving', 'claim-copied', 'claim-moved', 'drop']
+  const steps: SpareStep[] = ['build-made', 'build-written', 'refresh-taken', 'refresh-written', 'claim-taken', 'claim-written', 'claim-parts', 'claim-moving', 'claim-moved', 'drop']
 
   it.each(steps)('deletes what was left when Mousse was killed at %s, and the thread gets its worktree', async (step) => {
     const program = await crashChild('tests/run/spareChild.ts', CHILD)
@@ -693,7 +732,7 @@ describe('the next start', () => {
     try { if (thread.manager.load()?.lifecycle === 'provisioning') expect(await thread.manager.resumeInterruptedProvision(repo, lease)).toBe(true) } finally { releaseExecutionLeaseHandle(lease) }
     const made = thread.manager.load()!
     // What someone wrote while it was made, which is how the child gets to this step.
-    for (const folder of step === 'claim-copied' ? ['app', 'other'] : []) {
+    for (const folder of step === 'claim-parts' ? ['app', 'other'] : []) {
       expect(readFileSync(join(made.worktreePath, folder, 'mine.txt'), 'utf8')).toBe('mine\n')
       rmSync(join(made.worktreePath, folder, 'mine.txt'))
     }
