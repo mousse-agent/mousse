@@ -13654,15 +13654,38 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A person adds a message to the queue, from any window, phone or computer: it is queued and runs after the current
-   * turn settles, or now when the thread is idle. After a Stop it runs first, and what the Stop held follows.
+   * turn settles, or now when the thread is idle. After a Stop it runs first, and what the Stop held follows. Like a
+   * send, it is refused where no turn runs, and brings an archived thread back.
    */
-  enqueueAndDrain(threadId: string, input: OrchestratorSendInput, opts: TurnSender & { source: string; permissionMode?: PermissionMode }): QueuedMessage {
+  async enqueueAndDrain(threadId: string, input: OrchestratorSendInput, opts: TurnSender & { source: string; permissionMode?: PermissionMode }): Promise<QueuedMessage> {
+    this.assertNotBotThread(threadId)
+    this.assertRunsTurns(threadId)
+    await this.unarchiveOnSend(threadId)
     this.assertQueueOpen(threadId)
     const item = this.enqueueForThread(threadId, input, opts)
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
     return item
+  }
+
+  /** Refuses a message to a thread no turn runs in on this computer, or that has expired. */
+  private assertRunsTurns(threadId: string): void {
+    // A remote subagent's thread here only stands in for the thread on its computer (issue #469): no turn
+    // runs here. Its parent continues it with continue_subagent; a person writes to it on that computer.
+    // A native helper's mirror only shows what its runtime does (docs/plans/tool-api.md §2.7): nothing sent here reaches it.
+    const nativeHelper = this.nativeHelperOf(threadId)
+    if (nativeHelper)
+      throw new DomainRpcError(
+        'runtime_owned',
+        nativeHelperRules(nativeHelper.native.runtime).runtimeOwnedMessage(nativeHelper.native),
+        { agentId: nativeHelper.native.agentId, hostThreadId: nativeHelper.hostThreadId }
+      )
+    const runsOn = this.threadStore?.getThread(threadId)?.runsOn
+    if (runsOn)
+      throw new DomainRpcError('runs_on_other_computer', `This subagent runs on ${runsOn.computerName}. Open its thread there to write to it.`, { node: runsOn.node, ...(runsOn.ref ? { ref: runsOn.ref } : {}) })
+    if (this.isExpired(threadId))
+      throw new DomainRpcError('thread_expired', 'This thread has expired and is being archived.', { threadId })
   }
 
   enqueueForThread(
@@ -16686,21 +16709,7 @@ export class OrchestratorService extends EventEmitter {
       throw new Error(`Thread not found: ${threadId}`)
     }
     if (opts?.steer) this.assertAnsweredAsSteer(threadId, opts)
-    // A remote subagent's thread here only stands in for the thread on its computer (issue #469): no turn
-    // runs here. Its parent continues it with continue_subagent; a person writes to it on that computer.
-    // A native helper's mirror only shows what its runtime does (docs/plans/tool-api.md §2.7): nothing sent here reaches it.
-    const nativeHelper = this.nativeHelperOf(threadId)
-    if (nativeHelper)
-      throw new DomainRpcError(
-        'runtime_owned',
-        nativeHelperRules(nativeHelper.native.runtime).runtimeOwnedMessage(nativeHelper.native),
-        { agentId: nativeHelper.native.agentId, hostThreadId: nativeHelper.hostThreadId }
-      )
-    const runsOn = this.threadStore?.getThread(threadId)?.runsOn
-    if (runsOn)
-      throw new DomainRpcError('runs_on_other_computer', `This subagent runs on ${runsOn.computerName}. Open its thread there to write to it.`, { node: runsOn.node, ...(runsOn.ref ? { ref: runsOn.ref } : {}) })
-    if (this.isExpired(threadId))
-      throw new DomainRpcError('thread_expired', 'This thread has expired and is being archived.', { threadId })
+    this.assertRunsTurns(threadId)
 
     this.requireEffectWorker()
     const session = this.getOrCreateSession(threadId)
