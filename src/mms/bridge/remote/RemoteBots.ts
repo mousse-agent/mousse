@@ -404,6 +404,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(UUID.test(p.clientRequestId as string))
       // The other computers whose person wrote the turn: each a node, at most a few, none twice.
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
+      // Said only of a turn held as a webhook's there.
+      if (p.webhookRooted !== undefined) ok(p.webhookRooted === true)
       break
     }
     // A send of a message's files: its id, and each file's size and digest, in order. A file may be a long video: its bytes
@@ -586,6 +588,12 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.chat.react':
       // One emoji, or null to take the reaction off.
       ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
+      break
+    // Settings on the bot's computer change: a person at a Mousse window only, as for a held chain's answer.
+    case 'bots.settings.undo':
+      ok(text(p.messageId, 200))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window undoes this.', { details: { reason: 'person_only' } })
       break
     case 'bots.reminders.cancel':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
@@ -1776,7 +1784,8 @@ export function remoteBotMethods(options: {
           thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
           message: p.message as string,
           messageId: p.clientRequestId as string,
-          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) }
+          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) },
+          ...(p.webhookRooted ? { webhookRooted: true as const } : {})
         })
       } catch (error) {
         refusal(error)
@@ -1925,6 +1934,7 @@ export function remoteBotMethods(options: {
       }
     }),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
+    method('bots.settings.undo', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.undoSettings(botId(p), p.messageId as string).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),

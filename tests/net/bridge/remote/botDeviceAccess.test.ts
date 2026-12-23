@@ -102,6 +102,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
     'bots.chat.react': { botId, messageId: 'm1', emoji: '👍' },
+    'bots.settings.undo': { botId, messageId: 'm1', window: 'person' },
     'bots.chat.webPicture': { botId, messageId: 'm1', src: 'https://example.com/a.png' },
     'bots.reminders.cancel': { botId, reminderId: REM },
     'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },

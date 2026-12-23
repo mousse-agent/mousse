@@ -15,6 +15,8 @@ export interface GroupTurnEngine {
     device: { limit: 'ask' }
     origin: 'webhook'
   }): Promise<{ replayed?: true }>
+  /** The owner's choices an answer of that turn rests on (`GroupBotBinding.tools`). Throws when that can't be read. */
+  groupAnswerNeeds?(activationId: string): readonly string[]
   readonly events: EventEmitter
 }
 export interface GroupTurnStore {
@@ -53,12 +55,20 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         const ours = (activationId: string | undefined): boolean => !!activationId && activationId === original?.id
         let late: ReturnType<typeof setTimeout> | undefined
         const finish = () => {
-          engine.events.off('message', onMessage)
+          engine.events.off('groupMessage', onMessage)
           engine.events.off('changed', onChanged)
           clearTimeout(timer)
           clearTimeout(late)
           const reply = answers.join('\n\n').trim()
-          resolve(reply ? { reply } : {})
+          let needs: readonly string[] = []
+          try {
+            if (original) needs = engine.groupAnswerNeeds?.(original.id) ?? []
+          } catch (error) {
+            // Not known what it rests on: it is not posted.
+            console.warn('a Group answer was held back', error instanceof Error ? error.message : String(error))
+            return resolve({})
+          }
+          resolve(reply ? { reply, ...(needs.length ? { needs } : {}) } : {})
         }
         const onMessage = (event: { botId: string; message: BotChatMessage }) => {
           const m = event.message
@@ -90,7 +100,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         const timer = setTimeout(finish, deps.timeoutMs ?? ANSWER_WAIT_MS)
-        engine.events.on('message', onMessage)
+        engine.events.on('groupMessage', onMessage)
         engine.events.on('changed', onChanged)
         engine
           .receiveBotMessage({
@@ -111,7 +121,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
             else finish()
           })
           .catch((error: unknown) => {
-            engine.events.off('message', onMessage)
+            engine.events.off('groupMessage', onMessage)
             engine.events.off('changed', onChanged)
             clearTimeout(timer)
             clearTimeout(late)

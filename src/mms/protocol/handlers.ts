@@ -176,7 +176,6 @@ import { nameUsageProjects, projectRepositoryKeys } from '../usageHistory/usageP
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../../shared/usageHistory'
 import { abortKeptNotice, keepCopy, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
 import { randomUUID } from 'node:crypto'
-import { STOP_MEETING_RECORDING_MESSAGE } from '../../shared/pill'
 import { ManagedConflictService } from '../actions/ManagedConflictService'
 import { cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
@@ -206,6 +205,7 @@ import { listFilesPlaces } from '../files/drives'
 import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '../files/browsedRoot'
 import type { DomainConnectionContext } from './domainRegistry'
 import { DomainRpcError } from './domainRegistry'
+import { saveSettings } from '../settings/saveSettings'
 import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
 import { cachedUsage, CLAUDE_USAGE_ID, recordLimitReading, usageSlotList, usageStore } from '../usage/UsageStore'
 import { limitReadings } from '../usageHistory/limitReadings'
@@ -4049,11 +4049,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const timeoutMs = asOptionalBoundedInt(p.timeoutMs, 'timeoutMs', { min: 0, max: ROUTED_RUN_WAIT_MAX_MS }) ?? ROUTED_RUN_WAIT_MAX_MS
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       if (runId !== undefined && ctx.mms.runEngine.getRun(runId)?.threadId !== threadId) throw new DomainRpcError('run_not_found', 'Run not found', { runId })
+      // The wait ends when its caller goes away, and when the profile closes: an archive waits for every request.
+      const signal = AbortSignal.any([ctx.mms.requestShutdownSignal, ...(ctx.connection?.lifetime ? [ctx.connection.lifetime] : [])])
       return waitOnRun({
         engine: ctx.mms.runEngine,
         waitingOnPerson: (id) => ctx.mms.questions.listPendingForThread(id).length,
         queued: (id) => ctx.mms.orchestrator.queuedCount(id)
-      }, { threadId, ...(runId ? { runId } : {}), timeoutMs, resultMaxChars: THREAD_RESULT_MAX_CHARS, ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {}) })
+      }, { threadId, ...(runId ? { runId } : {}), timeoutMs, resultMaxChars: THREAD_RESULT_MAX_CHARS, signal })
     }
     case 'runs.effects': {
       // The newest effects of the thread (at most EFFECT_PAGE_MAX), oldest first; `before` pages back.
@@ -5193,15 +5195,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'settings.set': {
       const p = isObject(params) ? params : {}
       const partial = asSettingsPartial(p.partial) as MousseSettingsUpdate
-      if (partial.pill?.enabled === false && ctx.mms.meetings.isActive())
-        throw new DomainRpcError('meeting_recording', STOP_MEETING_RECORDING_MESSAGE)
-      // A default model chosen here carries its name, for the CLI and devices that have no listing of it.
-      const chosen = partial.provider
-      if (chosen?.model && !chosen.name && ctx.mms.harness) {
-        const instanceId = chosen.instanceId ?? ctx.mms.settings.get().provider.instanceId
-        if (instanceId) partial.provider = { ...chosen, name: ctx.mms.harness.modelName(instanceId, chosen.model) }
-      }
-      const settings = ctx.mms.settings.set(partial)
+      const settings = saveSettings(ctx.mms, partial)
       // Computer use's switch or chosen driver changed: a Not now on a setup card no longer stands, and open cards update.
       const access = partial.agentAccess as Record<string, unknown> | undefined
       if (access && (Object.hasOwn(access, 'computerUse') || Object.hasOwn(access, 'computerDriver'))) ctx.mms.orchestrator.computerUseSetup().settingsChanged()
@@ -6655,12 +6649,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
       }
       // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
-      // thread's messages link.
+      // thread is linked to or its messages link.
       const threadId = asOptionalString(p.threadId, 256)
       if (threadId !== undefined) {
-        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-        if (!await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
-          throw new DomainRpcError('pull_request_not_linked', 'No message of that thread links this pull request.', { threadId })
+        const thread = ctx.mms.threads.getThread(threadId)
+        if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        if (!sameLinkedPullRequest(thread.pullRequest, { host, nameWithOwner, number }) && !await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
+          throw new DomainRpcError('pull_request_not_linked', 'That thread is not linked to this pull request, and none of its messages link it.', { threadId })
       }
       const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
       notePullRequestStates(ctx, [detail])

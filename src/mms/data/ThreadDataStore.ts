@@ -58,6 +58,7 @@ import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
 import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
+import { withoutWords } from './threadDb/collections'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
 import { forEachYielding } from '../startup/startupTiming'
@@ -115,6 +116,8 @@ interface ThreadMeta {
   localOnly?: true
   /** See `Thread.incognito`. Written only with the first `meta.json`, always with `localOnly`. */
   incognito?: true
+  /** See `Thread.unwritten`. Written only with the first `meta.json`. */
+  unwritten?: true
   /** See `Thread.botOwned`. */
   botOwned?: true
   /** See `Thread.automationManager`. */
@@ -464,12 +467,27 @@ export class ThreadDataStore extends EventEmitter {
     if (!this.threadDbStore) {
       this.threadDbStore = new ThreadDbStore(sharedThreadDbClient())
       if (this.threadDataClock) this.threadDbStore.now = this.threadDataClock
+      this.threadDbStore.unwritten = (dir) => this.unwrittenAt(dir)
       this.threadDbStore.pinned = (dir) => {
         const id = this.loadedDirs.get(dir)
         return id !== undefined && Boolean(this.threadsInUse?.(id))
       }
     }
     return this.threadDbStore
+  }
+
+  /** By thread folder, as `meta.json` first said it: it never changes. */
+  private readonly unwrittenDirs = new Map<string, boolean>()
+
+  /** Whether the thread in `threadDir` keeps no words on disk (`Thread.unwritten`). */
+  private unwrittenAt(threadDir: string): boolean {
+    const known = this.unwrittenDirs.get(threadDir)
+    if (known !== undefined) return known
+    const metaPath = join(threadDir, 'meta.json')
+    if (!existsSync(metaPath)) return false
+    const unwritten = readThreadMeta<ThreadMeta>(metaPath).unwritten === true
+    this.unwrittenDirs.set(threadDir, unwritten)
+    return unwritten
   }
 
   /** The clock uses of cached threads are timed on (the idle sweep's), for `releaseIdleThreadData`. */
@@ -1366,7 +1384,7 @@ export class ThreadDataStore extends EventEmitter {
    * `botOwned` marks a personal bot's thread (`Thread.botOwned`), also one made before the mark existed.
    * `subagentOf` is the thread that started this one as its subagent: a new thread gets its lineage from it.
    */
-  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean }): Thread {
+  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean; unwritten?: boolean }): Thread {
     const project = projectId ? this.projectManager.getProject(projectId) : undefined
     if (projectId && !project) throw new Error('Execution project is unavailable')
     const id = executionThreadId(executionKey)
@@ -1374,6 +1392,7 @@ export class ThreadDataStore extends EventEmitter {
     const initial: ThreadMeta = { id, name, projectId, createdAt: now, updatedAt: now, startedAt: now, order: this.nextThreadOrder(projectId) }
     if (opts?.localOnly === true) initial.localOnly = true
     if (opts?.botOwned === true) initial.botOwned = true
+    if (opts?.unwritten === true) initial.unwritten = true
     if (ownership?.subagentOf) initial.lineage = lineageForChild(this.getThread(ownership.subagentOf) ?? { id: ownership.subagentOf })
     if (opts?.automationManager === true) initial.automationManager = true
     const threadDir = this.resolveThreadDir(initial)
@@ -1383,6 +1402,8 @@ export class ThreadDataStore extends EventEmitter {
       const metaPath = join(threadDir, 'meta.json')
       let meta = existsSync(metaPath) ? readThreadMeta<ThreadMeta>(metaPath) : initial
       if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt) throw new Error('Execution thread identity or state changed')
+      // Never a thread that keeps what is said on it, for one that must not.
+      if (opts?.unwritten === true && meta.unwritten !== true) throw new Error('This thread keeps what is said on it')
       let markedBot = false
       if (opts?.botOwned === true && !meta.botOwned && meta !== initial) {
         markedBot = true
@@ -1655,7 +1676,7 @@ export class ThreadDataStore extends EventEmitter {
    */
   setThreadLastReply(id: string, lastReply: string | undefined): boolean {
     const thread = this.getThread(id)
-    if (!thread || thread.lastReply === lastReply) return false
+    if (!thread || thread.lastReply === lastReply || thread.unwritten) return false
     const updated = this.writeThreadMeta(thread, (base) => {
       const next: Thread = { ...base }
       if (lastReply) next.lastReply = lastReply
@@ -2331,7 +2352,7 @@ export class ThreadDataStore extends EventEmitter {
   appendConsumed(id: string, write: ConsumedWrite): boolean {
     const threadDir = this.getThreadDir(id)
     return withThreadDataMutationLock(threadDir, () => {
-      const result = this.threadDb().client.callSync('appendConsumed', threadDir, { msgId: write.msgId, transcript: write.transcript })
+      const result = this.threadDb().client.callSync('appendConsumed', threadDir, { msgId: write.msgId, transcript: this.unwrittenAt(threadDir) ? write.transcript.map(withoutWords) : write.transcript })
       if (result.written) {
         this.threadDb().forget(threadDir)
         this.noteIndexChange(id, threadDir)

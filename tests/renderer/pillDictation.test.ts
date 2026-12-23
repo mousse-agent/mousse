@@ -144,7 +144,8 @@ function mockBridge(platform = 'win32') {
     onThreadMessageUpdated: () => () => undefined,
     onTurnState: () => () => undefined,
     onQuestionsPending: () => () => undefined,
-    onQuestionsCleared: () => () => undefined
+    onQuestionsCleared: () => () => undefined,
+    onOpenQuestionsChanged: () => () => undefined
   }
   const speech = {
     claimMicrophone: vi.fn(async (): Promise<MicrophoneClaim> => ({ token: 7 })),

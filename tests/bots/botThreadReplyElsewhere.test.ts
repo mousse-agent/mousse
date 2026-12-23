@@ -126,8 +126,12 @@ afterEach(() => {
   mac.f.close()
 })
 
-/** The thread on animatrix-k messages Mouskey, and the turn it starts on the Mac mini runs. */
+/** The thread on animatrix-k, in a turn its person started, messages Mouskey, and the turn that starts on the Mac mini runs. */
 async function threadAsks(requestKey = 'thread_send:plus:k1', thread = THREAD) {
+  const asked = await pc.f.runs.dispatch({ kind: 'send', threadId: thread, clientRequestId: `gui:${requestKey}`, source: 'gui' })
+  if (asked.status !== 'accepted') throw new Error(asked.status)
+  pc.f.runs.markStarting(asked.runId)
+  pc.f.runs.markRunning(asked.runId)
   const sent = await pc.f.bots.tools.jobs!.messageElsewhere!(mac.node, mouskey, thread, { message: 'Send me your notes on the 7 Plus topics.', title: 'Plus architecture and scalability', requestKey })
   expect(sent.replayed).toBe(false)
   await flush()

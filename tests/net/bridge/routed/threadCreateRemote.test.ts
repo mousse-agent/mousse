@@ -17,7 +17,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { ROUTED_AGENT_METHODS } from '../../../../src/shared/bridge/routed'
+import { ROUTED_AGENT_METHODS, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import type { BotAuthority, BotThreads } from '../../../../src/shared/bots/personal/authority'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../../../src/mms/bots/ownerAsks'
 import { qualifyId } from '../../../../src/shared/threadRef'
@@ -255,7 +255,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     const client = t.client()
     const actual = client.versions.bind(client)
     vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
-      ...(await actual(node, session)), 'threads.create': ROUTED_AGENT_METHODS['threads.create']!
+      ...(await actual(node, session)), 'threads.create': ROUTED_METHODS['threads.create'].since!.hidden! - 1
     }))
     const out = await create({ computer: t.node, clientRequestId: 'unsupported-hidden' })
     expect(out.isError).toBe(true)

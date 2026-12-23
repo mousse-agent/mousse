@@ -160,11 +160,14 @@ const composer = () => host.querySelector<HTMLTextAreaElement>('[data-mousse="ch
 const callsNaming = (id: string) => calls.filter((call) => JSON.stringify(call.args).includes(id))
 const sends = () => calls.filter((call) => call.method === 'orchestrator.sendToThread' || call.method === 'orchestrator.send')
 
-async function typeAndSend(text: string): Promise<void> {
+async function type(text: string): Promise<void> {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer(), text)
     composer().dispatchEvent(new Event('input', { bubbles: true }))
   })
+}
+async function typeAndSend(text: string): Promise<void> {
+  await type(text)
   await act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
   await settle()
 }
@@ -228,5 +231,55 @@ describe('the window before the service answers', () => {
     expect(JSON.stringify(sends()[0]!.args)).toContain('Also cover the quit')
     await settle(20)
     expect(sends()).toHaveLength(1)
+  })
+
+  describe('what is typed while it says Connecting', () => {
+    const saved = (id: string) => JSON.parse(window.localStorage.getItem(`mousse-profile-${id}-workspace`) ?? '{}') as { composerDrafts?: Record<string, string>; threadsSidebarView?: string }
+    /** The window reloads: its page goes, and only what was saved stays. */
+    async function reload(): Promise<void> {
+      await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+      act(() => root.unmount())
+      host.remove()
+      await launch()
+    }
+
+    it('is there again after a reload, and once the window is connected', async () => {
+      stubBridge(warmView)
+      await launch()
+      await type('Also cover the quit')
+      await reload()
+      expect(composer().value).toBe('Also cover the quit')
+      await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages })
+      expect(composer().value).toBe('Also cover the quit')
+      expect(sends()).toEqual([])
+    })
+
+    it('comes back to the composer when it was held to be sent', async () => {
+      stubBridge(warmView)
+      await launch()
+      await typeAndSend('Also cover the quit')
+      await reload()
+      expect(composer().value).toBe('Also cover the quit')
+    })
+
+    it('keeps the rest of the saved workspace, another window\'s newer drafts among it', async () => {
+      stubBridge(warmView)
+      await launch()
+      const other = { threadsSidebarView: 'pinned', composerDrafts: { 't-login': 'Typed in another window' } }
+      window.localStorage.setItem(`mousse-profile-${WARM_PROFILE}-workspace`, JSON.stringify(other))
+      await type('Also cover the quit')
+      await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+      expect(saved(WARM_PROFILE)).toEqual({ ...other, composerDrafts: { 't-login': 'Typed in another window', 't-release': 'Also cover the quit' } })
+    })
+
+    it('stays with its own profile when the window is bound to another one', async () => {
+      stubBridge(warmView)
+      await launch()
+      await type('Also cover the quit')
+      await bind(OTHER_PROFILE)
+      expect(useAppStore.getState().profileId).toBe(OTHER_PROFILE)
+      expect(saved(WARM_PROFILE).composerDrafts).toEqual({ 't-release': 'Also cover the quit' })
+      expect(saved(OTHER_PROFILE).composerDrafts ?? {}).toEqual({})
+    })
   })
 })

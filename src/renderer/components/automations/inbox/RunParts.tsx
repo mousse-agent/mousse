@@ -48,8 +48,10 @@ const CHECKS: Record<PrChecks, { title: string; icon: ReactNode }> = {
 const prCache = new Map<string, { at: number; checks: PrChecks; headSha?: string }>()
 const PR_FRESH_MS = 120_000
 
-export function usePrChecks(threadId: string | undefined, number: number | undefined): PrChecks {
-  const key = threadId && number ? `${threadId}#${number}` : ''
+export function usePrChecks(threadId: string | undefined, pr: InboxRun['pr']): PrChecks {
+  const number = pr?.number
+  const url = pr?.url.toLowerCase()
+  const key = threadId && number ? `${threadId}#${url}` : ''
   const [checks, setChecks] = useState<PrChecks>(() => (key ? prCache.get(key)?.checks ?? 'unknown' : 'unknown'))
   useEffect(() => {
     if (!key || !threadId || !number) return
@@ -58,6 +60,8 @@ export function usePrChecks(threadId: string | undefined, number: number | undef
     if (cached && Date.now() - cached.at < PR_FRESH_MS) return
     let live = true
     void window.mousse.pullRequests.detail({ threadId }, number).then((detail) => {
+      // The folder's repository can have another pull request of that number: its checks say nothing about this one.
+      if (detail.url.toLowerCase() !== url) return
       const next: PrChecks = detail.state === 'merged' ? 'merged' : detail.state === 'closed' ? 'closed'
         : detail.checks === 'passing' ? 'pass' : detail.checks === 'failing' ? 'fail' : detail.checks === 'pending' ? 'pending' : 'unknown'
       prCache.set(key, { at: Date.now(), checks: next, headSha: detail.headSha })
@@ -66,7 +70,7 @@ export function usePrChecks(threadId: string | undefined, number: number | undef
       // Signed out, or no host: the chip shows the number alone.
     })
     return () => { live = false }
-  }, [key, threadId, number])
+  }, [key, threadId, number, url])
   return checks
 }
 
@@ -83,7 +87,7 @@ export function PrChip({ number, checks }: { number: number; checks: PrChecks })
 
 /** A run's PR, read by its thread. */
 export function RunPrChip({ run }: { run: InboxRun }) {
-  const checks = usePrChecks(run.threadId, run.pr?.number)
+  const checks = usePrChecks(run.threadId, run.pr)
   return run.pr ? <PrChip number={run.pr.number} checks={checks} /> : null
 }
 

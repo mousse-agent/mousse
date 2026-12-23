@@ -138,6 +138,18 @@ describe('phone speech jobs', () => {
     expect(await speak('')).toMatchObject({ ok: false, code: 'invalid' })
   })
 
+  it('says the place of a numbered item the phone sends on its own, as each sentence of a reply arrives', async () => {
+    const synthesizeProvider = vi.fn<PhoneSpeechDeps['synthesizeProvider']>(async () => ({ audio: new Uint8Array(4), mimeType: 'audio/mpeg' }))
+    const fake = fakeDeps({ synthesizeProvider })
+    fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI' })
+    for (const text of ['Do this:\n\n1. Open the door.', '\n2. Close it.', '\n3. Lock it.', '\n\n2024. It was a good year.']) {
+      await runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
+    }
+    expect(synthesizeProvider.mock.calls.map(([request]) => request.text)).toEqual([
+      'Do this. First, Open the door.', 'Second, Close it.', 'Third, Lock it.', 'two thousand twenty-four. It was a good year.'
+    ])
+  })
+
   it('stops reading once the phone stops listening', async () => {
     let signal: AbortSignal | undefined
     const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => {

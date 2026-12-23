@@ -36,17 +36,23 @@ export function scriptTurns(mms: MousseMainService, script: Script): void {
   )
 }
 
-/** Holds a real turn at the scripted provider until the test releases it. */
+/**
+ * Holds every real turn at the scripted provider until the test releases them. `entered` is the first one held, whichever
+ * thread it is in; a test with more than one waits for the run it means with `holds`.
+ */
 export function holdTurn(mms: MousseMainService, reply: string) {
   const entered = Promise.withResolvers<string>()
+  const held = new Set<string>()
   const done = Promise.withResolvers<void>()
   onTestFinished(() => done.resolve())
   scriptTurns(mms, async ({ runId }) => {
+    held.add(runId)
     entered.resolve(runId)
     await done.promise
     return reply
   })
-  return { entered: entered.promise, release: () => done.resolve() }
+  const holds = (runId: string) => vi.waitFor(() => expect(held.has(runId), `the turn of ${runId} has started`).toBe(true), { timeout: 20_000 })
+  return { entered: entered.promise, holds, release: () => done.resolve() }
 }
 
 async function profile(startDaemon: boolean): Promise<MousseMainService> {
