@@ -42,7 +42,7 @@ this adapter.
 
 ## What a bot can use in a Group
 
-Each of your bots starts with no tools in a Group. **Group info > Your bots here > Tools** lets you switch on, for that Group only:
+Each of your bots starts with no tools in a Group, except asking the channel a question (below). **Group info > Your bots here > Tools** lets you switch on, for that Group only:
 
 - **Web**: search and open pages.
 - **Folders**: read the folders you allowed the bot one by one. Never its own files folder, which holds files from your private chat with it, and not offered to a bot that may use the whole computer.
@@ -64,6 +64,24 @@ The notes are on the bot's computer, in `bots/group-notes/<bot>/<account>/<Group
 A bot that runs commands with its sandbox off can read any file you can on that computer, so its private work could open the notes through the same vault, as it could the rest of Mousse's data (see "sandbox" in `docs/bots.md`).
 
 The switch is read again at every call (`BotEngine.groupMemoryTurn`). Once it is off, the person is taken off, or the bot is removed, the next call is refused, and an answer that used memory and is not posted yet is dropped. An answer already posted stays in the Group. Switching memory off, or taking the bot out of the Group, keeps the notes; **Delete** in the same window deletes them. Deleting the bot for good, or moving it to another computer, deletes its notes of every Group.
+
+## A bot's question in a Group
+
+A bot that can't answer well without knowing something asks the channel, with `question_ask`: one question, with choices, own words, or both. It shows in the bot's own message, never above the message box. Anyone who may mention that bot can answer it, not only the person it was helping.
+
+- **One answer counts, for everyone.** The computer the bot runs on takes answers in the order the server gave them. The first valid one counts, the question then says who answered what, and the bot carries on in the same channel with what it was first asked. Later answers do nothing.
+- **Who may answer is checked when the answer is read**, not when it was asked or sent: on the owner's list for that bot, still in the Group and the channel. A person who is not gets no word back, as with a mention; their window says so after 20 seconds and gives the buttons back.
+- **It never gives a permission.** The choices are words. One that would act for the owner, a permission request and the question of one of the owner's threads are refused in a Group. The turn an answer starts holds what the owner chose for that Group and that person, and nothing more.
+- **It survives a restart.** Open questions, and answers that counted but were not yet carried on with, are kept with the bot's state in `groups/bot-bridge`, their words encrypted as those of waiting replies are. When the words can't be read there, as without an OS vault after a restart, they are read from the channel, where the question stands. A question or reply that was not posted yet is taken from the bot's own record, which has it before the bot is told that it was saved. A mention whose turn had not ended is taken up again; its turn never runs twice.
+- **None is lost for want of room.** A bot keeps 16 questions open. To ask another, it closes the oldest for all to see. One that still waits to be posted is never closed. Should 64 be open or wait to be told, the bot is told that it can't ask for now.
+
+On the wire these are plain messages in ordinary words (`src/shared/groupQuestions.ts`), so an app that doesn't know them, the phone app included, shows them as they are:
+
+- **The question** is the last paragraph of what the bot says: one line each for the question, its numbered choices (a detail on a line of its own), and how to answer.
+- **An answer** mentions the bot and quotes the question (`> Which colour?`), with the answer under it.
+- **What became of it** quotes the question too: "Answered by Ben: Blue", or "Closed without an answer."
+
+The quote says which question is meant, so a bot never asks the same words twice in a channel: asked again, the question reads "Which colour? (asked again)". Its computer remembers the last 256 of each channel, and once a channel has had that many, every new one carries its number instead: "Which colour? (question 257)". So a late answer to an earlier question never counts for a later one. Nor do words that stand in the channel before the question they quote. A quote of anything else is an ordinary mention. A message is read as a question or its outcome only when a bot wrote it and it is exactly what Mousse writes; a bot's own words that would read as one are changed before they are posted.
 
 ## Messages kept on this computer
 
@@ -122,8 +140,8 @@ until Mousse restarts.
   stored is wiped from its database when the client starts. If that fails the client does
   not start, and tries again the next time. No OS vault is needed for this.
 - A bot's reply that is not posted yet waits in `groups/bot-bridge`, encrypted by the OS
-  vault. Without one it is kept in memory only, and a restart loses it. It is never posted
-  twice. While the vault does not answer, the reply waits.
+  vault. Without one it is kept in memory only, and after a restart it is taken from the bot's
+  own record. It is never posted twice.
 - Copies elsewhere, such as backups, are not reached.
 
 ## Checking the integration

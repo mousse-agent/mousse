@@ -12,7 +12,7 @@ import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionReque
 import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
 import type { BotStuckRows } from '../../../shared/bots/personal/modelSlots'
-import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import type { BotGroupQuestion, BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
 import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
@@ -2815,6 +2815,27 @@ export class BotStore {
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
       row.cards?.length ? JSON.stringify(row.cards) : null
     ) > 0
+  }
+
+  /**
+   * The question a Group turn asked its channel (`BotEngine.askInGroup`), for the Group bridge to post, also after a
+   * restart. Clearing the bot's history takes it, as it takes the turn's words; one the bridge took over is on its way.
+   */
+  saveGroupQuestion(botId: string, activationId: string, question: BotGroupQuestion): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `group-question:${activationId}`, JSON.stringify(question))
+    // The bridge may read one long after its turn ended, while its post waits: kept for 30 days, however many there are.
+    const old = new Date(Date.parse(this.now()) - 30 * 86_400_000).toISOString()
+    this.run("DELETE FROM bot_memory_state WHERE bot_id = ?1 AND key GLOB 'group-question:*' AND substr(key, 16) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ?1 AND (ended_at IS NULL OR ended_at > ?2))", botId, old)
+  }
+
+  groupQuestion(activationId: string): BotGroupQuestion | undefined {
+    const row = this.get("SELECT s.value FROM bot_memory_state s JOIN bot_activations a ON a.bot_id = s.bot_id WHERE a.id = ? AND s.key = 'group-question:' || a.id", activationId)
+    return row ? JSON.parse(String(row.value)) as BotGroupQuestion : undefined
+  }
+
+  /** What a chat turn said, in order: its answer, never a card, a notice or an error. */
+  turnReplies(activationId: string): string[] {
+    return this.all("SELECT text FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' AND ask_id IS NULL AND error_json IS NULL ORDER BY seq", activationId).map((row) => String(row.text))
   }
 
   message(id: string): BotMessageRow | undefined {
