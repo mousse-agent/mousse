@@ -4,7 +4,7 @@
  * session of such a turn is `unwrittenSessions.test.ts`'s. Every file of the profile is searched for the words, byte by
  * byte, also after a restart. A private notice on the same bot is found, which shows that the search finds what is there.
  */
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -179,3 +179,63 @@ describe('when the owner has the bot forget a password', () => {
     expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
   })
 })
+
+/** A thread's `meta.json` as a damage leaves it. */
+const damages = [
+  ['cut short', 'short', (path: string) => writeFileSync(path, '{"id":')],
+  ['an empty object', 'object', (path: string) => writeFileSync(path, '{}')],
+  ['without its mark', 'unmarked', (path: string) => { const { unwritten: _mark, ...rest } = JSON.parse(readFileSync(path, 'utf8')); writeFileSync(path, JSON.stringify(rest)) }],
+  ['missing', 'missing', (path: string) => rmSync(path)]
+] as const
+/** Damages the Groups thread while Mousse is stopped; its place in the list of threads loses the mark too. Returns what repairs it. */
+function damaged(damage: (path: string) => void, metaPath: string, group: string) {
+  const good = readFileSync(metaPath)
+  damage(metaPath)
+  const index = files(home).find((path) => path.endsWith('threads-index.json') && readFileSync(path, 'utf8').includes(group))!
+  writeFileSync(index, JSON.stringify(JSON.parse(readFileSync(index, 'utf8')).map(({ unwritten: _mark, ...entry }: { unwritten?: true }) => entry)))
+  return () => writeFileSync(metaPath, good)
+}
+let sent = 0
+const mention = (word: string) => engineGroupTurns({ engine: bots, store, timeoutMs: 20_000, replyWaitMs: 200 }).mention({ mousseBotId: 'inv', groupBotId: hex('b'), groupId: hex('a'), channelId: hex('c'), messageId: (++sent).toString(16).padStart(32, 'd'), memberId: hex('e'), text: `Where is ${word}?` })
+
+// Nothing but the check at a new turn's start is left (`ensureExecutionThread`): it is refused, or the thread is marked anew.
+it.each(damages)('puts no word of a new Group turn on disk when its thread’s meta.json is %s', async (_how, name, damage) => {
+  const group = store.groupsThread('inv')
+  const metaPath = join(main.threads.getThreadDir(group), 'meta.json')
+  await main.stop()
+  const repair = damaged(damage, metaPath, group)
+  await open()
+  const word = `canary-${name}`
+  expect(await mention(word)).toEqual(name === 'missing' ? { reply: `Found ${word}` } : {})
+  await saved()
+  await main.stop()
+  expect(onDisk(word)).toEqual([])
+  repair()
+  await open()
+}, 60_000)
+
+// A turn that was under way skips that check, as it has its thread already.
+it.each(damages)('nor of one that goes on after a restart, when it is %s, also once something else rewrote it', async (_how, name, damage) => {
+  const group = store.groupsThread('inv')
+  const metaPath = join(main.threads.getThreadDir(group), 'meta.json')
+  const word = `canary-on${name}`
+  vi.mocked(main.claudeSubscription.chat).mockImplementationOnce((input) => new Promise((_resolve, reject) => { seen.push(input); input.signal?.addEventListener('abort', () => reject(new Error('stopped'))) }))
+  void mention(word).catch(() => undefined)
+  await vi.waitFor(() => expect(seen.at(-1)!.prompt).toContain(word), { timeout: 15_000 })
+  await main.stop()
+  const repair = damaged(damage, metaPath, group)
+  const turns = seen.length
+  await open()
+  main.threads.setThreadLastReply(group, word)
+  main.threads.updateThreadMeta(group, { name: 'Renamed' } as never)
+  await vi.waitFor(() => expect(store.laneActivations('inv', 'chat', ['queued', 'running'])).toEqual([]), { timeout: 20_000 })
+  await saved()
+  main.threads.mutateThreadData(group, (now) => ({ messages: [...now.messages, { id: `late-${name}`, role: 'assistant', content: word, timestamp: new Date().toISOString() }] }) as never)
+  await saved()
+  await main.stop()
+  // Its thread is marked anew when the file is gone; else the turn is refused, and what is saved there still has no words.
+  expect(seen.slice(turns).some((input) => input.prompt.includes(word))).toBe(name === 'missing')
+  expect(onDisk(word)).toEqual([])
+  repair()
+  await open()
+}, 60_000)

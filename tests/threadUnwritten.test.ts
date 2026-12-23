@@ -2,7 +2,7 @@
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import type { ChatMessage, ThreadData } from '../src/shared/types'
@@ -61,16 +61,34 @@ it('keeps no preview of its reply, and never takes over a thread that keeps what
   expect(onDisk()).toEqual([])
 })
 
-it('still keeps no words after a restart that finds its meta.json damaged', async () => {
-  const thread = store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true })
-  const metaPath = join(store.getThreadDir(thread.id), 'meta.json')
-  await store.closeSearchIndex()
-  store.closeThreadStorage()
-  writeFileSync(metaPath, '{broken')
-  store = open()
-  save(thread.id, talk())
-  expect(store.loadThreadData(thread.id).messages).toHaveLength(4)
-  await store.closeSearchIndex()
-  store.closeThreadStorage()
-  expect(onDisk()).toEqual([])
+describe.each([
+  ['cut short', (path: string) => writeFileSync(path, '{"id":')],
+  ['empty', (path: string) => writeFileSync(path, '')],
+  ['an empty object', (path: string) => writeFileSync(path, '{}')],
+  ['null', (path: string) => writeFileSync(path, 'null')],
+  ['missing', (path: string) => rmSync(path)]
+] as const)('after a restart that finds meta.json %s', (_how, damage) => {
+  const restart = async (id: string) => {
+    const metaPath = join(store.getThreadDir(id), 'meta.json')
+    await store.closeSearchIndex()
+    store.closeThreadStorage()
+    damage(metaPath)
+    store = open()
+    save(id, talk())
+    expect(store.loadThreadData(id).messages).toHaveLength(4)
+    await store.closeSearchIndex()
+    store.closeThreadStorage()
+    return onDisk()
+  }
+
+  it('still keeps no words', async () => {
+    expect(await restart(store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true }).id)).toEqual([])
+  })
+
+  it('saves any other thread with its words', async () => {
+    const { id } = store.ensureExecutionThread('other', 'Other')
+    expect(await restart(id)).not.toEqual([])
+    store = open()
+    expect(store.loadThreadData(id).messages.map((m) => m.content)).toEqual(talk().map((m) => m.content))
+  })
 })
