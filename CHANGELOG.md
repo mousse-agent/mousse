@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Updating all your computers: a computer you retried no longer shows Downloading forever when Mousse restarts meanwhile, and a computer whose update never started takes the next one again.
 - A question or approval that was answered or closed while Mousse's window had lost its connection no longer stays on screen once the window is connected again.
 - A worktree that cleanup trimmed no longer stays "Trimmed" after a thread works in it again, so it can be trimmed again and a nearly full drive gets that space back.
 - Grok's usage no longer says "Session expired" when Grok only could not be reached, for example while you are offline. It now says "Not reachable".
