@@ -136,7 +136,10 @@ export type RunCommand =
       noticeHops?: number
       /** With `noticeHops`: the chain of the messages the notices are about; the turn stays in it (issue #1442). */
       noticeChain?: string
-      /** With `noticeHops`: the runs that sent those messages (`RunOutcome.noticeRuns`). */
+      /**
+       * With `noticeHops`: the runs that sent those messages. For a provider's continuation: the runs that started the
+       * tasks it reports on, whose first it carries on (`RunOutcome.noticeRuns`).
+       */
       noticeRuns?: string[]
       /**
        * A message held at its chain's budget that the person's Continue sends (issue #1443): its hold is settled and the
@@ -2857,7 +2860,7 @@ un_time_limits). */
         ? undefined
         : command.noticeHops !== undefined
           ? (command.noticeHops > 0 ? command.noticeHops : undefined)
-          : inheritedAgentHops(store, command.threadId, command.source, continuationOf)
+          : inheritedAgentHops(store, command.threadId, command.source, continuationOf ?? command.noticeRuns?.[0])
       // The chain (issue #1442): an agent's message joins its sender's, and a follow-up on a subagent its parent run's; a
       // settle notice stays in the chain of the messages it reports on, and a run that carries on work (a continuation, a
       // resume) in the chain of the run it carries on. A person's message starts its own and gives the chain the thread
@@ -2869,7 +2872,7 @@ un_time_limits). */
           ? chainIdOf(store, command.delegation.parentRunId)
           : command.noticeHops !== undefined
             ? command.noticeChain ?? (latest && chainIdOf(store, latest.runId))
-            : inheritedAgentChain(store, command.threadId, command.source, continuationOf)
+            : inheritedAgentChain(store, command.threadId, command.source, continuationOf ?? command.noticeRuns?.[0])
       const senderRun = command.actor ? (command.actor.remote ? undefined : command.actor.runId) : command.agentOrigin?.runId
       const toldRooted = command.actor?.remote?.webhookRooted ?? command.agentOrigin?.webhookRooted
       if (!command.actor && !command.agentOrigin && latest && isFollowUpSource(command.source)) this.chains.renew(chainIdOf(store, latest.runId))

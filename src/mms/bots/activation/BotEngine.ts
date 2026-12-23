@@ -11431,15 +11431,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The mark (`webhookMark`) for a turn that thread `threadId` brings news or a message to: by its run `ended`, or the
-   * one it is in now. A run that can't be followed back is not marked: an agent of another computer that sent it says so
-   * when a webhook's (`RoutedAgentMark`). For a thread with no run here, one of another computer, the bot's turn that
-   * handed it `job` says.
+   * one it is in now. For a thread with no run here, one of another computer, the bot's turn that handed it `job` says.
    */
   private threadWebhookMark(threadId: string, job: BotJob | undefined, ended?: string): { webhookRooted?: true } {
     const runs = this.host.runs()
     const run = ended ?? runs?.getActiveRun(threadId)?.runId
     if (!runs || !run || !runs.getRun(run)) return this.webhookMark(job?.activationId)
-    return rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run, false) ? { webhookRooted: true } : {}
+    return rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run) ? { webhookRooted: true } : {}
   }
 
   /** What a message of thread `threadId` tells the computer of the bot it goes to: whether its turn is held as a webhook's here. */

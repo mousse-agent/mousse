@@ -440,11 +440,20 @@ describe('what the other computer records of a webhook request that started the 
     const waiting = t.owner.runEngine.queue.list(far).find((item) => item.runId === queued.body.runId)!
     const kept = enqueueMessage([], { threadId: far, content: waiting.content, source: 'steer-late', origin: waiting.origin }).items[0]!
     const late = await (t.owner.orchestrator as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(kept)
-    expect(said(late), 'a note its turn never read').toBe(webhook)
+    expect(said(late), 'a note kept with no run').toBe(webhook)
     expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)
+    const note = await tool('thread_send', { intent: 'note', threadId: id, runId: next.body.runId, content: 'Faster.' })
+    expect(note.isError, note.text).toBeFalsy()
     turn.release()
     const ended = (runId: string) => vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)!.status).toBe('completed'), { timeout: 20_000 })
     await Promise.all([next.body.runId, queued.body.runId, fromBot.body.runId].map(ended))
+    // The turn ended without reading the note, so it became a turn of its own.
+    const followUp = await vi.waitFor(() => {
+      const run = t.owner.runEngine.listRuns(far, { limit: 20 }).find((row) => row.source === 'steer-followup')
+      expect(run?.status).toBe('completed')
+      return run!
+    }, { timeout: 20_000 })
+    expect(said(followUp.runId), 'a note its turn never read, sent into it').toBe(webhook)
   }, 120_000)
 })
 

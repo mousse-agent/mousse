@@ -111,7 +111,10 @@ export interface RunOutcome {
    * comes from no other, or whose origin could not be read then.
    */
   webhookRooted?: boolean
-  /** The runs that sent the messages its settle notices are about: notices that waited together may be of several. */
+  /**
+   * The runs that sent the messages its settle notices are about (notices that waited together may be of several), or
+   * that started the background tasks a provider's continuation reports on.
+   */
   noticeRuns?: string[]
   /**
    * The person sent it from another device, verified as this profile's own user in the owner's signed roster (a linked

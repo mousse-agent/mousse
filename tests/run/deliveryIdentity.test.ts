@@ -5,8 +5,10 @@
  * outcome, and a delivery that gives up is announced in the thread.
  */
 import { describe, expect, it, vi } from 'vitest'
+import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import type { EffectRecord } from '../../src/mms/run/types'
 import { MAX_INBOX_REDELIVERIES, recoverWakesOnBoot, restoreUndeliveredRows } from '../../src/mms/run/delegation/wake'
+import { scheduledReceiptId, webhookOccurrenceKey } from '../../src/mms/scheduled/ScheduledJobStore'
 import { waitFor } from './phase6Fixture'
 import { useSubagentWorld } from './subagentWorld'
 
@@ -70,6 +72,35 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       expect(w.d.engine.delegations.get(w.out.first.delegationId)!.status).toBe('acknowledged')
       const message = w.d.orch.getMessages(w.parent.id).find((entry) => entry.role === 'user' && entry.content.startsWith(RESULT_NOTICE))!
       expect(message.subagentNotice?.[0]).toMatchObject({ delegationId: w.out.first.delegationId, fullyShown: true })
+    })
+
+    it.each([
+      ['its turn ended without reading', 'steer-followup'],
+      ['came after its turn had ended', 'steer-late']
+    ])('one that %s runs as the work of the runs behind its notices, whoever wrote in the thread last', async (_when, source) => {
+      const w = await finished()
+      const { engine, orch } = w.d
+      const mine = engine.delegations.get(w.out.first.delegationId)!.parentRunId
+      const hooked = engine.store.createRun({ threadId: w.parent.id, source: 'schedule', clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')) }).runId
+      engine.markTerminal(hooked, 'completed')
+      const wakeUp = postNote(engine, 'wake-1', { kind: 'thread_wake', wakeId: 'w1', label: 'At 10:00', brief: 'Look again.', text: 'Look again.', attention: 'needed', setByRun: hooked }, w.parent.id).row
+      /** The turn that delivers `rows`, sent into the turn of a person's message `typed`. */
+      const delivered = async (typed: string, rows: string[]) => {
+        const steer = () => {
+          const { runId } = engine.listRuns(w.parent.id).find((run) => run.clientRequestId?.startsWith(`send:${typed}:`))!
+          const effect = engine.outbox.enqueue({ threadId: w.parent.id, runId, kind: 'turn.steer', payload: { runId, threadId: w.parent.id, text: 'x', inboxIds: rows } })
+          engine.inbox.markDelivered(rows, effect.effectId)
+          ;(orch as any).executeTurnSteerEffect(effect)
+        }
+        w.steps[typed] = async () => { if (source === 'steer-followup') steer() }
+        await w.say(typed)
+        if (source === 'steer-late') steer()
+        const turn = () => engine.listRuns(w.parent.id)[0]!
+        await waitFor(() => turn().source === source && turn().status === 'completed', 'the turn of the notices')
+        return turn().outcome
+      }
+      expect(await delivered('typed', [w.row.inboxId])).toMatchObject({ noticeRuns: [mine], webhookRooted: false })
+      expect(await delivered('typed again', [wakeUp.inboxId])).toMatchObject({ noticeRuns: [hooked], webhookRooted: true })
     })
   })
 

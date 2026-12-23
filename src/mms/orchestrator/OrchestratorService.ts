@@ -227,6 +227,7 @@ import {
   type SteerTurnPayload,
   type ProviderRef,
   type RestartCause,
+  type RunOutcome,
   type RunPause,
   type RunRecord,
   type RunResumePayload,
@@ -304,7 +305,7 @@ import {
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
-import { rootedInWebhook, runEngineTreeFacts } from '../run/webhookProvenance'
+import { inboxCauses, rootedInWebhook, runEngineTreeFacts } from '../run/webhookProvenance'
 import { allowsOrchestrationActions, buildModeChangeNotice, chatModeEquals, getChatModeLabel, getLastUserChatMode, normalizeChatMode } from '../../shared/chatMode'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
@@ -1015,6 +1016,16 @@ function agentOriginOf(agent: AgentSender | AgentOrigin): AgentOrigin {
     return { kind: 'agent', from: { node: agent.remote.node, thread: agent.threadId, run: agent.runId, title: agent.remote.title, webhookRooted: agent.remote.webhookRooted }, ...extra }
   if ('from' in agent && agent.from) return { kind: 'agent', from: { ...agent.from }, ...extra }
   return { kind: 'agent', threadId: agent.threadId ?? '', runId: agent.runId ?? '', ...extra, ...(agent.title ? { title: agent.title } : {}) }
+}
+
+/** Whose work the run of the unread steer `item` is, as its record keeps it: an agent's here or elsewhere, or that of the runs behind the notices it carries. */
+function senderOutcome(engine: RunEngine, item: QueuedMessage): Pick<RunOutcome, 'sentByRun' | 'webhookRooted' | 'noticeRuns'> {
+  const agent = item.origin?.kind === 'agent' ? item.origin : undefined
+  return {
+    ...(agent?.runId ? { sentByRun: agent.runId } : {}),
+    ...(agent?.from?.webhookRooted !== undefined ? { webhookRooted: agent.from.webhookRooted } : {}),
+    ...(item.inboxIds?.length ? { noticeRuns: inboxCauses(engine, item.inboxIds) } : {})
+  }
 }
 
 /**
@@ -3108,6 +3119,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly providerBackground = new Set<string>()
   /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
   private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
+  /** By thread, the run each of those tasks started in, kept until a turn it starts begins (`runsBehindContinuation`). */
+  private readonly providerTaskRuns = new Map<string, Map<string, string>>()
   /** The runtime workflows this daemon follows (`agentWorkflowRuns.ts`): each puts what it read on its call's row. */
   private readonly agentWorkflows = new AgentWorkflowRuns({ apply: (threadId, callId, progress) => this.showAgentWorkflow(threadId, callId, progress) })
   /** How long a Mousse tool call waits for a continuation's run (tests shorten it). */
@@ -4229,6 +4242,9 @@ export class OrchestratorService extends EventEmitter {
    * list: whether the thread waits on them is `setProviderBackgroundWork`'s.
    */
   setProviderBackgroundTasks(threadId: string, tasks: ProviderBackgroundTask[]): void {
+    const runs = this.providerTaskRuns.get(threadId) ?? new Map<string, string>()
+    const run = tasks.some((task) => !runs.has(task.id)) ? this.lastRunOf(threadId) : undefined
+    for (const task of tasks) if (run && !runs.has(task.id)) this.providerTaskRuns.set(threadId, runs.set(task.id, run))
     if (tasks.length) this.providerBackgroundTasks.set(threadId, tasks.map((task) => ({ ...task, description: task.description.replace(/\s+/g, ' ').trim().slice(0, 200) })))
     else if (!this.providerBackgroundTasks.delete(threadId)) return
     this.recordProviderBackground(threadId)
@@ -4385,6 +4401,20 @@ export class OrchestratorService extends EventEmitter {
     })
   }
 
+  /** The run `threadId` is in, or its latest. */
+  private lastRunOf(threadId: string): string | undefined {
+    return (this.runEngine.getActiveRun(threadId) ?? this.runEngine.listRuns(threadId, { limit: 1 })[0])?.runId
+  }
+
+  /** The runs that started the tasks `taskIds` a provider's own turn reports on; the thread's latest for one it never listed. */
+  private runsBehindContinuation(threadId: string, taskIds: readonly string[]): string[] {
+    const runs = this.providerTaskRuns.get(threadId)
+    const latest = this.lastRunOf(threadId)
+    const behind = (taskIds.length ? taskIds.map((id) => runs?.get(id) ?? latest) : [latest]).filter((run) => run !== undefined)
+    for (const id of taskIds) runs?.delete(id)
+    return [...new Set(behind)]
+  }
+
   /**
    * Claude started a turn of its own because background tasks finished (`ClaudeLiveHost`): it
    * becomes a `provider-continuation` run of the thread, queued like a wake. The run and its
@@ -4428,7 +4458,7 @@ export class OrchestratorService extends EventEmitter {
     timer = setTimeout(expire, this.continuationCallWaitMs)
     timer.unref?.()
     this.pendingContinuations.set(info.id, { threadId, reserved, done, settle: (runId) => { clearTimeout(timer); settle({ runId }) } })
-    void engine.dispatch({ kind: 'send', threadId, clientRequestId: `continuation:${info.id}`, source: 'provider-continuation' })
+    void engine.dispatch({ kind: 'send', threadId, clientRequestId: `continuation:${info.id}`, source: 'provider-continuation', noticeRuns: this.runsBehindContinuation(threadId, info.taskIds) })
       .then((result) => {
         if (result.status !== 'accepted') throw new Error(result.reason)
         recordedRunId = result.runId
@@ -4452,6 +4482,7 @@ export class OrchestratorService extends EventEmitter {
    * effects without executing them, so nothing else would clear the entries or free the calls waiting on them.
    */
   private dropContinuationsOf(threadId: string): void {
+    this.providerTaskRuns.delete(threadId)
     for (const [id, hold] of [...this.pendingContinuations]) if (hold.threadId === threadId) this.endContinuationHold(id, false)
   }
 
@@ -12637,7 +12668,9 @@ export class OrchestratorService extends EventEmitter {
       // behind a pause, wherever it was written (the send, or an edit that made it the agent's).
       ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}), ...(item.origin.runId ? { runId: item.origin.runId } : {}), ...(item.origin.from?.webhookRooted !== undefined ? { webhookRooted: item.origin.from.webhookRooted } : {}) } } : {}),
       // A settle notice's turn carries the count of the work it reports on and adds none (SPEC §15.1).
-      ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}), ...(item.settleRuns ? { noticeRuns: item.settleRuns } : {}) } : {})
+      ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}), ...(item.settleRuns ? { noticeRuns: item.settleRuns } : {}) } : {}),
+      // One that carries notices is the work of the runs behind them; a continue message is the paused run's.
+      ...(item.inboxIds?.length && !item.continuationOfRunId ? { noticeRuns: inboxCauses(this.runEngine, item.inboxIds) } : {})
     })
     if (result.status !== 'accepted') throw new DomainRpcError(result.reason, `Queued turn could not start: ${result.reason}.`)
     return result.runId
@@ -14145,7 +14178,7 @@ export class OrchestratorService extends EventEmitter {
       // paused run's continue message.
       const unrun = demoteSteerItems(items, [...ids], { toFront: true })
       return followUp
-        ? unrun.map((item) => (ids.has(item.id) && !ownRun(item) ? { ...item, runId: store.createRun({ threadId: session.threadId, source: 'steer-followup' }).runId } : item))
+        ? unrun.map((item) => (ids.has(item.id) && !ownRun(item) ? { ...item, runId: store.createRun({ threadId: session.threadId, source: 'steer-followup', outcome: senderOutcome(this.runEngine, item) }).runId } : item))
         : unrun
     }
     try {

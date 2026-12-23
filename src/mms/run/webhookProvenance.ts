@@ -113,6 +113,16 @@ function safe<T>(read: () => T): T | undefined {
   }
 }
 
+/** The runs behind the inbox rows `inboxIds`: the parent of the subagent one is about, the sender's, or the one that set it. */
+export function inboxCauses(engine: RunEngine, inboxIds: string[]): string[] {
+  return engine.inbox.getMany(inboxIds).flatMap((row) => {
+    const payload = row.payload as { delegationId?: unknown; senderRunId?: unknown; setByRun?: unknown } | null
+    const parentRunId = typeof payload?.delegationId === 'string' ? engine.delegations.get(payload.delegationId)?.parentRunId : undefined
+    const cause = parentRunId ?? (payload?.senderRunId || payload?.setByRun)
+    return typeof cause === 'string' ? [cause] : []
+  })
+}
+
 /** `botWebhook`: the bots' own answer (`BotToolHost.webhookRun`), the engine's own unless given. */
 export function runEngineTreeFacts(engine: RunEngine, botWebhook: RunTreeFacts['botWebhook'] = (runId) => engine.botWebhook?.(runId)): RunTreeFacts {
   return {
@@ -141,12 +151,7 @@ export function runEngineTreeFacts(engine: RunEngine, botWebhook: RunTreeFacts['
         .filter((effect) => effect.kind === 'turn.start')
         .flatMap((effect) => (effect.payload as { inboxIds?: unknown }).inboxIds)
         .filter((id): id is string => typeof id === 'string')
-      return engine.inbox.getMany(inboxIds).flatMap((row) => {
-        const payload = row.payload as { delegationId?: unknown; senderRunId?: unknown; setByRun?: unknown } | null
-        const parentRunId = typeof payload?.delegationId === 'string' ? engine.delegations.get(payload.delegationId)?.parentRunId : undefined
-        const cause = parentRunId ?? (payload?.senderRunId || payload?.setByRun)
-        return typeof cause === 'string' ? [cause] : []
-      })
+      return inboxCauses(engine, inboxIds)
     },
     threadBusy: (threadId) => engine.store.hasNonTerminalRun(threadId)
   }

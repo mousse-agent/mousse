@@ -15,7 +15,9 @@ import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
+import { chainIdOf } from '../../src/mms/run/AgentChains'
 import { Reconciler } from '../../src/mms/run/Reconciler'
+import { scheduledReceiptId, webhookOccurrenceKey } from '../../src/mms/scheduled/ScheduledJobStore'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { FakeClaudeCli, notification, resultFrame, roster, taskStarted, textDelta } from './fakeClaudeCli'
 import { holdTurnStarts, CLAUDE, PI, phase6Daemon, waitFor } from './phase6Fixture'
@@ -273,6 +275,34 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
   /** The tools Mousse recorded under `runId`. */
   const toolsOf = (s: { d: { engine: { tools: { listForRun(runId: string): Array<{ tool: string }> } } } }, runId: string) =>
     s.d.engine.tools.listForRun(runId).map((invocation) => invocation.tool)
+
+  it('a turn Claude starts carries on the run whose task it reports on, whichever ran in the thread since', async () => {
+    const s = await scene()
+    const runs = () => s.d.engine.listRuns(s.childThread)
+    s.cli.reply = (message, process) => {
+      if (process.text(process.inputs.length - 1).includes('Hooked')) process.emit(roster({ id: 'build-1' }, { id: 'build-2' }))
+      process.answer(String(message.uuid), 'Started another build.')
+    }
+    await s.d.orch.send('Hooked', false, { threadId: s.childThread, clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')), source: 'schedule' })
+    const [hooked] = runs()
+    await s.d.orch.send('Typed since', false, { threadId: s.childThread, clientRequestId: 'typed-since', source: 'gui' })
+    const reported = async (taskId: string) => {
+      const known = new Set(runs().map((run) => run.runId))
+      s.cli.last.emit(notification(taskId), textDelta('reading'), resultFrame({ text: `${taskId} is read.`, origin: 'task-notification' }))
+      const turn = () => runs().find((run) => !known.has(run.runId))
+      await waitFor(() => turn()?.status === 'completed', `the turn for ${taskId}`)
+      const { source, outcome } = turn()!
+      return { source, carriesOn: outcome?.noticeRuns, chain: outcome?.agentChain, webhookRooted: outcome?.webhookRooted }
+    }
+    expect(await reported('build-2')).toEqual({ source: 'provider-continuation', carriesOn: [hooked!.runId], chain: `chain:${hooked!.runId}`, webhookRooted: true })
+    // A provider that names no task once it ended, before it starts its turn.
+    s.d.orch.setProviderBackgroundTasks(s.childThread, [])
+    const first = s.builder.childRunId as string
+    expect(await reported('build-1')).toEqual({ source: 'provider-continuation', carriesOn: [first], chain: chainIdOf(s.d.engine.store, first), webhookRooted: false })
+    // One it never named is the thread's latest run's.
+    const latest = runs()[0]!.runId
+    expect(await reported('build-3')).toMatchObject({ carriesOn: [latest], webhookRooted: false })
+  }, 30_000)
 
   it('a tool call of a second continuation queued behind the first waits for its own run, not the first one', async () => {
     const s = await scene({ mcp: true })

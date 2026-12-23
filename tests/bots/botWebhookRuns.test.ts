@@ -214,19 +214,13 @@ describe('a bot\'s run and the owner\'s actions', () => {
     expect(await setsTheme(ran(await news(ended(owners))))).toBe('done')
   })
 
-  it('an agent\'s message whose start can\'t be read here holds that thread, not the bot it reports to', async () => {
-    const first = await setsToWork(await scheduled('its time'))
-    f.runs.markTerminal(first.runId, 'completed')
-    const theirs = await threadRun('job', 'far-1', { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: LAPTOP } } as unknown as AgentActor)
-    expect(await setsTheme(theirs)).toBe('started_by_webhook')
-    expect(await setsTheme(ran(await news(ended(theirs))))).toBe('done')
-  })
-
-  it('an agent\'s message whose computer says a webhook started it holds that thread and the bot it reports to', async () => {
-    const first = await setsToWork(await scheduled('its time'))
-    f.runs.markTerminal(first.runId, 'completed')
-    const theirs = await threadRun('job', 'far-1', { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: LAPTOP, webhookRooted: true } } as unknown as AgentActor)
-    expect(await setsTheme(theirs)).toBe('started_by_webhook')
-    expect(await setsTheme(ran(await news(ended(theirs))))).toBe('started_by_webhook')
-  })
+  it.each([['a webhook', true, 'started_by_webhook'], ['the owner', false, 'done']] as const)(
+    'an agent\'s message whose computer says %s started it: that thread and the bot it reports to go by it', async (_who, webhookRooted, outcome) => {
+      const first = await setsToWork(await scheduled('its time'))
+      f.runs.markTerminal(first.runId, 'completed')
+      const theirs = await threadRun('job', 'far-1', { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: LAPTOP, webhookRooted } } as unknown as AgentActor)
+      expect(await setsTheme(theirs)).toBe(outcome)
+      expect(await setsTheme(ran(await news(ended(theirs))))).toBe(outcome)
+    }
+  )
 })
