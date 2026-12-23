@@ -9,7 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
 - What a bot is asked and says in a Group is now encrypted in its records on this computer. Records from before stay as they are.
 - The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
-- You can let your bot use its memory in a Group, in Group info. It then reads what it saved from your private chats, which can show in its answers, and keeps notes for that Group alone, encrypted on your computer. It is off until you switch it on.
+- Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.
@@ -232,6 +232,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - A bot you add to a Group now answers when people mention it, also right after you add it. In Group info, choose which tools it may use there: none until you do.
+- You can let your bot use its memory in a Group, in Group info. It then reads what it saved from your private chats, which can show in its answers, and keeps notes for that Group alone, encrypted on your computer. It is off until you switch it on.
 - Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
