@@ -81,7 +81,7 @@ describe('remote subagents over Bridge (issue #469)', () => {
         agent: { threadId: parentThread.id, runId: parent.runId, remote: { node: t.callerNode, title: 'Parent', mode: 'accept_edits' } }
       })
       expect(t.caller.threads.getThread(accepted.childThreadId)!.runsOn).toMatchObject({ node: t.node, ref: t.qualified(far.id), modeLimit: { asked: 'auto', mode: 'accept_edits' } })
-      expect(JSON.stringify(ownerSend.mock.calls[0][0])).toContain(`mousse://thread/${t.callerNode}:${parentThread.id}`)
+      expect(JSON.stringify(ownerSend.mock.calls[0][0])).toContain(`mousse://thread/${t.caller.computer.id()}:${parentThread.id}`)
 
       // Still running there: the task stays open and its row says it is working.
       t.owner.runEngine.markStarting(launched.remoteRunId)

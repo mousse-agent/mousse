@@ -2,6 +2,7 @@
  * What a person reads when a thread's worktree could not be set up (`Thread.setupFailure`): one plain line for the chat
  * and the sidebar row, and what Git or the system said, for the tooltip.
  */
+import type { Thread } from './types'
 
 const DETAIL_MAX = 600
 
@@ -82,4 +83,12 @@ export function setupFailureReason(message: string): string {
   if (/already exists/i.test(message)) return "Couldn't create the worktree: its folder or branch already exists."
   if (/invalid reference|not a valid object name|unknown revision/i.test(message)) return "Couldn't create the worktree: the commit it starts from wasn't found."
   return "Couldn't set up this thread's worktree."
+}
+
+/**
+ * Why a thread's last message did not start, as its row and links say it. Undefined once a later message did, also when
+ * the failed one is still kept for Retry: the thread's own notice says that.
+ */
+export function lastMessageFailure(thread: Pick<Thread, 'setupFailure'>): string | undefined {
+  return thread.setupFailure?.passed ? undefined : thread.setupFailure?.reason
 }

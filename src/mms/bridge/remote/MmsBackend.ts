@@ -58,6 +58,8 @@ function queueRow(item: QueuedMessage): Record<string, unknown> {
     order: item.order,
     intent: item.intent,
     state: item.state,
+    // As the queue's snapshot and updates have it: a device reads the list after its own change to the queue.
+    ...(item.heldAfterStop ? { heldAfterStop: true } : {}),
     ...(item.source ? { source: item.source } : {})
   }
 }

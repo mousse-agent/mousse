@@ -62,7 +62,7 @@ describe('from a window of another computer', () => {
     expect(await t.refused(open())).toMatchObject({ code: 'computer_forbidden', details: { reason: 'terminal_off' } })
     expect(shells).toHaveLength(0)
 
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
+    await t.policy({ terminal: true })
     const created = await open()
     const shell = shells[0]!
     expect(realpathSync(shell.options.cwd)).toBe(realpathSync(t.owner.botFilesFolder('pip')))

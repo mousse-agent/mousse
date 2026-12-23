@@ -192,7 +192,12 @@ describe('the walker', () => {
     // What it found is real: the parent's row, its subagent and the project were all seen.
     const joined = all.join('\n')
     for (const id of owned) expect(joined).toContain(`${t.node}:${id}`)
-    // The record of who started the parent names a project of the caller, which stays its own.
-    expect(joined).toContain('"projectId":"local-project"')
   }, 120_000)
+
+  it('the project a thread was started from, one of this computer, stays its own', async () => {
+    const thread = t.thread('Started from here')
+    t.owner.threads.updateThreadMeta(thread.id, { startedFrom: { node: t.callerNode, projectId: 'local-project' } }, { touch: false })
+    const read = await t.dispatch('threads.get', { threadId: t.qualified(thread.id) })
+    expect(read.thread.startedFrom.projectId).toBe('local-project')
+  }, 60_000)
 })
