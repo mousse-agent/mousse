@@ -110,7 +110,7 @@ describe('the service as its own installer', () => {
 })
 
 describe('a failed restart, answered after the service comes back', () => {
-  it('answers the request that asked with the reason, to that computer only and while the request would live', () => {
+  it('answers the request that asked with the reason, while the request would live, and keeps it that computer's', () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-restore-'))
     try {
       let now = 1_000_000
@@ -122,7 +122,10 @@ describe('a failed restart, answered after the service comes back', () => {
       expect(restoreFailedRequest(installer, hub)).toBe(true)
       // What Update everywhere and the Devices dialog of the asking computer read with `update.status`.
       expect(parseRemoteUpdateStatus(hub.status('job-1'))).toMatchObject({ phase: 'failed', error: 'install_failed', detail: 'Mousse 0.2.0 did not report ready within 180 s.' })
-      expect(hub.status('desk', 'job-1')).toMatchObject({ error: 'unknown_job' })
+      // It stays the asking computer's: another one can read it, not act on it.
+      expect(hub.cancel('desk', 'job-1')).toMatchObject({ error: 'unknown_job' })
+      expect(hub.install('desk', 'job-1', 0)).toMatchObject({ error: 'unknown_job' })
+      expect(hub.cancel('laptop', 'job-1')).toMatchObject({ error: 'install_failed' })
       // A new request may start right away.
       hub.attachFallback('self')
       expect(hub.prepare({ node: 'desk', name: 'Desk', stillAllowed: () => true }, '0.3.0').phase).not.toBe('failed')
