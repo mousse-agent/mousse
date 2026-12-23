@@ -63,6 +63,19 @@ afterEach(() => {
   useAppStore.setState(original, true)
 })
 
+describe('a double click on a queued message\'s pencil', () => {
+  it('opens the editor and leaves it open, though Cancel is drawn where the pencil was', async () => {
+    await reloadWith({}, [queued('a', 'one')])
+    const click = (label: string, detail: number) =>
+      act(() => { host.querySelector(`[aria-label="${label}"]`)!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
+    click('Edit queued message', 1)
+    click('Cancel', 2)
+    expect(host.querySelector<HTMLTextAreaElement>('[data-queued-id="a"] textarea')?.value).toBe('one')
+    click('Cancel', 1)
+    expect(host.querySelector('[data-queued-id="a"] textarea')).toBeNull()
+  })
+})
+
 describe('an open edit of a queued message across a reload', () => {
   it('is open again with its draft, and gets the message\'s images back from the queue', async () => {
     await reloadWith({ t1: { itemId: 'a', base: 'one', draft: 'one, edited', width: null } }, [queued('a', 'one', { images: [image] })])

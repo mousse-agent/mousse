@@ -1,4 +1,4 @@
-import type { Thread, ThreadActivityState, TurnState } from '../../../shared/types'
+import type { Thread, ThreadActivityState } from '../../../shared/types'
 
 /**
  * What the computer running a thread says about the thread's state, for the person's other computers. They are the
@@ -53,17 +53,14 @@ export class TurnMarks {
   of(
     services: TurnMarksServices,
     threads: readonly Pick<Thread, 'id'>[],
-    activity: Record<string, ThreadActivityState>,
-    turns: Record<string, TurnState>
+    activity: Record<string, ThreadActivityState>
   ): Record<string, ListsMarks> {
     const out: Record<string, ListsMarks> = {}
     for (const { id } of threads) {
       const state = activity[id] ?? 'idle'
       const marks: ListsMarks = {
         ...(this.scheduled.has(id) ? { scheduled: true as const } : {}),
-        ...(state === 'idle' &&
-        turns[id]?.phase === 'stopped' &&
-        read(() => services.orchestrator.stoppedByPerson(id))
+        ...(state === 'idle' && read(() => services.orchestrator.stoppedByPerson(id))
           ? { stoppedByPerson: true as const }
           : {}),
         ...(state === 'awaiting_input' &&

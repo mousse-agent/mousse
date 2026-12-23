@@ -389,6 +389,32 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(continuation.completedAt! <= queued.startedAt!).toBe(true)
   }, 40_000)
 
+  it('a Stop of the turn Claude started itself stops the message that was admitted before it and waits behind it', async () => {
+    const s = await scene()
+    const orch = s.d.orch as any
+    orch.wakeBusyDeferMs = 50
+    const real = orch.ensureQueueItemRun.bind(orch)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(orch, 'ensureQueueItemRun').mockImplementation((async (item: unknown) => { await gate; return real(item) }) as never)
+    const session = s.d.orch.getOrCreateSession(s.childThread)
+    orch.enqueueForThread(s.childThread, { content: 'queued message', mode: 'agent' }, { source: 'gui' })
+    orch.scheduleQueueDrain(session)
+    await waitFor(() => session.turnAdmitted, 'the drain to reserve the admission')
+    s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
+    const run = (source: string) => s.d.engine.listRuns(s.childThread).find((entry) => entry.source === source)
+    await waitFor(() => run('provider-continuation') !== undefined, 'the continuation run')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    release()
+    await waitFor(() => run('provider-continuation')!.status === 'running', 'the continuation to run')
+    expect(run('gui')?.status).toBe('queued')
+    await s.d.orch.stopThread(s.childThread, 'user')
+    await waitFor(() => !s.d.orch.isActiveTurnRunning(s.childThread), 'the thread to be idle')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(run('gui')).toMatchObject({ status: 'queued', startedAt: null })
+    expect(s.d.orch.listQueue(s.childThread).map((item) => [item.content, item.state, item.heldAfterStop])).toEqual([['queued message', 'pending', true]])
+  }, 40_000)
+
   it('an admission held by something the engine does not schedule is not passed: the continuation waits', async () => {
     const s = await scene()
     const session = s.d.orch.getOrCreateSession(s.childThread)

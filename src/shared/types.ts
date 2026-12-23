@@ -1355,6 +1355,8 @@ export interface QueuedMessage {
    * queue when the next turn of the thread starts.
    */
   heldAfterStop?: true
+  /** Sent with Send now: it starts also while a message kept for Retry holds the queue. A Stop ends it. */
+  sentNow?: true
   /**
    * Why a pending message waits right now, beyond its place in the queue: the last turn's reply is shown complete but
    * the turn is still finishing (its end checkpoint), the next turn is being set up, or other work holds the thread's
@@ -2077,6 +2079,11 @@ export interface TurnState {
    * like `step`; set only while the turn is active and something waits.
    */
   steerWait?: SteerWaitState
+  /**
+   * The steers (queued message ids) the agent has and has not answered yet: they no longer wait, and what it does from
+   * now on comes after them. Kept like `steerWait`. A Stop before the answer hands them back, so the queue still has them.
+   */
+  steersTaken?: string[]
   /**
    * A chain of agent messages that started in this thread reached its budget, and its messages wait for the person's
    * Continue or Stop (issue #1443). Shown through every phase of the thread's own turns, and after a restart, until it

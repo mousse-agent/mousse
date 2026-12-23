@@ -1,8 +1,10 @@
 import type { EditorAskView } from '../../../../shared/bridge/editorAsk'
-import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
+import { accessPresetOf, type AccessPresetFields } from '../../../../shared/net/accessPresets'
+import type { BridgeNodePolicy } from '../../../../shared/net/local'
+import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, lanInUse, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
-import { accessName } from './accessWords'
+import { accessChoice, accessName } from './accessWords'
 import { DEFAULT_ANSWER, type DeviceAsk } from './asks'
 import { deviceIssues, ISSUE_ORDER, oldCopies, type DeviceIssue } from './deviceIssues'
 import type { DeviceView } from './deviceView'
@@ -69,7 +71,7 @@ export function issueItems(context: IssueContext): IssueItem[] {
       order: 0,
       node: ask.node,
       title: `Let ${ask.name} use this computer?`,
-      text: `It gets “${accessName(DEFAULT_ANSWER)}”.`,
+      text: ask.access ? `It keeps “${accessName(levelOf(ask.access))}”.` : `It gets “${accessName(DEFAULT_ANSWER)}”.`,
       buttons: [
         { label: 'Don’t allow', run: () => context.answer(ask, false) },
         { label: 'Allow', primary: true, run: () => context.answer(ask, true) }
@@ -111,6 +113,16 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
         view.line.again ? [{ label: 'Try again', run: () => void page.act('netEngine.retry', { node }) }] : [],
         view.line.detail
       )
+    case 'less': {
+      const had = view.engine!.hadAccess!
+      return row(`${name} can do less here than before`, lessWords(had, view.policy), [
+        { label: 'OK', quiet: true, run: () => void page.act('netEngine.accessNotice.dismiss', { node }) },
+        {
+          label: levelOf(had) === 'custom' ? 'Give it back' : `Give back “${accessName(levelOf(had))}”`,
+          run: () => void page.act('bridge.policy', { node, ...had })
+        }
+      ])
+    }
     case 'way':
       return {
         ...row(`${issue.way} to ${name} isn’t working`, `${issue.why}. It connects another way.`, [
@@ -128,6 +140,15 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
     case 'stale':
       return row(`${name} hasn’t been here for 3 months`, 'Still need it?', [remove, { label: 'Keep', run: () => seen.keep(view) }])
   }
+}
+
+const levelOf = (access: AccessPresetFields) => accessPresetOf(access) ?? 'custom'
+
+/** What it could do here before, and what it may now; two sets of single switches have no names to tell them apart. */
+function lessWords(had: AccessPresetFields, now: BridgeNodePolicy | undefined): string {
+  const before = accessName(levelOf(had))
+  const after = now && accessName(accessChoice(now, false))
+  return after && after !== before ? `It had “${before}”. Paired again, it has “${after}”.` : 'It was paired again with fewer rights.'
 }
 
 function fixTitle(view: DeviceView): string {
@@ -172,7 +193,7 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
     })
   }
   // Settings → This computer says the same under Same Wi-Fi or network.
-  if (status.lanAccess?.state === 'blocked')
+  if (status.lanAccess?.state === 'blocked' && !lanInUse(status))
     items.push({
       id: 'local-network',
       order: 1,

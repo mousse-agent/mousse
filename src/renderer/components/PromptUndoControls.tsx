@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, IconArrowBackUp, Pencil } from '../lib/icons'
 import { showToast } from './ui/Toast'
+import { failureTone } from '../lib/actionToast'
 import { useAppStore } from '../stores/appStore'
 import { isSessionClosing, readableError } from '../lib/errorText'
 import { pendingChangesDetails, type PendingChangesDetails } from '../../shared/workspace'
@@ -312,7 +313,7 @@ export function PromptVersionSwitcher({ turnId }: { turnId?: string }) {
     setSwitching(true)
     void window.mousse.actions.activateBranch({ threadId, conversationBranchId: branchId })
       .then(() => { invalidateThreadActionHistory(threadId); state.refresh() })
-      .catch((error: unknown) => { showToast({ tone: 'error', message: readableError(error, "Couldn't switch to that version. Try again.") }) })
+      .catch((error: unknown) => { showToast({ tone: failureTone(error), message: readableError(error, "Couldn't switch to that version. Try again.") }) })
       .finally(() => setSwitching(false))
   }
   const arrow = 'size-6 flex items-center justify-center rounded-md opacity-50 bg-transparent enabled:hover:opacity-100 enabled:hover:bg-an-foreground/10 disabled:opacity-25 disabled:cursor-default'

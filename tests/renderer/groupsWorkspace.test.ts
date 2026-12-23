@@ -490,6 +490,7 @@ it('closes a Group whose lost-access end was dropped, once the windows read thei
   await click('Open #design')
   await settle()
   // Removed from Atlas; its \`ended\` never reached this window. MMS then tells the windows to read again.
+  vi.spyOn(api, 'groups.info').mockRejectedValue({ code: 'access_denied' })
   const list = api['groups.list']
   vi.spyOn(api, 'groups.list').mockImplementation(async (input) => {
     const page = await list(input)
@@ -1260,7 +1261,7 @@ it('keeps a bot chat chosen during a disconnect when Groups reconnect', async ()
   api.online = () => false
   vi.spyOn(api, 'groups.list').mockRejectedValueOnce(new Error('offline'))
   await act(async () => api.changed())
-  expect(document.body.textContent).not.toContain('#design')
+  expect(useGroupsStore.getState().view).toBeNull()
 
   await act(async () => useChatsStore.getState().openBot('review-bot'))
   api.online = () => true
@@ -4285,4 +4286,143 @@ it('adds a live message once when two reads bring it', async () => {
   await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '4' })
   await settle()
   expect(shown()).toEqual([1, 2, 3, 4])
+})
+
+/** Whether the pane shows, or showed at any moment since, the screen of no chat at all: the one that offers a new bot. */
+function newBotScreen() {
+  const offered = () => [...host.querySelectorAll('.chat-workspace button')].some((b) => b.textContent === 'New bot')
+  let seen = offered()
+  new MutationObserver(() => { seen ||= offered() }).observe(host, { childList: true, subtree: true })
+  return { now: offered, ever: () => seen || offered() }
+}
+const coded = (code: string) => Object.assign(new Error(), { code })
+const openChannel = () => useGroupsStore.getState().target
+
+// Nobody closed the Group and nobody lost access to it: each of these is something the computer did on its own.
+it.each([
+  'the networking helper restarts',
+  'the account is named later',
+  'the service reconnects',
+  'the Group client restarts',
+  'the list needs a pass the helper cannot give yet',
+  'the server is busy',
+  'one list leaves the Group out',
+  'one list leaves the Group out and its storage is busy',
+  'one list leaves the Group out as the account is named',
+  'one list leaves the Group out as the account is named, and nothing answers',
+  'the Group changes while it is read, twice'
+])('keeps the open Group open, and never shows the New bot screen, when %s', async (what) => {
+  vi.useFakeTimers()
+  try {
+    let hosted = { available: true, linked: true, recoveryScope: what.includes('named') ? 'linked' : 'mina', displayName: 'Mina' }
+    const client = profileClient(undefined, [], { hosted: () => hosted })
+    await openDesign()
+    expect(host.textContent).toContain('Notes for design')
+    const screen = newBotScreen()
+    const list = vi.spyOn(api, 'groups.list')
+    const refresh = () => act(async () => useGroupsStore.getState().refresh())
+    if (what === 'the networking helper restarts') {
+      // As MMS reports it: no helper, then one that has not read its sign-in yet, then the same account.
+      const before = hosted
+      for (const next of [{ ...before, available: false, linked: false, recoveryScope: 'signed-out' }, { ...before, linked: false, recoveryScope: 'signed-out' }, before]) {
+        hosted = next
+        await client.accountChanged()
+        expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
+      }
+    } else if (what.includes('the account is named')) {
+      if (what.startsWith('one list')) list.mockResolvedValueOnce({ groups: [api.other] })
+      if (what.endsWith('nothing answers')) vi.spyOn(api, 'groups.info').mockRejectedValueOnce(coded('unavailable'))
+      hosted = { ...hosted, recoveryScope: 'mina' }
+      await client.accountChanged()
+    } else if (what === 'the service reconnects') {
+      await client.connection('disconnected')
+      expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
+      await client.connection('ready')
+    } else if (what === 'the Group client restarts') await client.disconnect(useGroupsStore.getState().profile!)
+    else if (what.startsWith('one list')) {
+      if (what.endsWith('busy')) vi.spyOn(api, 'groups.info').mockRejectedValueOnce(coded('storage_unavailable'))
+      list.mockResolvedValueOnce({ groups: [api.other] })
+      await refresh()
+    } else if (what.startsWith('the Group changes')) {
+      const info = api['groups.info']
+      const ahead = async (input: { groupId: string }) => ({ ...(await info(input)), revision: '9007199254740999' })
+      vi.spyOn(api, 'groups.info').mockImplementationOnce(ahead).mockImplementationOnce(ahead)
+      await refresh()
+    } else {
+      list.mockRejectedValueOnce(coded(what === 'the server is busy' ? 'busy' : 'pass_required'))
+      await refresh()
+    }
+    // It comes back by itself: nobody presses anything.
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    expect(screen.ever()).toBe(false)
+    expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
+    expect(host.textContent).toContain('Notes for design')
+    expect(button('Open #design').getAttribute('aria-current')).toBe('true')
+    expect(host.querySelector('.chat-workspace [role="alert"]')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('still sends in another Group, and keeps the draft, while the open Group is left out and does not answer', async () => {
+  let account = 'linked'
+  const { accountChanged, send } = profileClient(undefined, [], {
+    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' })
+  })
+  await openDesign()
+  await typeMessage('Not sent yet')
+  vi.spyOn(api, 'groups.list').mockResolvedValueOnce({ groups: [api.other] })
+  vi.spyOn(api, 'groups.info').mockRejectedValueOnce(coded('unavailable'))
+  account = 'mina'
+  await accountChanged()
+  await act(async () => useChatsStore.getState().openGroup('second', 'general'))
+  await composeMessage('Elsewhere')
+  expect(send.mock.calls.map(([input]) => [input.groupId, input.text])).toEqual([['second', 'Elsewhere']])
+  await act(async () => useGroupsStore.getState().refresh())
+  await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
+  expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+})
+
+it('shows the Group until the bot opened from it is ready, not the New bot screen', async () => {
+  profileClient()
+  await openDesign()
+  const screen = newBotScreen()
+  const messages = Promise.withResolvers<void>()
+  const loadChat = vi.spyOn(useBotsStore.getState(), 'loadChat').mockReturnValue(messages.promise)
+  useBotsStore.setState({ loadChat })
+  let opening!: Promise<void>
+  await act(async () => { opening = useChatsStore.getState().openBot('review-bot') })
+  expect(useChatsStore.getState().openingBotId).toBe('review-bot')
+  expect(host.textContent).toContain('Notes for design')
+  expect(screen.ever()).toBe(false)
+  await act(async () => { messages.resolve(); await opening })
+  expect(openChannel()).toBeNull()
+  expect(useChatsStore.getState().activeBotId).toBe('review-bot')
+})
+
+it.each(['removed from the Group', 'deleted at Mousse Plus', 'removed while the list fails', 'signed in as another account', 'a bot is opened'])('still closes the Group when %s', async (what) => {
+  let account = 'mina'
+  const client = profileClient(undefined, [], {
+    watch: true,
+    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' })
+  })
+  await openDesign()
+  await settle()
+  if (what === 'a bot is opened') await act(async () => useChatsStore.getState().openBot('review-bot'))
+  else {
+    vi.spyOn(api, 'groups.info').mockRejectedValue(coded(what === 'deleted at Mousse Plus' ? 'pass_required' : 'access_denied'))
+    const list = vi.spyOn(api, 'groups.list').mockResolvedValue({ groups: [api.other] })
+    if (what === 'removed from the Group' || what === 'deleted at Mousse Plus') await act(async () => useGroupsStore.getState().refresh())
+    else if (what === 'removed while the list fails') {
+      list.mockRejectedValueOnce(coded('unavailable'))
+      await client.push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
+    } else {
+      account = 'jo'
+      await client.accountChanged()
+    }
+  }
+  await settle()
+  expect(openChannel()).toBeNull()
+  expect(host.textContent).not.toContain('Notes for design')
+  expect(useChatsStore.getState().activeBotId).toBe(what === 'a bot is opened' ? 'review-bot' : null)
 })

@@ -18,7 +18,7 @@ import { hostLabel } from './plusRows'
 import { useEngineStatus } from './useEngineStatus'
 import { plusWhenOn } from './usePlusAccount'
 import { AddDevice } from './page/AddDevice'
-import { DEFAULT_ANSWER, deviceAsks, type DeviceAsk } from './page/asks'
+import { deviceAsks, firstAnswer, type DeviceAsk } from './page/asks'
 import { runFix } from './page/Between'
 import { DevicePills, type Pill } from './page/DevicePills'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -211,7 +211,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
   const answer = (ask: DeviceAsk, yes: boolean) => {
     if (yes) follow()
-    void sendAnswer(page, ask, yes && DEFAULT_ANSWER)
+    void sendAnswer(page, ask, yes && firstAnswer(ask))
   }
   const fix = (view: DeviceView) => runFix(page, view)
   // The pairing a device was opened by may since be kept under another one of the same device.

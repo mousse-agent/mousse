@@ -1,3 +1,4 @@
+import type { AccessPresetFields } from '../net/accessPresets'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
@@ -38,6 +39,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
   'netEngine.way.set',
   'netEngine.ended.dismiss',
+  'netEngine.accessNotice.dismiss',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -349,6 +351,8 @@ export interface NetEngineDevice {
   online: boolean
   /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
   notAccepted?: boolean
+  /** What it could do here before it was paired again, while it may do less now and its owner has not read so. */
+  hadAccess?: AccessPresetFields
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
@@ -492,8 +496,8 @@ export interface NetEngineOtherWay {
   offer: 'ask' | 'let'
   /** Why it can't be done just now; the menu item is disabled with this. */
   blocked?: string
-  /** This computer asked: waiting for its owner, declined (Not now), or no answer in time. */
-  asked?: 'waiting' | 'declined' | 'expired'
+  /** This computer asked: waiting for its owner, declined (Not now), no answer in time, or it could not be reached. */
+  asked?: 'waiting' | 'declined' | 'expired' | 'away'
 }
 
 /** Another computer asks to use this one (`netEngine.access.answer {node, request, yes, access?}`). */
@@ -501,6 +505,8 @@ export interface NetEngineAccessAsk {
   node: string
   request: string
   name: string
+  /** What was chosen for it here before. */
+  access?: AccessPresetFields
 }
 
 /**
@@ -603,6 +609,8 @@ export interface NetEngineInviteApproval {
   device: string
   /** Its endpoint id, when the helper names it. */
   identity?: string
+  /** What it may do here already, or could when it was last paired: an Allow that picks nothing keeps that. */
+  access?: AccessPresetFields
   /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
   kind?: 'direct'
   /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */
@@ -1015,9 +1023,18 @@ export type LanAccessState =
   | { state: 'ok' }
   | { state: 'blocked'; reason: 'local_network_denied'; interfaces: string[]; errno: string }
 
-export const LOCAL_NETWORK_DENIED_SUMMARY = 'Local Network access may be blocked'
+/**
+ * What `lanAccess` blocked stands for: macOS refused what Mousse sent to look for devices on this network. It says
+ * neither that connections fail (the helper makes those, and macOS judges it apart) nor that the setting is off (macOS
+ * can also refuse while it is on).
+ */
+export const LOCAL_NETWORK_DENIED_SUMMARY = 'macOS stops Mousse from looking for devices on this network'
 export const LOCAL_NETWORK_DENIED_DETAIL =
-  'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart the service.'
+  'Devices here may not find each other by themselves, but may still connect. Check that Mousse is on under Local Network in System Settings. If it is, the block has another cause.'
+
+/** Whether a device is connected over this network now, whichever side dialled. */
+export const lanInUse = (status: Pick<NetEngineStatus, 'devices'>): boolean =>
+  status.devices.some((device) => device.route === 'lan' || device.inbound?.route === 'lan')
 
 export interface NetEngineStatus {
   /** The switch, as saved for this profile. */

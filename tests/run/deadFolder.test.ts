@@ -5,7 +5,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -180,7 +180,7 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     await w.send('waited')
     await waitFor(() => w.runs()[0] === 'failed', 'the failure')
     w.back()
-    w.d.orch.enqueueAndDrain(w.thread.id, 'from the phone', 'remote')
+    await w.d.orch.enqueueAndDrain(w.thread.id, 'from the phone', { source: 'remote' })
     await new Promise((resolve) => { setTimeout(resolve, 300) })
     expect(w.prompts()).toEqual([])
     await w.d.orch.retrySetup(w.thread.id)
@@ -198,8 +198,40 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     w.back()
     const item = w.d.orch.listQueue(w.thread.id).find((entry) => entry.content === 'sent now')!
     expect(w.d.orch.promoteQueueItem(w.thread.id, item.id)).toEqual({ ok: true })
-    await waitFor(() => w.prompts().length === 2, 'both waiting messages')
-    expect(w.prompts().map((prompt) => /waited|sent now/.exec(prompt)?.[0])).toEqual(['sent now', 'waited'])
+    await waitFor(() => w.prompts().length === 1 && !w.d.orch.isActiveTurnRunning(w.thread.id), 'the message sent now')
+    await new Promise((resolve) => { setTimeout(resolve, 300) })
+    // The first message is still kept, and the rest waits behind it.
+    expect(w.prompts().map((prompt) => /waited|sent now/.exec(prompt)?.[0])).toEqual(['sent now'])
+    expect(w.failure()).toMatchObject({ retryable: true })
+    await w.d.orch.retrySetup(w.thread.id)
+    await waitFor(() => w.prompts().length === 3, 'every message')
+    expect(w.prompts().slice(1).map((prompt) => /first|waited/.exec(prompt)?.[0])).toEqual(['first', 'waited'])
+    expect(w.failure()).toBeUndefined()
+  })
+
+  it('a Stop ends a Send now: that message waits behind one kept for Retry later', async () => {
+    const w = world(worktree)
+    w.die()
+    await w.send('first')
+    await w.send('sent now')
+    const item = w.d.orch.listQueue(w.thread.id).find((entry) => entry.content === 'sent now')!
+    expect(w.d.orch.promoteQueueItem(w.thread.id, item.id)).toEqual({ ok: true })
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'the stop')
+    expect(w.d.orch.listQueue(w.thread.id)).toMatchObject([{ content: 'sent now', heldAfterStop: true }])
+    await w.send('kept')
+    await waitFor(() => w.failure() !== undefined, 'the failure')
+    w.back()
+    // A turn that is no message of the person lifts the Stop's hold.
+    w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'the subagent is done' } })
+    new Reconciler({ store: w.d.engine.store, outbox: w.d.engine.outbox, tools: w.d.engine.tools, capabilitiesFor: (id) => w.d.orch.capabilitiesForThread(id) }).runOnce()
+    await waitFor(() => w.runs().at(-1) === 'completed', 'the wake')
+    await new Promise((resolve) => { setTimeout(resolve, 300) })
+    expect(w.prompts().filter((prompt) => prompt.includes('sent now'))).toEqual([])
+    expect(w.failure()).toMatchObject({ retryable: true })
+    await w.d.orch.retrySetup(w.thread.id)
+    await waitFor(() => w.prompts().length === 3, 'both messages')
+    expect(w.prompts().slice(1).map((prompt) => /kept|sent now/.exec(prompt)?.[0])).toEqual(['kept', 'sent now'])
   })
 
   it('a restart leaves the queue behind the message kept for Retry, which still goes first', async () => {
@@ -333,6 +365,35 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(await sent).toMatchObject({ code: 'thread_stopped' })
     await waitFor(() => w.runs()[0] === 'cancelled', 'the Stop')
     expect(Date.now() - at).toBeLessThan(1_000)
+    expect(w.failure()).toBeUndefined()
+  })
+})
+
+describe.each([['a worktree', true], ['the project folder', false]])('a project folder that is gone, for a thread that has worked in %s (#2849)', (_, worktree) => {
+  it.each([['sent directly', false], ['waiting in the queue', true]])('says so for a message %s and keeps it for Retry, which sends it once', async (_name, queued) => {
+    const w = world(worktree)
+    let finish = (): void => undefined
+    w.steps['at work'] = async () => {
+      if (!queued) return
+      await new Promise<void>((resolve) => { finish = resolve })
+      renameSync(w.repo, `${w.repo}-away`)
+    }
+    await w.send('at work')
+    await waitFor(() => w.prompts().length === 1, 'the turn at work')
+    if (!queued) {
+      await waitFor(() => w.runs()[0] === 'completed', 'the first turn')
+      renameSync(w.repo, `${w.repo}-away`)
+    }
+    await w.send('next')
+    finish()
+    await waitFor(() => w.runs()[1] === 'failed', 'the failure')
+    expect(w.failure()).toMatchObject({ reason: expect.stringContaining("This project's folder can't be found"), retryable: true })
+    expect(w.d.orch.listQueue(w.thread.id)).toEqual([])
+    renameSync(`${w.repo}-away`, w.repo)
+    await w.call('orchestrator.retrySetup', { threadId: w.thread.id })
+    await waitFor(() => w.runs()[2] === 'completed', 'the retry')
+    await new Promise((resolve) => { setTimeout(resolve, 300) })
+    expect(w.prompts().filter((prompt) => prompt.includes('next'))).toHaveLength(1)
     expect(w.failure()).toBeUndefined()
   })
 })
