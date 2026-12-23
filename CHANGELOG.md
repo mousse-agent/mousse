@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - A terminal you also open on your phone gets its full width back on this computer when the phone leaves it, or when you click, scroll or type in it here. Before, it stayed as narrow as the phone until you resized the pane.
 - Starting vim in a terminal that shows on your phone and your computer at once no longer types a stray letter into it.
+- A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.

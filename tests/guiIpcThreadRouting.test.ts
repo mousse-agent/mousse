@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
@@ -1025,7 +1025,7 @@ it('routes a remote workspace and a Git read to the same qualified thread', asyn
 })
 
 it('selects a cold admitted thread through sidebar IPC while the transcript and setup are pending', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'mousse-starting-selection-'))
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-starting-selection-')))
   vi.stubEnv('MOUSSE_HOME', home)
   const d = phase6Daemon(home, [piAdapter(() => 'Done')])
   let finishSetup!: () => void
