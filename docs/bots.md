@@ -755,9 +755,9 @@ What started a turn (its provenance, `bot_activations.provenance`) decides a few
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | The owner's message (chat) | chat | yes | act | yes | yes | yes | yes | no | yes | yes | no |
 | A tapped answer (chat) | chat | yes | act | yes | yes | yes | yes | no | yes | yes | no |
-| The first message, a wake, a question's default, a thread's notice or message (chat) | run | no | act | yes | yes | no | yes | no | yes | yes | no |
-| Another bot's message, Resume of one (chat) | run | no | act | yes | yes | no | yes | no | yes | yes | no |
-| A held call's result (chat) | run | no | as the turn that held it | yes | yes | no | yes | no | yes | yes | no |
+| The first message, a wake, a question's default, a thread's notice or message (chat) | run | no | act | yes | yes | no | yes | no | yes | yes, unless a webhook request started its chain | no |
+| Another bot's message, Resume of one (chat) | run | no | act | yes | yes | no | yes | no | yes | yes, unless a webhook request started its chain | no |
+| A held call's result (chat) | run | no | as the turn that held it | yes | yes | no | yes | no | yes | yes, unless a webhook request started its chain | no |
 | Work (run) | run | no | act | yes, detached | yes | no | yes | yes | yes | yes, unless a webhook request started its chain | yes |
 | A schedule (run) | run | no | act | yes, detached | yes | no | yes | yes | yes | yes, unless a webhook request delivered it | yes |
 | A run started by hand (run) | run | no | act | yes, detached | yes | no | no | no | no | no | yes |
@@ -768,7 +768,8 @@ Why each "no" stays:
 - **Memory.** Only the owner's message or tap says what the bot keeps about them.
 - **`request_answer`.** An answer passed on to work must be the owner's: their message, or the answer they tapped.
 - **`work_wait` in the chat.** The chat has one slot, and nothing it starts may hold it while it waits: it sets a `wake`.
-- **`work_start` from outside input.** A scheduled run a webhook request delivered, work it started, and a wake set on such a chain hand nothing on and name no model: the request's text is not the owner's (`BotEngine.webhookRooted`). Work and other scheduled runs hand on separate work, and a reminder they set may carry work.
+- **`work_start` from outside input.** Every turn on a webhook request's chain hands nothing on and names no model: the request's text is not the owner's (`BotEngine.webhookRooted`). The chain is the scheduled run the request delivered, work it started, its message to another bot, a wake it set, its question's default, its held call's result, and the news and messages of a thread it set to work. Work and other scheduled runs hand on separate work, and a reminder they set may carry work.
+- **The owner's actions from outside input.** A turn on such a chain, its subagents and the threads it sets to work are refused what any other webhook's work is (`WEBHOOK_ROOTED_REFUSED`: Mousse's look and settings, new schedules, automations, the browser, this computer), with no card. The bots say which runs are on one (`BotToolHost.webhookRun`), and a thread's run keeps the bot's run that sent its message (`RunOutcome.sentByRun`). The owner's own message, tap or answer starts a chain of its own.
 - **Subagents in the chat.** The chat hands long jobs to work.
 - **A run started by hand.** Nobody asked it to ask, wait, hand on work or message other bots, and nobody waits on its report.
 - **A start no build names.** A row a newer build wrote, or a provenance on the wrong lane: what it may do is not known, so its turn does not run. It is refused with `bot_turn_unreadable`, which names its key, trigger and lane; a chat turn shows "Mousse couldn't read what started this turn…", and a run ends failed. It never runs with fewer rights instead.

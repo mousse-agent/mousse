@@ -13,6 +13,7 @@ export interface RunTreeNode {
   clientRequestId?: string | null
   sentByOwner?: boolean
   sentByAgent?: boolean
+  sentByRun?: string
   agentChain?: string
 }
 
@@ -21,34 +22,35 @@ export interface RunTreeFacts {
   parentRunOf(childRunId: string): string | undefined
   delegationsOf(runId: string): DelegationStatus[]
   wakeCauses(wakeRunId: string): string[]
+  /** Whether a webhook request started the bot turn `runId` is of, which the bots keep; undefined when they don't know it. */
+  botWebhook(runId: string): boolean | undefined
   threadBusy(threadId: string): boolean
 }
 
 /**
  * Whether `runId`'s task tree is rooted in a webhook delivery (docs/plans/tool-api.md §1.3 "Provenance"): following what
- * caused it (the parent of a subagent's run, the run a continuation carries on, the runs whose results a wake delivers)
- * and the start of the chain of agent messages it is in (`chain:<run>`), it reaches a webhook's `schedule` run. What
- * cannot be read counts as a webhook's: a run that is gone, a cause chain deeper than `MAX_DEPTH`, and an agent's message
- * whose chain this computer cannot follow back.
+ * caused it (the parent of a subagent's run, the run a continuation carries on, the runs whose results a wake delivers,
+ * the bot's run that sent the message) and the start of the chain of agent messages it is in (`chain:<run>`), it reaches
+ * a webhook's `schedule` run, or a run of a bot turn a webhook request started (`BotEngine.webhookRooted`). What cannot
+ * be read counts as `unread` says, a webhook's unless told otherwise: a run that is gone, a bot turn no bot knows, a
+ * cause chain deeper than `MAX_DEPTH`, and an agent's message this computer cannot follow back.
  */
-export function rootedInWebhook(facts: RunTreeFacts, runId: string): boolean {
+export function rootedInWebhook(facts: RunTreeFacts, runId: string, unread = true): boolean {
   let frontier = [runId]
   const seen = new Set<string>()
   for (let depth = 0; frontier.length; depth += 1) {
-    if (depth >= MAX_DEPTH) return true
+    if (depth >= MAX_DEPTH) return unread
     const next: string[] = []
     for (const current of frontier) {
       if (seen.has(current)) continue
       seen.add(current)
       const run = safe(() => facts.run(current))
-      if (!run) return true
-      const causes = causesOf(facts, current, run)
-      if (causes.some((cause) => cause === undefined)) return true
-      const chain = chainStartOf(run)
-      if (run.sentByAgent && (!chain || chain === current)) return true
-      const all = [...(causes as string[]), ...(chain && chain !== current ? [chain] : [])]
-      if (run.source === 'schedule' && scheduledReceiptIsWebhook(run.clientRequestId)) return true
-      next.push(...all)
+      const causes = run ? causesOf(facts, current, run) : [undefined]
+      const chain = run && chainStartOf(run)
+      const bot = run?.source === 'bot' ? safe(() => facts.botWebhook(current)) : false
+      if (unread && (causes.includes(undefined) || bot === undefined || (run?.sentByAgent && !run.sentByRun && (!chain || chain === current)))) return true
+      if (bot || (run?.source === 'schedule' && scheduledReceiptIsWebhook(run.clientRequestId))) return true
+      next.push(...[...causes, chain].filter((id) => id !== undefined))
     }
     frontier = next
   }
@@ -57,6 +59,7 @@ export function rootedInWebhook(facts: RunTreeFacts, runId: string): boolean {
 
 /** The runs that directly caused `runId`; undefined for one that can't be read. */
 function causesOf(facts: RunTreeFacts, runId: string, run: RunTreeNode): Array<string | undefined> {
+  if (run.sentByRun) return [run.sentByRun]
   if (run.source === 'delegation') return [safe(() => facts.parentRunOf(runId))]
   if (CONTINUATION_SOURCES.has(run.source) && run.continuationOf) return [run.continuationOf]
   return run.source === 'wake' ? (safe(() => facts.wakeCauses(runId)) ?? [undefined]) : []
@@ -91,8 +94,10 @@ function safe<T>(read: () => T): T | undefined {
   }
 }
 
-export function runEngineTreeFacts(engine: RunEngine): RunTreeFacts {
+/** `botWebhook`: the bots' own answer (`BotToolHost.webhookRun`); without it no bot's run can be read. */
+export function runEngineTreeFacts(engine: RunEngine, botWebhook: RunTreeFacts['botWebhook'] = () => undefined): RunTreeFacts {
   return {
+    botWebhook,
     run: (runId) => {
       const run = engine.getRun(runId)
       if (!run) return undefined
@@ -104,6 +109,7 @@ export function runEngineTreeFacts(engine: RunEngine): RunTreeFacts {
         ...(run.outcome?.continuationOf ? { continuationOf: run.outcome.continuationOf } : {}),
         ...(run.outcome?.sentByOwner ? { sentByOwner: true } : {}),
         ...(run.outcome?.sentByAgent ? { sentByAgent: true } : {}),
+        ...(run.outcome?.sentByRun ? { sentByRun: run.outcome.sentByRun } : {}),
         ...(run.outcome?.agentChain ? { agentChain: run.outcome.agentChain } : {})
       }
     },

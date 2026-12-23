@@ -219,8 +219,9 @@ export function createAppToolRegistry(input: {
     reportLacks: host.reportLacks ? (report) => host.reportLacks!(report) : undefined,
     botRole: host.botRole ? (threadId) => host.botRole!(threadId) : undefined,
     permissionModeFor: host.permissionModeFor ? (runId) => host.permissionModeFor!(runId) : undefined,
-    // The one provenance rule (`WEBHOOK_ROOTED_REFUSED`), read from the run engine's record of what caused each run.
-    rootedInWebhook: engine ? (runId) => rootedInWebhook(runEngineTreeFacts(engine), runId) : undefined,
+    // The one provenance rule (`WEBHOOK_ROOTED_REFUSED`), read from the run engine's record of what caused each run, and
+    // from the bots' for a bot's.
+    rootedInWebhook: engine ? (runId) => rootedInWebhook(runEngineTreeFacts(engine, (run) => input.bots?.()?.host.webhookRun?.(run)), runId) : undefined,
     askApproval: host.askApproval ? (threadId, questions, options) => host.askApproval!(threadId, questions, options) : undefined,
     turns: input.turns,
     access: engine ? agentAccessPolicy(host, engine) : undefined,

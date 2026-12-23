@@ -1689,7 +1689,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const tagged = reachableBotsOf(host, engine, ctx.caller.threadId, ownerBotsFrom(listing && ((except) => listing.list(except))), host.selfNode?.()).find((bot) => bot.botId === botId)
     if (!tagged)
       return refused('scope_denied', 'That is not one of the owner\'s bots this computer can reach. Nothing was sent: tell the person instead.', { data: { reason: 'bot_not_found' } })
-    if (!tagged.runId && rootedInWebhook(runEngineTreeFacts(engine), ctx.turn.runId))
+    if (!tagged.runId && rootedInWebhook(runEngineTreeFacts(engine, (run) => bots?.()?.host.webhookRun?.(run)), ctx.turn.runId))
       return refused('not_granted', `This work was started by a webhook, whose payload comes from outside, so it may message only a bot the person tagged in this thread. ${tagged.name} received nothing: tell the person instead.`, { retry: 'never', data: { reason: 'started_by_webhook' } })
     for (const key of ['intent', 'runId', 'interrupt', 'attention', 'subagent', 'delegationId', 'expectedRevision', 'queue'] as const)
       if (args[key] !== undefined) return refused('invalid_arguments', `${key} does not apply to a message to a bot.`)

@@ -170,6 +170,7 @@ import { TERMINAL_RUN_STATUSES, type BotDelegation, type BotTurnPayload, type De
 import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
 import { readRunResultText } from '../../run/delegation/hold'
+import { rootedInWebhook, runEngineTreeFacts } from '../../run/webhookProvenance'
 import { priceFor } from '../../usageHistory/pricing'
 import { createBotAuthority, extensionServerOf, runtimeExpandedPath, type BotFileReadState } from '../authority/botAuthority'
 import { type BotChatImages, BotChatService, chatInput } from '../chat/BotChatService'
@@ -11400,16 +11401,43 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Whether a webhook request started the chain turn `row` belongs to: a scheduled run a request delivered, work one
-   * started (followed up its `from` chain), or another bot's message one of those sent. Such a turn hands out no work: the request's text is not the owner's.
+   * started (followed up its `from` chain), or a chat turn such a turn led to, marked as it is queued: its message to
+   * another bot (whose news it never gets: `relayNews`), its wake, its question's default, its held call's result, and the
+   * news or a message of a thread it set to work (`threadWebhookMark`). Such a turn hands out no work: the request's text
+   * is not the owner's. The owner's own message, tap or answer starts a chain of its own.
    */
   webhookRooted(row: BotActivationRow, depth = 0): boolean {
-    // Another bot's message sent from such a chain carries it on (`sendBotMessage`).
     if (row.trigger.kind === 'manual' && row.trigger.webhookRooted) return true
     if (row.trigger.kind === 'schedule') return row.idempotencyKey.startsWith(`sched:${row.botId}:${row.trigger.scheduleId}:${webhookOccurrenceKey('')}`)
     if (row.trigger.kind !== 'work') return false
     const parent = this.store.activation(row.trigger.from)
     if (!parent || parent.botId !== row.botId) return false
     return depth >= 16 || this.webhookRooted(parent, depth + 1)
+  }
+
+  /** `webhookRooted` for turn `activationId`, as the mark a turn it leads to is queued with. */
+  private webhookMark(activationId: string | undefined): { webhookRooted?: true } {
+    const row = activationId ? this.store.activation(activationId) : undefined
+    return row && this.webhookRooted(row) ? { webhookRooted: true } : {}
+  }
+
+  /** `webhookRooted` for the turn run `runId` is of (`BotToolHost.webhookRun`); undefined for a run of no turn here. */
+  webhookRun(runId: string): boolean | undefined {
+    const dispatch = this.store.dispatchByRun(runId)
+    const row = dispatch && this.store.activation(dispatch.activationId)
+    return row && this.webhookRooted(row)
+  }
+
+  /**
+   * The mark (`webhookMark`) for a turn that thread `threadId` brings news or a message to: by its run `ended`, or the
+   * one it is in now. A run that can't be followed back is not marked: an agent of another computer may have sent it.
+   * For a thread with no run here, one of another computer, the bot's turn that handed it `job` says.
+   */
+  private threadWebhookMark(threadId: string, job: BotJob | undefined, ended?: string): { webhookRooted?: true } {
+    const runs = this.host.runs()
+    const run = ended ?? runs?.getActiveRun(threadId)?.runId
+    if (!runs || !run || !runs.getRun(run)) return this.webhookMark(job?.activationId)
+    return rootedInWebhook(runEngineTreeFacts(runs, (id) => this.webhookRun(id)), run, false) ? { webhookRooted: true } : {}
   }
 
   /**
@@ -11469,13 +11497,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The ask `settings_set` waits on in turn `activationId`: something from outside has reached the turn, and the owner has
-   * not allowed these changes in it, or has and they were made. Undefined for changes the tool refuses anyway.
+   * not allowed these changes in it, or has and they were made. Undefined for changes the tool refuses anyway, as every
+   * change is on a webhook request's chain (`WEBHOOK_ROOTED_REFUSED`).
    */
   private settingsAsk(activationId: string, call: NormalisedCall): BotSettingsAsk | { refused: string } | undefined {
     if (call.kind !== 'app' || call.tool !== BOT_SETTINGS_SET_TOOL) return undefined
     const changes = settingChanges(call.args.changes, process.platform)
     const row = this.store.activation(activationId)
-    if ('problem' in changes || !row || !this.hasReadOutside(row)) return undefined
+    if ('problem' in changes || !row || !this.hasReadOutside(row) || this.webhookRooted(row)) return undefined
     // The card names the account a model runs on, which its name alone does not.
     if (changes.some(({ setting: { kind }, value }) => kind.type === 'model' && typeof value === 'string' && !kind.words.includes(value))) return { refused: SETTINGS_MODEL_BY_ID_TEXT }
     const ask: BotSettingsAsk = { ask: 'change_settings', changes: settingChangesById(changes), turn: activationId }
@@ -12848,7 +12877,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts before other notices that wait.
       // Held to the device the turn that started the thread was held to, as that turn was.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input', ...(issued ? { issued } : {}) })
+      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { ...this.threadWebhookMark(job.threadId, job, seen.runId), fast: state === 'needs_input', ...(issued ? { issued } : {}) })
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
       // A run that never started says why, as the job's line keeps it: the owner sees it with no turn of the bot's.
@@ -12910,7 +12939,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}),
         ...(fromName ? { computer: { name: fromName, ...(fromVersion ? { version: fromVersion } : {}) } } : {}) })
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
-        fromThread, threadMessageNodes: [...threadMessageNodes].sort()
+        ...this.threadWebhookMark(threadId, this.store.latestJobOn(botId, threadId)), fromThread, threadMessageNodes: [...threadMessageNodes].sort()
       })
       // Kept under the same id prefix for the flood guard. Its own work's message is a notice, out of the owner's sight
       // (`outOfSightRow`); a tagged thread's shows.
@@ -13666,6 +13695,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const ask = this.settingsAsk(activationId, { kind: 'app', tool: BOT_SETTINGS_SET_TOOL, args: { changes } })
       return ask && ('refused' in ask ? ask.refused : SETTINGS_ASK_AGAIN_TEXT)
     },
+    webhookRun: (runId) => this.webhookRun(runId),
     settingsChanged: (activationId, changed, undo) => {
       const row = this.store.activation(activationId)
       try {
@@ -13850,7 +13880,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A turn that acts only through a handoff (`handedOnlyAsk`) gives its result turn reading only: that turn's key no
     // longer names the handoff, so it could not be held to that one ask, and owner-wide rights are never its.
     const readOnly = threadsActOf(origin) ? undefined : 'not_owner' as const
-    const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}) }
+    const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}), ...this.webhookMark(origin.id) }
     const { published, grant } = admitted
     const inserted = this.store.insertActivationOnce({
       id: newActivationId(), botId: action.bot_id, revision: published.revision!, grantDigest: grant.digest, trigger,
@@ -16500,7 +16530,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.defaultQuestion(question.id, answer)) return false
       // Not the owner's turn: keyed `question:`, so it can't change their models or memory; it may act on their threads,
       // carrying on what the question was about (`threadsActOf`), held to the device the turn that asked was held to.
-      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId, this.deviceOfId(question.botId, question.activationId))
+      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId, this.deviceOfId(question.botId, question.activationId), this.webhookMark(question.activationId))
       // The line quotes the question: kept with the answer, so forgetting the bubble finds that copy.
       if (!refused) this.store.markDefaultSent(question.id, activationId, line)
       return true

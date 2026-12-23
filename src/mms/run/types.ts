@@ -103,6 +103,8 @@ export interface RunOutcome {
    */
   sentByAgent?: true
   agentHops?: number
+  /** The run that sent it, for a message in no chain of its sender's: a personal bot's (`botSenderHops`). */
+  sentByRun?: string
   /**
    * The person sent it from another device, verified as this profile's own user in the owner's signed roster (a linked
    * phone's send through the remote bridge, source `remote`): the run holds `person` (`startedByPerson`) and roots a
