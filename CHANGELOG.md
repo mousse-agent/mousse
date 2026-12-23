@@ -9,9 +9,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
 - When an agent asks you to do something in a browser tab, the request always shows. Before, it could stay hidden while many tabs were open, and the agent waited without you knowing.
+- The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there. The ones you have now keep the access they had.
+- In Devices you now ask another computer for the access you want. Someone there says yes or no, and you see the answer. You can lower your own access yourself, and only the other computer can raise it again.
+- Allowing another computer to use this one is now enough. It can run threads here right away, with nothing to turn on there. Two computers where this was missing fix it by themselves.
+- Run on now also shows the computers you can't use yet, with the reason. Click one to open its card and ask for access.
+- A request for access stays open while the other computer is away or restarts, and you can take it back. "You can use it" and the switch for automatic computers are gone.
 - A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
+- Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.
 - A computer that another one of your Mousse ID turned away too early now tries again by itself. Before, it stayed offline until Mousse restarted.
 - When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
@@ -33,7 +39,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Queueing a message with a picture from your phone uses much less mobile data: the picture is no longer sent back to the phone each time.
 - Your Mousse ID now opens in a window of its own, with how much relay data you used, your devices, your picture and username, which you can now change there, and Sign out.
 - Devices still says when a computer from your Mousse ID was last seen after Mousse restarts. Before, that was lost if the computer was away.
-- "You can use it" is gone from Devices. The other computer decides what you may do on it, and when it gives you no access an Ask button asks for it.
 - Add a device now ends the links and codes it made by itself when you leave the page, so they no longer pile up.
 - Devices go by their real names. Before, one from your Mousse ID could stay "Windows x64" or "Android arm64".
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
@@ -291,6 +296,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.
 - The phone app lists archived threads under Archived again, not with the open ones.
 - Group settings now show message retention of 0 as Forever instead of 0 days, and let admins set it back to Forever.
+- When making a new thread's worktree was stopped halfway, trying again now also works in projects with symbolic links or very many files. Before, it failed every time.
 
 - Group settings now lay out your bots with full-width names and descriptions, clear mention summaries, themed Add and Who can mention dialogs, and a confirmation before removing a bot.
 

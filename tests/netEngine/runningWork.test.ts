@@ -249,12 +249,4 @@ describe('a device whose threads run here', () => {
     expect(owner.mms.netEngine.status().devices).toEqual([])
     for (const runId of [first, second]) await ends(runId, 'interrupted')
   }, 90_000)
-
-  it('no longer using the device asks nothing about what it runs here', async () => {
-    const runId = await begins(() => send(thread('Stays')))
-    await remove({ direction: 'out', running: 'ask' })
-    expect(status(runId)).toBe('running')
-    await ends(runId, 'completed')
-    await remove()
-  }, 60_000)
 })

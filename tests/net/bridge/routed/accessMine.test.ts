@@ -32,7 +32,7 @@ const refusedWith = (reason: string) => ({ code: 'policy_denied', details: { rea
 
 describe('what this computer may do there', () => {
   it('reports the defaults, and the work they allow passes', async () => {
-    expect(await access()).toMatchObject({ v: 1, blocked: false, threads: true, work: true, terminal: false, editor: false, bots: 'use', maxPermissionMode: 'accept_edits' })
+    expect(await access()).toMatchObject({ v: 1, off: false, blocked: false, threads: true, work: true, terminal: false, editor: false, bots: 'use', maxPermissionMode: 'accept_edits' })
     const thread = t.thread('Plan')
     expect(await call('routed.threads.pin', { threadId: thread.id, pinned: true })).toMatchObject({ ok: true })
   }, 60_000)
@@ -61,7 +61,7 @@ describe('what this computer may do there', () => {
   it('with "Let my other devices work here" off on the keeper, reports no threads, and thread calls are refused', async () => {
     await t.workOnThreads(false)
     try {
-      expect(await access()).toMatchObject({ threads: false, work: false, terminal: false, editor: false })
+      expect(await access()).toMatchObject({ off: true, threads: false, work: false, terminal: false, editor: false })
       await expect(call('routed.threads.list', {})).rejects.toMatchObject(refusedWith('setting_off'))
     } finally {
       await t.workOnThreads(true)
@@ -71,7 +71,7 @@ describe('what this computer may do there', () => {
   it('blocked there, says so, and every thread call is refused', async () => {
     await t.policy({ blocked: true })
     try {
-      expect(await access()).toMatchObject({ blocked: true, threads: false, work: false })
+      expect(await access()).toMatchObject({ off: false, blocked: true, threads: false, work: false })
       await expect(call('routed.threads.list', {})).rejects.toMatchObject(refusedWith('blocked'))
     } finally {
       await t.policy({ blocked: false })

@@ -4,7 +4,7 @@ import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, lanInUse, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
-import { accessChoice, accessName } from './accessWords'
+import { accessChoice, accessName, asksForWords } from './accessWords'
 import { DEFAULT_ANSWER, type DeviceAsk } from './asks'
 import { deviceIssues, ISSUE_ORDER, oldCopies, type DeviceIssue } from './deviceIssues'
 import type { DeviceView } from './deviceView'
@@ -68,8 +68,7 @@ export function issueItems(context: IssueContext): IssueItem[] {
       id: `ask-${ask.request}`,
       order: 0,
       node: ask.node,
-      title: `Let ${ask.name} use this computer?`,
-      text: ask.access ? `It keeps “${accessName(levelOf(ask.access))}”.` : `It gets “${accessName(DEFAULT_ANSWER)}”.`,
+      ...askWords(ask),
       buttons: [
         { label: 'Don’t allow', run: () => context.answer(ask, false) },
         { label: 'Allow', primary: true, run: () => context.answer(ask, true) }
@@ -120,6 +119,17 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
       ])
     case 'stale':
       return row(`${name} hasn’t been here for 3 months`, 'Still need it?', [remove, { label: 'Keep', run: () => seen.keep(view) }])
+  }
+}
+
+function askWords(ask: DeviceAsk): { title: string; text: string } {
+  if (ask.wants) {
+    const { question, line } = asksForWords(ask.wants, ask.has ?? 'none')
+    return { title: question(ask.name), text: line }
+  }
+  return {
+    title: `Let ${ask.name} use this computer?`,
+    text: ask.access ? `It keeps “${accessName(levelOf(ask.access))}”.` : `It gets “${accessName(DEFAULT_ANSWER)}”.`
   }
 }
 

@@ -13,7 +13,7 @@ import { NetDatabase } from '../../src/mms/net/store/database'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, type Computer } from './checks/harness'
-import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
+import { computer, device, fabricOf, leavesUnused, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -23,7 +23,6 @@ vi.hoisted(() => {
 })
 
 const eventually = (check: () => void) => waitFor(check, 10_000)
-const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 const devices = (on: Computer) => on.mms.netEngine.status().devices
 
 describe('a hand-made pairing the account lists too', () => {
@@ -75,19 +74,18 @@ describe('a hand-made pairing the account lists too', () => {
     expect(['removed', undefined]).toContain(stored(owner, callerOnOwner)?.state)
   }, 60_000)
 
-  it('is listed again after a Remove only once its owner turns automatic computers off and on', async () => {
+  it('is the account’s to end when only the account links it: Remove here is refused, and nothing changes', async () => {
     const owner = await computer(fabric, 'back-owner'),
       caller = await computer(fabric, 'back-caller')
     takeOver(owner, caller, 9406)
     await eventually(() => expect(devices(owner)).toHaveLength(1))
-    await owner.dispatch('netEngine.remove', { node: devices(owner)[0]!.node }, true)
+    const [{ node }] = devices(owner) as [{ node: string }]
+    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
+    expect(devices(owner)).toEqual([expect.objectContaining({ node, automaticComputer: true })])
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    fabric.network.revoke(owner.endpoint, 9406)
     owner.fake!.emit({ ev: 'account' })
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    expect(devices(owner)).toEqual([])
-    await owner.mms.netEngine.setAutomaticComputers(false)
-    await owner.mms.netEngine.setAutomaticComputers(true)
-    owner.fake!.emit({ ev: 'account' })
-    await eventually(() => expect(devices(owner)).toHaveLength(1))
+    await eventually(() => expect(devices(owner)).toEqual([]))
   }, 60_000)
 
   it('stays out when its owner never let the device in, or stopped it', async () => {
@@ -101,15 +99,14 @@ describe('a hand-made pairing the account lists too', () => {
     expect(devices(caller)).toHaveLength(1)
   }, 60_000)
 
-  it('lets the device in under the pairing’s own grant again once automatic computers are turned off', async () => {
+  it('lets the device in under the pairing’s own grant again once this computer signs out', async () => {
     const owner = await computer(fabric, 'off-owner'),
       caller = await computer(fabric, 'off-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
     owner.mms.net.runtime().policy.set(callerOnOwner, { terminal: true, maxPermissionMode: 'full' })
     takeOver(owner, caller, 9405)
     await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9405'))
-    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
-    // The helper lists no computer of the account any more.
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     fabric.network.revoke(owner.endpoint, 9405)
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => {
@@ -131,14 +128,14 @@ describe('a Mousse ID computer that lets this one in and does not use it', () =>
   const fabric = fabricOf()
   afterAll(() => fabric.close(), 60_000)
 
-  /** The caller holds the owner as a computer of the account, both ways; the owner stops using the caller. */
+  /** The caller holds the owner as a computer of the account, both ways; the owner was left not using the caller. */
   async function unused(name: string) {
     const owner = await computer(fabric, `${name}-owner`),
       caller = await computer(fabric, `${name}-caller`)
     const pair = await fabric.pair(owner, caller)
     peersOf(caller).update(pair.ownerOnCaller, { source: 'account' })
-    await owner.dispatch('netEngine.remove', { node: pair.callerOnOwner, direction: 'out' }, true)
-    await eventually(() => expect(device(caller, pair.ownerOnCaller)?.inUnused).toBe(true))
+    leavesUnused(owner, pair.callerOnOwner)
+    await eventually(() => expect(stored(caller, pair.ownerOnCaller)?.inUnused).toBe(true))
     return { owner, caller, ...pair }
   }
 
@@ -149,22 +146,10 @@ describe('a Mousse ID computer that lets this one in and does not use it', () =>
     expect(device(caller, ownerOnCaller)?.unreachable).toBeUndefined()
     // Its access here is the account's to end, not a message's.
     expect(stored(caller, ownerOnCaller)?.grant).not.toBe('')
-    peersOf(owner).update(callerOnOwner, { ways: null, stoppedUsing: null })
+    peersOf(owner).update(callerOnOwner, { ways: null })
     await fabric.restartEngine(owner)
     await fabric.connect(caller, ownerOnCaller)
-    await eventually(() => expect(device(caller, ownerOnCaller)?.inUnused).toBeUndefined())
-  }, 60_000)
-
-  it('uses this one once its owner pairs the two by hand, though the account let it in', async () => {
-    const { owner, caller, callerOnOwner } = await unused('by-hand')
-    peersOf(owner).update(callerOnOwner, { source: 'account' })
-    expect(device(owner, callerOnOwner)).toMatchObject({ fromAccount: true, direction: 'in' })
-    const { ownerOnCaller: callerNow } = await fabric.pair(caller, owner)
-    await eventually(() => {
-      expect(devices(owner)).toEqual([expect.objectContaining({ node: callerNow, state: 'connected' })])
-      expect(devices(owner)[0]?.direction).toBeUndefined()
-      expect(devices(caller)[0]?.inUnused).toBeUndefined()
-    })
+    await eventually(() => expect(stored(caller, ownerOnCaller)?.inUnused).toBeUndefined())
   }, 60_000)
 })
 
@@ -292,7 +277,7 @@ describe('a hand-made pairing whose computers sign in and out', () => {
     // The helper takes the account's grant away; the caller dials before the owner's app gave the pairing its own again.
     fabric.network.revoke(owner.endpoint, grant)
     await eventually(() => expect(refused).toHaveBeenCalled())
-    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: caller.endpoint })]))
     // Only now does the caller hear that it was refused.

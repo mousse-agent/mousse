@@ -45,6 +45,13 @@ describe('reading the computers', () => {
   })
   afterEach(() => { delete (globalThis as { window?: unknown }).window })
 
+  it('takes with each computer what this one may do there', async () => {
+    const there = { kind: 'level', level: 'none', lower: [], raise: ['work'], ask: { state: 'none' } }
+    engine = { on: true, devices: [{ node: 'nod_studio', access: { there } }] }
+    await refreshComputers()
+    expect(useComputersStore.getState().devices.map((row) => row.there)).toEqual([there, undefined])
+  })
+
   it('drops an answer that arrives after a profile switch', async () => {
     const before = useAppStore.getState().profileId
     const reading = refreshComputers()

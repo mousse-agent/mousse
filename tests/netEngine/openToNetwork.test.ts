@@ -22,12 +22,11 @@ describe('signing in to Mousse ID', { timeout: 60_000 }, () => {
   }, 60_000)
 
   /** A computer as it is after a fresh install: not open to its own network. */
-  async function closed(name: string, plus: object = SIGNED_OUT): Promise<Computer> {
-    const endpoint = Buffer.from(`endpoint-${name}`).toString('hex')
-    fabric.network.reach.set(endpoint, { lan: false, tailnet: false, public: [], tunnels: [] })
-    fabric.network.plus.set(endpoint, { answers: { 'plus.status': plus as never } })
-    return computer(fabric, name)
-  }
+  const closed = (name: string, plus: object = SIGNED_OUT): Promise<Computer> =>
+    computer(fabric, name, (endpoint) => {
+      fabric.network.reach.set(endpoint, { lan: false, tailnet: false, public: [], tunnels: [] })
+      fabric.network.plus.set(endpoint, { answers: { 'plus.status': plus as never } })
+    })
   const open = (on: Computer) => fabric.network.reach.get(on.endpoint)!.lan
   const signIn = (on: Computer) => on.fake!.emit({ ev: 'plus.state', ...SIGNED_IN })
   const turn = async (on: Computer, lan: boolean) => {

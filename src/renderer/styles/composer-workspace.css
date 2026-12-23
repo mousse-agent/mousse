@@ -92,6 +92,8 @@ button.new-thread-chip:hover:not(:disabled),
 .composer-workspace-menu-hint + .composer-workspace-menu-check { margin-left: 8px; }
 .composer-workspace-menu-item .composer-workspace-menu-note { flex-shrink: 0; margin-left: auto; color: var(--text-secondary); }
 :is(.composer-workspace-device-menu, .composer-workspace-project-menu) .composer-workspace-menu-item[aria-disabled='true'] { color: var(--text-secondary); cursor: default; }
+/* It can't run there until something is done on that computer's card, which the row opens. */
+.composer-workspace-device-menu .composer-workspace-menu-item.fix { color: var(--text-secondary); }
 :is(.composer-workspace-device-menu, .composer-workspace-project-menu) .composer-workspace-menu-item[aria-disabled='true']:hover:not(:focus-visible) { background: transparent; }
 /* Its list being read: the spinner (a turning span) stands where the icon does, at the icon's size. */
 .composer-workspace-menu-item > span.turning:first-child:not(:last-child) { flex: 0 0 16px; display: inline-flex; justify-content: center; overflow: visible; }

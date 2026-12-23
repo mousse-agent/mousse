@@ -8,6 +8,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import { Fabric, approveAll, eventually, rowFor, type Computer } from './checks/harness'
+import { stopsLettingIn } from './linkStateKit'
 import { readView } from './watchedView'
 
 const ALL_FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-local', 'grant-roles', 'grant-add-connected']
@@ -263,13 +264,13 @@ describe('pairing one way', () => {
     await eventually(async () => expect(await there()).toMatchObject({ state: 'known', access: { blocked: false } }))
   }, 60_000)
 
-  it('removes one direction of a two-way pairing and keeps the other', async () => {
+  it('lets a computer in no more and goes on using it, and that one stops using it by itself', async () => {
     const owner = await computer(fabric, 'split-owner'),
       caller = await computer(fabric, 'split-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
 
-    // On the owner, the caller stops using it: the caller's grant goes; the owner still uses the caller.
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'in' }, true)
+    // The caller's grant goes; the owner still uses the caller.
+    await stopsLettingIn(owner, callerOnOwner)
     expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(false)
     expect(sent(owner, 'grant.revoke_local')).toHaveLength(1)
     expect(sent(owner, 'grant.remove')).toEqual([])
@@ -278,9 +279,8 @@ describe('pairing one way', () => {
     await fabric.connect(owner, callerOnOwner)
     expect(await accessThere(owner, callerOnOwner)).toMatchObject({ blocked: false })
 
-    // On the caller, it stops using the owner: its peer record goes; the owner still uses it.
-    await caller.dispatch('netEngine.remove', { node: ownerOnCaller, direction: 'out' }, true)
-    expect(fabric.network.peersOf(caller.endpoint)).not.toContain(owner.endpoint)
+    // The caller heard so: its peer record goes, and the owner may still use it.
+    await eventually(() => expect(fabric.network.peersOf(caller.endpoint)).not.toContain(owner.endpoint))
     expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(true)
     expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', ways: 'in' })
     expect(device(caller, ownerOnCaller)?.direction).toBe('in')
