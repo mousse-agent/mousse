@@ -13,7 +13,7 @@ export type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 export type ComputerStatusEvent =
   | { type: 'out'; link: OutLink }
   | { type: 'in'; up: boolean }
-  | { type: 'version'; cutOff?: 'there' | 'here' }
+  | { type: 'version'; cutOff?: 'there' | 'here' | 'either' }
   | { type: 'accepted'; accepted: boolean }
   | { type: 'calls'; calls: boolean }
 

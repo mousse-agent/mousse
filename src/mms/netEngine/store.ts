@@ -1,6 +1,4 @@
 import { computerIdOf } from '../identity/computer'
-import type { BridgeReach } from '../../shared/net/local'
-import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId, type StreamId } from '../../shared/net'
 import { parsePrivateKey } from '../bridge/remote/privateStreams'
@@ -9,15 +7,13 @@ import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
-import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay, type NetEngineEndedWhy } from '../../shared/netEngine/local'
+import type { NetEngineEndedWhy } from '../../shared/netEngine/local'
 
 /** Account reservations survive startup until the helper verifies the same membership again. */
 /** What stays of an automatic computer between two of its pairings: by its identity, or by its binding in an earlier build. */
 export const computerReservation = (of: string): string => `account:computer:${of}`
 /** The key the level picked for the phone `identity`, or its block, is kept under until its row exists. */
 export const accountReservation = (identity: string): string => `account:${identity}`
-/** What `accountGrant` says for a phone: the account binds only computers. */
-export const ACCOUNT_PHONE = 'phone'
 
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
@@ -51,11 +47,14 @@ export type EnginePeerState =
    */
   | 'ended'
 
-/** How the other side ended a pairing: it removed this computer, or it left the Mousse ID account that linked them. */
+/**
+ * How a pairing ended without this computer's owner: the other side removed it, or left the Mousse ID account that
+ * linked them, or it was made before devices were kept as they are now (`updated`).
+ */
 export interface EngineEnded {
   at: number
   why: NetEngineEndedWhy
-  /** The owner dismissed the note about it. */
+  /** The owner dismissed the note about it, or there is none to show. */
   dismissed?: boolean
 }
 
@@ -122,8 +121,6 @@ export interface EnginePeerRow {
   arrival?: 'scan' | 'link'
   /** Joiner: the host's short device id the person confirmed for a pasted ticket (`arrival: link`). */
   confirmed?: string
-  /** Addresses the owner added for the other computer (Add address), as routes (every §1.3 owner kind but `ssh`). */
-  addresses?: string[]
   /** `ssh`: added over SSH (§3.4); 1a's pairback and recovery skip the row (§3.6). */
   source?: 'ssh' | 'account'
   /** Account and both endpoint keys for an automatic computer link. */
@@ -132,15 +129,6 @@ export interface EnginePeerRow {
   approved?: string[]
   /** Joiner: this computer's routes ticked under "Also share", sent in pairback beside its LAN ones (§1.3). */
   share?: string[]
-  /** Host: routes the other computer offered in pairback outside the automatic rule, dialled only after Use. */
-  offered?: string[]
-  /**
-   * How the device last said it can be reached. Its addresses of ways that are on are among `addresses`, and go from
-   * there once it says so no more.
-   */
-  reach?: BridgeReach
-  /** The addresses the owner typed: each stays among `addresses` until the owner removes it, whatever the device says. */
-  typed?: string[]
   /** The SSH add's journal (§3.4), on rows with `source: "ssh"`. */
   ssh?: EngineSshJournal
   /** The Send link this computer consented to join (1b §5.3), while its outcome is open and until pairback. */
@@ -169,11 +157,6 @@ export interface EnginePeerRow {
   stoppedUsing?: boolean
   /** The other computer ended that this one uses it (on a row now `in`). Unset with `stoppedUsing`: this owner did. */
   outEnded?: 'there'
-  /**
-   * The other computer no longer accepts this one (it refused it, or said the pairing ended there): only pairing again
-   * helps. Cleared once a connection it accepts is up.
-   */
-  notAccepted?: boolean
   /** It may use this computer and said it doesn't now. */
   inUnused?: boolean
   /**
@@ -182,33 +165,10 @@ export interface EnginePeerRow {
    */
   forgetting?: boolean
   /**
-   * The Mousse ID account's binding of the grant this hand-made pairing is let in under now, since the account's grant
-   * took the pairing's own one's place in the helper (`ACCOUNT_PHONE` for a phone's, which has none). The account ends
-   * that grant, never this computer.
-   */
-  accountGrant?: string
-  /** The ways the owner turned off for the device, each with what brings it back. */
-  waysOff?: EngineWaysOff
-  /**
    * The other side ended the pairing. On a row still `removing`, what is left here goes first; on a new consent, it
    * is `ended` again should the join end without pairing.
    */
   ended?: EngineEnded
-  /**
-   * Removed here while the other computer could not hear it (since when): its helper record stays, and this computer
-   * says so on the first connection it makes to it.
-   */
-  telling?: number
-  /**
-   * The Mousse ID binding of a computer removed on either side. The account goes on listing it, and gives it no row
-   * again under that binding, until it is paired by hand.
-   */
-  keptOut?: string
-  /**
-   * The account's grant, which stood in for this hand-made pairing's own, is gone: the pairing's own is made again,
-   * at the access and over the ways it had. Set until the helper made it.
-   */
-  regrant?: boolean
   /**
    * When this computer's key was replaced: when, the state the row had, and the old key's grant numbers it held. On
    * a `key_replaced` row, and on a tombstone of the old key.
@@ -237,26 +197,6 @@ export interface EngineRetired {
 }
 
 export type EngineWays = 'in' | 'out'
-
-/** One way turned off for a device: what turning it on again puts back. */
-export interface EngineWayOff {
-  /** The grant's ways that were on: its way in, and Direct QUIC with the relay's. */
-  grant?: GrantWay[]
-  /** The owner's addresses of that way, as the row held them. */
-  addresses?: string[]
-  /** Routes of that way the pairing approved. */
-  approved?: string[]
-  /** Routes of that way the other computer offered, not used yet. */
-  offered?: string[]
-  /** Relay destinations that were allowed. */
-  relays?: string[]
-  /** The row's SSH route. */
-  ssh?: true
-  /** The change under way, written before the helper is asked, until all of it is done: a start finishes what is left. */
-  pending?: 'on' | 'off'
-}
-
-export type EngineWaysOff = Partial<Record<DeviceWay, EngineWayOff>>
 
 /** The one direction a pairing has, if only one: a computer added over SSH and a phone never have both. */
 export function directionOf(row: Pick<EnginePeerRow, 'deviceKind' | 'source' | 'ssh' | 'ways'>): EngineWays | undefined {
@@ -299,9 +239,6 @@ export type EnginePeerChange = Partial<
   source?: 'ssh' | 'account' | null
   approved?: string[] | null
   share?: string[] | null
-  offered?: string[] | null
-  reach?: BridgeReach | null
-  typed?: string[] | null
   ssh?: EngineSshJournal | null
   link?: EngineLink | null
   ways?: EngineWays | null
@@ -309,22 +246,16 @@ export type EnginePeerChange = Partial<
   revoking?: string | null
   stoppedUsing?: true | null
   outEnded?: 'there' | null
-  notAccepted?: true | null
   inUnused?: true | null
   forgetting?: true | null
-  accountGrant?: string | null
-  waysOff?: EngineWaysOff | null
   deviceKind?: EnginePeerRow['deviceKind']
   botsPicked?: true | null
   proofRefused?: ProofRefused | null
   ended?: EngineEnded | null
-  telling?: number | null
-  keptOut?: string | null
-  regrant?: true | null
 }
 
 /** What a row says of a use that ended, or was never finished ending, once this computer uses the device again. */
-export const USED_AGAIN = { stoppedUsing: null, outEnded: null, forgetting: null, notAccepted: null } as const
+export const USED_AGAIN = { stoppedUsing: null, outEnded: null, forgetting: null } as const
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
   endpoint: 'endpoint',
@@ -340,9 +271,6 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   source: 'source',
   approved: 'approved',
   share: 'share',
-  offered: 'offered',
-  reach: 'reach',
-  typed: 'typed',
   ssh: 'ssh',
   link: 'link',
   ways: 'ways',
@@ -350,22 +278,16 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   revoking: 'revoking',
   stoppedUsing: 'stopped_using',
   outEnded: 'out_ended',
-  notAccepted: 'not_accepted',
   inUnused: 'in_unused',
   forgetting: 'forgetting',
-  accountGrant: 'account_grant',
-  waysOff: 'ways_off',
   deviceKind: 'device_kind',
   botsPicked: 'bots_picked',
   proofRefused: 'proof_refused',
-  ended: 'ended',
-  telling: 'telling',
-  keptOut: 'kept_out',
-  regrant: 'regrant'
+  ended: 'ended'
 }
 
 /** Columns kept as JSON text; an empty list or object is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'reach', 'typed', 'ssh', 'link', 'proofRefused', 'waysOff', 'ended'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'ssh', 'link', 'proofRefused', 'ended'])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -373,6 +295,14 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
   if (JSON_COLUMNS.has(key)) return Object.keys(value).length ? JSON.stringify(value) : null
   return String(value)
 }
+
+/**
+ * What rows held while this app kept its own list of routes, ways and refusals beside the helper's. The helper owns all
+ * of it now, and starts with no devices: a table with these columns is from before that (`startOver`).
+ */
+const HELPER_COLUMNS = [
+  'addresses', 'offered', 'reach', 'typed', 'ways_off', 'not_accepted', 'telling', 'kept_out', 'regrant', 'account_grant'
+]
 
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
@@ -384,11 +314,9 @@ const ADDED_COLUMNS = [
   'ticket',
   'arrival',
   'confirmed',
-  'addresses',
   'source',
   'approved',
   'share',
-  'offered',
   'ssh',
   'link',
   'ways',
@@ -400,17 +328,9 @@ const ADDED_COLUMNS = [
   'computer',
   'proof_refused',
   'out_ended',
-  'not_accepted',
   'in_unused',
   'forgetting',
-  'account_grant',
-  'ways_off',
-  'reach',
-  'typed',
-  'ended',
-  'telling',
-  'kept_out',
-  'regrant'
+  'ended'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
@@ -418,9 +338,8 @@ export const isServingState = (state: EnginePeerState): boolean =>
 /** The states of a pairing that is made: at least one side lets the other in. */
 export const isPairedState = (state: EnginePeerState | undefined): boolean =>
   state === 'joined' || state === 'granted' || state === 'awaiting_pairback' || state === 'connected' || state === 'ssh_granted'
-/** A row that is paired has not ended, and nothing keeps it out. */
-const whenPaired = (change: EnginePeerChange): EnginePeerChange =>
-  isPairedState(change.state) ? { ...change, ended: null, keptOut: null } : change
+/** A row that is paired has not ended. */
+const whenPaired = (change: EnginePeerChange): EnginePeerChange => (isPairedState(change.state) ? { ...change, ended: null } : change)
 /** The states `isServingState` refuses, as an SQL list. */
 const NOT_SERVING = "'removing','removed','key_replaced','replaced','ended'"
 
@@ -505,7 +424,7 @@ export class DeviceRegistry {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,source TEXT,approved TEXT,share TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -537,6 +456,7 @@ export class DeviceRegistry {
         db.database
           .prepare('UPDATE net_engine_peers SET own_enrollment=? WHERE local_id=?')
           .run(newEnrollment(), String(row.local_id))
+      if (HELPER_COLUMNS.some((column) => columns.has(column))) this.startOver(columns)
       // At most one serving row per computer (`computers.ts` checks first; this is the backstop).
       // Built again at each open: the states that serve may change with a build (`replaced`), and an index from an older
       // one would keep the old list.
@@ -558,6 +478,32 @@ export class DeviceRegistry {
         'INSERT OR IGNORE INTO known_computers SELECT computer,name,paired_at FROM net_engine_peers WHERE computer IS NOT NULL ORDER BY paired_at DESC,rowid DESC'
       )
     })
+  }
+
+  /**
+   * The first start on the helper's own device records: it has none yet, so every device pairs once more. The pairings
+   * end here, and what the owner chose for each (its level, its name, a phone's bots) waits for that. What was still
+   * being paired, removed or answered goes. Those the Mousse ID linked come back with it, so nothing is said of them.
+   */
+  private startOver(columns: ReadonlySet<string>): void {
+    const database = this.db.database
+    // An index on a column keeps it from being dropped.
+    database.exec('DROP INDEX IF EXISTS net_engine_peers_computer')
+    for (const column of HELPER_COLUMNS) if (columns.has(column)) database.exec(`ALTER TABLE net_engine_peers DROP COLUMN ${column}`)
+    const seen = new Set<string>()
+    for (const row of this.all().reverse()) {
+      this.db.charge(16)
+      if (row.state === 'ended') continue
+      // One device had more than one row only while one took the place of another.
+      const paired = (isPairedState(row.state) || row.state === 'key_replaced') && !seen.has(row.endpoint)
+      if (paired) seen.add(row.endpoint)
+      database.prepare("UPDATE net_engine_peers SET state='removing',source=NULL,computer_binding=NULL,ended=? WHERE local_id=?")
+        .run(paired ? JSON.stringify({ at: Date.now(), why: 'updated', ...(row.source === 'account' ? { dismissed: true } : {}) } satisfies EngineEnded) : null, row.localId)
+      if (paired) this.endRow(row.localId)
+      else this.prune(row.localId)
+    }
+    database.exec('DELETE FROM net_engine_direct_choices; DROP TABLE IF EXISTS net_engine_pending_joins')
+    this.dropPendingAccess((key) => !key.startsWith('account:'))
   }
 
   /**
@@ -596,7 +542,7 @@ export class DeviceRegistry {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment,device_key,computer_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,source,approved,share,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment,device_key,computer_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -611,11 +557,9 @@ export class DeviceRegistry {
           saved.ticket ?? null,
           saved.arrival ?? null,
           saved.confirmed ?? null,
-          saved.addresses?.length ? JSON.stringify(saved.addresses) : null,
           saved.source ?? null,
           columnValue('approved', saved.approved),
           columnValue('share', saved.share),
-          columnValue('offered', saved.offered),
           columnValue('ssh', saved.ssh),
           columnValue('link', saved.link),
           saved.ways ?? null,
@@ -631,7 +575,7 @@ export class DeviceRegistry {
         const change: EnginePeerChange = {
           ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
           ...(back.botsPicked ? { botsPicked: true as const } : {}),
-          ...(isPairedState(saved.state) ? {} : { ended: back.ended, ...(back.keptOut ? { keptOut: back.keptOut } : {}) })
+          ...(isPairedState(saved.state) ? {} : { ended: back.ended })
         }
         // A pairing made now proves its computer itself, which may have started over as a new one.
         if (back.computer && !isPairedState(saved.state))
@@ -639,7 +583,6 @@ export class DeviceRegistry {
         this.update(saved.localId, change)
         saved = this.get(saved.localId)!
       }
-      if (isPairedState(saved.state)) this.pairedAgain(saved.endpoint, saved.localId)
     })
     return saved
   }
@@ -652,41 +595,9 @@ export class DeviceRegistry {
     return row && { ...row, ...(computer ? { computer } : {}) }
   }
 
-  /**
-   * The device `endpoint` is paired (again): this computer owes it no word of an earlier removal, and nothing keeps
-   * it out any more. `ended`: the row takes up one the other side ended, whose computer is proven again.
-   */
-  private pairedAgain(endpoint: string, localId: NodeId, ended = false): void {
-    if (ended) this.db.database.prepare('UPDATE net_engine_peers SET computer=NULL WHERE local_id=?').run(localId)
-    if (!endpoint) return
-    this.db.database
-      .prepare("UPDATE net_engine_peers SET telling=NULL,kept_out=NULL WHERE endpoint=? AND local_id!=? AND (telling IS NOT NULL OR kept_out IS NOT NULL)")
-      .run(endpoint, localId)
-  }
-
-  /** Removed pairings whose other computer has not heard so, and which this computer is not pairing with again. */
-  owedTelling(): EnginePeerRow[] {
-    const rows = this.all()
-    const serving = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
-    return rows.filter((row) => row.state === 'removed' && row.telling !== undefined && !serving.has(row.endpoint))
-  }
-
-  /** The owed one for `endpoint`, if any. */
-  toldNext(endpoint: string): EnginePeerRow | undefined {
-    return this.owedTelling().find((row) => row.endpoint === endpoint)
-  }
-
-  /** Whether the owner removed the Mousse ID computer `endpoint` here, or it removed this one, under this `binding`. */
-  keptOut(endpoint: string, binding: string): boolean {
-    return this.all().some((row) => row.endpoint === endpoint && row.keptOut === binding)
-  }
-
-  /** Mousse ID computers removed earlier may be listed again (its owner turned the automatic list off, then on). */
-  clearKeptOut(): void {
-    this.db.transaction(() => {
-      this.db.charge(1)
-      this.db.database.prepare('UPDATE net_engine_peers SET kept_out=NULL WHERE kept_out IS NOT NULL').run()
-    })
+  /** The row takes up a pairing that ended, whose computer is proven again. */
+  private pairedAgain(localId: NodeId): void {
+    this.db.database.prepare('UPDATE net_engine_peers SET computer=NULL WHERE local_id=?').run(localId)
   }
 
   get(localId: NodeId): EnginePeerRow | undefined {
@@ -725,17 +636,6 @@ export class DeviceRegistry {
       this.computerColumn(row.localId)) ?? rows[0]
   }
 
-  /** Saves the addresses the user added for a pairing (empty: none). */
-  setAddresses(localId: NodeId, addresses: string[]): EnginePeerRow | undefined {
-    this.db.transaction(() => {
-      this.db.charge(1)
-      this.db.database
-        .prepare('UPDATE net_engine_peers SET addresses=? WHERE local_id=?')
-        .run(addresses.length ? JSON.stringify(addresses) : null, localId)
-    })
-    return this.get(localId)
-  }
-
   setState(localId: NodeId, state: EnginePeerState): void {
     this.update(localId, { state })
   }
@@ -762,7 +662,7 @@ export class DeviceRegistry {
             `UPDATE net_engine_peers SET ${sets.join(',')} WHERE local_id=?`
           )
           .run(...values, localId)
-        if (isPairedState(change.state)) this.pairedAgain(this.get(localId)?.endpoint ?? '', localId, !!before?.ended)
+        if (before?.ended) this.pairedAgain(localId)
       })
     return this.get(localId)
   }
@@ -797,7 +697,7 @@ export class DeviceRegistry {
             `UPDATE net_engine_peers SET ${sets.join(',')} WHERE local_id=? AND state IN (${from.map(() => '?').join(',')})`
           )
           .run(...values, localId, ...from).changes > 0
-      if (changed && isPairedState(change.state)) this.pairedAgain(this.get(localId)?.endpoint ?? '', localId, !!before?.ended)
+      if (changed && before?.ended) this.pairedAgain(localId)
     })
     return changed ? this.get(localId) : undefined
   }
@@ -828,9 +728,6 @@ export class DeviceRegistry {
       if (previous && DeviceRegistry.deviceKey(previous) === DeviceRegistry.deviceKey(saved) && previous.deviceKind) {
         saved = this.update(saved.localId, { deviceKind: previous.deviceKind, ...(previous.botsPicked ? { botsPicked: true as const } : {}) })!
       }
-      // What its owner typed of the addresses it takes over is still that.
-      const typed = previous?.typed?.filter((route) => saved.addresses?.includes(route))
-      if (typed?.length) saved = this.update(saved.localId, { typed })!
     })
     return saved
   }
@@ -948,8 +845,8 @@ export class DeviceRegistry {
     if (!row) return
     const keys = new Set([computerReservation(row.endpoint)])
     for (const other of this.all())
-      if (other.endpoint === row.endpoint)
-        for (const binding of [other.computerBinding, other.accountGrant, other.keptOut]) if (binding) keys.add(computerReservation(binding))
+      if (other.endpoint === row.endpoint && other.computerBinding)
+        keys.add(computerReservation(other.computerBinding))
     if (![...keys].some((key) => this.reserved(key))) return
     this.db.transaction(() => this.dropPendingAccess((key) => keys.has(key)))
   }
@@ -1083,8 +980,6 @@ export class DeviceRegistry {
       for (const row of this.all()) {
         if (row.state === 'key_replaced') continue
         const removing = row.state === 'removing'
-        // The other computer let the old key in: nothing can be told over the new one.
-        if (row.telling !== undefined) this.update(row.localId, { telling: null })
         if (!isServingState(row.state) && !removing && !row.grant && !row.revoking) continue
         this.db.charge(removing ? 16 : 1)
         const kept: EngineRetired = {
@@ -1126,15 +1021,14 @@ export class DeviceRegistry {
   }
 
   /**
-   * Two rows of one device become one, in one write: `into` takes `change` (and `addresses`, and the computer the
-   * others proved when it has none), and the others end, with what this profile kept for each. How that device's threads
+   * Two rows of one device become one, in one write: `into` takes `change` (and the computer the others
+   * proved when it has none), and the others end, with what this profile kept for each. How that device's threads
    * are listed here goes on; the copies of the threads themselves are read again when one is opened, as after pairing.
    */
   absorb(
     others: readonly NodeId[],
     into: NodeId,
-    change: EnginePeerChange,
-    addresses?: string[]
+    change: EnginePeerChange
   ): EnginePeerRow | undefined {
     this.db.transaction(() => {
       const proven = this.computerColumn(into) ?? others.map((node) => this.computerColumn(node)).find(Boolean)
@@ -1151,29 +1045,21 @@ export class DeviceRegistry {
       }
       if (proven) this.db.database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(proven, into)
       this.update(into, change)
-      if (addresses) this.setAddresses(into, addresses)
     })
     return this.get(into)
   }
 
   /**
    * Marks pairings as being removed, all in one write: from here none of them serves, and a start finishes each.
-   * `ended`: the other side ended them, so they end as `ended`. `telling`: the pairings whose other computer is still
-   * to hear of this removal.
+   * `ended`: the other side ended them, so they end as `ended`.
    */
-  markRemoving(localIds: readonly NodeId[], how: { ended?: EngineEnded; telling?: readonly NodeId[]; at?: number } = {}): void {
+  markRemoving(localIds: readonly NodeId[], ended?: EngineEnded): void {
     this.db.transaction(() => {
       this.db.charge(1)
       const mark = this.db.database.prepare(
-        `UPDATE net_engine_peers SET state='removing',not_accepted=NULL,in_unused=NULL,regrant=NULL,kept_out=CASE WHEN ? THEN COALESCE(computer_binding,NULLIF(account_grant,'${ACCOUNT_PHONE}'),kept_out) END,ended=?,telling=? WHERE local_id=? AND state NOT IN ('removed','replaced')`
+        "UPDATE net_engine_peers SET state='removing',in_unused=NULL,ended=? WHERE local_id=? AND state NOT IN ('removed','replaced')"
       )
-      for (const localId of localIds)
-        mark.run(
-          how.ended?.why === 'signed_out_there' ? 0 : 1,
-          how.ended ? JSON.stringify(how.ended) : null,
-          how.telling?.includes(localId) ? String(how.at ?? Date.now()) : null,
-          localId
-        )
+      for (const localId of localIds) mark.run(ended ? JSON.stringify(ended) : null, localId)
     })
   }
 
@@ -1187,10 +1073,18 @@ export class DeviceRegistry {
       this.dropRows(localId, true, true)
       this.db.database
         .prepare(
-          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,regrant=NULL,addresses=NULL,reach=NULL,typed=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
+          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,share=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,ssh=NULL WHERE local_id=? AND state='removing'"
         )
         .run(localId)
     })
+  }
+
+  /** The serving pairing that took the place of `row`: with the same key, or of the computer that proved to be the same one. */
+  replacedBy(row: EnginePeerRow): EnginePeerRow | undefined {
+    const computer = this.computerColumn(row.localId)
+    const serving = this.all().filter((other) => other.localId !== row.localId && isServingState(other.state))
+    return serving.find((other) => other.endpoint === row.endpoint) ??
+      (computer ? serving.find((other) => this.computerColumn(other.localId) === computer) : undefined)
   }
 
   /** Every row in `state`, oldest first. */
@@ -1224,10 +1118,7 @@ export class DeviceRegistry {
       // still blocked, with the settings it had. A pairing a newer one took the place of keeps nothing: that one has what it is to have.
       const pruned = this.get(localId)
       const row = pruned?.state === 'replaced' ? undefined : pruned
-      // A computer's, or a hand-made pairing's the account's grant stands in for; else an account phone's.
-      const phone = !!row && (row.accountGrant ? row.accountGrant === ACCOUNT_PHONE : row.source === 'account' && !row.computerBinding)
-      const computer = !!row && !phone && !!(row.computerBinding || row.accountGrant)
-      const key = !row ? undefined : computer ? computerReservation(row.endpoint) : phone ? accountReservation(row.endpoint) : undefined
+      const key = row?.source !== 'account' ? undefined : row.computerBinding ? computerReservation(row.endpoint) : accountReservation(row.endpoint)
       const kept = key && this.db.database.prepare('SELECT blocked FROM net_node_policy WHERE node=?').get(localId)
       if (key && kept && Number(kept.blocked) === 1) {
         const pending = this.pendingAccess(key)
@@ -1249,7 +1140,7 @@ export class DeviceRegistry {
    */
   sweep(): NodeId[] {
     const swept: NodeId[] = []
-    for (const row of this.inState('removed').filter((gone) => gone.telling === undefined && !gone.forgetting && !gone.keptOut))
+    for (const row of this.inState('removed').filter((gone) => !gone.forgetting))
       this.db.transaction(() => {
         this.db.charge(16)
         this.dropRows(row.localId)
@@ -1428,16 +1319,11 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
   const receipt = text(row.receipt),
     invitation = text(row.invitation),
     ticket = text(row.ticket),
-    addresses = readAddresses(row.addresses),
-    approved = readAddresses(row.approved),
-    share = readAddresses(row.share),
-    offered = readAddresses(row.offered),
-    reach = readReach(parsed(row.reach)),
-    typed = readAddresses(row.typed),
+    approved = readRoutes(row.approved),
+    share = readRoutes(row.share),
     ssh = readJournal(row.ssh),
     link = readLink(row.link),
     retired = readRetired(row.retired),
-    waysOff = readWaysOff(row.ways_off),
     ended = readEnded(row.ended),
     proofRefused = readProofRefused(row.proof_refused)
   return {
@@ -1456,14 +1342,10 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(ticket === undefined ? {} : { ticket }),
     ...(row.arrival === 'scan' || row.arrival === 'link' ? { arrival: row.arrival } : {}),
     ...(typeof row.confirmed === 'string' ? { confirmed: row.confirmed } : {}),
-    ...(addresses.length ? { addresses } : {}),
     ...(typeof row.computer_binding === 'string' ? { computerBinding: row.computer_binding } : {}),
     ...(row.source === 'ssh' || row.source === 'account' ? { source: row.source } : {}),
     ...(approved.length ? { approved } : {}),
     ...(share.length ? { share } : {}),
-    ...(offered.length ? { offered } : {}),
-    ...(reach ? { reach } : {}),
-    ...(typed?.length ? { typed } : {}),
     ...(ssh ? { ssh } : {}),
     ...(link ? { link } : {}),
     ...(row.ways === 'in' || row.ways === 'out' ? { ways: row.ways } : {}),
@@ -1471,15 +1353,9 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(typeof row.revoking === 'string' ? { revoking: row.revoking } : {}),
     ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {}),
     ...(row.out_ended === 'there' ? { outEnded: 'there' as const } : {}),
-    ...(row.not_accepted === 'true' ? { notAccepted: true } : {}),
     ...(row.in_unused === 'true' ? { inUnused: true } : {}),
     ...(row.forgetting === 'true' ? { forgetting: true } : {}),
-    ...(typeof row.account_grant === 'string' ? { accountGrant: row.account_grant } : {}),
-    ...(waysOff ? { waysOff } : {}),
     ...(ended ? { ended } : {}),
-    ...(typeof row.telling === 'string' ? { telling: Number(row.telling) } : {}),
-    ...(typeof row.kept_out === 'string' ? { keptOut: row.kept_out } : {}),
-    ...(row.regrant === 'true' ? { regrant: true } : {}),
     ...(retired ? { retired } : {}),
     ...(proofRefused ? { proofRefused } : {})
   }
@@ -1491,21 +1367,12 @@ function readEnded(value: unknown): EngineEnded | undefined {
     const saved = JSON.parse(value) as Partial<EngineEnded>
     return {
       at: typeof saved.at === 'number' ? saved.at : 0,
-      why: saved.why === 'signed_out_there' ? 'signed_out_there' : 'removed_there',
+      why: saved.why === 'signed_out_there' || saved.why === 'updated' ? saved.why : 'removed_there',
       ...(saved.dismissed === true ? { dismissed: true } : {})
     }
   } catch {
     // Unreadable, but the pairing did end.
     return { at: 0, why: 'removed_there' }
-  }
-}
-
-function parsed(value: unknown): unknown {
-  if (typeof value !== 'string') return undefined
-  try {
-    return JSON.parse(value)
-  } catch {
-    return undefined
   }
 }
 
@@ -1525,34 +1392,6 @@ function readRetired(value: unknown): EngineRetired | undefined {
   try {
     const retired = JSON.parse(value) as EngineRetired
     return retired?.reason === 'key_replaced' ? retired : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function readWaysOff(value: unknown): EngineWaysOff | undefined {
-  if (typeof value !== 'string') return undefined
-  try {
-    const saved = JSON.parse(value) as Record<string, Record<string, unknown>>
-    const texts = (list: unknown): string[] =>
-      Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
-    const out: EngineWaysOff = {}
-    for (const way of DEVICE_WAYS) {
-      const off = saved?.[way]
-      if (!off || typeof off !== 'object') continue
-      const grant = grantWays(off.grant)
-      const [addresses, approved, offered, relays] = [off.addresses, off.approved, off.offered, off.relays].map(texts)
-      out[way] = {
-        ...(grant ? { grant } : {}),
-        ...(addresses!.length ? { addresses } : {}),
-        ...(approved!.length ? { approved } : {}),
-        ...(offered!.length ? { offered } : {}),
-        ...(relays!.length ? { relays } : {}),
-        ...(off.ssh === true ? { ssh: true as const } : {}),
-        ...(off.pending === 'on' || off.pending === 'off' ? { pending: off.pending } : {})
-      }
-    }
-    return Object.keys(out).length ? out : undefined
   } catch {
     return undefined
   }
@@ -1590,7 +1429,7 @@ function readJournal(value: unknown): EngineSshJournal | undefined {
   }
 }
 
-function readAddresses(value: unknown): string[] {
+function readRoutes(value: unknown): string[] {
   if (typeof value !== 'string') return []
   try {
     const list: unknown = JSON.parse(value)

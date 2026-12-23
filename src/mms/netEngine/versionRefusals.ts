@@ -7,9 +7,12 @@ import type { NetEngineNeedsUpdate } from '../../shared/netEngine/local'
  * version clears it.
  */
 
-/** One device's last refusal for version. `since` in ms since 1970. */
+/**
+ * One device's last refusal for version. `since` in ms since 1970. Without `peerMinor` the two speak another major
+ * version: the connection ended before either said its minor one.
+ */
 export interface VersionRefusal {
-  peerMinor: number
+  peerMinor?: number
   localMinor: number
   since: number
 }
@@ -24,72 +27,20 @@ export function readVersionRefusal(value: unknown): VersionRefusal | undefined {
   const peerMinor = minor(refusal.peer_minor)
   const localMinor = minor(refusal.local_minor)
   const since = typeof refusal.since === 'number' && Number.isFinite(refusal.since) ? refusal.since : undefined
-  if (peerMinor === undefined || localMinor === undefined || since === undefined) return undefined
-  return { peerMinor, localMinor, since: since * 1000 }
-}
-
-/**
- * Each device's refusal from `peers.list` and `grants.list`, by identity (lower case). A device on both lists has one
- * refusal in the helper; the later one is kept should they differ.
- */
-export function readVersionRefusals(
-  ...answers: Array<Record<string, unknown> | undefined>
-): Map<string, VersionRefusal> {
-  const out = new Map<string, VersionRefusal>()
-  for (const answer of answers)
-    for (const row of [
-      ...(Array.isArray(answer?.peers) ? answer.peers : []),
-      ...(Array.isArray(answer?.grants) ? answer.grants : [])
-    ]) {
-      if (!row || typeof row.identity !== 'string') continue
-      const refusal = readVersionRefusal(row.version_refusal)
-      if (!refusal) continue
-      const identity = row.identity.toLowerCase()
-      const kept = out.get(identity)
-      if (!kept || refusal.since > kept.since) out.set(identity, refusal)
-    }
-  return out
-}
-
-/** Whether two reads hold the same refusals. */
-export function sameRefusals(a: ReadonlyMap<string, VersionRefusal>, b: ReadonlyMap<string, VersionRefusal>): boolean {
-  if (a.size !== b.size) return false
-  for (const [identity, refusal] of a) {
-    const other = b.get(identity)
-    if (!other || other.since !== refusal.since || other.peerMinor !== refusal.peerMinor || other.localMinor !== refusal.localMinor)
-      return false
-  }
-  return true
+  if (localMinor === undefined || since === undefined) return undefined
+  if (peerMinor === undefined && refusal.peer_minor !== null && refusal.peer_minor !== undefined) return undefined
+  return { ...(peerMinor === undefined ? {} : { peerMinor }), localMinor, since: since * 1000 }
 }
 
 /**
  * What a device's row shows for its refusal: the lower minor names the computer that has to update (`there`, the
- * device; `here`, this computer). `told` once its one notice was shown.
+ * device; `here`, this computer), and without one it may be either. `told` once its one notice was shown.
  */
 export function needsUpdate(refusal: VersionRefusal | undefined, told: boolean): NetEngineNeedsUpdate | undefined {
   if (!refusal) return undefined
   return {
-    who: refusal.localMinor < refusal.peerMinor ? 'here' : 'there',
+    who: refusal.peerMinor === undefined ? 'either' : refusal.localMinor < refusal.peerMinor ? 'here' : 'there',
     since: refusal.since,
     ...(told ? { told: true } : {})
-  }
-}
-
-/** The helper events after which a device's refusal may have changed, so the lists are read again. */
-export function refusalMayChange(event: Record<string, unknown>): boolean {
-  switch (event.ev) {
-    // A connection that came up agreed a version: its device's refusal cleared.
-    case 'conn.up':
-    case 'peer.incompatible':
-    // A pairing made or removed here.
-    case 'enrolled':
-    case 'grant.closed':
-      return true
-    // The keeper's dials and a path's renewal say `peer_minor` when they were refused for version.
-    case 'dial.failed':
-    case 'path.renew_failed':
-      return typeof event.peer_minor === 'number'
-    default:
-      return false
   }
 }

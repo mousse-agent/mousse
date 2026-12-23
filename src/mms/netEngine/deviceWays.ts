@@ -1,49 +1,32 @@
+import { randomUUID } from 'node:crypto'
 import type { NodeId } from '../../shared/net'
 import { NetError } from '../../shared/net/errors'
 import type { BridgeReach } from '../../shared/net/local'
-import { DEVICE_WAYS, GRANT_WAYS, grantWays, type DeviceWay, type GrantWay } from '../../shared/netEngine/local'
-import { QUIC_ROUTE, parseRoute, relayDestination, routeClass, storedRoute, storedRoutes } from '../../shared/netEngine/routes'
-import type { EngineGrantWays } from './grantWays'
-import { helperCode } from './helper/appChannel'
+import type { DeviceWay, GrantWay } from '../../shared/netEngine/local'
+import { helperText } from '../../shared/netEngine/helperText'
+import { QUIC_ROUTE, parseRoute, relayDestination, routeClass, storedRoute } from '../../shared/netEngine/routes'
+import { canSaveOffline, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
+import { waysWith, type HelperDevice, type HelperDevices, type HelperPeer } from './helperDevices'
 import { engineLimits } from './limits'
-import type { RelayView } from './relays'
 import { automatic, loopbackClass } from './routes'
-import { directionOf, isServingState, type EnginePeerRow, type EnginePeerStore, type EngineWayOff } from './store'
+import { directionOf, isServingState, type EnginePeerRow, type EnginePeerStore } from './store'
 
 export interface DeviceWaysPort {
   peers(): EnginePeerStore | undefined
   helper(): EngineHelper | undefined
-  grants: EngineGrantWays
-  relays(): RelayView | null | undefined
+  devices: HelperDevices
   /** The way the connection with the device runs over now. */
   live(node: NodeId): DeviceWay | undefined
   /** The ways this computer can be reached by now, whoever comes. */
   ready(): Promise<ReadonlySet<GrantWay>>
-  setAddresses(row: EnginePeerRow, addresses: string[]): Promise<void>
+  /** Calls the device unless it is connected. */
   dial(row: EnginePeerRow): void
   changed(): void
 }
 
-/** The ways of a grant that one way of a device covers: Direct QUIC is punched through a relay, so it goes with it. */
-const covered = (way: DeviceWay): GrantWay[] => (way === 'relay' ? ['relay', 'quic'] : [way])
-
-/**
- * What a grant keeps when its last way is turned off: the helper takes no empty list, and Direct QUIC lets nothing in
- * without a relay.
- */
-const CLOSED: GrantWay[] = ['quic']
-
-/** A grant's ways that let its device in: Direct QUIC does nothing without a relay. */
-export const openWays = (ways: readonly GrantWay[]): GrantWay[] =>
-  ways.includes('relay') ? [...ways] : ways.filter((way) => way !== 'quic')
-
-/**
- * The ways a device let in here may come over: every one, less those its owner turned off. The only thing kept is what
- * is off, so a device never stays on just the way it was paired over. What this computer listens on is the outer limit.
- */
-export const allowedWays = (off: EnginePeerRow['waysOff']): GrantWay[] =>
-  GRANT_WAYS.filter((way) => !DEVICE_WAYS.some((item) => off?.[item] && covered(item).includes(way)))
+/** What a route is added from: its text (Direct QUIC is `quic`), or an SSH sign-in and the profile there. */
+export type RouteTarget = string | { route_id: string; selector: string; shell: string }
 
 /** The way a route belongs to; undefined for one that can't be dialled. */
 export function wayOfRoute(route: string): DeviceWay | undefined {
@@ -54,401 +37,227 @@ export function wayOfRoute(route: string): DeviceWay | undefined {
   return cls === 'forbidden' ? undefined : cls
 }
 
-/** A route as the helper names it: a tunnel's default port is written out. */
-const named = (route: string): string => parseRoute(route)?.canonical ?? storedRoute(route)
+/** The ways a device names an address for. The same network and a relay find each other without one. */
+export const reaches = (way: DeviceWay | undefined): boolean => way === 'tailnet' || way === 'public' || way === 'tunnel'
 
-const refused = (reason: string, text: string): NetError => new NetError('bad_request', text, { details: { reason } })
-
-/** What this computer holds of one device now, for each way: its grant's ways, and the routes it dials it on. */
-interface Held {
-  grant: GrantWay[]
-  routes: Map<DeviceWay, EngineWayOff>
-}
+/** Direct QUIC is punched through a relay, so it goes with it. */
+const named = (way: GrantWay): DeviceWay => (way === 'quic' ? 'relay' : way)
+/** Whether this computer dials the device. */
+const uses = (row: EnginePeerRow): boolean => directionOf(row) !== 'in'
+const refused = (reason: string, text: string, more: Record<string, unknown> = {}): NetError =>
+  new NetError('bad_request', text, { details: { reason, ...more } })
 
 /**
- * One whole way to a device on or off, in both directions at once (`netEngine.way.set`). A way turned off is kept on
- * the row with all that was taken away (`waysOff`), before the helper is asked: a start finishes what is left, and
- * nothing that is offered, paired or shared later brings it back until the owner turns it on.
+ * A device's routes and ways, changed at the helper, which keeps them: one route added, tried and removed, one way on
+ * or off for both directions. Nothing of it is stored here. The only thing remembered, for this run, is what the
+ * device says of its own side.
  */
 export class DeviceWays {
   private readonly turns = new Map<NodeId, Promise<unknown>>()
-  /** Where a device said it can be reached before its pairing was done. */
+  /** How each device last said it can be reached: its addresses, and the ways it turned off on its side. */
   private readonly said = new Map<NodeId, BridgeReach>()
-  private timer?: ReturnType<typeof setTimeout>
 
   constructor(private readonly port: DeviceWaysPort) {}
 
-  /**
-   * The ways turned off for `row`'s device. One still being turned off is not off yet. Nor is the same network for a
-   * device this computer uses: the helper searches it by itself.
-   */
-  off(row: EnginePeerRow): DeviceWay[] {
-    return DEVICE_WAYS.filter((way) => {
-      const off = row.waysOff?.[way]
-      return !!off && off.pending !== 'off' && !(way === 'lan' && uses(row))
-    })
+  /** The ways the device turned off on its own side, as it last said. */
+  offThere(node: NodeId): DeviceWay[] {
+    return this.said.get(node)?.off ?? []
   }
 
+  /** One whole way to a device on or off (`netEngine.way.set`). */
   set(node: NodeId, way: DeviceWay, on: boolean, force = false): Promise<void> {
     return this.turn(node, async () => {
-      const row = this.row(node)
-      if (!row) throw new NetError('bad_request', 'Unknown device.')
-      if (row.state !== 'connected' && row.state !== 'ssh_granted')
-        throw refused('not_paired', `Finish pairing with ${row.name} first.`)
-      if (!this.port.helper()) throw new NetError('peer_offline', 'Turn networking on first.')
-      await (on ? this.turnOn(row, way) : this.turnOff(row, way, force))
-    })
-  }
-
-  /** An owner's route of a way that is off: the way is turned on first, both directions of it. */
-  refuseOff(row: EnginePeerRow, route: string): void {
-    const way = wayOfRoute(route)
-    if (way && row.waysOff?.[way]) throw refused('way_off', `That way is turned off for ${row.name}. Turn it on first.`)
-  }
-
-  /**
-   * Takes in where a device says it can be reached now, whenever it says so: this computer dials it there, with nobody
-   * asked, and drops an address it no longer has. An address the owner typed stays, and a way that is off stays off.
-   */
-  learn(node: NodeId, said: BridgeReach): Promise<void> {
-    return this.turn(node, async () => {
-      const row = this.row(node)
-      // Its pairing still runs: taken in once that is done (`settle`).
-      if (row && row.state !== 'connected') return void this.said.set(node, said)
-      this.said.delete(node)
-      if (!row || !uses(row) || !this.port.helper()) return
-      const reach = { addresses: said.addresses.filter((route) => reaches(wayOfRoute(route))), off: said.off }
-      // The account's link to a computer has no record of its own to add an address to.
-      if (!row.computerBinding) {
-        const typed = (row.addresses ?? []).filter((route) => row.typed?.includes(route) || ![row.reach, reach].some((known) => known?.addresses.includes(route)))
-        const room = Math.max(0, engineLimits().maxManualAddresses - typed.length)
-        const said = reach.addresses.filter((route) => !typed.includes(route) && !row.waysOff?.[wayOfRoute(route)!])
-        const addresses = [...typed, ...said.slice(0, room)]
-        if (!same(addresses, row.addresses ?? [])) await this.port.setAddresses(row, addresses)
-      }
-      if (row.reach && same(row.reach.addresses, reach.addresses) && same(row.reach.off, reach.off)) return
-      this.port.peers()!.update(node, { reach })
-      this.port.changed()
-    })
-  }
-
-  /** Takes in what a device said while its pairing still ran, once that is done. */
-  settle(): void {
-    for (const [node, said] of this.said) {
-      const row = this.row(node)
-      if (row && row.state !== 'connected') continue
-      this.said.delete(node)
-      if (row) void this.learn(node, said).catch(() => undefined)
-    }
-  }
-
-  /**
-   * `node` took a grant: every way that is on opens at once, not after the helper's next list. Opening one makes the
-   * helper end what it serves the device just then, so it goes before the device's first calls.
-   */
-  granted(node: NodeId): void {
-    void this.turn(node, async () => {
-      const row = this.row(node)
-      if (!row || !this.port.helper() || !this.widens(row)) return
-      await this.port.grants.set(row.grant, allowedWays(row.waysOff))
-    }).catch(() => this.retryLater())
-  }
-
-  /** Finishes changes cut short, takes away again what came back of a way that is off, and opens every other way. */
-  enforce(): void {
-    const peers = this.port.peers()
-    if (!peers || !this.port.helper()) return
-    for (const row of peers.all()) {
-      const { localId, waysOff } = row
-      if (this.narrow(row)) void this.turn(localId, () => this.widen(localId)).catch(() => this.retryLater())
-      for (const way of DEVICE_WAYS) {
-        const off = waysOff?.[way]
-        if (!off || !(off.pending || this.back(localId, way))) continue
-        void this.turn(localId, async () => {
-          const row = this.row(localId)
-          const now = row?.waysOff?.[way]
-          if (!row || !now) return
-          if (now.pending === 'on') await this.turnOn(row, way)
-          else if (now.pending || this.back(localId, way)) await this.takeAway(row, way, await this.held(row))
-        }).catch(() => this.retryLater())
-      }
-    }
-  }
-
-  /** Whether this computer opens the ways of `row`'s grant: the account keeps those of its own. */
-  private widens(row: EnginePeerRow): boolean {
-    return isServingState(row.state) && !!row.grant && row.source !== 'account' && allowedWays(row.waysOff).length > 0
-  }
-
-  /** Whether the helper lets the device in over fewer ways than it may use: a grant starts with its invitation's one. */
-  private narrow(row: EnginePeerRow): boolean {
-    if (!this.widens(row)) return false
-    const listed = this.port.grants.of(row.grant)
-    return !!listed && allowedWays(row.waysOff).some((way) => !listed.includes(way))
-  }
-
-  private async widen(node: NodeId): Promise<void> {
-    const row = this.row(node)
-    if (row && this.narrow(row)) await this.port.grants.set(row.grant, allowedWays(row.waysOff))
-  }
-
-  stop(): void {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = undefined
-  }
-
-  // ---------------------------------------------------------------- off
-
-  private async turnOff(row: EnginePeerRow, way: DeviceWay, force: boolean): Promise<void> {
-    if (way === 'lan' && uses(row))
-      throw refused(
-        'lan_automatic',
-        `This computer looks for ${row.name} on the same network by itself, so that can't be turned off yet.`
-      )
-    const [held, ready] = await Promise.all([this.held(row), this.port.ready()])
-    // It may come in by a way this computer isn't set up for, but nothing connects over that one.
-    const on = new Set<DeviceWay>(openWays(held.grant).filter((item): item is DeviceWay => item !== 'quic' && ready.has(item)))
-    for (const [item, routes] of held.routes) if (dialled(routes)) on.add(item)
-    const live = this.port.live(row.localId)
-    if (live) on.add(live)
-    if (!force && on.has(way) && on.size === 1)
-      throw refused('last_way', `That is the only way ${row.name} and this computer reach each other.`)
-    try {
-      await this.takeAway(row, way, held)
-    } catch (error) {
-      this.retryLater()
-      throw error
-    }
-  }
-
-  /** Takes a way away in both directions, its record written first; repeated, it takes only what is there. */
-  private async takeAway(row: EnginePeerRow, way: DeviceWay, held: Held): Promise<void> {
-    const peers = this.port.peers()!
-    const before = row.waysOff
-    const routes: EngineWayOff = (way !== 'lan' && held.routes.get(way)) || {}
-    const grant = held.grant.filter((item) => covered(way).includes(item) && held.grant.includes(way))
-    // What the device says itself is not kept here: it may have changed by the time the way is on again.
-    const typed = routes.addresses?.filter((route) => row.typed?.includes(route) || !row.reach?.addresses.includes(route))
-    const record = merged(before?.[way], { ...routes, addresses: typed, ...(grant.length ? { grant } : {}) })
-    peers.update(row.localId, { waysOff: { ...before, [way]: { ...record, pending: 'off' } } })
-    if (row.grant && grant.length) {
-      const left = held.grant.filter((item) => !grant.includes(item))
-      try {
-        await this.port.grants.set(row.grant, left.length ? left : CLOSED)
-      } catch (error) {
-        // Nothing was taken away yet: the way stays as it was. A grant that is gone lets nothing in either way.
-        if (reasonOf(error) !== 'no_grant') {
-          if (!before?.[way]) this.record(row.localId, way, undefined)
+      const row = this.paired(node)
+      const change = async (again: boolean): Promise<void> => {
+        const device = await this.fresh(row)
+        if (!on && !force) await this.askLastWay(row, device, way)
+        try {
+          await this.helper().request('peer.set_ways', {
+            identity: row.endpoint,
+            ways: waysWith(device.peer, way, on),
+            policy_gen: device.peer.policyGen
+          })
+        } catch (error) {
+          if (again && helperCode(error) === 'stale_route') return change(false)
           throw error
         }
       }
-    }
-    const helper = this.port.helper()
-    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
-    for (const destination of destinations(routes, row)) {
-      try {
-        await helper.request('peer.route.remove', { identity: row.endpoint, destination })
-      } catch (error) {
-        // It holds no such device or relay (any more): there is no route to remove.
-        if (!['no_peer', 'bad_request'].includes(helperCode(error) ?? '')) throw error
-      }
-      const relay = this.port.relays()?.peers.get(row.endpoint.toLowerCase())?.routes.find((item) => item.destination === destination)
-      if (relay) {
-        relay.approved = false
-        delete relay.source
-      }
-    }
-    // Read again: what was added meanwhile is kept.
-    const now = this.row(row.localId)
-    if (!now) return
-    const keeps = (route: string): boolean => way === 'lan' || wayOfRoute(route) !== way
-    if (now.addresses?.some((route) => !keeps(route))) peers.setAddresses(row.localId, now.addresses.filter(keeps))
-    peers.update(row.localId, {
-      ...(now.approved ? { approved: now.approved.filter(keeps) } : {}),
-      ...(now.offered ? { offered: now.offered.filter(keeps) } : {})
+      await change(true)
+      await this.port.devices.read()
+      if (on) this.port.dial(row)
     })
-    this.record(row.localId, way, record)
-    this.port.changed()
-  }
-
-  // ---------------------------------------------------------------- on
-
-  private async turnOn(row: EnginePeerRow, way: DeviceWay): Promise<void> {
-    const off = row.waysOff?.[way]
-    const { pending: _pending, ...record } = off ?? {}
-    const empty = !Object.keys(record).length
-    if (!off && !row.grant && !(await this.held(row)).routes.has(way) && way !== 'lan')
-      throw refused('no_route', `This computer has no such way to ${row.name}. Add one first.`)
-    if (off) this.record(row.localId, way, { ...record, pending: 'on' })
-    try {
-      if (uses(row)) await this.bringBack(row, way, record)
-      const back = record.grant ?? (empty ? covered(way) : [])
-      if (row.grant && back.length) {
-        const { grant } = await this.held(row)
-        if (back.some((item) => !grant.includes(item))) await this.port.grants.set(row.grant, listed([...openWays(grant), ...back]))
-      }
-    } catch (error) {
-      // Not all of it came back: what did goes again, so the way is off, as its row says.
-      if (off) {
-        this.record(row.localId, way, { ...record, pending: 'off' })
-        this.retryLater()
-      }
-      throw error
-    }
-    const now = this.row(row.localId)
-    if (!now) return
-    this.record(row.localId, way, undefined)
-    if (uses(row) && record.offered?.length)
-      this.port.peers()!.update(row.localId, { offered: [...new Set([...(now.offered ?? []), ...record.offered])] })
-    this.port.changed()
-    this.port.dial(now)
-  }
-
-  /** The routes a way had, dialled again: its relays first, which Direct QUIC needs. */
-  private async bringBack(row: EnginePeerRow, way: DeviceWay, record: EngineWayOff): Promise<void> {
-    const helper = this.port.helper()
-    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
-    for (const destination of record.relays ?? []) {
-      await helper.request('peer.relay.allow', { identity: row.endpoint, destination })
-      const relay = this.port.relays()?.peers.get(row.endpoint.toLowerCase())?.routes.find((item) => item.destination === destination)
-      if (relay) Object.assign(relay, { approved: true, source: 'manifest' })
-    }
-    const said = (row.reach?.addresses ?? []).filter((route) => wayOfRoute(route) === way)
-    const routes = [...(record.addresses ?? []), ...(record.approved ?? []), ...said]
-    if (!routes.length && !record.ssh) return
-    const now = this.row(row.localId)
-    if (!now) return
-    const { [way]: _on, ...waysOff } = now.waysOff ?? {}
-    const target = { ...now, waysOff }
-    const addresses = storedRoutes([...(now.addresses ?? []), ...routes])
-    try {
-      await this.port.setAddresses(target, addresses)
-    } catch (error) {
-      // Its relay is no longer offered: Direct QUIC has nothing to go through.
-      if (helperCode(error) !== 'needs_relay') throw error
-      await this.port.setAddresses(target, addresses.filter((route) => route !== QUIC_ROUTE))
-    }
-  }
-
-  // ---------------------------------------------------------------- what there is
-
-  /** Whether something of a way that is off is there again, as far as this computer knows without asking the helper. */
-  private back(node: NodeId, way: DeviceWay): boolean {
-    const row = this.row(node)
-    if (!row) return false
-    if (row.grant && this.port.grants.of(row.grant)?.includes(way)) return true
-    if (way === 'lan' || !uses(row)) return false
-    return (
-      [...(row.addresses ?? []), ...(row.approved ?? []), ...(row.offered ?? [])].some((route) => wayOfRoute(route) === way) ||
-      (way === 'relay' && !!this.port.relays()?.peers.get(row.endpoint.toLowerCase())?.routes.some((route) => route.approved))
-    )
-  }
-
-  private async held(row: EnginePeerRow): Promise<Held> {
-    const helper = this.port.helper()
-    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
-    const items = async (op: string, key: string): Promise<Array<Record<string, unknown>>> => {
-      const answer = await helper.request(op)
-      return Array.isArray(answer[key]) ? (answer[key] as Array<Record<string, unknown>>) : []
-    }
-    const grant = row.grant
-      ? grantWays((await items('grants.list', 'grants')).find((item) => String(item?.grant) === row.grant)?.ways)
-      : undefined
-    const routes = new Map<DeviceWay, EngineWayOff>()
-    if (uses(row)) {
-      const add = (key: 'addresses' | 'approved' | 'offered' | 'relays', list: readonly string[] | undefined): void => {
-        for (const route of list ?? []) {
-          const way = wayOfRoute(route)
-          if (!way) continue
-          const found = routes.get(way) ?? {}
-          const known = [...(found.addresses ?? []), ...(found.approved ?? []), ...(found.relays ?? [])]
-          if (!known.some((one) => named(one) === named(route))) routes.set(way, { ...found, [key]: [...(found[key] ?? []), route] })
-        }
-      }
-      add('addresses', row.addresses && storedRoutes(row.addresses))
-      add('approved', row.approved?.filter((route) => !relayDestination(route)))
-      add('relays', this.port.relays()?.peers.get(row.endpoint.toLowerCase())?.routes.filter((route) => route.approved).map((route) => route.destination))
-      // The helper's own list has more: relays a pairing approved, and routes this profile lost track of.
-      const identity = row.endpoint.toLowerCase()
-      for (const item of await items('approvals.list', 'approvals')) {
-        if (String(item?.identity).toLowerCase() !== identity || item.source === 'removed' || typeof item.destination !== 'string') continue
-        if (item.destination.startsWith('ssh:')) continue
-        add(relayDestination(item.destination) ? 'relays' : 'approved', [item.destination])
-      }
-      add('offered', row.offered)
-      if (row.ssh?.routeId && !row.ssh.removed && !settled(row.waysOff?.ssh)) routes.set('ssh', { ssh: true })
-    }
-    return { grant: grant ?? [], routes }
-  }
-
-  private row(node: NodeId): EnginePeerRow | undefined {
-    const row = this.port.peers()?.get(node)
-    return row && isServingState(row.state) ? row : undefined
-  }
-
-  private record(node: NodeId, way: DeviceWay, off: EngineWayOff | undefined): void {
-    const { [way]: _way, ...others } = this.port.peers()?.get(node)?.waysOff ?? {}
-    this.port.peers()?.update(node, { waysOff: off ? { ...others, [way]: off } : others })
   }
 
   /**
-   * One change at a time per device. The owner's own change of its addresses takes its turn too: one added while a way
-   * is being turned off would be dialled on, and no list would say so.
+   * Adds a route: the helper tries it first, and keeps it only if the device answered there. `offline`: one that
+   * didn't answer now is kept all the same (a refusal that says so has `details.canSave`). `replaces`: a route this
+   * one takes the place of.
    */
-  turn<T>(node: NodeId, run: () => Promise<T>): Promise<T> {
+  add(node: NodeId, target: RouteTarget, options: { offline?: boolean; replaces?: string } = {}): Promise<void> {
+    return this.turn(node, async () => {
+      const row = this.row(node)
+      const op_id = randomUUID()
+      const add = async (again: boolean): Promise<Record<string, unknown>> => {
+        const { peer } = await this.fresh(row)
+        try {
+          return await this.helper().request(
+            'peer.route.add',
+            {
+              identity: row.endpoint,
+              target,
+              op_id,
+              peer_gen: peer.peerGen,
+              route_gen: peer.routeGen,
+              ...(options.offline ? { allow_offline: true } : {})
+            },
+            engineLimits().routeTryDeadlineMs
+          )
+        } catch (error) {
+          // Its other routes changed meanwhile (one was found): the same add, once more.
+          if (again && helperCode(error) === 'stale_route') return add(false)
+          throw this.routeError(row, error)
+        }
+      }
+      const { destination } = await add(true)
+      if (options.replaces && options.replaces !== destination) await this.drop(row, options.replaces)
+      await this.port.devices.read()
+      this.port.dial(row)
+    })
+  }
+
+  /** Removes a route: nothing that names it again brings it back until the owner adds it. */
+  remove(node: NodeId, destination: string): Promise<void> {
+    return this.turn(node, async () => {
+      await this.drop(this.row(node), destination)
+      await this.port.devices.read()
+    })
+  }
+
+  /** Uses the routes the device offered when it paired back, which waited for the owner. */
+  useOffered(node: NodeId): Promise<void> {
+    return this.turn(node, async () => {
+      const row = this.row(node)
+      const { peer } = await this.fresh(row)
+      for (const { destination } of peer.routes.filter(({ status }) => status === 'offered'))
+        await this.helper().request('peer.route.use_offered', { identity: row.endpoint, destination })
+      await this.port.devices.read()
+      this.port.dial(row)
+    })
+  }
+
+  /**
+   * Takes in where a device says it can be reached, whenever it says so: the helper dials it there, with nobody asked,
+   * and drops an address it no longer has.
+   */
+  learn(node: NodeId, said: BridgeReach): Promise<void> {
+    const before = this.said.get(node)
+    this.said.set(node, said)
+    if (before?.off.join() !== said.off.join()) this.port.changed()
+    return this.tell(node)
+  }
+
+  /** What devices said while their pairing still ran, or no helper did, goes to the helper now. */
+  settle(): void {
+    for (const node of this.said.keys()) {
+      if (!this.port.peers()?.serving(node)) this.said.delete(node)
+      else if (!this.told.has(node)) void this.tell(node).catch(() => undefined)
+    }
+  }
+
+  /** Another helper runs: it keeps the addresses the last one was told, and hears again what a device says next. */
+  reset(): void {
+    this.told.clear()
+  }
+
+  /** The devices whose addresses, as they last said them, the helper has. */
+  private readonly told = new Map<NodeId, BridgeReach>()
+
+  private tell(node: NodeId): Promise<void> {
+    return this.turn(node, async () => {
+      const said = this.said.get(node)
+      const row = this.port.peers()?.serving(node)
+      if (!said || this.told.get(node) === said || row?.state !== 'connected' || !uses(row) || !this.port.helper()) return
+      await this.helper().request('peer.routes.device', {
+        identity: row.endpoint,
+        routes: said.addresses.filter((route) => reaches(wayOfRoute(route))).slice(0, DEVICE_ROUTES_MAX)
+      })
+      this.told.set(node, said)
+    })
+  }
+
+  private async drop(row: EnginePeerRow, destination: string): Promise<void> {
+    await this.helper().request('peer.route.remove', { identity: row.endpoint, destination })
+  }
+
+  /** Refused with `last_way` when nothing else connects the two: the owner is asked, and answers with `force`. */
+  private async askLastWay(row: EnginePeerRow, { peer, grants }: Listed, way: DeviceWay): Promise<void> {
+    const on = new Set<DeviceWay>()
+    // It may come in by a way this computer isn't set up for, but nothing connects over that one.
+    if (grants.length) {
+      const ready = await this.port.ready()
+      for (const item of peer.ways) if (item !== 'quic' && ready.has(item)) on.add(item)
+    }
+    if (uses(row))
+      for (const route of peer.routes)
+        if (route.status === 'active' && route.way !== 'quic' && peer.ways.includes(route.way)) on.add(named(route.way))
+    const live = this.port.live(row.localId)
+    if (live) on.add(live)
+    if (on.has(way) && on.size === 1)
+      throw refused('last_way', `That is the only way ${row.name} and this computer reach each other.`)
+  }
+
+  /** The device as the helper lists it now. */
+  private async fresh(row: EnginePeerRow): Promise<Listed> {
+    this.helper()
+    await this.port.devices.read()
+    const device = this.port.devices.of(row.endpoint)
+    if (!device?.peer) throw refused('no_peer', helperText('no_peer'))
+    return { ...device, peer: device.peer }
+  }
+
+  private routeError(row: EnginePeerRow, error: unknown): unknown {
+    const code = helperCode(error)
+    if (code === 'route_not_allowed') return refused('way_off', `That way is turned off for ${row.name}. Turn it on first.`)
+    if (code && canSaveOffline(error))
+      return new NetError('route_unreachable', `${row.name} didn’t answer there.`, { details: { reason: code, canSave: true } })
+    return error
+  }
+
+  private helper(): EngineHelper {
+    const helper = this.port.helper()
+    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
+    return helper
+  }
+
+  private row(node: NodeId): EnginePeerRow {
+    const row = this.port.peers()?.get(node)
+    if (!row || !isServingState(row.state)) throw new NetError('bad_request', 'Unknown device.')
+    return row
+  }
+
+  private paired(node: NodeId): EnginePeerRow {
+    const row = this.row(node)
+    if (row.state !== 'connected' && row.state !== 'ssh_granted') throw refused('not_paired', `Finish pairing with ${row.name} first.`)
+    return row
+  }
+
+  /** One change at a time per device: each is decided on what the one before it left. */
+  private turn<T>(node: NodeId, run: () => Promise<T>): Promise<T> {
     const before = this.turns.get(node)
     const now = before ? before.then(run, run) : run()
-    const settledTurn = now.then(
+    const over = now.then(
       () => undefined,
       () => undefined
     )
-    this.turns.set(node, settledTurn)
-    void settledTurn.then(() => {
-      if (this.turns.get(node) === settledTurn) this.turns.delete(node)
+    this.turns.set(node, over)
+    void over.then(() => {
+      if (this.turns.get(node) === over) this.turns.delete(node)
     })
     return now
   }
-
-  private retryLater(): void {
-    if (this.timer) return
-    this.timer = setTimeout(() => {
-      this.timer = undefined
-      this.enforce()
-    }, engineLimits().pairingRetryMs)
-    this.timer.unref?.()
-  }
 }
 
-/** The ways a device names an address for. The same network and a relay find each other without one. */
-export const reaches = (way: DeviceWay | undefined): boolean => way === 'tailnet' || way === 'public' || way === 'tunnel'
-const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((item) => b.includes(item))
-/** Whether this computer dials the device. */
-const uses = (row: EnginePeerRow): boolean => directionOf(row) !== 'in'
-const settled = (off: EngineWayOff | undefined): boolean => !!off && !off.pending
-const dialled = (routes: EngineWayOff): boolean =>
-  !!(routes.addresses?.some((route) => route !== QUIC_ROUTE) || routes.approved?.length || routes.relays?.length || routes.ssh)
-const listed = (ways: readonly GrantWay[]): GrantWay[] => grantWays(ways) ?? CLOSED
-const reasonOf = (error: unknown): unknown => (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
+type Listed = HelperDevice & { peer: HelperPeer }
 
-/** The routes of a way as the helper names them. */
-const destinations = (routes: EngineWayOff, row: EnginePeerRow): string[] => [
-  ...[...(routes.addresses ?? []), ...(routes.approved ?? []), ...(routes.relays ?? [])].map(named),
-  ...(routes.ssh && row.ssh?.routeId ? [`ssh://mousse-${row.ssh.routeId}`] : [])
-]
-
-/** What was taken away before, and what is taken away now. */
-function merged(before: EngineWayOff | undefined, now: EngineWayOff): EngineWayOff {
-  const list = (key: 'addresses' | 'approved' | 'offered' | 'relays') => {
-    const all = [...new Set([...(before?.[key] ?? []), ...(now[key] ?? [])])]
-    return all.length ? { [key]: all } : {}
-  }
-  const grant = grantWays([...(before?.grant ?? []), ...(now.grant ?? [])])
-  return {
-    ...(grant ? { grant } : {}),
-    ...list('addresses'),
-    ...list('approved'),
-    ...list('offered'),
-    ...list('relays'),
-    ...(before?.ssh || now.ssh ? { ssh: true as const } : {})
-  }
-}
+/** The most addresses `peer.routes.device` takes. */
+const DEVICE_ROUTES_MAX = 32

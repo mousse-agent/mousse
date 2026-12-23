@@ -53,9 +53,6 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.relay.enroll': ['link'],
   'netEngine.relay.remove': ['relay'],
   'netEngine.relay.rotate': ['relay'],
-  'netEngine.relay.allow': ['node', 'destination'],
-  'netEngine.relay.disallow': ['node', 'destination'],
-  'netEngine.relay.dismiss': ['node', 'destination'],
   'netEngine.access.ask': ['node'],
   'netEngine.access.cancel': ['node'],
   'netEngine.access.answer': ['node', 'request'],
@@ -364,7 +361,8 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.address.add':
               if (p.replaces !== undefined && typeof p.replaces !== 'string') throw new NetError('bad_request', 'replaces must be an address.')
-              await engine.addAddress(p.node, p.address, p.replaces)
+              if (p.offline !== undefined && typeof p.offline !== 'boolean') throw new NetError('bad_request', 'offline must be true or false.')
+              await engine.addAddress(p.node, p.address, { replaces: p.replaces, offline: p.offline === true })
               return engine.status()
             case 'netEngine.plus.signIn':
               return await engine.plus.signIn()
@@ -456,13 +454,6 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.relay.rotate':
               await engine.rotateRelay(p.relay, p.cancel === true)
-              return engine.status()
-            case 'netEngine.relay.allow':
-            case 'netEngine.relay.disallow':
-              await engine.allowRelay(p.node, p.destination, method === 'netEngine.relay.allow')
-              return engine.status()
-            case 'netEngine.relay.dismiss':
-              engine.dismissRelay(p.node, p.destination)
               return engine.status()
             case 'netEngine.access.ask':
               engine.refuseCutOff(p.node)

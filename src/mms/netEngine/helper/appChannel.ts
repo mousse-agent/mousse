@@ -1,5 +1,6 @@
 import { NetError } from '../../../shared/net/errors'
 import { busyError, logBusy } from '../../../shared/net/busy'
+import { helperText } from '../../../shared/netEngine/helperText'
 import { engineLimits, helperReadAheadBytes } from '../limits'
 
 /**
@@ -482,7 +483,9 @@ export class AppChannel {
           ...(typeof message.attempts_left === 'number' ? { attemptsLeft: message.attempts_left } : {}),
           ...(typeof message.flow === 'string' ? { flow: message.flow } : {}),
           // A failure on this computer (`error: "local"`) names what failed, such as `plus_key_create`.
-          ...(typeof message.local === 'string' ? { local: message.local } : {})
+          ...(typeof message.local === 'string' ? { local: message.local } : {}),
+          // A route that was tried and didn't answer now may be kept all the same (`peer.route.add`).
+          ...(message.can_save_offline === true ? { canSaveOffline: true } : {})
         }
         waiting.reject(helperError(message.error, reason, why, more))
       } else {
@@ -574,45 +577,6 @@ function wireCode(code: string): string {
   return 'cancelled'
 }
 
-/** What a person reads for each of the helper's own error codes. */
-const HELPER_TEXT: Partial<Record<string, string>> = {
-  account_off: 'Sign in to Mousse ID first.',
-  attempts_exhausted: 'No tries left. Ask for a new link or code.',
-  bad_code: "That code isn't right.",
-  bad_name: "That name can't be used.",
-  bad_route: "That address can't be used.",
-  bad_ticket: 'This link is damaged. Ask for a new one.',
-  bad_link: 'This link is damaged. Ask for a new one.',
-  busy: 'Networking is busy. Try again in a moment.',
-  declined: 'The other device said no.',
-  expired: 'This link has expired. Ask for a new one.',
-  forbidden_address: "That address can't be used.",
-  forgotten: 'The device was removed meanwhile.',
-  grant_revoked: 'The other device no longer lets this one in. Pair them again.',
-  invitation_invalid: "This link or code can't be used any more. Ask for a new one.",
-  managed_by_account: 'Mousse ID manages this device.',
-  needs_relay: 'It can only be reached through a relay, and none is allowed.',
-  no_conn: 'Not connected right now.',
-  no_grant: 'It no longer uses this computer.',
-  no_peer: "This computer isn't paired with it any more. Pair them again.",
-  no_relay: 'That relay is not set up here.',
-  no_request: 'That request has ended.',
-  no_route: "Couldn't reach the other device.",
-  not_authorized: "The other device doesn't let this one in. Pair them again.",
-  not_supported: 'The other device needs a newer Mousse.',
-  pairing_declined: 'The other device said no.',
-  pairing_failed: "Pairing didn't work. Ask for a new link or code and try again.",
-  paused: 'Networking is paused.',
-  peer_certificate: "The other device couldn't prove who it is.",
-  pin_mismatch: 'Another device answered at that address.',
-  stale: 'That request has ended.',
-  store_failed: "Networking couldn't save that. Try again.",
-  timeout: 'The other device took too long to answer.',
-  unreachable: "Couldn't reach the other device."
-}
-/** The same for a code the app has no words of its own for. */
-export const HELPER_FAILED = "Networking couldn't do that. Try again."
-
 /**
  * A helper's error reply as a Net error: its code when the app knows it, with its reason; `details.helper` is the
  * helper's code and `details.why` the cause it named (a dial's SSH refusal, say). What the helper says of a code the
@@ -623,7 +587,7 @@ function helperError(code: string, reason?: string, why?: string, more: Record<s
   try {
     return new NetError(code as never, undefined, { details: { ...(reason ? { reason } : {}), helper: code, ...cause } })
   } catch {
-    return new NetError('internal', Object.hasOwn(HELPER_TEXT, code) ? HELPER_TEXT[code]! : HELPER_FAILED, {
+    return new NetError('internal', helperText(code), {
       details: { reason: code, helper: code, ...(reason ? { said: reason } : {}), ...cause }
     })
   }
@@ -639,6 +603,11 @@ export function helperAttempts(error: unknown): number | undefined {
 export function helperWhy(error: unknown): string | undefined {
   const why = (error as { details?: { why?: unknown } } | undefined)?.details?.why
   return typeof why === 'string' ? why : undefined
+}
+
+/** Whether a route that didn't answer may be kept all the same. */
+export function canSaveOffline(error: unknown): boolean {
+  return (error as { details?: { canSaveOffline?: unknown } } | undefined)?.details?.canSaveOffline === true
 }
 
 /** The helper's own code for an error its reply carried. */

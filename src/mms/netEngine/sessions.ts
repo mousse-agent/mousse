@@ -2,7 +2,6 @@ import { NetError } from '../../shared/net/errors'
 import { routePriority } from '../../shared/netEngine/verifiedRoutes'
 import type { NodeId, StreamId } from '../../shared/net'
 import { engineLimits } from './limits'
-import { sayRemoved } from './farewell'
 import { EngineClient, type EngineClientPort } from './session/client'
 import { EngineHost, type EngineHostPort } from './session/host'
 import type { EngineConnection, EngineRoute } from './session/transport'
@@ -22,7 +21,7 @@ export interface EngineSessionHooks {
   onClientClosed(node: NodeId): void
   /**
    * An outbound connection is the one in use and nothing waits on an older one any more: the helper is told
-   * (`path.reopened`), which makes it current there and closes the older one with `PATH_REPLACED`.
+   * (`peer.active.select`), which makes it current there and closes the older one with `PATH_REPLACED`.
    */
   onPathInUse?(connection: EngineConnection): void
   /** An inbound connection of this pairing came up or closed (whether it can reach this computer). */
@@ -101,13 +100,8 @@ export class EngineSessions {
     }
   }
 
-  /** Tells the removed device `connection` goes to that it was removed, over that connection only: whether it heard. */
-  sayRemoved(connection: EngineConnection, still: () => boolean, hurry: AbortSignal): Promise<boolean> {
-    return sayRemoved(connection, this.options.client, this.options.name(), still, hurry)
-  }
-
   private readonly handoffs = new Map<NodeId, Promise<void>>()
-  /** path.reopened retires a physical transport, including every pairing using it.
+  /** `peer.active.select` retires a physical transport, including every pairing using it.
    * A client enters this map only after its subscriptions have moved and calls drained. */
   private readonly pendingPaths = new Map<NodeId, EngineConnection>()
   private readonly drainedPaths = new WeakSet<EngineConnection>()

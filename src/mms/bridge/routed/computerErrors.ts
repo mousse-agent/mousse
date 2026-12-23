@@ -38,14 +38,19 @@ export function computerConnecting(computer: ComputerRef): DomainRpcError {
   })
 }
 
+export function needsUpdateText(name: string, who: 'there' | 'here' | 'either'): string {
+  if (who === 'either') return `Update Mousse here and on ${name}. The two don't understand each other.`
+  return who === 'here' ? `Update Mousse here to use ${name}.` : `${name} needs a Mousse update.`
+}
+
 /**
  * The computer is cut off for its version (pair-with-IP design §5): no call reaches it, its threads hidden, until
- * the computer named by `who` (`there`, that one; `here`, this one) is updated.
+ * the computer named by `who` (`there`, that one; `here`, this one; `either`, no one can tell which) is updated.
  */
-export function computerNeedsUpdate(computer: ComputerRef, who: 'there' | 'here'): DomainRpcError {
+export function computerNeedsUpdate(computer: ComputerRef, who: 'there' | 'here' | 'either'): DomainRpcError {
   return new DomainRpcError(
     'computer_needs_update',
-    who === 'here' ? `Update Mousse here to use ${computer.name}.` : `${computer.name} needs a Mousse update.`,
+    needsUpdateText(computer.name, who),
     { node: computer.node, name: computer.name, needsUpdate: who }
   )
 }

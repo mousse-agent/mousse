@@ -99,7 +99,7 @@ export function createProgressForwarder(emit: EmitProgress, signal: AbortSignal,
 export interface SpeechRemotePeersPort {
   client(node: NodeId): BridgeClient
   name(node: NodeId, fallback?: string): string
-  cutOff(node: NodeId): 'there' | 'here' | undefined
+  cutOff(node: NodeId): 'there' | 'here' | 'either' | undefined
 }
 
 interface ActiveCall {

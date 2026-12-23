@@ -196,6 +196,8 @@ function clientsOf(reply: Json): Array<{ id: string; platform: string; blocked?:
 export class EngineAccount {
   private helper?: EngineHelper
   private state?: string
+  /** Since when no newer list came, ms since 1970, while the helper keeps the last one through an outage. */
+  private keptSince?: number
   private phones: NetEngineAccountPhone[] = []
   /** Every client app seen in this daemon's life, with when it joined if it joined while the daemon ran. */
   private known = new Map<string, number | undefined>()
@@ -285,6 +287,7 @@ export class EngineAccount {
     return {
       account: {
         state: this.state,
+        ...(this.keptSince !== undefined ? { keptSince: this.keptSince } : {}),
         phones: this.phones,
         ...(computers.length ? { computers } : {}),
         ...(this.acceptShared !== undefined ? { acceptShared: this.acceptShared } : {}),
@@ -636,7 +639,10 @@ export class EngineAccount {
     this.sharedAllow = typeof status.sharedAllow === 'string' ? status.sharedAllow : undefined
     // The helper says now that Plus takes approvals (a newer Plus since an Allow was refused): offer them again.
     if (this.sharedAllow === 'supported') this.sharedRefused = false
-    this.computers = computersOf(devices)
+    // No list is in force: who was on the last one stays shown, and says nothing new.
+    const listed = state !== 'error'
+    this.keptSince = state === 'kept' && typeof status.issuedAt === 'number' ? status.issuedAt * 1000 : undefined
+    if (listed) this.computers = computersOf(devices)
     const labelled = this.computers.flatMap((computer) => {
       const label = computer.label ? accountLabel(computer.label) : ''
       return computer.identity && label ? [{ identity: computer.identity, label }] : []
@@ -652,7 +658,7 @@ export class EngineAccount {
           if (!this.cards.has(card.request) && !this.ended.has(card.request)) this.cards.set(card.request, card)
       }
     }
-    this.apply(state, clientsOf(devices))
+    this.apply(state, listed ? clientsOf(devices) : this.phones.map(({ id, platform, blocked }) => ({ id, platform, ...(blocked ? { blocked } : {}) })))
     this.retryLater(helper, failed)
     void this.tellLabel(true)
   }
@@ -673,7 +679,7 @@ export class EngineAccount {
   }
 
   private apply(state: string, clients: Array<{ id: string; platform: string; blocked?: true }>): void {
-    const baseline = !this.baselined && state === 'active'
+    const baseline = !this.baselined && (state === 'active' || state === 'kept')
     const now = Date.now()
     for (const client of clients) {
       if (this.known.has(client.id)) continue

@@ -226,7 +226,7 @@ export class ThreadRouter implements ThreadRouterPort {
   }
 
   /** Which computer needs a Mousse update while `node` is cut off for its version: nothing of it is used then. */
-  cutOff(node: NodeId): 'there' | 'here' | undefined {
+  cutOff(node: NodeId): 'there' | 'here' | 'either' | undefined {
     return this.options.peers.cutOff?.(node)
   }
 

@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { NetError } from '../../../shared/net/errors'
-import { isSshParked, type NetEngineSshParked } from '../../../shared/netEngine/local'
-import { HELPER_FAILED, helperCode, helperWhy } from '../helper/appChannel'
+import { isSshParked } from '../../../shared/netEngine/local'
+import { HELPER_FAILED } from '../../../shared/netEngine/helperText'
+import { helperCode, helperWhy } from '../helper/appChannel'
 import type { EngineHelper } from '../helper/connections'
 import { engineLimits } from '../limits'
 import {
@@ -63,8 +64,8 @@ export interface SshAddPort {
   changed(): void
   /** Seconds since 1970. */
   now(): number
-  /** A dial failed on a login only the owner can fix (§1.4): the pairing shows it and is not dialled on its own. */
-  park?(node: EnginePeerRow['localId'], why: NetEngineSshParked): void
+  /** Gives a device the Mousse ID links the SSH route, once it answered there. */
+  addRoute(node: EnginePeerRow['localId'], target: { route_id: string; selector: string; shell: string }): Promise<void>
   /** Runs `work` under the lock a removal of the computer `endpoint` takes; unset runs it as it is. */
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
   /** Waits for the removals of `endpoint` under way here, before that lock is taken. */
@@ -74,8 +75,6 @@ export interface SshAddPort {
   isBlocked?(node: EnginePeerRow['localId']): boolean
   /** A device paired already took the SSH route (`row`): it may be dialled again now. */
   joined?(row: EnginePeerRow): void
-  /** The owner trusted the host key of `routeId` (`host`): parked logins to that host may be tried again. */
-  trusted?(routeId: string, host?: string): void
 }
 
 /** §3.5: each reason as one line, `<host>` and `<user>` filled in. */
@@ -215,8 +214,7 @@ const routeOf = (choice: SshChoice, shell: SshShell) => ({
  * this computer uses the device, whatever it had before.
  */
 function joinedOverSsh(row: EnginePeerRow, ssh: EngineSshJournal): EnginePeerChange {
-  const { ssh: _on, ...off } = row.waysOff ?? {}
-  const kept = { ssh, ...USED_AGAIN, waysOff: off }
+  const kept = { ssh, ...USED_AGAIN }
   // Added over SSH before: it is confirmed again by its first connection, unless the device added this one, which
   // makes a pairing both ways of the two.
   if (row.source === 'ssh')
@@ -277,7 +275,6 @@ export class SshAdd {
 
   async trust(routeId: string, sha256: string, host?: string): Promise<void> {
     await this.ask('ssh.trust', { route_id: routeId, sha256 }, host)
-    this.port.trusted?.(routeId, host)
   }
 
   /** The last profiles list session 1 answered, by route: Connect reads it rather than signing in again (§3.4). */
@@ -442,7 +439,7 @@ export class SshAdd {
   }
 
   private forgetRoute(routeId: string | undefined): void {
-    if (!routeId || this.port.peers.all().some((row) => row.ssh?.routeId === routeId && (row.state !== 'removed' || row.telling !== undefined))) return
+    if (!routeId || this.port.peers.all().some((row) => row.ssh?.routeId === routeId && row.state !== 'removed')) return
     void this.port.helper()?.request('ssh.forget', { route_id: routeId }).catch(() => undefined)
   }
 
@@ -501,8 +498,8 @@ export class SshAdd {
   }
 
   /**
-   * Step 5: B pinned with no routes, then its SSH route as the owner's address, then its row. A computer that has a row
-   * here already keeps that one, which gains the route and this direction: one row per computer.
+   * Step 5: B is paired and gets its SSH route in one write, once it answered there, then its row. A computer that has a
+   * row here already keeps that one, which gains the route and this direction: one row per computer.
    */
   private async record(
     row: EnginePeerRow,
@@ -524,18 +521,13 @@ export class SshAdd {
     let known: EnginePeerRow | undefined
     do {
       known = peers.byEndpoint(identity)
-      // The Mousse ID account keeps the peer record of a computer it lists.
-      if (!known?.computerBinding) await helper.request('peer.add', { identity, name: known?.name ?? name, routes: [] })
-      await helper.request('peer.addresses.set', {
-        identity,
-        routes: [
-          ...(known?.addresses ?? row.addresses ?? []),
-          { route_id: journal.routeId, selector: journal.selector, shell: journal.shell }
-        ]
-      })
+      const ssh = { route_id: journal.routeId!, selector: journal.selector ?? '', shell: journal.shell ?? 'sh' }
+      // One the Mousse ID links stays that: it only gets the route.
+      if (known?.computerBinding) await this.port.addRoute(known.localId, ssh)
+      else await this.reached(row.localId, () => helper.request('peer.add', { identity, name: known?.name ?? name, ssh }, this.port.limits().deadlineMs), journal)
       if (peers.get(row.localId)?.state !== 'ssh_requested') {
-        // Removed meanwhile: B's pin and route go again, unless another live row still uses them.
-        if (!peers.byEndpoint(identity)) await helper.request('peer.forget', { identity }).catch(() => undefined)
+        // Removed meanwhile: the pairing goes again, unless another live row still uses it.
+        if (!peers.byEndpoint(identity)) await helper.request('peer.unpair', { identity }).catch(() => undefined)
         throw removedHere()
       }
       // It was paired another way, or removed, while the helper answered: this is an add to that pairing, or a new one.
@@ -551,6 +543,23 @@ export class SshAdd {
     if (saved.state === 'ssh_granted') this.dialUntilConnected(saved.localId, identity)
     else this.port.joined?.(saved)
     return saved
+  }
+
+  /**
+   * The first sign-in as a paired computer. B may still be taking up the pairing it just made: it is asked again for a
+   * moment while it refuses this one.
+   */
+  private async reached<T>(node: EnginePeerRow['localId'], ask: () => Promise<T>, ssh: EngineSshJournal): Promise<T> {
+    for (let left = BUSY_TRIES; ; ) {
+      try {
+        return await ask()
+      } catch (error) {
+        const code = helperCode(error)
+        const early = code === 'not_authorized' || code === 'busy' || (code === 'unreachable' && helperWhy(error) === 'not_authorized')
+        if (!early || !(left -= 1) || this.disposed || this.port.peers.get(node)?.state !== 'ssh_requested') throw sshError(error, ssh.host, ssh.user)
+        await new Promise((resolve) => setTimeout(resolve, BUSY_WAIT_MS))
+      }
+    }
   }
 
   /** The row of a computer with none here: the request's own, or, when that computer ended the last pairing, that one's. */
@@ -599,10 +608,8 @@ export class SshAdd {
       void helper.dial(identity).catch((error) => {
         if (!waiting()) return
         const why = helperWhy(error) ?? (error instanceof NetError ? reasonOf(error) : undefined)
-        if (isSshParked(why)) {
-          this.port.park?.(node, why)
-          return
-        }
+        // Its row says so: the helper lists the login as refused.
+        if (isSshParked(why)) return
         const timer = setTimeout(() => {
           this.retries.delete(timer)
           attempt()

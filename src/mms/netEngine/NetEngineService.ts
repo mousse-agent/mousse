@@ -22,11 +22,10 @@ import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
 import { isBotStreamKind, THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
 import {
   GRANT_WAYS,
-  grantWays as readGrantWays,
   isNetEngineWay,
   type DeviceWay,
-  type GrantWay,
   type NetEngineDevice,
+  type NetEngineDeviceRoute,
   type NetEngineEnded,
   type NetEngineInbound,
   type NetEngineJoinCheck,
@@ -41,15 +40,16 @@ import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPr
 import {
   ownerRoute,
   parseRoute,
-  relayDestination,
   relayText,
   routeClass,
   routeText,
   ticketDestinations,
-  type RouteClass, QUIC_ROUTE, storedRoute, storedRoutes
+  type RouteClass, QUIC_ROUTE
 } from '../../shared/netEngine/routes'
+import { helperText } from '../../shared/netEngine/helperText'
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
+import { needsUpdateText } from '../bridge/routed/computerErrors'
 import { askAccessThere } from '../net/askAccessThere'
 import { checkNodePolicy } from '../net/checkNodePolicy'
 import type { EngineCaller, RpcMethod } from '../net/contracts'
@@ -80,8 +80,7 @@ import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper, deviceRoute, isDirectClient } from './helper/connections'
 import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
-import { DeviceWays, openWays, reaches } from './deviceWays'
-import { EngineGrantWays } from './grantWays'
+import { DeviceWays, reaches } from './deviceWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
 import { anyReachedPublicAddress, LanAccessMonitor, systemLookup, type HostLookup } from './lanAccess'
@@ -114,14 +113,6 @@ import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type Engine
 import { TunnelError } from '../net/editor/tunnel'
 import {
   deviceRelay,
-  dismissKey,
-  relayTrust,
-  type PeerRelayView,
-  type RelayTrust,
-  nextStale,
-  offeredBy,
-  readGrantRelays,
-  readPeerRelays,
   readRelayInfo,
   readRelayList,
   relayError,
@@ -129,10 +120,11 @@ import {
   relaysStatus,
   type RelayView
 } from './relays'
-import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
+import { needsUpdate, type VersionRefusal } from './versionRefusals'
+import { HelperDevices, waysOff, wayOn, type HelperDevice } from './helperDevices'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
-import { ACCOUNT_PHONE, DeviceRegistry, accountReservation, directionOf, isServingState, type EnginePeerRow } from './store'
+import { automatic, loopbackClass, readJoinHints } from './routes'
+import { DeviceRegistry, accountReservation, directionOf, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
@@ -148,10 +140,6 @@ export const NEEDS_BRIDGE_MESSAGE =
 
 export const KEY_LOCKED_MESSAGE =
   "Can't open this computer's network key: the system keyring is locked or can't be reached. Networking starts once it opens."
-
-/** The relay lists the app reads from its helper (Phase 3): own relays, pairings' relay info, callers' entries. */
-type RelayList = 'relays' | 'peers' | 'grants'
-const RELAY_LISTS: readonly RelayList[] = ['relays', 'peers', 'grants']
 
 /** A lost key's replacement (`recovery.json`): the endpoint set aside, and when. */
 interface KeyRecovery {
@@ -315,13 +303,7 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Wakes the windows when a condition is due to show (`rowStuckMs` after it began). */
   private stuckTimer?: ReturnType<typeof setTimeout>
   /** Mousse Plus and "Remove on all my hosts", as the helper reports them (Phase 4). */
-  // A change to the account (which phones are on it) may allow a relay without asking.
-  readonly plus = new EnginePlus(
-    () => {
-      this.autoAllowRelays()
-      this.changed()
-    }
-  )
+  readonly plus = new EnginePlus(() => this.changed())
   /** The helper `keepShownReach` is through with: what this computer listens on may be changed by itself from then on. */
   private reachKept?: EngineHelper
   /**
@@ -329,17 +311,21 @@ export class NetEngineService implements EngineDirectoryPort {
    * refused `relay.list`).
    */
   private relayView?: RelayView | null
-  /** Which ways each device that uses this computer may reach it over (its grant's ways). */
-  private readonly grantWays: EngineGrantWays = new EngineGrantWays({
-    helper: () => this.helper,
-    changed: () => this.changed(),
-    listed: () => this.deviceWays.enforce()
+  /**
+   * Every device as the helper lists it now: its routes, ways, connections, what lets it in, and why it can't be
+   * reached. The one place the app reads any of that from; nothing of it is saved here.
+   */
+  private readonly listed: HelperDevices = new HelperDevices({
+    helper: () => (this.helper?.ready() ? this.helper : undefined),
+    changed: () => this.devicesListed()
   })
+  private listTicker?: ReturnType<typeof setInterval>
+  /** The routes of each device (by identity) the helper is measuring, since it was last asked to. */
+  private readonly measuring = new Map<string, { at: number; routes: Set<string> }>()
   private readonly deviceWays: DeviceWays = new DeviceWays({
     peers: () => this.started?.peers,
     helper: () => this.helper,
-    grants: this.grantWays,
-    relays: () => this.relayView,
+    devices: this.listed,
     live: (node) => {
       const way = deviceRoute(this.started?.sessions.inUse(node)?.route)
       return way === 'quic' ? 'relay' : way
@@ -350,7 +336,6 @@ export class NetEngineService implements EngineDirectoryPort {
         (ways) => new Set(ways.filter(({ state }) => state === 'ready').map(({ way }) => way)),
         () => new Set(GRANT_WAYS)
       ),
-    setAddresses: (row, addresses) => this.setAddresses(row, addresses),
     dial: (row) => {
       if (directionOf(row) !== 'in' && !this.started?.sessions.online(row.localId))
         void this.helper?.dial(row.endpoint, row.localId).catch(() => undefined)
@@ -372,34 +357,8 @@ export class NetEngineService implements EngineDirectoryPort {
     offLanReachable: () => this.hasOffLanReachability(),
     changed: () => this.changed()
   })
-  /**
-   * The relay lists to read again (`relays`, `peers`, `grants`), gathered over `relayReadDebounceMs` so a burst of
-   * events reads each list once. `relayReading` is the read running; what arrives meanwhile waits for the next.
-   */
-  private readonly relayWanted = new Set<RelayList>()
+  /** `relay.list` waits to be read, for `relayReadDebounceMs`, so a burst of changes is one read. */
   private relayTimer?: ReturnType<typeof setTimeout>
-  private relayReading?: Promise<void>
-  /** The relay destinations the owner said Not now to, or stopped using: not asked about again (`dismissKey`). */
-  private relayDismissed?: Set<string>
-  /** `relay-dismissed.json` is there but can't be read: no relay is allowed without asking until it is written again. */
-  private dismissedUnreadable = false
-  /**
-   * Relay routes (`dismissKey`) allowed without asking (`relayTrust`) since the helper said hello: `pending` while the
-   * allow runs, then `done` or `failed`. Each is tried once; one still waiting after that is asked about.
-   */
-  private readonly autoAllowed = new Map<string, 'pending' | 'done' | 'failed'>()
-  /**
-   * Each device's last refusal for version (pair-with-IP design §5), by identity, as the helper running now lists
-   * them; undefined until read, and always for a helper without `version-refusals`. Read again after the events that
-   * may change one (`refusalMayChange`), gathered over `relayReadDebounceMs`, one read at a time.
-   */
-  private refusals?: Map<string, VersionRefusal>
-  private refusalTimer?: ReturnType<typeof setTimeout>
-  private refusalReading?: Promise<void>
-  private refusalAgain = false
-  private refusalTicker?: ReturnType<typeof setInterval>
-  /** When the refusals were last read (ms since 1970); 0 before the first read. */
-  private refusalReadAt = 0
   /**
    * The devices (identities) whose one "needs a Mousse update" notice a window was given, by the refusal's `since`;
    * one leaves once its refusal clears or another takes its place.
@@ -599,6 +558,9 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
+  /** The next account list takes back the computers removed here before (`account.unblock`). */
+  private takeBack = false
+
   setAutomaticComputers(on: boolean): Promise<void> {
     const save = this.plusSettingsSaves.then(async () => {
       if (on === this.automaticComputers()) return
@@ -606,11 +568,10 @@ export class NetEngineService implements EngineDirectoryPort {
       // Fence existing sessions synchronously. A pending list also rechecks the setting at projection.
       const started = this.started
       // Turned on again: every computer of the account is asked for, those removed earlier too.
-      if (on) started?.peers.clearKeptOut()
+      this.takeBack = on
       if (!on && started) {
         for (const row of started.peers.all()) {
           if (!isServingState(row.state)) continue
-          if (row.accountGrant && row.accountGrant !== ACCOUNT_PHONE) started.pairing.accountLeft(row)
           if (!row.computerBinding) continue
           this.teardown(row.localId)
           started.peers.prune(row.localId)
@@ -715,8 +676,9 @@ export class NetEngineService implements EngineDirectoryPort {
 
   /** What Settings → Devices and the picker read: the switch, the helper and each paired computer. */
   status(): NetEngineStatus {
-    // Opening Devices shows the refusals as the helper holds them now, not only as its last event left them.
-    this.freshRefusals()
+    // Opening Devices shows each device as the helper lists it now, not only as its last event left it.
+    if (Date.now() - this.listed.readAt >= engineLimits().refusalFreshMs) this.listed.later()
+    this.measureRoutes()
     // This computer's name changed since the account heard it (the OS name answers late, a profile was renamed).
     if (this.helper) void this.plus.account.tellLabel()
     const helper = this.helperStatus()
@@ -799,7 +761,7 @@ export class NetEngineService implements EngineDirectoryPort {
       throw relayError(error)
     }
     this.relayInfo(helper, answer.relay)
-    this.rereadRelays()
+    this.relaysLater()
   }
 
   /** Remove on one of this computer's relays: it stops registering there, and leaves the next invitations. */
@@ -812,7 +774,7 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     if (this.helper === helper) this.relayView?.relays.delete(relay)
     this.changed()
-    this.rereadRelays()
+    this.relaysLater()
   }
 
   /** New relay key: a new registration key takes over, the old one kept until the overlap ends (§B.4, §B.11). */
@@ -826,105 +788,6 @@ export class NetEngineService implements EngineDirectoryPort {
       throw relayError(error)
     }
     this.relayInfo(helper, answer.relay)
-  }
-
-  /**
-   * Allow on "<host> can also be reached through a relay you haven't used before… Allow?" (§B.11), the same without
-   * asking for a relay the trust rule allows (`autoAllowRelays`), or Stop using on its row: the
-   * pairing's relay route to `destination` is dialled from now on, or no longer. Only a destination that pairing's
-   * relay info offers here is taken. Stopping is also Not now: the row does not ask about it again.
-   */
-  async allowRelay(node: NodeId, destination: string, allow: boolean): Promise<void> {
-    const { row, parsed } = this.relayRoute(node, destination)
-    if (allow) this.deviceWays.refuseOff(row, parsed.destination)
-    const helper = this.relayHelper()
-    try {
-      await helper.request(allow ? 'peer.relay.allow' : 'peer.relay.disallow', {
-        identity: row.endpoint,
-        destination: parsed.destination
-      })
-    } catch (error) {
-      throw relayError(error)
-    }
-    this.setDismissed(row.endpoint, parsed.destination, !allow)
-    // The row changes at once; the read after it confirms.
-    const peer = this.relayView?.peers.get(row.endpoint.toLowerCase())
-    const route = peer?.routes.find((item) => item.destination === parsed.destination)
-    if (route) {
-      route.approved = allow
-      if (allow) route.source = 'manifest'
-      else delete route.source
-    }
-    this.changed()
-    this.rereadRelays('peers')
-  }
-
-  /** Not now on a relay route's Allow? row: it is not asked about again, and it is not dialled. */
-  dismissRelay(node: NodeId, destination: string): void {
-    const { row, parsed } = this.relayRoute(node, destination)
-    this.setDismissed(row.endpoint, parsed.destination, true)
-    this.changed()
-  }
-
-  /** A pairing and one relay destination its relay info offers here; anything else is refused. */
-  private relayRoute(node: NodeId, destination: string): { row: EnginePeerRow; parsed: { destination: string } } {
-    const started = this.require()
-    const row = started.peers.serving(node)
-    if (!row) throw new NetError('bad_request', 'Unknown device.')
-    this.refuseCutOff(node)
-    // A Mousse relay is named by its opaque key, which the helper takes back as it is.
-    const shown = relayDestination(destination)
-    if (!shown)
-      throw new NetError('bad_request', "That isn't a relay.", { details: { reason: 'bad_destination' } })
-    const parsed = { destination: shown }
-    if (!offeredBy(this.relayView ?? undefined, row.endpoint, parsed.destination))
-      throw new NetError('bad_request', `${row.name} doesn't offer that relay.`, {
-        details: { reason: 'not_offered' }
-      })
-    return { row, parsed }
-  }
-
-  /** `relay-dismissed.json` in this profile's engine folder: the destinations not to ask about again. */
-  private get dismissedPath(): string {
-    return join(this.directory, 'relay-dismissed.json')
-  }
-
-  private dismissed(): Set<string> {
-    if (this.relayDismissed) return this.relayDismissed
-    let keys: string[] = []
-    try {
-      const value = JSON.parse(readFileSync(this.dismissedPath, 'utf8')) as { dismissed?: unknown }
-      if (Array.isArray(value?.dismissed))
-        keys = value.dismissed.filter((key): key is string => typeof key === 'string')
-      else throw new Error('not a list')
-    } catch {
-      // None yet; one that is there but can't be read may hold a Not now: nothing is allowed without asking then.
-      if (existsSync(this.dismissedPath)) this.dismissedUnreadable = true
-    }
-    this.relayDismissed = new Set(keys)
-    return this.relayDismissed
-  }
-
-  /**
-   * Records the owner's Not now or Stop using (`dismissed`), or takes it back. A Not now that can't be saved fails:
-   * after a restart it would be gone, and the relay could be allowed without asking. It still holds for this run.
-   */
-  private setDismissed(identity: string, destination: string, dismissed: boolean): void {
-    const keys = this.dismissed()
-    const key = dismissKey(identity, destination)
-    if (keys.has(key) === dismissed) return
-    if (dismissed) keys.add(key)
-    else keys.delete(key)
-    try {
-      mkdirSync(this.directory, { recursive: true })
-      atomicWriteJsonSync(this.dismissedPath, { dismissed: [...keys] })
-      this.dismissedUnreadable = false
-    } catch {
-      if (dismissed)
-        throw new NetError('internal', "Done, but this computer couldn't save it. It may ask again after a restart.", {
-          details: { reason: 'store_failed' }
-        })
-    }
   }
 
   // ---------------------------------------------------------------- a lost network key
@@ -1118,84 +981,64 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!row || row.state === 'removed') throw new NetError('bad_request', 'Unknown device.')
     const identity = row.endpoint.toLowerCase()
     const told = this.told()
-    if (this.refusals?.get(identity)?.since !== since || told.get(identity) === since) return { show: false }
+    if (this.refusal(identity)?.since !== since || told.get(identity) === since) return { show: false }
     told.set(identity, since)
     this.saveTold()
     this.changed()
     return { show: true }
   }
 
-  /** Forgets the last helper's refusals (a helper stopped, or another took over). */
-  private dropRefusals(): void {
-    this.refusals = undefined
-    if (this.refusalTimer) clearTimeout(this.refusalTimer)
-    this.refusalTimer = undefined
-    if (this.refusalTicker) clearInterval(this.refusalTicker)
-    this.refusalTicker = undefined
-    this.refusalAgain = false
-    this.refusalReadAt = 0
+  /** Why the last connection with a device was refused for version, until one agrees a version. */
+  private refusal(identity: string): VersionRefusal | undefined {
+    return this.listed.of(identity)?.refusal
   }
 
-  /** Reads the refusals every `refusalReadMs` while the helper runs. */
-  private tickRefusals(helper: EngineHelper): void {
-    if (this.helper !== helper || !helper.ready()) return
-    this.refusalTicker = setInterval(() => this.rereadRefusals(), engineLimits().refusalReadMs)
-    this.refusalTicker.unref?.()
-  }
-
-  /** Reads the refusals again while the helper runs; requests meanwhile share one read. */
-  private rereadRefusals(): void {
-    if (!this.helper?.ready()) return
-    if (this.refusalReading) {
-      this.refusalAgain = true
-      return
-    }
-    if (this.refusalTimer) return
-    this.refusalTimer = setTimeout(() => {
-      this.refusalTimer = undefined
-      const helper = this.helper
-      if (!helper) return
-      this.refusalReading = this.readRefusals(helper)
-        .catch(() => undefined)
-        .finally(() => {
-          this.refusalReading = undefined
-          if (!this.refusalAgain) return
-          this.refusalAgain = false
-          this.rereadRefusals()
-        })
-    }, engineLimits().relayReadDebounceMs)
-    this.refusalTimer.unref?.()
-  }
-
-  /**
-   * Both lists carry the refusals: `peers.list` the devices this computer uses, `grants.list` those that use it.
-   * Windows and the bridge hear only of a change: a pairing cut off goes offline for the bridge (its threads hidden,
-   * kept), and one that agreed a version since comes back.
-   */
-  private async readRefusals(helper: EngineHelper): Promise<void> {
-    const [peers, grants] = await Promise.all([helper.request('peers.list'), helper.request('grants.list')])
-    if (this.helper !== helper) return
-    this.refusalReadAt = Date.now()
-    const before = this.refusals
-    const after = readVersionRefusals(peers, grants)
+  /** The helper lists a device in another way than before: the rows, the bridge and what waited for it follow. */
+  private devicesListed(): void {
     // A refusal that cleared takes its notice with it: a later refusal is told again.
     const told = this.told()
-    const cleared = [...told].filter(([identity, since]) => after.get(identity)?.since !== since).map(([identity]) => identity)
+    const cleared = [...told].filter(([identity, since]) => this.refusal(identity)?.since !== since).map(([identity]) => identity)
     for (const identity of cleared) told.delete(identity)
     if (cleared.length) this.saveTold()
-    if (before && sameRefusals(before, after)) return
-    this.refusals = after
-    // A pairing cut off leaves `online` (and the bridge hears it goes offline), one that agreed a version comes back:
-    // its status follows here, and the bridge follows the status.
+    // A connection let in by a grant not listed yet waited for this.
+    for (const { identity } of this.listed.all()) this.helper?.claim(identity)
+    this.started?.pairing.listed()
     this.changed()
   }
 
+  /** The helper went away, or another took over: what it listed goes with it. */
+  private forgetListed(): void {
+    this.listed.reset()
+    this.measuring.clear()
+    this.deviceWays.reset()
+    clearInterval(this.listTicker)
+    this.listTicker = undefined
+    clearTimeout(this.relayTimer)
+    this.relayTimer = undefined
+  }
+
   /**
-   * The refusals as a window last read them: read again when that read is older than `refusalFreshMs` (Settings
-   * opening reads the status), as well as every `refusalReadMs` and after the events that may change one.
+   * A window shows the devices: the helper measures the routes nothing runs over, so each row says what works. It
+   * does so again at most every `routeMeasureMs`.
    */
-  private freshRefusals(): void {
-    if (Date.now() - this.refusalReadAt >= engineLimits().refusalFreshMs) this.rereadRefusals()
+  private measureRoutes(): void {
+    const { started, helper } = this
+    if (!started || !helper?.ready()) return
+    for (const row of started.peers.all()) {
+      const identity = row.endpoint.toLowerCase()
+      if (row.state !== 'connected' || directionOf(row) === 'in' || !this.listed.of(identity)?.peer || !started.sessions.online(row.localId)) continue
+      if (Date.now() - (this.measuring.get(identity)?.at ?? 0) < engineLimits().routeMeasureMs) continue
+      this.measuring.set(identity, { at: Date.now(), routes: new Set() })
+      void helper.request('peer.routes.refresh', { identity: row.endpoint }).then(
+        ({ routes }) => {
+          const asked = this.measuring.get(identity)
+          if (this.helper !== helper || !asked) return
+          asked.routes = new Set(strings(routes))
+          if (asked.routes.size) this.changed()
+        },
+        () => undefined
+      )
+    }
   }
 
   /** The helper running now, when it has relays. */
@@ -1214,169 +1057,42 @@ export class NetEngineService implements EngineDirectoryPort {
   private relayInfo(helper: EngineHelper, value: unknown): void {
     const relay = readRelayInfo(value, Date.now())
     if (!relay || this.helper !== helper) return
-    this.relayView ??= { available: true, relays: new Map(), peers: new Map(), grants: new Map() }
+    this.relayView ??= { available: true, relays: new Map() }
     this.relayView.relays.set(relay.id, relay)
     this.changed()
   }
 
-  /**
-   * The helper's relay events: an own relay's state is applied; for the rest, only the list each one changes is
-   * read again (a pairing's relay info: `peers.list`; who fits within the relay limit: `grants.list`).
-   */
-  private relayEvent(helper: EngineHelper, event: Record<string, unknown>): void {
-    if (this.helper !== helper || this.relayView === null) return
-    switch (event.ev) {
-      case 'relay.state':
-        return this.relayInfo(helper, event.relay)
-      case 'peer.manifest':
-      case 'peer.relay.offered':
-        return this.rereadRelays('peers')
-      // A caller key, or a pairing made or removed here, moves which callers fit within the relay limit.
-      case 'peer.keys':
-      case 'enrolled':
-      case 'grant.closed':
-        return this.rereadRelays('grants')
-    }
-  }
-
-  /**
-   * Reads the named relay lists again: the requests of `relayReadDebounceMs` are gathered into one read of each list
-   * asked for, one read at a time.
-   */
-  private rereadRelays(...lists: RelayList[]): void {
-    if (!this.helper || this.relayView === null) return
-    for (const list of lists.length ? lists : RELAY_LISTS) this.relayWanted.add(list)
-    if (this.relayTimer || this.relayReading) return
+  /** Reads this computer's own relays again, with whatever else changes until then. */
+  private relaysLater(): void {
+    if (!this.helper || this.relayView === null || this.relayTimer) return
     this.relayTimer = setTimeout(() => {
       this.relayTimer = undefined
-      const helper = this.helper
-      const wanted = new Set(this.relayWanted)
-      this.relayWanted.clear()
-      if (!helper || !wanted.size) return
-      this.relayReading = this.readRelays(helper, wanted)
-        .catch(() => undefined)
-        .finally(() => {
-          this.relayReading = undefined
-          // Only the lists asked for meanwhile: none asked for would read all three.
-          if (this.relayWanted.size) this.rereadRelays(...this.relayWanted)
-        })
+      if (this.helper) void this.readRelays(this.helper).catch(() => undefined)
     }, engineLimits().relayReadDebounceMs)
     this.relayTimer.unref?.()
   }
 
   /**
-   * The relay lists in `wanted`. A helper that refuses `relay.list` has no relays; one that fails it otherwise (just
+   * This computer's own relays (`relay.list`). A helper that refuses it has none; one that fails it otherwise (just
    * started, busy) is asked again `relayReadRetryMs` later, at most `relayReadTries` times.
    */
-  private async readRelays(helper: EngineHelper, wanted: Set<RelayList>): Promise<void> {
-    let list: Record<string, unknown> | undefined
-    if (wanted.has('relays') || this.relayView === undefined) {
-      const { relayReadTries, relayReadRetryMs } = engineLimits()
-      for (let attempt = 1; ; attempt++) {
-        try {
-          list = await helper.request('relay.list')
-          break
-        } catch (error) {
-          if (this.helper !== helper) return
-          if (helperCode(error) === 'unknown_op') {
-            this.relayView = null
-            this.changed()
-            return
-          }
-          if (attempt >= relayReadTries) return
-          await new Promise((resolve) => setTimeout(resolve, relayReadRetryMs))
-          if (this.helper !== helper) return
+  private async readRelays(helper: EngineHelper): Promise<void> {
+    const { relayReadTries, relayReadRetryMs } = engineLimits()
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const list = await helper.request('relay.list')
+        if (this.helper !== helper) return
+        this.relayView = { available: list.available !== false, relays: readRelayList(list, Date.now()) }
+        return this.changed()
+      } catch (error) {
+        if (this.helper !== helper) return
+        if (helperCode(error) === 'unknown_op') {
+          this.relayView = null
+          return this.changed()
         }
-      }
-    }
-    const [peers, grants] = await Promise.all([
-      wanted.has('peers') || this.relayView === undefined
-        ? helper.request('peers.list').catch(() => undefined)
-        : undefined,
-      wanted.has('grants') || this.relayView === undefined
-        ? helper.request('grants.list').catch(() => undefined)
-        : undefined
-    ])
-    if (this.helper !== helper) return
-    const before = this.relayView
-    this.relayView = {
-      available: list ? list.available !== false : (before?.available ?? true),
-      relays: list ? readRelayList(list, Date.now()) : (before?.relays ?? new Map()),
-      peers: peers ? readPeerRelays(peers) : (before?.peers ?? new Map()),
-      grants: grants ? readGrantRelays(grants) : (before?.grants ?? new Map())
-    }
-    // Allowed without asking first, so no window is shown a card for a relay about to be allowed.
-    this.autoAllowRelays()
-    this.deviceWays.enforce()
-    this.changed()
-  }
-
-  /** Drops from each pairing's stored addresses and approved routes the ones the helper keeps a tombstone for. */
-  private dropRemoved(answer: unknown): void {
-    const started = this.started
-    const list = (answer as { approvals?: unknown } | undefined)?.approvals
-    if (!started || !Array.isArray(list)) return
-    const removed = new Map<string, Set<string>>()
-    for (const item of list as Array<Record<string, unknown>>) {
-      if (item?.source !== 'removed' || typeof item.identity !== 'string' || typeof item.destination !== 'string') continue
-      const key = item.identity.toLowerCase()
-      if (!removed.has(key)) removed.set(key, new Set())
-      removed.get(key)!.add(item.destination)
-    }
-    let changed = false
-    for (const row of started.peers.all()) {
-      const gone = removed.get(row.endpoint.toLowerCase())
-      if (!gone) continue
-      const addresses = row.addresses ?? []
-      if (addresses.some((address) => gone.has(storedRoute(address)))) {
-        started.peers.setAddresses(row.localId, addresses.filter((address) => !gone.has(storedRoute(address))))
-        changed = true
-      }
-      const approved = row.approved ?? []
-      if (approved.some((address) => gone.has(address))) {
-        started.peers.update(row.localId, { approved: approved.filter((address) => !gone.has(address)) })
-        changed = true
-      }
-    }
-    if (changed) this.changed()
-  }
-
-  /** Why a pairing's offered relay route is allowed without asking (the relay trust rule), if it is. */
-  private relayTrusted(identity: string, route: PeerRelayView['routes'][number]): RelayTrust | undefined {
-    return relayTrust(this.relayView ?? undefined, identity, route, {
-      dismissed: this.dismissed(),
-      fromAccount: (endpoint) => {
-        const row = this.started?.peers.byEndpoint(endpoint)
-        return row?.source === 'account' || !!row?.accountGrant
-      }
-    })
-  }
-
-  /**
-   * Allows, without asking, each relay route a pairing offers that the trust rule allows (`relayTrust`): through the
-   * same `peer.relay.allow` as Allow, once per route until the helper says hello again. One that fails, or that the
-   * helper still lists as waiting, is asked about instead.
-   */
-  private autoAllowRelays(): void {
-    const started = this.started
-    const view = this.relayView
-    if (!started || !view || !this.helper) return
-    // The owner's Not now answers can't be read: nothing is allowed on its own.
-    this.dismissed()
-    if (this.dismissedUnreadable) return
-    for (const row of started.peers.all()) {
-      if (!started.peers.serving(row.localId) || row.waysOff?.relay) continue
-      for (const route of view.peers.get(row.endpoint.toLowerCase())?.routes ?? []) {
-        const key = dismissKey(row.endpoint, route.destination)
-        if (this.autoAllowed.has(key) || !this.relayTrusted(row.endpoint, route)) continue
-        this.autoAllowed.set(key, 'pending')
-        void this.allowRelay(row.localId, route.destination, true).then(
-          () => this.autoAllowed.set(key, 'done'),
-          () => {
-            this.autoAllowed.set(key, 'failed')
-            this.changed()
-          }
-        )
+        if (attempt >= relayReadTries) return
+        await new Promise((resolve) => setTimeout(resolve, relayReadRetryMs))
+        if (this.helper !== helper) return
       }
     }
   }
@@ -1567,7 +1283,8 @@ export class NetEngineService implements EngineDirectoryPort {
   private async reachFor(node: NodeId): Promise<BridgeReach | undefined> {
     const row = this.started?.peers.serving(node)
     if (!row) return undefined
-    const off = this.deviceWays.off(row)
+    const peer = this.listed.of(row.endpoint)?.peer
+    const off = peer ? waysOff(peer) : []
     const ways = await this.waysAvailable().catch(() => undefined)
     return ways && {
       addresses: ways.filter(({ way, state }) => state === 'ready' && reaches(way) && !off.includes(way)).flatMap(({ routes }) => routes),
@@ -1696,18 +1413,10 @@ export class NetEngineService implements EngineDirectoryPort {
       unblock: (node) => this.unblock(node),
       isBlocked: (node) => !!this.started?.rt.policy.isBlocked(node),
       joined: (row) => {
-        this.started?.pairing.unpark(row.localId)
         if (!this.started?.sessions.online(row.localId))
           void this.helper?.dial(row.endpoint, row.localId).catch(() => undefined)
       },
-      park: (node, why) => this.started?.pairing.park(node, why),
-      trusted: (routeId, host) => {
-        // Only the pairings whose SSH route goes to that host: another host's key is still unchecked.
-        const started = this.started
-        for (const row of started?.peers.all() ?? [])
-          if (row.ssh && (row.ssh.routeId === routeId || (!!host && row.ssh.host === host)))
-            started!.pairing.unpark(row.localId)
-      }
+      addRoute: (node, target) => this.deviceWays.add(node, target)
     })
     return this.sshFlow
   }
@@ -1729,20 +1438,23 @@ export class NetEngineService implements EngineDirectoryPort {
     const known = profile?.identity ? started.peers.serving(profile.identity as NodeId) : undefined
     const paired = profile?.identity ? started.peers.byEndpoint(profile.identity) : known
     // One this computer doesn't use now, or that no longer accepts it, is let in again by the other computer first.
-    if (paired && paired.state === 'connected' && paired.source !== 'ssh' && !paired.notAccepted && directionOf(paired) !== 'in') {
-      const ssh = {
-        requestId: paired.receipt ?? '',
-        routeId: choice.routeId,
-        selector: choice.selector,
-        target: choice.target,
-        host: choice.host,
-        user: choice.user,
-        shell: choice.shell ?? this.sshAdd().shellFor(choice.routeId)
-      }
-      const { ssh: _on, ...waysOff } = paired.waysOff ?? {}
-      started.peers.update(paired.localId, { ssh, waysOff })
-      await this.setAddresses({ ...paired, ssh, waysOff }, paired.addresses ?? [])
-      return started.peers.get(paired.localId)!
+    if (paired && paired.state === 'connected' && paired.source !== 'ssh' && directionOf(paired) !== 'in' && started.pairing.accepted(paired.localId)) {
+      await this.deviceWays.add(paired.localId, {
+        route_id: choice.routeId,
+        selector: choice.selector ?? '',
+        shell: choice.shell ?? this.sshAdd().shellFor(choice.routeId) ?? 'sh'
+      })
+      // What the owner typed, for its row: the helper keeps the route itself.
+      return started.peers.update(paired.localId, {
+        ssh: {
+          requestId: paired.receipt ?? '',
+          routeId: choice.routeId,
+          selector: choice.selector,
+          target: choice.target,
+          host: choice.host,
+          user: choice.user
+        }
+      })!
     }
     return this.sshAdd().connect(choice)
   }
@@ -1755,12 +1467,6 @@ export class NetEngineService implements EngineDirectoryPort {
     const helper = () => {
       if (!this.helper) throw new NetError('peer_offline', 'Networking is starting.')
       return this.helper
-    }
-    // Added over SSH from the other computer, by a person signed in to this one: that way is on again, and no block stays.
-    const sshOn = (row: EnginePeerRow): void => {
-      const { ssh: off, ...waysOff } = row.waysOff ?? {}
-      if (off) started.peers.update(row.localId, { waysOff })
-      this.unblock(row.localId)
     }
     return {
       identity: String(this.helper?.info.identity ?? ''),
@@ -1782,7 +1488,6 @@ export class NetEngineService implements EngineDirectoryPort {
         // Only the overwrite control reaches here with a row for A: it is lost, as an overwrite would lose it.
         const earlier = started.peers.byEndpoint(request.joiner)
         if (earlier) started.peers.prune(earlier.localId)
-        started.pairing.forgetOwed(request.joiner)
         const row = started.peers.add({
           endpoint: request.joiner,
           fingerprint: fingerprintOf(request.joiner),
@@ -1803,13 +1508,11 @@ export class NetEngineService implements EngineDirectoryPort {
       grantAdd: async (request) => {
         const row = started.peers.byEndpoint(request.joiner)
         if (row) await started.pairing.finishOldGrant(row.localId)
-        // The computer that added this one over SSH reaches it over its SSH route only.
         const answer = await helper().request('grant.add', {
           identity: request.joiner,
           name: request.joinerName,
           receipt: request.requestId,
-          role: grantRole(),
-          ways: ['ssh']
+          role: grantRole()
         })
         if (typeof answer.grant !== 'number' && typeof answer.grant !== 'string')
           throw new NetError('internal', 'The helper named no grant.')
@@ -1818,7 +1521,8 @@ export class NetEngineService implements EngineDirectoryPort {
       setRowGrant: (key, grant) => {
         const row = started.peers.serving(key as NodeId)
         if (!row) return
-        sshOn(row)
+        // Added over SSH from the other computer, by a person signed in to this one: no block stays.
+        this.unblock(row.localId)
         if (row.source === 'ssh' && directionOf(row) === 'in') started.peers.update(row.localId, { grant })
         // A row of a device this computer only used, or whose grant is gone: it uses this computer now too, at the
         // level kept for it here.
@@ -1826,7 +1530,6 @@ export class NetEngineService implements EngineDirectoryPort {
           started.peers.update(row.localId, {
             grant,
             inUnused: null,
-            accountGrant: null,
             ...(row.source === 'ssh' ? { source: null, state: 'connected' as const } : {}),
             ...(row.state === 'consented'
               ? { state: 'connected' as const, ways: 'in' as const, oneWay: null, ticket: null, arrival: null, confirmed: null, link: null }
@@ -1840,13 +1543,10 @@ export class NetEngineService implements EngineDirectoryPort {
       allowSsh: async (key) => {
         const row = started.peers.serving(key as NodeId)
         if (!row?.grant) return
-        sshOn(row)
-        const listed = await helper().request('grants.list')
-        const held = (Array.isArray(listed.grants) ? listed.grants : []).find(
-          (grant: Record<string, unknown>) => String(grant.grant) === row.grant
-        )
-        const ways = readGrantWays(held?.ways)
-        if (ways && !ways.includes('ssh')) await this.grantWays.set(row.grant, [...ways, 'ssh'])
+        this.unblock(row.localId)
+        await this.listed.read()
+        const peer = this.listed.of(row.endpoint)?.peer
+        if (peer && !wayOn(peer, 'ssh')) await this.deviceWays.set(row.localId, 'ssh', true)
       },
       granted: (key) => {
         started.peers.advance(key as NodeId, ['ssh_granting'], { state: 'ssh_granted' })
@@ -2038,19 +1738,15 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Add address on a device's row: the other computer is dialled at `address` too, beside what the local network
-   * finds. Every owner kind of §1.3 but `ssh` (Add over SSH sets that up): `host:port` or `tcp://` (LAN, tailnet,
-   * internet or a name), a tunnel's `https://` or `wss://` URL, or a tunnel client's loopback `ws://`. The owner's
-   * entry is its approval. A 1.0 helper takes private-range addresses only (1a §5.3). `replaces`: one of its addresses
-   * that this takes the place of.
+   * Add address on a device's row: the other computer is dialled at `address` too, beside what is found by itself.
+   * Every owner kind of §1.3 but `ssh` (Add over SSH sets that up): `host:port` or `tcp://` (LAN, tailnet, internet or a
+   * name), or a tunnel's `https://` or `wss://` URL; `quic` for Direct QUIC. It is tried first. `offline`: kept even if
+   * nothing answers there now. `replaces`: one of its addresses that this takes the place of.
    */
-  async addAddress(node: NodeId, address: string, replaces?: string): Promise<void> {
-    const started = this.require()
-    const row = started.peers.serving(node)
-    if (!row) throw new NetError('bad_request', 'Unknown device.')
+  async addAddress(node: NodeId, address: string, options: { replaces?: string; offline?: boolean } = {}): Promise<void> {
     this.refuseCutOff(node)
-    // Direct QUIC is a way with no address: the helper refuses it without a relay route, and says why.
-    const route = address.trim().toLowerCase() === 'quic' || address.trim() === QUIC_ROUTE ? QUIC_ROUTE : ownerRoute(address)
+    const quic = address.trim().toLowerCase() === 'quic' || address.trim() === QUIC_ROUTE
+    const route = quic ? 'quic' : ownerRoute(address)
     if (!route)
       throw new NetError(
         'bad_request',
@@ -2059,131 +1755,22 @@ export class NetEngineService implements EngineDirectoryPort {
           : 'Use an address and port, like 192.168.1.20:47100, or a tunnel URL.',
         { details: { reason: 'bad_address' } }
       )
-    await this.deviceWays.turn(node, async () => {
-      const now = started.peers.serving(node)
-      if (!now) throw new NetError('bad_request', 'Unknown device.')
-      this.deviceWays.refuseOff(now, route)
-      const gone = [route, ...(replaces ? [storedRoute(replaces)] : [])]
-      await this.setAddresses(now, storedRoutes([...(now.addresses ?? []).filter((known) => !gone.includes(storedRoute(known))), route]))
-      started.peers.update(node, { typed: [...(now.typed ?? []).filter((known) => known !== route), route] })
-      if (replaces && storedRoute(replaces) !== route) await this.removeRouteNow(node, replaces)
-    })
+    this.require()
+    await this.deviceWays.add(node, route, options)
   }
 
-  /**
-   * Remove on one of a device's routes (an address, a pairing's route, a relay, Direct QUIC): the helper leaves a
-   * tombstone (`peer.route.remove`), so no manifest, pairing, learned address or restart brings it back.
-   */
-  removeRoute(node: NodeId, destination: string): Promise<void> {
-    return this.deviceWays.turn(node, () => this.removeRouteNow(node, destination))
-  }
-
-  private async removeRouteNow(node: NodeId, destination: string): Promise<void> {
-    const started = this.require()
-    const row = started.peers.serving(node)
-    if (!row) throw new NetError('bad_request', 'Unknown device.')
+  /** Remove on one of a device's routes: no manifest, pairing, found address or restart brings it back. */
+  async removeRoute(node: NodeId, destination: string): Promise<void> {
+    this.require()
     this.refuseCutOff(node)
-    const helper = this.helper
-    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
-    // It would be back with the next thing the device says.
-    if (row.reach?.addresses.includes(destination))
-      throw new NetError('bad_request', `${row.name} gives this address itself. Turn that way off for it instead.`, {
-        details: { reason: 'said_there' }
-      })
-    // A relay (a Mousse relay by its opaque key) must be one this pairing's relays offer, as Stop using checks.
-    const relay = relayDestination(destination) ? this.relayRoute(node, destination).parsed.destination : undefined
-    const target = relay ?? destination
-    await helper.request('peer.route.remove', { identity: row.endpoint, destination: target })
-    // The helper's tombstone is the removal; what follows only mirrors it here. A Not now that can't be saved is still
-    // kept for this run, the rest is cleaned up, and the save's error is returned last.
-    let unsaved: unknown
-    if (relay) {
-      // The owner's no for this relay is kept here too, so an offer of it never asks again, restarts included.
-      try {
-        this.setDismissed(row.endpoint, relay, true)
-      } catch (error) {
-        unsaved = error
-      }
-      const route = this.relayView?.peers
-        .get(row.endpoint.toLowerCase())
-        ?.routes.find((item) => item.destination === relay)
-      if (route) {
-        route.approved = false
-        delete route.source
-      }
-    }
-    // Read again: an add while the helper answered is kept.
-    const current = started.peers.serving(node) ?? row
-    if ((current.addresses ?? []).some((known) => storedRoute(known) === storedRoute(target)))
-      started.peers.setAddresses(
-        current.localId,
-        (current.addresses ?? []).filter((known) => storedRoute(known) !== storedRoute(target))
-      )
-    if (current.typed?.some((known) => storedRoute(known) === storedRoute(target)))
-      started.peers.update(current.localId, { typed: current.typed.filter((known) => storedRoute(known) !== storedRoute(target)) })
-    // A pairing's own route that was removed is no longer one of its approved routes either.
-    if ((current.approved ?? []).includes(target))
-      started.peers.update(current.localId, {
-        approved: (current.approved ?? []).filter((known) => known !== target)
-      })
-    this.changed()
-    this.rereadRelays('peers')
-    if (unsaved) throw unsaved
+    await this.deviceWays.remove(node, destination)
   }
 
-  /**
-   * Use on "Addresses <B> offered" (§1.3): the routes the other computer offered in pairback become owner
-   * addresses, approved by this tap, and are dialled from now on.
-   */
-  useOffered(node: NodeId): Promise<void> {
-    return this.deviceWays.turn(node, () => this.useOfferedNow(node))
-  }
-
-  private async useOfferedNow(node: NodeId): Promise<void> {
-    const started = this.require()
-    const row = started.peers.serving(node)
-    if (!row) throw new NetError('bad_request', 'Unknown device.')
+  /** Use on the addresses the other computer offered in pairback (§1.3): approved by this tap, and dialled from now on. */
+  async useOffered(node: NodeId): Promise<void> {
+    this.require()
     this.refuseCutOff(node)
-    const offered = row.offered ?? []
-    if (!offered.length) return
-    const addresses = [...(row.addresses ?? [])]
-    for (const route of offered) if (!addresses.includes(route)) addresses.push(route)
-    await this.setAddresses(row, addresses)
-    started.peers.update(node, { offered: null })
-    this.changed()
-    // A pairback waiting on this computer's dial back goes on now.
-    if (!started.sessions.online(node))
-      void this.helper?.dial(row.endpoint, row.localId).catch(() => undefined)
-  }
-
-  /**
-   * The owner's addresses for a pairing, whole (`peer.addresses.set`): the helper stores them, adds an `owner`
-   * approval for each and drops the approvals of those no longer listed. A row added over SSH keeps its SSH route.
-   */
-  private async setAddresses(row: EnginePeerRow, addresses: string[]): Promise<void> {
-    const started = this.require()
-    // The owner changed how it is reached: a parked SSH login may be tried again.
-    started.pairing.unpark(row.localId)
-    if (addresses.length > engineLimits().maxManualAddresses)
-      throw new NetError('bad_request', 'Remove an address first.', {
-        details: { reason: 'too_many' }
-      })
-    const helper = this.helper
-    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
-    const set = () => helper.request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, addresses) })
-    try {
-      await set().catch(async (error) => {
-        // It was only let in here until now, so the helper has nothing to dial it by. The account's link to a computer
-        // never gets a record of its own: that would outlive the link.
-        if (helperCode(error) !== 'no_peer' || row.computerBinding) throw error
-        await helper.request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
-        await set()
-      })
-    } catch (error) {
-      throw addressError(error)
-    }
-    started.peers.setAddresses(row.localId, addresses)
-    this.changed()
+    await this.deviceWays.useOffered(node)
   }
 
   /**
@@ -2210,11 +1797,8 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.require().access
   }
 
-  /**
-   * A row took a grant: the ways kept for the device go on it, and the role `owner` a shared Allow gave it goes.
-   */
-  private granted(node: NodeId): void {
-    this.deviceWays.granted(node)
+  /** A row took a grant: the role `owner` a shared Allow gave it goes. */
+  private granted(): void {
     if (this.helper) void this.dropOwnerRoles(this.helper)
   }
 
@@ -2314,8 +1898,6 @@ export class NetEngineService implements EngineDirectoryPort {
       throw new NetError('bad_request', 'Pair it again: this computer has a new network key.', {
         details: { reason: 'key_replaced' }
       })
-    // The owner's Retry is what a parked SSH login waits for (§1.4).
-    started.pairing.unpark(node)
     if (row.state === 'ssh_requested') {
       await this.sshAdd().prepare(row)
       return
@@ -2332,14 +1914,14 @@ export class NetEngineService implements EngineDirectoryPort {
     // before the refusal is still up (and with no connection the other computer dialled standing in for it).
     if (this.cutOff(node) && this.helper && row.state !== 'consented') {
       await this.helper.request('dial', { identity: row.endpoint }).catch(() => undefined)
-      this.rereadRefusals()
+      this.listed.later()
       return
     }
     if (!started.sessions.online(node) && this.helper && row.state !== 'consented') {
       // Also Check again on a device cut off for its version: a dial refused for version records the refusal (it
       // raises no event), one that agrees a version clears it.
       await this.helper.dial(row.endpoint, row.localId).catch(() => undefined)
-      this.rereadRefusals()
+      this.listed.later()
     }
   }
 
@@ -2365,7 +1947,10 @@ export class NetEngineService implements EngineDirectoryPort {
     const { peers, pairing } = this.require()
     pairing.dismissUnpaired(node)
     const row = peers.get(node)
-    if (row && isEnded(row) && !row.ended!.dismissed) peers.update(node, { ended: { ...row.ended!, dismissed: true } })
+    // Those the update ended are said in one sentence, and read in one go.
+    const read = row?.ended?.why === 'updated' ? peers.all().filter((other) => other.ended?.why === 'updated') : row ? [row] : []
+    for (const item of read)
+      if (isEnded(item) && !item.ended!.dismissed) peers.update(item.localId, { ended: { ...item.ended!, dismissed: true } })
     this.changed()
   }
 
@@ -2440,7 +2025,7 @@ export class NetEngineService implements EngineDirectoryPort {
               ? 'connecting'
               : row.state !== 'connected'
                 // One that refused this computer finishes nothing: it is paired again, or removed.
-                ? row.notAccepted && row.state !== 'consented'
+                ? !started.pairing.accepted(node) && row.state !== 'consented'
                   ? 'offline'
                   : 'finishing'
                 : up
@@ -2477,28 +2062,21 @@ export class NetEngineService implements EngineDirectoryPort {
         const viaKind = viaDestination && connectedOn?.kind === 'relay' ? (connectedOn.relayKind ?? 'other') : undefined
         // A Mousse relay comes as its opaque key: it has no address to show.
         const via = viaDestination && viaKind !== 'mousse' ? relayText(viaDestination) : undefined
-        const relay = this.relayView
-          ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown, {
-              // Its relays turned off, or one being allowed without asking: not asked about. Tried and still waiting: asked about.
-              skip: (destination) => !!row.waysOff?.relay || this.autoAllowed.get(dismissKey(row.endpoint, destination)) === 'pending'
-            })
-          : undefined
-        const waysOff = this.deviceWays.off(row)
-        const sshRoute = !!row.ssh && !row.ssh.removed && !waysOff.includes('ssh')
+        const device = this.listed.of(row.endpoint)
+        const relay = deviceRelay(this.relayView ?? undefined, device, now)
+        const off = device?.peer ? waysOff(device.peer) : []
+        const offThere = this.deviceWays.offThere(node)
+        // Only a device this computer dials has routes to it.
+        const routes = direction !== 'in' ? this.routesOf(device) : []
+        const outWhy = direction !== 'in' && !online ? this.outWhy(device) : undefined
         const other = started.access.other(row)
-        // The ticket's approved hints beyond the same network (LAN ones are found automatically anyway).
-        const approvedAddresses = (row.approved ?? []).filter((address) => {
-          const parsed = parseRoute(address)
-          const cls = parsed && routeClass(parsed)
-          return !!cls && cls !== 'forbidden' && cls !== 'lan' && !row.addresses?.includes(address)
-        })
         const listsError = this.options.bridge()?.lists.lastError(node)
         const identity = row.endpoint.toLowerCase()
-        const refusal = this.refusals?.get(identity)
+        const refusal = device?.refusal
         const cutOff = needsUpdate(refusal, refusal !== undefined && this.told().get(identity) === refusal.since)
         const nickname = this.options.nickname?.(node)
         // How it may reach this computer: its grant's ways, apart from the routes this computer dials it on.
-        const inbound = row.grant ? this.inbound(node, row.grant) : undefined
+        const inbound = row.grant ? this.inbound(node, device) : undefined
         return {
           node,
           deviceId: DeviceRegistry.deviceKey(row),
@@ -2514,7 +2092,8 @@ export class NetEngineService implements EngineDirectoryPort {
             ? { outEnded: row.stoppedUsing ? ('here' as const) : ('there' as const) }
             : {}),
           ...(row.inUnused && row.grant ? { inUnused: true as const } : {}),
-          ...(waysOff.length ? { waysOff } : {}),
+          ...(off.length ? { waysOff: off } : {}),
+          ...(offThere.length ? { offThere } : {}),
           state,
           online,
           ...(row.source === 'account' ? { fromAccount: true as const } : {}),
@@ -2528,12 +2107,11 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(listsError ? { listsError } : {}),
           ...(this.accessSaid.has(node) ? { accessSaid: this.accessSaid.get(node) } : {}),
           ...(started.pairing.sshParked(node) ? { sshParked: started.pairing.sshParked(node) } : {}),
-          ...(row.addresses?.length ? { addresses: row.addresses } : {}),
-          ...(approvedAddresses.length ? { approvedAddresses } : {}),
-          ...(sshRoute && (row.ssh?.target || row.ssh?.host)
+          ...(outWhy ? { outWhy } : {}),
+          ...(routes.length ? { routes } : {}),
+          ...(row.ssh?.target || row.ssh?.host
             ? { ssh: row.ssh.target || (row.ssh.user ? `${row.ssh.user}@${row.ssh.host}` : row.ssh.host!) }
             : {}),
-          ...(sshRoute && row.ssh?.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
           ...(route ? { route } : {}),
           ...(via ? { via } : {}),
           ...(viaKind ? { viaKind } : {}),
@@ -2543,8 +2121,6 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(routeAddress && !dialledThere ? { routeAddress } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
           ...(directMisses.length ? { directMisses } : {}),
-          ...(row.offered?.length ? { offered: row.offered } : {}),
-          ...(row.reach ? { reach: row.reach } : {}),
           ...(ssh ? { source: 'ssh' as const } : {}),
           ...(started.pairing.linkUnfinished(node) || sshOpen
             ? {
@@ -2558,53 +2134,43 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(inbound ? { inbound } : {})
         }
       })
-    const eligible = new Set<NodeId>()
-    if (this.helper?.ready()) {
+    if (this.helper?.ready())
       for (const device of devices) {
         const node = device.node as NodeId
         const row = started.peers.serving(node)
-        if (!row || device.direction === 'in' || row.deviceKind || !started.pairing.accepted(node) ||
+        const peer = row && this.listed.of(row.endpoint)?.peer
+        if (!peer || device.direction === 'in' || row.deviceKind || !started.pairing.accepted(node) ||
             started.rt.policy.get(node).blocked || this.cutOff(node)) continue
-        eligible.add(node)
-        const targets = this.routeTargets(device)
-        const cached = this.routeChecks.get(node)
-        const standby = isDirectClient(started.sessions.inUse(node))
-        const activeKeys = activeRouteKeys(device, targets)
-        const signature = JSON.stringify([standby, [...activeKeys].sort(), ...targets])
-        if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
-            cached.signature !== signature || cached.until <= Date.now()) {
-          const entry: RouteCheck = {
-            identity: row.endpoint, helper: this.helper, signature, activeKeys,
-            failures: cached?.helper === this.helper && cached.identity === row.endpoint ? cached.failures : 0,
-            until: Infinity,
-            view: {
-              checks: [...targets].map(([key, target]) => {
-                if (standby && target.way === 'relay') return { key, standby: true }
-                if (activeKeys.has(key) && device.rttMs !== undefined) return { key, ms: Math.round(device.rttMs) }
-                return { key }
-              })
-            }
-          }
-          this.routeChecks.set(node, entry)
-          void this.checkRoutes(node, entry, targets)
-        }
-        const currentCheck = this.routeChecks.get(node)
-        if (currentCheck) {
-          for (const check of currentCheck.view.checks) {
-            if (!currentCheck.activeKeys.has(check.key) || check.standby) continue
-            if (device.rttMs !== undefined) check.ms = Math.round(device.rttMs)
-            else delete check.ms
-          }
-        }
-        device.routeChoice = currentCheck?.view
+        device.routeChoice = peer.preferred ? { preferred: peer.preferred } : {}
       }
-    }
-    for (const node of this.routeChecks.keys()) if (!eligible.has(node)) this.routeChecks.delete(node)
     for (const key of [...this.since.keys()]) if (!seen.has(key)) this.since.delete(key)
     // A pairing's relay info going stale shows then too.
-    const stale = this.relayView ? nextStale(this.relayView, now) : undefined
-    this.wakeWhenStuck(now, stuckMs, stale)
+    const stale = this.listed.all().flatMap(({ peer }) => (peer?.manifestEnds && peer.manifestEnds > now ? [peer.manifestEnds] : []))
+    this.wakeWhenStuck(now, stuckMs, stale.length ? Math.min(...stale) : undefined)
     return devices
+  }
+
+  /** A device's routes as its row shows them. */
+  private routesOf(device: HelperDevice | undefined): NetEngineDeviceRoute[] {
+    const asked = device && this.measuring.get(device.identity)
+    return (device?.peer?.routes ?? []).map((route) => ({
+      key: route.destination,
+      way: route.way,
+      status: route.status,
+      ...(route.source === 'owner' || route.source === 'device' ? { from: route.source } : {}),
+      ...(route.ms !== undefined ? { ms: route.ms } : {}),
+      ...(route.error ? { failed: route.error.code } : {}),
+      ...(route.ms === undefined && !route.error && asked?.routes.has(route.destination) ? { checking: true as const } : {}),
+      ...(route.relayKind ? { relayKind: route.relayKind } : {})
+    }))
+  }
+
+  /** In a sentence, why this computer can't call a device now and what it waits for, when the helper says so. */
+  private outWhy(device: HelperDevice | undefined): string | undefined {
+    const dial = device?.peer?.dial
+    if (!dial?.why || dial.state === 'connected') return undefined
+    const missing = dial.why === 'no_routes' ? MISSING_TEXT.find(([what]) => dial.missing.includes(what)) : undefined
+    return missing ? missing[1] : helperText(dial.why)
   }
 
   /**
@@ -2613,10 +2179,6 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   private wakeWhenStuck(now: number, stuckMs: number, also?: number): void {
     const due = [...this.since.values()].map((at) => at + stuckMs).filter((at) => at > now)
-    for (const check of this.routeChecks.values()) {
-      if (Number.isFinite(check.until) && (check.failures || check.view.checks.some(result => result.busy)))
-        due.push(Math.max(now, check.until))
-    }
     if (also !== undefined && also > now) due.push(also)
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
     this.stuckTimer = undefined
@@ -2910,9 +2472,9 @@ export class NetEngineService implements EngineDirectoryPort {
           const row = liveRow(node)
           const path = sessions.inUse(node)
           if (row && path?.reversed && this.helper?.ready() &&
-              (!isDirectClient(path) || this.routeChecks.get(node)?.view.preferred) &&
+              (!isDirectClient(path) || this.listed.of(row.endpoint)?.peer?.preferred) &&
               row.ways !== 'in' && !row.deviceKind && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
-            void this.helper.dial(row.endpoint, node, 'automatic').catch(() => undefined)
+            void this.helper.dial(row.endpoint, node, 'own').catch(() => undefined)
           }
           if (row?.source === 'ssh' && row.state === 'ssh_granted') this.sshAdd().connected(row)
           this.changed()
@@ -2952,7 +2514,7 @@ export class NetEngineService implements EngineDirectoryPort {
         onPathInUse: (connection) => {
           const conn = Number(connection.id)
           if (!Number.isSafeInteger(conn) || !this.helper || connection.reversed) return
-          void this.helper.request('path.reopened', { conn }).catch(() => {
+          if (connection.endpoint) void this.helper.request('peer.active.select', { identity: connection.endpoint, conn }).catch(() => {
             // `not_renewed`: it was current already (the first path); `no_conn`: it is gone.
           })
         }
@@ -3004,12 +2566,15 @@ export class NetEngineService implements EngineDirectoryPort {
         rt.policy.set(node, access)
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
-      // A Mousse ID computer is the account's too, but Remove keeps it out here (`keptOut`).
+      // A Mousse ID computer is the account's too, but Remove keeps it out here (the helper's block).
       fromAccount: (row) => row.source === 'account' && !row.computerBinding,
       unblock: (node) => this.unblock(node),
-      // A row that became a Plus computer's: its managed relay may now be allowed without asking.
-      grantsReconciled: () => this.autoAllowRelays(),
+      listed: this.listed,
       automaticComputers: () => this.automaticComputers(),
+      takeBack: (done) => {
+        if (done) this.takeBack = false
+        return this.takeBack
+      },
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
         // A pairing blocked here keeps its settings with its block; only its own switch changes them.
@@ -3026,7 +2591,7 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       mergeAccess,
       accessNow: (node) => rt.policy.get(node),
-      granted: (node) => this.granted(node),
+      granted: () => this.granted(),
       changed: () => this.changed(),
       crashAt: (step) => !!this.pairingCrash?.(step),
       sshRequest: (receipt) => this.sshHost?.requests.get(receipt)?.state,
@@ -3069,7 +2634,7 @@ export class NetEngineService implements EngineDirectoryPort {
       reset: (identity) => {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)
-        if (row && (row.source === 'account' || row.accountGrant === ACCOUNT_PHONE)) {
+        if (row?.source === 'account') {
           this.teardown(row.localId)
           peers.prune(row.localId)
         }
@@ -3100,7 +2665,7 @@ export class NetEngineService implements EngineDirectoryPort {
       applyAccess: (node, fields) => {
         rt.policy.set(node, fields)
       },
-      granted: (node) => this.granted(node),
+      granted: () => this.granted(),
       // Over the other computer's own connection: this computer holds no address of it.
       dial: async (node) => {
         const row = peers.serving(node)
@@ -3406,15 +2971,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.helper?.close()
     this.helper = undefined
     this.relayView = undefined
-    // The owner's Not now answers are read from disk again on the next start, as after an app restart.
-    this.relayDismissed = undefined
-    this.dismissedUnreadable = false
-    if (this.relayTimer) clearTimeout(this.relayTimer)
-    this.relayTimer = undefined
-    this.relayWanted.clear()
-    this.dropRefusals()
-    this.grantWays.reset()
-    this.deviceWays.stop()
+    this.forgetListed()
     this.lanAccess.reset()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
@@ -3450,7 +3007,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const row = started.peers.serving(caller.node)
     if (!row || !row.grant) throw new NetError('revoked')
     if (row.grant !== caller.grant) throw new NetError('stale_generation')
-    if (needsUpdate(this.refusals?.get(row.endpoint.toLowerCase()), false))
+    if (this.refusal(row.endpoint))
       throw new NetError('update_needed')
     if (!ENGINE_OWNER_METHODS.has(method.method)) throw new NetError('policy_denied')
     try {
@@ -3512,14 +3069,12 @@ export class NetEngineService implements EngineDirectoryPort {
   async useHelper(pipe: AppPipe, pid?: number): Promise<EngineHelper> {
     const started = this.require()
     this.helper?.close()
-    const helper = new EngineHelper(new AppChannel(pipe), {
+    const helper: EngineHelper = new EngineHelper(new AppChannel(pipe), {
       peers: {
         hasAlternates: identity => started.peers.all().filter(row => row.endpoint === identity && isServingState(row.state)).length > 1,
-        byIdentity: (identity, grant, requested) => {
+        byIdentity: (identity, given, requested) => {
+          const grant = given === undefined ? undefined : this.servedGrant(identity, given)
           const row = started.peers.connectionPeer(identity, grant, requested)
-          // A device removed here that has not heard so: only this computer's own connection to it, to say so.
-          const owed = row || grant !== undefined ? undefined : started.peers.toldNext(identity)
-          if (owed) return { node: owed.localId, grant: '', endpoint: owed.endpoint }
           // A joiner's connection waits until `join` answered and `joined` is written (§5.1 step 4).
           if (!row || row.state === 'consented' || (grant !== undefined && grant !== row.grant)) return undefined
           // A computer only let in is not used from here: no client of it rides its connections.
@@ -3533,14 +3088,13 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       attach: (connection) => this.attach(connection),
       name: () => this.selfName(),
-      profile: () => helperProfileId(this.options.profileId)
+      profile: () => helperProfileId(this.options.profileId),
+      // It may have changed something all the same: what it lists now is what shows, before anyone hears of the failure.
+      storeFailed: () => (this.helper === helper ? this.listed.read().catch(() => undefined) : undefined)
     })
     this.helper = helper
     this.relayView = undefined
-    this.relayWanted.clear()
-    this.autoAllowed.clear()
-    this.dropRefusals()
-    this.grantWays.reset()
+    this.forgetListed()
     this.lanAccess.reset()
     helper.onEvent((event) => {
       started.pairing.event(event)
@@ -3549,12 +3103,10 @@ export class NetEngineService implements EngineDirectoryPort {
         void started.pairing.reconcileGrants(helper, true, event.ev === 'plus.link').catch(() => undefined)
       }
     })
-    helper.onEvent((event) => this.relayEvent(helper, event))
     helper.onEvent((event) => {
-      if (this.helper === helper && refusalMayChange(event)) this.rereadRefusals()
-    })
-    helper.onEvent((event) => {
-      if (this.helper === helper) this.grantWays.heard(event)
+      if (this.helper !== helper) return
+      if (event.ev === 'relay.state' && this.relayView !== null) this.relayInfo(helper, event.relay)
+      this.listed.heard(event)
     })
     helper.onEvent((event) => {
       if (this.helper !== helper) return
@@ -3569,8 +3121,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.helper = undefined
       this.relayView = undefined
       this.direct.clear()
-      this.dropRefusals()
-      this.grantWays.reset()
+      this.forgetListed()
       this.lanAccess.reset()
       started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)
@@ -3594,24 +3145,14 @@ export class NetEngineService implements EngineDirectoryPort {
     this.plus.attach(helper)
     this.toldName = told
     this.changed()
-    // The helper's tombstones own removal: a route it removed is dropped from what this profile stores for the pairing,
-    // also when a removal was cut off here between the helper's answer and this profile's write. Read before anything
-    // sends the pairing's addresses back to it.
-    if (this.helper === helper)
-      await helper
-        .request('approvals.list')
-        .then((answer) => this.dropRemoved(answer))
-        .catch(() => undefined)
-    // A way being turned on or off when the helper stopped is finished.
-    if (this.helper === helper) this.deviceWays.enforce()
-    // Its relays, and what each pairing's relays need (Phase 3); a helper without them says so once.
-    if (this.helper === helper) this.rereadRelays()
-    // Which devices are cut off for their version, as this helper recorded them (kept across its restarts).
-    if (this.helper === helper) this.rereadRefusals()
-    // Which ways each device that uses this computer may reach it over.
-    if (this.helper === helper) this.grantWays.reread()
+    // Every device as this helper has it, before anything is decided on it.
+    await this.listed.read().catch(() => this.listed.later())
+    if (this.helper !== helper) throw new NetError('peer_offline')
+    // Its own relays; a helper without them says so once.
+    this.relaysLater()
     // A device refused coming in again within the helper's hour between notices raises no event: read on a timer too.
-    if (this.helper === helper) this.tickRefusals(helper)
+    this.listTicker = setInterval(() => this.listed.later(), engineLimits().refusalReadMs)
+    this.listTicker.unref?.()
     if (this.helper === helper) await this.keepShownReach(helper).catch(() => undefined)
     if (this.helper === helper) {
       this.reachKept = helper
@@ -3728,88 +3269,25 @@ export class NetEngineService implements EngineDirectoryPort {
     await front.attach(helper, info)
   }
 
-  private readonly routeChecks = new Map<NodeId, RouteCheck>()
-
-  private routeTargets(device: NetEngineDevice): Map<string, RouteTarget> {
-    const targets = new Map<string, RouteTarget>()
-    targets.set('local', { way: 'lan' })
-    for (const address of storedRoutes([...(device.addresses ?? []), ...(device.approvedAddresses ?? [])])) {
-      // QUIC hole punching needs a relay rendezvous, not an address dial.
-      if (address === QUIC_ROUTE) continue
-      const parsed = parseRoute(address)
-      const way = parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct'
-      // The helper tries only an address's canonical form: a tunnel added by its https:// link is stored without its
-      // port (wss://host/mousse-net/1), and dialled as wss://host:443/mousse-net/1.
-      targets.set(address, { way, address: parsed?.canonical ?? address })
-    }
-    if (device.sshRoute) targets.set('ssh', { way: 'direct', address: device.sshRoute })
-    for (const destination of device.relay?.allowed ?? []) targets.set(destination, { way: 'relay', destination })
-    return targets
-  }
-
-  private async checkRoutes(node: NodeId, entry: RouteCheck, targets: Map<string, RouteTarget>): Promise<void> {
-    const { helper, identity, view } = entry
-    const current = () => this.helper === helper && this.routeChecks.get(node) === entry &&
-      this.started?.peers.serving(node)?.endpoint === identity && !this.started.rt.policy.get(node).blocked
-    try {
-      const { preference } = await helper.request('path.preference', { identity })
-      entry.failures = 0
-      if (preference && typeof preference === 'object') {
-        const saved = preference as RouteTarget
-        view.preferred = [...targets].find(([, t]) => t.way === saved.way &&
-          t.address === saved.address && t.destination === saved.destination)?.[0] ?? 'unavailable'
-        // The preference read and the callback hello can finish in either order.
-        const path = this.started?.sessions.inUse(node)
-        if (current() && path?.reversed && isDirectClient(path) && !helper.holds(identity, 'out')) {
-          void helper.dial(identity, node, 'automatic').catch(() => undefined)
-        }
-      }
-      for (const check of view.checks) {
-        if (!current()) return
-        if (check.standby || entry.activeKeys.has(check.key)) continue
-        try {
-          const { ms } = await helper.request('path.try', { identity, ...targets.get(check.key), activate: false })
-          if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)
-          else check.failed = true
-        } catch (error) {
-          const code = helperCode(error)
-          const reason = typeof (error as { details?: { reason?: unknown } })?.details?.reason === 'string'
-            ? (error as { details: { reason: string } }).details.reason
-            : undefined
-          if (code === 'busy') check.busy = true
-          else if (code === 'no_candidates' || /no candidate answered as this host \(\)/i.test(reason ?? ''))
-            check.notFound = true
-          else {
-            check.failed = true
-            // Its grant here leaves that way out (its Routes on that computer).
-            if (code === 'route_not_allowed') check.refused = true
-          }
-        }
-        if (current()) this.changed()
-      }
-    } catch {
-      // Pairing can publish the device before the helper has stored its peer.
-      // Wake the open panel even if no more connection events arrive.
-      if (!current()) return
-      entry.failures = Math.min(8, entry.failures + 1)
-      for (const check of view.checks) check.busy = true
-    } finally {
-      entry.until = Date.now() + (entry.failures ? Math.min(60_000, 250 * 2 ** entry.failures) : 60_000)
-      if ((entry.failures || view.checks.some(check => check.busy)) && current()) this.changed()
-    }
-  }
-
-  /**
-   * The ways `node` may use to reach this computer (`grants.list[].ways`), and the way of the connection it dialled
-   * here now (one that rides this computer's own dial came over no way of its).
-   */
-  private inbound(node: NodeId, grant: string): NetEngineInbound {
-    const ways = this.grantWays.of(grant)
+  /** The ways `node` may use to reach this computer, and the way of the connection it dialled here now. */
+  private inbound(node: NodeId, device: HelperDevice | undefined): NetEngineInbound {
+    const ways = device?.peer?.ways
+    // One that rides this computer's own dial came over no way of its.
     const dialled = this.require()
       .sessions.openRoutes()
       .find((open) => open.node === node && (open.direction === 'inbound') !== open.reversed)
     const route = deviceRoute(dialled?.route)
-    return { ...(ways ? { ways: openWays(ways) } : {}), ...(route ? { route } : {}) }
+    // Direct QUIC lets nothing in without a relay.
+    return { ...(ways ? { ways: ways.includes('relay') ? ways : ways.filter((way) => way !== 'quic') } : {}), ...(route ? { route } : {}) }
+  }
+
+  /**
+   * The grant a connection let in under `grant` is served by here. A device paired by hand and on the Mousse ID has a
+   * grant of each, and may come in by either: its pairing's is the one its row holds.
+   */
+  private servedGrant(identity: string, grant: string): string {
+    const grants = this.listed.of(identity)?.grants ?? []
+    return grants[0]?.source === 'local' && grants.some((item) => item.grant === grant) ? grants[0].grant : grant
   }
 
   /**
@@ -3837,26 +3315,12 @@ export class NetEngineService implements EngineDirectoryPort {
   async chooseRoute(node: NodeId, key: string): Promise<void> {
     const helper = this.running()
     this.refuseCutOff(node)
-    const device = this.devices().find(d => d.node === node)
     const row = this.require().peers.serving(node)
-    if (!device?.routeChoice || !row) throw new NetError('forbidden')
-    const target = key === 'automatic' ? 'automatic' : this.routeTargets(device).get(key)
-    if (!target) throw new NetError('bad_request')
+    if (!row || !this.devices().find((device) => device.node === node)?.routeChoice) throw new NetError('forbidden')
     try {
-      if (target === 'automatic') await helper.request('path.preference', { identity: row.endpoint, preference: null })
-      try {
-        await helper.dial(row.endpoint, node, target)
-      } catch (error) {
-        // A handoff already owns the candidate slot. Save the choice and let
-        // the selector reconcile it when the current handoff settles.
-        if (target === 'automatic' || helperCode(error) !== 'busy' || this.helper !== helper ||
-            this.require().peers.serving(node)?.endpoint !== row.endpoint) throw error
-        await helper.request('path.preference', { identity: row.endpoint, preference: target })
-      }
+      await helper.dial(row.endpoint, node, { destination: key === 'automatic' ? null : key })
     } finally {
-      // Preferences belong to the endpoint, including any second pairing.
-      for (const [id, entry] of this.routeChecks) if (entry.identity === row.endpoint) this.routeChecks.delete(id)
-      this.changed()
+      await this.listed.read().catch(() => undefined)
     }
   }
 
@@ -3871,8 +3335,6 @@ export class NetEngineService implements EngineDirectoryPort {
   attach(connection: EngineConnection): Promise<void> {
     const started = this.require()
     const row = started.peers.serving(connection.peer)
-    const telling = row ? undefined : started.pairing.tellRemoved(connection)
-    if (telling) return telling
     if (!row || (row.deviceKind && connection.direction === 'outbound')) {
       connection.close('unknown_peer')
       return Promise.reject(new NetError('revoked'))
@@ -4083,9 +3545,9 @@ export class NetEngineService implements EngineDirectoryPort {
    * Which computer needs a Mousse update while `node` is cut off for its version (pair-with-IP design §5): nothing
    * of it is used then, not even a session that outlived the refusal, until a connection agrees a version.
    */
-  cutOff(node: NodeId): 'there' | 'here' | undefined {
+  cutOff(node: NodeId): 'there' | 'here' | 'either' | undefined {
     const row = this.started?.peers.get(node)
-    return row ? needsUpdate(this.refusals?.get(row.endpoint.toLowerCase()), false)?.who : undefined
+    return row ? needsUpdate(this.refusal(row.endpoint), false)?.who : undefined
   }
   /**
    * A device cut off for its version is disabled: what it may do here, its routes and the other direction are not
@@ -4098,10 +3560,11 @@ export class NetEngineService implements EngineDirectoryPort {
     const name = this.started?.peers.get(node)?.name ?? 'The other computer'
     throw new NetError(
       'incompatible_peer',
-      who === 'here' ? `Update Mousse here to use ${name}.` : `${name} needs a Mousse update.`,
+      needsUpdateText(name, who),
       { details: { reason: 'needs_update' } }
     )
-  }  /**
+  }
+  /**
    * Opens one live view of a thread's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
    * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
    */
@@ -4335,15 +3798,13 @@ export function engineOn(home: string): boolean {
   }
 }
 
-/** A helper's refusal of the owner's addresses, as the row's dialog says it. */
-function addressError(error: unknown): unknown {
-  const code = helperCode(error)
-  if (code === 'bad_route' || code === 'forbidden_address')
-    return new NetError('bad_request', "That address can't be dialled.", { details: { reason: code } })
-  if (code === 'needs_relay')
-    return new NetError('bad_request', 'Direct QUIC needs a relay. Add one first.', { details: { reason: code, helper: code } })
-  return error
-}
+/** What would let this computer call a device again when nothing is left to try, by the helper's `missing`. */
+const MISSING_TEXT: ReadonlyArray<readonly [string, string]> = [
+  ['lan_off', 'Turn on Same Wi-Fi or network here, or add another way to connect.'],
+  ['plus_unreachable', 'Mousse ID can’t be reached now.'],
+  ['no_manifest', 'It isn’t on this network, and it named no relay.'],
+  ['slot_not_found', 'It isn’t on this network, and it isn’t at a Mousse relay now.']
+]
 
 const strings = (list: unknown): string[] =>
   Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
@@ -4429,50 +3890,3 @@ function reachError(error: unknown): unknown {
   return error
 }
 
-
-
-type RouteTarget = { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string }
-interface RouteCheck {
-  failures: number
-  identity: string
-  helper: EngineHelper
-  signature: string
-  activeKeys: ReadonlySet<string>
-  until: number
-  view: NonNullable<NetEngineDevice['routeChoice']>
-}
-
-/** Targets already proven by the live connection, so route checks skip re-probing them. */
-function activeRouteKeys(
-  device: Pick<NetEngineDevice, 'route' | 'routeAddress' | 'viaDestination' | 'ssh' | 'sshRoute' | 'dialledThere'>,
-  targets: Map<string, RouteTarget>
-): Set<string> {
-  const keys = new Set<string>()
-  if (!device.route) return keys
-  if (device.route === 'lan' && targets.has('local')) keys.add('local')
-  if (device.dialledThere) return keys
-  if (device.route === 'relay') {
-    const dest = device.viaDestination ? relayDestination(device.viaDestination) : undefined
-    if (dest) {
-      for (const [key, target] of targets) {
-        if (target.way === 'relay' && target.destination && relayDestination(target.destination) === dest) keys.add(key)
-      }
-    }
-    return keys
-  }
-  const identity = (address: string) => parseRoute(address)?.canonical ?? address.trim()
-  if (device.routeAddress) {
-    const active = identity(device.routeAddress)
-    const sshMatch =
-      (device.sshRoute && identity(device.sshRoute) === active) ||
-      (device.ssh && identity(`ssh://${device.ssh}`) === active)
-    if (sshMatch && targets.has('ssh')) keys.add('ssh')
-    for (const [key, target] of targets) {
-      if (target.way !== 'relay' && key !== 'local' && key !== 'ssh' && target.address && identity(target.address) === active)
-        keys.add(key)
-    }
-    return keys
-  }
-  if (device.route === 'ssh' && targets.has('ssh')) keys.add('ssh')
-  return keys
-}

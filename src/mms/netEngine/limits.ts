@@ -184,8 +184,8 @@ export interface EngineLimits {
    * the row says so and offers Retry (design §5.2).
    */
   rowStuckMs: number
-  /** Most addresses the user may add for one paired computer (Add address). */
-  maxManualAddresses: number
+  /** How long adding or choosing one route of a device may take: the helper tries it first. */
+  routeTryDeadlineMs: number
   /**
    * Most invitations open at once, code-free links and Pair with IP codes together (Active invites): they stay open
    * after their dialog closes, so one more asks to revoke one first. The helper keeps its own caps under it.
@@ -224,8 +224,6 @@ export interface EngineLimits {
   pairLinkMaxChars: number
   /** How long adding this computer's own relay (pasting its link, `relay.enroll`) may take: the helper resolves and dials it. */
   relayEnrollDeadlineMs: number
-  /** Most relay routes one device's row asks about at once ("<host> can also be reached through a relay you haven't used before… Allow?"). */
-  relayOffersShown: number
   /** How long a burst of relay events is gathered before the relay lists are read again (once each). */
   relayReadDebounceMs: number
   /** The wait before asking a helper for its relays again when the first ask failed (it may be starting). */
@@ -237,6 +235,8 @@ export interface EngineLimits {
    */
   refusalReadMs: number
   refusalFreshMs: number
+  /** How often the helper is asked to measure a shown device's other routes. */
+  routeMeasureMs: number
   /** How many times the relays are asked for before the app gives up until the next relay event. */
   relayReadTries: number
   /** Plus (Phase 4): after a failed read of the Plus state or the removals at hello, the wait before the next. */
@@ -250,8 +250,6 @@ export interface EngineLimits {
   accessAskMs: number
   /** How long an end here (Remove, Stop) waits for the other computer to say it heard, before the connection closes. */
   accessHeardMs: number
-  /** How often a removed device that was offline is tried again, to tell it that it was removed. */
-  tellRemovedMs: number
   /** The least time between two such requests from this computer to one other computer. */
   accessAskGapMs: number
   /**
@@ -349,7 +347,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   pathSwitchDeadlineMs: 30_000,
   pathDrainMs: 25 * 60_000,
   rowStuckMs: 2 * 60_000,
-  maxManualAddresses: 8,
+  routeTryDeadlineMs: 45_000,
   maxOpenInvites: 8,
   routeTestDeadlineMs: 20_000,
   sshRequestDeadlineMs: 120_000,
@@ -363,17 +361,16 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   cliJoinWaitMs: 16 * 60_000,
   pairLinkMaxChars: 4096,
   relayEnrollDeadlineMs: 60_000,
-  relayOffersShown: 3,
   relayReadDebounceMs: 100,
   relayReadRetryMs: 1_000,
   refusalReadMs: 300_000,
   refusalFreshMs: 10_000,
+  routeMeasureMs: 60_000,
   relayReadTries: 5,
   plusReadRetryMs: 1_000,
   plusReadTries: 5,
   accessAskMs: 2 * 60_000,
   accessHeardMs: 1_000,
-  tellRemovedMs: 60_000,
   accessAskGapMs: 30_000,
   accessPromptGapMs: 20_000,
   accessSeenMs: 60 * 60_000,
@@ -442,7 +439,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   pathSwitchDeadlineMs: 'MOUSSE_NET_ENGINE_PATH_SWITCH_DEADLINE_MS',
   pathDrainMs: 'MOUSSE_NET_ENGINE_PATH_DRAIN_MS',
   rowStuckMs: 'MOUSSE_NET_ENGINE_ROW_STUCK_MS',
-  maxManualAddresses: 'MOUSSE_NET_ENGINE_MAX_MANUAL_ADDRESSES',
+  routeTryDeadlineMs: 'MOUSSE_NET_ENGINE_ROUTE_TRY_DEADLINE_MS',
   maxOpenInvites: 'MOUSSE_NET_ENGINE_MAX_OPEN_INVITES',
   routeTestDeadlineMs: 'MOUSSE_NET_ENGINE_ROUTE_TEST_DEADLINE_MS',
   sshRequestDeadlineMs: 'MOUSSE_NET_ENGINE_SSH_REQUEST_DEADLINE_MS',
@@ -456,17 +453,16 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   cliJoinWaitMs: 'MOUSSE_NET_ENGINE_CLI_JOIN_WAIT_MS',
   pairLinkMaxChars: 'MOUSSE_NET_ENGINE_PAIR_LINK_MAX_CHARS',
   relayEnrollDeadlineMs: 'MOUSSE_NET_ENGINE_RELAY_ENROLL_DEADLINE_MS',
-  relayOffersShown: 'MOUSSE_NET_ENGINE_RELAY_OFFERS_SHOWN',
   relayReadDebounceMs: 'MOUSSE_NET_ENGINE_RELAY_READ_DEBOUNCE_MS',
   relayReadRetryMs: 'MOUSSE_NET_ENGINE_RELAY_READ_RETRY_MS',
   refusalReadMs: 'MOUSSE_NET_ENGINE_REFUSAL_READ_MS',
   refusalFreshMs: 'MOUSSE_NET_ENGINE_REFUSAL_FRESH_MS',
+  routeMeasureMs: 'MOUSSE_NET_ENGINE_ROUTE_MEASURE_MS',
   relayReadTries: 'MOUSSE_NET_ENGINE_RELAY_READ_TRIES',
   plusReadRetryMs: 'MOUSSE_NET_ENGINE_PLUS_READ_RETRY_MS',
   plusReadTries: 'MOUSSE_NET_ENGINE_PLUS_READ_TRIES',
   accessAskMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_MS',
   accessHeardMs: 'MOUSSE_NET_ENGINE_ACCESS_HEARD_MS',
-  tellRemovedMs: 'MOUSSE_NET_ENGINE_TELL_REMOVED_MS',
   accessAskGapMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS',
   accessPromptGapMs: 'MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS',
   accessSeenMs: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_MS',

@@ -8,7 +8,6 @@ import {
   ticketDestinations
 } from '../../shared/netEngine/routes'
 import { packagedBuild } from './limits'
-import type { EnginePeerRow } from './store'
 
 /** 1a's limit on the routes a pairback carries, and on each one's length (1b §1.3 keeps it). */
 export const PAIRBACK_MAX_ROUTES = 8
@@ -149,28 +148,4 @@ export function readJoinHints(answer: Record<string, unknown>): NetEngineJoinHin
       }
     ]
   })
-}
-
-/** An SSH route entry as `peer.addresses.set` takes it (§3.4 step 5). */
-export interface SshRouteEntry {
-  route_id: string
-  selector: string
-  shell: string
-}
-
-/**
- * The owner's routes as `peer.addresses.set` takes them: the addresses as text, then the row's SSH route as
- * `{route_id, selector, shell}` when it was added over SSH and that way is on.
- */
-export function ownerRoutes(
-  row: Pick<EnginePeerRow, 'ssh' | 'waysOff'>,
-  addresses: readonly string[]
-): Array<string | SshRouteEntry> {
-  const ssh = row.waysOff?.ssh ? undefined : row.ssh
-  return [
-    ...addresses,
-    ...(ssh?.routeId && ssh.selector
-      ? [{ route_id: ssh.routeId, selector: ssh.selector, shell: ssh.shell ?? 'sh' }]
-      : [])
-  ]
 }

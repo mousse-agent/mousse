@@ -15,7 +15,7 @@ import {
   type EngineLabel,
   type EngineStream
 } from '../session/transport'
-import type { AppChannel, HandleSink, StreamClass } from './appChannel'
+import { helperCode, type AppChannel, type HandleSink, type StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice, type NetEngineRelayKind } from '../../../shared/netEngine/local'
 
 /**
@@ -479,7 +479,10 @@ export class HelperConnection implements EngineConnection {
   }
 }
 
-/** The pairing a helper identity belongs to, and the grant it holds on this computer. */
+/**
+ * The pairing a helper identity belongs to, and the grant it holds on this computer. Asked by the grant a connection was
+ * let in under, it answers the one the pairing's row holds, which every check of a caller reads.
+ */
 export interface HelperPeers {
   hasAlternates?(identity: string): boolean
   /** `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true. */
@@ -530,6 +533,8 @@ export class EngineHelper {
       name(): string
       /** The profile the endpoint belongs to: a helper started on another profile's endpoint refuses `hello`. */
       profile?(): string
+      /** A request ended with `store_failed`: read the lists again. The caller hears of the failure after it. */
+      storeFailed?(): Promise<void> | undefined
     }
   ) {
     channel.onEvent((event) => this.event(event))
@@ -553,15 +558,15 @@ export class EngineHelper {
   }
 
   /**
-   * The helper's `hello` with this computer's name and profile; answers what it said of itself. Protocol 1.2 (pairing
-   * flow §1): the helper refuses a lower one, and lists in `features` only what depends on how it runs. The app says it
+   * The helper's `hello` with this computer's name and profile; answers what it said of itself. Protocol 1.4
+   * (one record per device): the helper refuses a lower one, and lists in `features` only what depends on how it runs. The app says it
    * takes streams of grants whose role is not `owner` (`grant-roles`): a helper hands those only to an app that said
    * so (§8.4).
    */
   async hello(): Promise<Record<string, unknown>> {
     const profile = this.options.profile?.()
     const answer = await this.channel.request('hello', {
-      proto: [1, 2],
+      proto: [1, 4],
       features: ['grant-roles'],
       name: this.options.name(),
       ...(profile ? { profile } : {})
@@ -578,7 +583,9 @@ export class EngineHelper {
   async dial(
     identity: string,
     node?: NodeId,
-    target?: { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string } | 'automatic'
+    /** The route the owner chose: the same network, one destination, or null for the best one again. `own`: a
+     * connection this computer dials, though the other one's carries its calls. */
+    target?: { destination: string | null } | 'own'
   ): Promise<{ conn?: number; already: boolean }> {
     if (target) {
       const peer = node && this.options.peers.byIdentity(identity, undefined, node)
@@ -590,13 +597,13 @@ export class EngineHelper {
     if (node) this.dialing.set(identity, (this.dialing.get(identity) ?? 0) + 1)
     let answer
     try {
-      answer = target && target !== 'automatic'
-        ? await this.channel.request('path.try', { ...target, identity, activate: true })
+      answer = typeof target === 'object'
+        ? await this.channel.request('peer.route.choose', { identity, destination: target.destination }, engineLimits().routeTryDeadlineMs)
         : await this.channel.request('dial', { identity })
       if (node && typeof answer.conn === 'number') {
         const connection = this.connections.get(answer.conn)
         if (connection?.isOpen()) await this.shareOutbound(connection, identity, node)
-        else this.requested.set(answer.conn, { identity, node, selected: !!target && target !== 'automatic' })
+        else this.requested.set(answer.conn, { identity, node, selected: typeof target === 'object' && !!target.destination })
       }
     } finally {
       if (node) {
@@ -725,7 +732,7 @@ export class EngineHelper {
       conn,
       peer.node,
       direction,
-      grant,
+      grant === undefined ? undefined : peer.grant,
       peer.endpoint,
       role,
       readRoute(event.route),
@@ -824,7 +831,11 @@ export class EngineHelper {
     fields: Record<string, unknown> = {},
     deadlineMs?: number
   ): Promise<Record<string, unknown>> {
-    return this.channel.request(op, fields, deadlineMs)
+    return this.channel.request(op, fields, deadlineMs).catch(async (error) => {
+      // The change may have been made all the same: nobody hears of the failure before the lists were read again.
+      if (helperCode(error) === 'store_failed') await this.options.storeFailed?.()
+      throw error
+    })
   }
 
   /** The helper's events (`approval`, `enrolled`, `join.progress` and the rest). */
@@ -961,7 +972,7 @@ export class EngineHelper {
       conn,
       peer.node,
       direction,
-      grant,
+      grant === undefined ? undefined : peer.grant,
       peer.endpoint,
       role,
       readRoute(event.route)
@@ -1126,7 +1137,7 @@ export class EngineHelper {
           return
         }
         let served = this.reverse.get(event.conn as number)
-        if (!served?.isOpen() || served.grant !== grant)
+        if (!served?.isOpen() || served.grant !== this.options.peers.byIdentity(String(up.identity), grant)?.grant)
           served = this.attachReverse(event.conn as number, up, 'inbound', grant, undefined, 0, role)
         if (!served) {
           this.channel.reset(handle, 'refused')

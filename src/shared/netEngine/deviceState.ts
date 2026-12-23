@@ -10,7 +10,7 @@ export type LinkState =
   /** Nothing connects until it is paired again: it removed this computer, or this computer's old key made the pairing. */
   | { kind: 'pair_again'; why: 'removed_there' | 'key_lost' }
   /** One of the two runs a Mousse too old for the other: `there`, the device; `here`, this computer. */
-  | { kind: 'update'; who: 'there' | 'here' }
+  | { kind: 'update'; who: 'there' | 'here' | 'either' }
   /** Pairing is not finished. `retry`: a person has to continue it; `stuck`: it takes longer than it should. */
   | { kind: 'pairing'; retry: boolean; stuck: boolean }
   /** A certificate was outside its dates, so one of the two clocks is wrong. */

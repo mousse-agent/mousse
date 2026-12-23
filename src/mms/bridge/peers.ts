@@ -68,7 +68,7 @@ export interface EngineDirectoryPort {
    * Its last connection was refused for version (pair-with-IP design §5): `there`, it runs the older Mousse;
    * `here`, this computer does. While it is, nothing of it is used: no client, no threads. Undefined otherwise.
    */
-  cutOff?(node: NodeId): 'there' | 'here' | undefined
+  cutOff?(node: NodeId): 'there' | 'here' | 'either' | undefined
   name(node: NodeId): string | undefined
   client(node: NodeId): BridgeClient
   /** Its one status (`docs/plans/online-status.md`); undefined for no serving pairing. */
@@ -301,7 +301,7 @@ export class PeerDirectory {
   }
 
   /** Which computer needs a Mousse update while `node` is cut off for its version; undefined while it is not. */
-  cutOff(node: NodeId): 'there' | 'here' | undefined {
+  cutOff(node: NodeId): 'there' | 'here' | 'either' | undefined {
     const engine = this.options.engine()
     return engine?.isEngine(node) ? engine.cutOff?.(node) : undefined
   }

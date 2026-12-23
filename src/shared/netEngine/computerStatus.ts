@@ -19,7 +19,7 @@ export interface ComputerStatusFacts {
   /** It still accepts this computer (false after it removed the pairing or refused this device, until it lets it in again). */
   accepted: boolean
   /** Cut off for version: `there`, it runs the older Mousse; `here`, this computer does. */
-  cutOff?: 'there' | 'here'
+  cutOff?: 'there' | 'here' | 'either'
 }
 
 /**
@@ -60,7 +60,7 @@ export type ComputerStatus =
   | (StatusBase & { kind: 'connecting' })
   | (StatusBase & { kind: 'offline' })
   /** Nothing of it is used until one side updates. */
-  | (StatusBase & { kind: 'update'; side: 'there' | 'here' })
+  | (StatusBase & { kind: 'update'; side: 'there' | 'here' | 'either' })
   /** It no longer accepts this computer. */
   | (StatusBase & { kind: 'denied' })
   /**

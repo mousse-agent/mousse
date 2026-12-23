@@ -16,7 +16,6 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.join.code',
   'netEngine.retry',
   'netEngine.route.choose',
-  // Which ways one device may use to reach this computer (its grant's ways)
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',
@@ -61,9 +60,6 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.relay.enroll',
   'netEngine.relay.remove',
   'netEngine.relay.rotate',
-  'netEngine.relay.allow',
-  'netEngine.relay.disallow',
-  'netEngine.relay.dismiss',
   // The other direction of a one-way pairing: ask for it, cancel that, answer a request, or let it in from here
   'netEngine.access.ask',
   'netEngine.access.cancel',
@@ -299,10 +295,11 @@ export type NetEngineDeviceState =
   | 'removing'
 
 /**
- * How the other side ended a pairing: `removed_there`, it removed this computer; `signed_out_there`, it left the
- * Mousse ID account that linked the two.
+ * How a pairing ended without this owner: `removed_there`, the other side removed this computer; `signed_out_there`, it
+ * left the Mousse ID account that linked the two; `updated`, it was made before devices were kept as they are now, and
+ * they pair once more.
  */
-export type NetEngineEndedWhy = 'removed_there' | 'signed_out_there'
+export type NetEngineEndedWhy = 'removed_there' | 'signed_out_there' | 'updated'
 
 /**
  * How a pairing this computer asked for ended before there was one: `declined`, the other side said no; `link_over`,
@@ -347,7 +344,7 @@ export interface NetEngineDevice {
   state: NetEngineDeviceState
   /** Whether a connection to it is up and ready for calls. */
   online: boolean
-  /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
+  /** It doesn't let this computer in: only pairing again (or Remove) helps. */
   notAccepted?: boolean
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
@@ -369,13 +366,10 @@ export interface NetEngineDevice {
    * and presses Retry.
    */
   sshParked?: NetEngineSshParked
-  /** Addresses added for it by hand (routes of any owner kind); none means it is found on the local network. */
-  addresses?: string[]
-  /**
-   * The pairing ticket's tailnet, internet and tunnel hints the person approved at Connect, as routes: dialled after
-   * the same network, so they show as fallbacks. Not the ones under `addresses`.
-   */
-  approvedAddresses?: string[]
+  /** In a sentence, why this computer can't call it now and what helps, when its helper knows. */
+  outWhy?: string
+  /** Every route this computer has to it, as its helper keeps them. The same network is looked at without one. */
+  routes?: NetEngineDeviceRoute[]
   /**
    * The class of the route its connection runs over now (`conn.up.route`), while one is up; `relay` through one,
    * `quic` on a Direct QUIC path punched from a relayed session.
@@ -406,28 +400,13 @@ export interface NetEngineDevice {
    * per kind (helper feature `direct-status`).
    */
   directMisses?: NetEngineDirectMiss[]
-  /** Keys match the selectable route rows. Absence means this pairing cannot initiate a route. */
-  routeChoice?: {
-    preferred?: string
-    /** `refused`: it failed because the other computer doesn't let this one in over that way (`route_not_allowed`). */
-    checks: Array<{
-      key: string
-      ms?: number
-      failed?: boolean
-      busy?: boolean
-      standby?: boolean
-      notFound?: boolean
-      refused?: boolean
-    }>
-  }
-  /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
-  offered?: string[]
-  /** How it last said it can be reached: addresses among `addresses` that nobody typed, and the ways it turned off. */
-  reach?: import('../net/local').BridgeReach
+  /**
+   * The owner may pick the route used first (`netEngine.route.choose`): `preferred` is the one picked, a route's key or
+   * `lan`. Unset: this computer doesn't pick (it doesn't dial the device, or can't now).
+   */
+  routeChoice?: { preferred?: string }
   /** Its SSH route as the owner typed it (`user@host` or an alias), when one was set up for it over SSH. */
   ssh?: string
-  /** The address the helper dials that SSH route by (`ssh://mousse-<route id>`), as `routeAddress` names it. */
-  sshRoute?: string
   /** It was added over SSH (§3.4): one way only, until a Send link adds the other direction. */
   source?: 'ssh'
   /**
@@ -444,9 +423,11 @@ export interface NetEngineDevice {
   inUnused?: true
   /** The ways turned off for it on this computer (`netEngine.way.set`), which can be turned on again. */
   waysOff?: DeviceWay[]
+  /** The ways it turned off for this computer on its own side, as it last said. */
+  offThere?: DeviceWay[]
   /**
    * How it may reach this computer, while it holds a grant here (it uses this computer): kept apart from the routes
-   * this computer dials it on (`addresses`, `routeChoice`, `route`).
+   * this computer dials it on (`routes`, `routeChoice`, `route`).
    */
   inbound?: NetEngineInbound
   /** A Send link it consented to did not finish (no code confirmed, or the outcome was lost): Retry or Remove. */
@@ -461,12 +442,31 @@ export interface NetEngineDevice {
   needsUpdate?: NetEngineNeedsUpdate
 }
 
+/** One route to a device, as the helper keeps it. */
+export interface NetEngineDeviceRoute {
+  /** What `netEngine.route.choose` and `netEngine.route.remove` take: `tcp://…`, `wss://…`, `ssh://mousse-<id>`, … */
+  key: string
+  way: GrantWay
+  /** `active`: dialled; `offered`: waits for the owner's Use; `disabled`: kept, not dialled. */
+  status: 'active' | 'offered' | 'disabled'
+  /** Who named it: this computer's owner, or the device itself. Unset: the pairing, or it was found. */
+  from?: 'owner' | 'device'
+  /** Its last round trip, ms. */
+  ms?: number
+  /** Why its last try failed (the helper's code; never shown as it is). */
+  failed?: string
+  /** It is being tried now. */
+  checking?: true
+  /** A relay: whose it is. */
+  relayKind?: NetEngineRelayKind
+}
+
 /**
- * The ways a device may use to reach this computer (`grants.list[].ways`), and the way it came in on now. Only the
- * helper enforces them: a connection that arrives another way is refused (`route_not_allowed`).
+ * The ways a device may use to reach this computer, and the way it came in on now. Only the helper enforces them: a
+ * connection that arrives another way is refused (`route_not_allowed`).
  */
 export interface NetEngineInbound {
-  /** Its grant's ways, in `GRANT_WAYS` order; empty once its last one was turned off. Undefined until the helper has listed them. */
+  /** The ways that are on for it; empty once its last one was turned off. Undefined until the helper has listed them. */
   ways?: GrantWay[]
   /** The way of the connection it dialled to this computer, while one is up. */
   route?: GrantWay
@@ -474,10 +474,10 @@ export interface NetEngineInbound {
 
 /**
  * A device cut off for its version (pair-with-IP design §5): `there`, it runs the older Mousse; `here`, this computer
- * does. It clears once a connection with it agrees a version. `told` once its one notice was shown.
+ * does; `either`, the two are too far apart to tell. It clears once a connection with it agrees a version. `told` once its one notice was shown.
  */
 export interface NetEngineNeedsUpdate {
-  who: 'there' | 'here'
+  who: 'there' | 'here' | 'either'
   /** When the refusal was recorded, ms since 1970. */
   since: number
   told?: true
@@ -509,18 +509,8 @@ export interface NetEngineAccessAsk {
  */
 export type NetEngineRelayKind = 'mousse' | 'own' | 'other'
 
-/** What a device's row shows about relays (Phase 3 §B.5, §B.11). */
+/** What a device's row shows about relays beside its routes (Phase 3 §B.5, §B.11). */
 export interface NetEngineDeviceRelay {
-  /**
-   * Relay destinations it can be reached through that wait for Allow (`relay://host:port`, or a Mousse relay's
-   * `mousse-relay:<id>` key): relays this computer has never trusted. A Mousse relay a device on the owner's Mousse ID
-   * account offers is allowed without asking.
-   */
-  offered?: string[]
-  /** Relay destinations allowed for it (by a ticket, the owner or Allow) that can be taken back. */
-  allowed?: string[]
-  /** Whose each offered or allowed relay is, by destination, as the helper says. */
-  kinds?: Record<string, NetEngineRelayKind>
   /** The relay info it sent (its manifest) has expired: its routes are tried last until it sends new info. */
   stale?: boolean
   /**
@@ -692,8 +682,7 @@ export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
   (NET_ENGINE_WAYS as readonly unknown[]).includes(value)
 
 /**
- * The ways a grant may let its device reach this computer (`grants.list[].ways`, `grant.set_ways`), in the helper's
- * order. `quic` is punched through a relay connection, so it works only with `relay`.
+ * The ways a device and this computer may connect by (`peers.list[].ways`, `peer.set_ways`), in the helper's order. `quic` is punched through a relay connection, so it works only with `relay`.
  */
 export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
 export type GrantWay = (typeof GRANT_WAYS)[number]
@@ -878,8 +867,13 @@ export interface NetEngineAccountPhone {
 
 /** Account trust as the helper sees it (`account.status`). */
 export interface NetEngineAccount {
-  /** `off`, `signed_out`, `unsupported`, `active`, `key_changed`, `error`, or a newer word. */
+  /**
+   * `off`, `signed_out`, `unsupported`, `active`, `kept` (Mousse can't be reached, and the last list stays in force),
+   * `key_changed`, `error` (no list is in force; its phones and computers are the last ones known), or a newer word.
+   */
   state: string
+  /** With `kept`: when the list in force was made, ms since 1970. */
+  keptSince?: number
   phones: NetEngineAccountPhone[]
   /**
    * The account's other computers, for "Also allow on" on a phone's card (account trust §16). Only while the helper

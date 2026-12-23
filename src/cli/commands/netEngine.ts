@@ -248,6 +248,12 @@ const STATE_TEXT: Record<string, string> = {
   removing: 'Removing'
 }
 
+/** Where this computer dials a device: its addresses and tunnels. `typed`: only those its owner added. */
+const addressesOf = (device: NetEngineDevice, typed = false): string[] =>
+  (device.routes ?? [])
+    .filter((route) => route.status === 'active' && /^(tcp|wss):/.test(route.key) && (!typed || route.from === 'owner'))
+    .map((route) => route.key)
+
 function deviceLine(device: NetEngineDevice): string[] {
   const state = device.notAccepted
     ? `${device.name} removed this computer's access`
@@ -256,7 +262,7 @@ function deviceLine(device: NetEngineDevice): string[] {
       : device.unreachable === 'out'
         ? "This computer can't reach it"
         : (STATE_TEXT[device.state] ?? device.state)
-  return [device.name, device.shortId, state, (device.addresses ?? []).join(' ')]
+  return [device.name, device.shortId, state, addressesOf(device).join(' ')]
 }
 
 export function statusText(status: NetEngineStatus): string {
@@ -365,14 +371,17 @@ export async function executeNetEngineCommand(
   }
 }
 
-/** Sets the addresses this computer dials a device at to exactly `routes`: the others go, the new ones are added. */
+/**
+ * Sets the addresses its owner added for a device to exactly `routes`: the others go, the new ones are added. One that
+ * doesn't answer now is kept all the same, unless another computer answers there.
+ */
 async function addresses(
   request: Extract<NetEngineCliRequest, { kind: 'addresses' }>,
   client: NetEngineCliClient,
   io: NetEngineCliIO
 ): Promise<number> {
   const device = findDevice((await status(client)).devices, request.device)
-  const had = device.addresses ?? []
+  const had = addressesOf(device, true)
   for (const address of had)
     if (!request.routes.includes(address))
       await client.request(NET_ENGINE_CLI_METHODS.routeRemove, { node: device.node, destination: address })
@@ -381,10 +390,12 @@ async function addresses(
     if (!had.includes(address))
       value = await client.request<NetEngineStatus>(NET_ENGINE_CLI_METHODS.addressAdd, {
         node: device.node,
-        address
+        address,
+        offline: true
       })
   value ??= await status(client)
-  const now = value.devices.find((row) => row.node === device.node)?.addresses ?? []
+  const row = value.devices.find((item) => item.node === device.node)
+  const now = row ? addressesOf(row, true) : []
   io.emit(
     { node: device.node, addresses: now },
     now.length
