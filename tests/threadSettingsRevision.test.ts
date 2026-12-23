@@ -133,7 +133,7 @@ describe('a send bound to what was shown (expect)', () => {
       await waiting
       if (reason === 'Stop') {
         await call('orchestrator.abort', { threadId: thread.id })
-        await expect(sending).rejects.toThrow('cannot start (cancelled)')
+        await expect(sending).rejects.toThrow('The thread was stopped before this message started.')
       } else {
         await expect(sending).rejects.toMatchObject({ code: 'thread_busy' })
       }

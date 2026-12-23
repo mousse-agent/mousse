@@ -12368,6 +12368,8 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       if (error instanceof RunStoreError && error.code === 'stale_write') this.staleRuns.add(runId)
       const status = engine.getRun(runId)?.status ?? 'missing'
+      // Whoever waits for the message's answer is told of the Stop, in words for a person.
+      if (status === 'cancelled') throw new DomainRpcError('thread_stopped', 'The thread was stopped before this message started.', { runId })
       throw new Error(`Run ${runId} cannot start (${status}): ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -17778,12 +17780,7 @@ export class OrchestratorService extends EventEmitter {
         const shutdown = this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)
         if (waited === 'aborted' && shutdown && !(run && TERMINAL_RUN_STATUSES.has(run.status))) return requeueUnstarted()
         // A Stop, a delegation cancel, or the caller giving up (a phone send that disconnected, a time limit).
-        try {
-          return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
-        } catch (error) {
-          // Whoever waits for the message's answer is told of the Stop, not that a cancelled run cannot start.
-          throw waited === 'stopped' ? new DomainRpcError('thread_stopped', 'The thread was stopped before this message started.', { threadId: session.threadId }) : error
-        }
+        return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
       }
     }
 
