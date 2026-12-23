@@ -15,6 +15,7 @@ import {
   listPendingQueue,
   listVisibleQueue,
   listTurnMessages,
+  markSentNow,
   mergeSettleNotice,
   normalizeQueuedMessages,
   promoteQueuedMessageToSteer,
@@ -406,6 +407,13 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(result.item).toMatchObject({ origin: agent, permissionMode: 'ask' })
       expect(result.item.runId).toBeUndefined()
       expect(editQueuedMessage([owned], first.id, { content: 'x' }).item.runId).toBe('run-queued')
+    })
+
+    it('ends a Send now when an agent replaces the text, not when a person edits it', () => {
+      const { items, first } = seed()
+      const sent = markSentNow(items, first.id)
+      expect(editQueuedMessage(sent, first.id, { content: 'new words', origin: agent, dropRun: true }).item).not.toHaveProperty('sentNow')
+      expect(editQueuedMessage(sent, first.id, { content: 'new words' }).item.sentNow).toBe(true)
     })
 
     it('a null origin makes the message a person\'s again, keeps the mode limit, and drops the run made for the agent message', () => {
