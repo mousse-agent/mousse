@@ -338,4 +338,20 @@ describe('bot browser human handoff waiting', () => {
     expect(f.store.activation(w2.workId)).toMatchObject({ status: 'failed', endReason: 'browser_gone' })
     expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_close')?.browserAsk?.status).toBe('closed')
   })
+
+  it("hears of the owner's messages, which give the bot the tabs its owner used, and of nothing else that starts a turn", async () => {
+    const wrote: string[] = []
+    const f = botFixture({ browser: { closeBot: async () => undefined, forgetBot: async () => undefined, ownerWrote: (botId) => { wrote.push(botId) } } })
+    openFixtures.push(f)
+    const { botId, firstActivation } = await createBot(f)
+    const chatTurn = await start(f, firstActivation, 1)
+    wrote.length = 0
+    await makeWork(f, botId, firstActivation)
+    await finish(f, chatTurn.payload, 'completed', { text: 'On it.' })
+    await flush()
+    expect(wrote).toEqual([])
+    await f.bots.service.send({ botId, text: 'Do this here', clientRequestId: 'do-this-here-01' })
+    await flush()
+    expect(wrote).toEqual([botId])
+  })
 })

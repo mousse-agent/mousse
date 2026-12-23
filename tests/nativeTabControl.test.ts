@@ -78,7 +78,7 @@ it('drops pending input on navigation and host replacement even when the same ta
   tab.takeOver(phone.signal, tab.current.epoch)
   const old = tab.current.epoch
   const pending = tab.humanInput(phone.signal, old)
-  controls.reconcile([{ id: 'a', documentVersion: 2 }])
+  controls.reconcile([{ id: 'a', documentVersion: 2, pageCount: 1 }])
   expect(pending.aborted).toBe(true)
   expect(controls.matching('a', 1)).toBeUndefined()
   expect(controls.matching('a', 2)).toBe(tab)
@@ -124,4 +124,57 @@ it('carries an open ask through take-over until explicitly resumed, and never an
   expect(() => tab.answer(holder.signal, tab.current.epoch, ask!.askId)).toThrow()
   tab.handBack(holder.signal, tab.current.epoch)
   expect(tab.current).toMatchObject({ kind: 'agent', runId: 'run' })
+})
+
+it('keeps what happened on the page, and whose the next one is, until the page itself moves on', () => {
+  const phone = new AbortController()
+  const controls = new TabControls()
+  const at = (pageCount: number, documentVersion = pageCount) => controls.reconcile([{ id: 'a', documentVersion, pageCount }])
+  const tab = controls.observe('a', 1)
+  tab.claim('run')
+  tab.pageShown()
+  expect(tab.page).toEqual({ loadedByRun: 'run', touched: false, typed: false })
+  tab.page.typed = true
+  // A link within the page is another document version, not another page.
+  at(1, 2)
+  expect(tab.page.typed).toBe(true)
+  tab.takeOver(phone.signal, tab.current.epoch)
+  tab.handBack(phone.signal, tab.current.epoch)
+  expect(tab.page).toEqual({ loadedByRun: 'run', touched: true, typed: true })
+  // Handed back, then sent by the run: the page that comes is the run's, even just after it ended.
+  tab.endRun('run')
+  at(2)
+  expect(tab.page).toEqual({ loadedByRun: 'run', touched: false, typed: false })
+  // A person's next page is theirs, though they have left it.
+  tab.takeOver(phone.signal, tab.current.epoch)
+  tab.handBack(phone.signal, tab.current.epoch)
+  at(3)
+  expect(tab.page).toEqual({ touched: true, typed: false })
+})
+
+it('starts a tab a page opened as its next page, and one used before it was known as a person\'s', () => {
+  const controls = new TabControls()
+  const tab = controls.observe('a', 1)
+  tab.claim('run')
+  controls.reconcile([
+    { id: 'a', documentVersion: 1, pageCount: 1 }, { id: 'popup', documentVersion: 2, pageCount: 2, openerId: 'a' },
+    { id: 'blank', documentVersion: 1, pageCount: 1 }, { id: 'used', documentVersion: 4, pageCount: 3 }
+  ])
+  expect(controls.get('popup')?.page).toEqual({ loadedByRun: 'run', touched: false, typed: false })
+  expect(controls.get('blank')?.page).toEqual({ touched: false, typed: false })
+  expect(controls.get('used')?.page.touched).toBe(true)
+})
+
+it('a message gives back a tab a person used on their own, not one they took from a run', () => {
+  const desk = new AbortController()
+  const own = new TabControl()
+  own.takeOver(desk.signal, own.current.epoch)
+  own.handBackOwn()
+  expect(own.current.kind).toBe('idle')
+  expect(own.page.touched).toBe(true)
+  const taken = new TabControl()
+  taken.claim('run')
+  taken.takeOver(desk.signal, taken.current.epoch)
+  taken.handBackOwn()
+  expect(taken.current).toMatchObject({ kind: 'human', interrupted: 'run' })
 })

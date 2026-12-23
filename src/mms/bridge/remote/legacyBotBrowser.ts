@@ -356,6 +356,10 @@ const KEYS: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
 const POINTED: ReadonlySet<string> = new Set(['click', 'scroll', 'pointer'])
 const pageKey = (tabId: string, documentVersion: number): string => `${tabId}.${documentVersion}`
 const focusKey = (focus: BrowserHostFocus | undefined): string | undefined => (focus ? `${focus.kind}:${focus.generation}` : undefined)
+/** Why a hold ended on its own: the tab closed, a message to the agent gave it back, or someone else took it. */
+const lostTo = (state: TabControl['current'] | undefined): LegacyHoldEnd =>
+  !state || state.kind === 'closed' ? 'tab-closed' : state.kind === 'idle' ? 'expired' : 'taken'
+
 const sleep = (ms: number, signal: AbortSignal, wake?: (resume: () => void) => void): Promise<void> =>
   new Promise((resolve) => {
     const done = (): void => {
@@ -502,7 +506,7 @@ export class LegacyBrowsers {
       if (hold.ended) return
       const state = control.current
       if (state.kind !== 'human' || state.connection !== hold.owner.signal) {
-        this.endHold(hold, state.kind === 'closed' ? 'tab-closed' : 'taken', false)
+        this.endHold(hold, lostTo(state), false)
         return
       }
       watched = control.changeSignal
@@ -544,7 +548,7 @@ export class LegacyBrowsers {
     const control = this.options.source()?.controls.get(hold.tabId)
     const state = control?.current
     if (state?.kind === 'human' && state.connection === hold.owner.signal) return control
-    this.endHold(hold, !control || state?.kind === 'closed' ? 'tab-closed' : 'taken', false)
+    this.endHold(hold, lostTo(state), false)
     return undefined
   }
 

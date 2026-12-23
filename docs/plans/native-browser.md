@@ -13,7 +13,7 @@ A bot opens a tab on the host PC. A phone must see it before anyone opens the de
 
 ## Desktop control
 
-A free tab accepts local input immediately. When an agent or another viewer holds it, Electron places a transparent input shield above the native view. **Take over** in the panel or PiP transfers control to the current window page. **Hand back** lets an interrupted run continue after observing again. Reloading the window ends the takeover and leaves that run paused.
+A free tab accepts local input immediately, and the first click or key takes it for this window (`browser.host.control`, `used`), so no agent takes the keyboard halfway through a word. When an agent or another viewer holds it, Electron places a transparent input shield above the native view. **Take over** in the panel or PiP transfers control to the current window page. **Hand back** lets an interrupted run continue after observing again. Reloading the window ends the takeover and leaves that run paused.
 
 Main sends the current document version with the control epoch. If the service first notices a navigation during takeover, it checks that the desktop already showed that document and that the prior epoch still matches. A later navigation or change of holder requires a fresh request.
 
@@ -25,7 +25,9 @@ The viewer calls `bots.browser.control` with the displayed tab ID, document vers
 
 ## Agent and viewer handoff
 
-An authorized run uses `browser_open` to open a new address, `browser_tabs` to select one of its thread’s tabs, `browser_observe` to see it and `browser_act` for a click, scroll, text or a key. The model uses pixels of the observed picture. The host checks the document version again before dispatching input. Read-only observations do not claim a tab.
+An authorized run uses `browser_open` to load an address and see the page, `browser_tabs` to select or close one of its thread’s tabs, `browser_observe` to see it and `browser_act` for a click, scroll, text or a key. The model uses pixels of the observed picture. The host checks the document version again before dispatching input. Read-only observations do not claim a tab.
+
+An agent loads an address over a page only if it brought that page up itself, in the same run, and nobody used it. Anything else gets a tab of its own. The pages a run leaves close when a later run that browsed ends. `AgentBrowser.kept` decides both, from what main reports of the tab (`openedBy`, `pageCount`, `onScreen`) and what `TabControl` keeps of the page (`loadedByRun`, `touched`, `typed`). [bots.md](../bots.md) has the full rule under "Tabs of its own".
 
 With the picture comes the page's visible text and, in brackets, what its fields hold: typed text, passwords, the chosen option, `[x]` or `[ ]` for a checkbox. A saved sign-in password never reaches the agent this way: in the page Mousse typed it in, everything typed reads as `[hidden]` until the page is loaded anew. In any tab on a site it was typed on, password fields read as `[hidden]` and the password itself is dotted out. Frames are not read.
 

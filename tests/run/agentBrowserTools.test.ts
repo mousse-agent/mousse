@@ -35,6 +35,12 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   let readGate: Promise<void> | undefined
   const downloads = new Map<string, import('../../src/shared/browserHostTransport').BrowserHostDownloads>()
   const pageText = new Map<string, { text: string; truncated?: boolean }>()
+  /** Tabs whose page objects to being left (unsaved input). */
+  const unsaved = new Set<string>()
+  const went: string[] = []
+  /** Pages asked for stay on their way (`pendingUrl`) until `arrive`. */
+  let slow = false
+  const show = (tab: BrowserHostLiveTab, url: string) => Object.assign(tab, { url, pendingUrl: undefined, loading: false, documentVersion: tab.documentVersion + 1, pageCount: tab.pageCount + 1 })
   let captureError: { code: string; message: string } | undefined
   let captureOverride: ((tab: BrowserHostLiveTab) => Partial<import('../../src/shared/browserHostTransport').BrowserHostFrame>) | undefined
   let captureCount = 0
@@ -66,7 +72,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
           if (openGate) await openGate
           opened.push(message.params)
           events.push(`open ${message.params.threadId}`)
-          const tab: BrowserHostLiveTab = { id: `tab-${++next}`, threadId: message.params.threadId, url: message.params.url ?? '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 }
+          const tab: BrowserHostLiveTab = { id: `tab-${++next}`, threadId: message.params.threadId, url: message.params.url ?? '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: message.params.openedBy, pageCount: 1 }
           tabs.push(tab)
           ok({ tab: { ...tab } })
           return
@@ -109,6 +115,19 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
           } })
           return
         }
+        case 'navigate': {
+          const { tabId, to, documentVersion } = message.params
+          const tab = tabs.find((entry) => entry.id === tabId)
+          if (tab?.documentVersion !== documentVersion) return fail('stale_document', 'The page changed')
+          const left = !unsaved.has(tabId)
+          if (left && 'url' in to) {
+            went.push(`${tabId} ${to.url}`)
+            if (slow) Object.assign(tab, { pendingUrl: to.url, loading: true })
+            else show(tab, to.url)
+          }
+          ok({ navigated: { tabId, left } })
+          return
+        }
         case 'closeTab': {
           closed.push(message.params.tabId)
           const index = tabs.findIndex((entry) => entry.id === message.params.tabId)
@@ -143,7 +162,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   let captureRelease: (() => void) | undefined
   let readRelease: (() => void) | undefined
   return {
-    tabs, inputs, opened, cancels, closed, forgotten, downloads, pageText, lifetime, events, hostSessionId: attachedAs,
+    tabs, inputs, opened, cancels, closed, went, unsaved, forgotten, downloads, pageText, lifetime, events, hostSessionId: attachedAs,
     captureCount: () => captureCount,
     captureObserveFlags: () => captureObserveFlags,
     readCount: () => readCount,
@@ -158,12 +177,18 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
     releaseRead: () => { readRelease?.(); readGate = undefined },
     holdOpen: () => { openGate = new Promise((resolve) => { openRelease = resolve }) },
     releaseOpen: () => { openRelease?.(); openGate = undefined },
-    navigate: (id: string) => { tabs.find((tab) => tab.id === id)!.documentVersion += 1 },
+    navigate: (id: string) => { const tab = tabs.find((entry) => entry.id === id)!; show(tab, tab.url) },
+    loadSlowly: () => { slow = true },
+    arrive: (id: string) => { const tab = tabs.find((entry) => entry.id === id)!; show(tab, tab.pendingUrl!) },
     close: (id: string) => { tabs.splice(tabs.findIndex((tab) => tab.id === id), 1) },
     hold: () => { held = new Promise((resolve) => { holdInput = resolve }) },
     release: () => { holdInput?.(); held = undefined }
   }
 }
+
+/** A tab on the host that no agent opened. */
+const tabOf = (threadId: string, id: string, url = ''): BrowserHostLiveTab =>
+  ({ id, threadId, url, title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
 
 /** The phone's control of a bot's tabs (`bots.browser.view` and `bots.browser.control`) over the same transport. */
 function phone(transport: BrowserHostTransport, owns: (threadId: string) => boolean) {
@@ -195,7 +220,7 @@ describe('agent browser tools', () => {
     fx = undefined
   })
 
-  const setup = async (options: { readOnlyTurn?: boolean; readOnlyChild?: boolean; toolImages?: boolean; threads?: Record<string, BrowserThreadFacts>; onPersonClosed?: (event: { threadId: string; tabId: string; runId: string | null }) => void } = {}) => {
+  const setup = async (options: { readOnlyTurn?: boolean; readOnlyChild?: boolean; toolImages?: boolean; threads?: Record<string, BrowserThreadFacts>; onPersonClosed?: (event: { threadId: string; tabId: string; runId: string }) => void } = {}) => {
     fx = delegationFixture()
     const threads: Record<string, BrowserThreadFacts> = options.threads ?? {
       parent: { id: 'parent' },
@@ -263,7 +288,7 @@ describe('agent browser tools', () => {
     const targets: Array<[string, string | null]> = []
     browser.onTargetChanged((thread, tab) => targets.push([thread, tab]))
     const { tab } = await ok('parent', 'browser_open', { url: 'https://example.org/' })
-    expect(host.opened).toEqual([{ threadId: 'parent', session: { kind: 'thread' }, url: 'https://example.org/' }])
+    expect(host.opened).toEqual([{ threadId: 'parent', session: { kind: 'thread' }, openedBy: 'agent', url: 'https://example.org/' }])
     expect(tab).toMatchObject({ id: 'tab-1', url: 'https://example.org/', holder: 'you', target: true })
     expect(browser.target('parent')).toBe('tab-1')
     expect(targets).toEqual([['parent', 'tab-1']])
@@ -284,23 +309,346 @@ describe('agent browser tools', () => {
     ])
   })
 
-  it('a second browser_open opens another tab at a new address and moves the target', async () => {
-    const { ok, start, browser } = await setup()
-    await start('parent')
-    await ok('parent', 'browser_open', { url: 'https://example.org/' })
-    const { tab } = await ok('parent', 'browser_open', { url: 'https://example.com/next' })
-    expect(tab).toMatchObject({ id: 'tab-2', url: 'https://example.com/next' })
-    expect(browser.target('parent')).toBe('tab-2')
-    await ok('parent', 'browser_tabs', { select: 'tab-1' })
-    expect(browser.target('parent')).toBe('tab-1')
+  describe('which tab an address opens in, and which close', () => {
+    const LEASE = 'bl_desktopwindowpage1'
+    /** The person at the desktop app: their click or key in a page (`used`), and its Take over and Give back buttons. */
+    const desk = (at: Awaited<ReturnType<typeof setup>>, op: 'used' | 'take' | 'release', threadId: string, tabId: string, documentVersion = at.host.tabs.find((tab) => tab.id === tabId)!.documentVersion) =>
+      at.transport.desktopControl('main', 'p1', 1, parseBrowserHostControlParams({ hostSessionId: at.host.hostSessionId, lease: LEASE, op, threadId, tabId, documentVersion,
+        ...(op === 'used' ? {} : { epoch: at.transport.controls.get(tabId)!.current.epoch }) })!)
+    const uses = (at: Awaited<ReturnType<typeof setup>>, threadId: string, tabId: string, documentVersion?: number) => desk(at, 'used', threadId, tabId, documentVersion)
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 10))
+    const ids = (host: { tabs: BrowserHostLiveTab[] }) => host.tabs.map((tab) => tab.id)
+    /** One piece of work of its own, from its first call to its end and what that closes. */
+    const works = async (at: Awaited<ReturnType<typeof setup>>, threadId: string, work: () => Promise<unknown>) => {
+      await at.start(threadId)
+      await work()
+      at.end(threadId)
+      await settled()
+    }
+
+    it('five sites in one run share one tab, and each open shows its page', async () => {
+      const { ok, start, host } = await setup()
+      await start('parent')
+      for (const n of [1, 2, 3, 4, 5]) {
+        const seen = await ok('parent', 'browser_open', { url: `https://site${n}.example/` })
+        expect(seen).toMatchObject({ actionable: true, tab: { id: 'tab-1', url: `https://site${n}.example/`, holder: 'you', target: true } })
+        expect(seen.note).toBeUndefined()
+      }
+      expect(ids(host)).toEqual(['tab-1'])
+      // The picture it came with is enough to act on.
+      await ok('parent', 'browser_act', { action: 'click', x: 1, y: 1 })
+    })
+
+    it('never answers with the page it replaces, and says when the new one is still on its way', async () => {
+      const { ok, call, start, host, browser } = await setup()
+      await start('parent')
+      await ok('parent', 'browser_open', { url: 'https://one.example/' })
+      host.loadSlowly()
+      const next = ok('parent', 'browser_open', { url: 'https://two.example/' })
+      await vi.waitFor(() => expect(host.tabs[0]!.pendingUrl).toBe('https://two.example/'))
+      await settled()
+      host.arrive('tab-1')
+      expect(await next).toMatchObject({ actionable: true, tab: { url: 'https://two.example/' } })
+
+      vi.useFakeTimers()
+      try {
+        const never = call('parent', 'browser_open', { url: 'https://three.example/' })
+        await vi.advanceTimersByTimeAsync(9_000)
+        const seen = JSON.parse((await never).text)
+        expect(seen).toMatchObject({ actionable: false, tab: { pendingUrl: 'https://three.example/' }, note: expect.stringMatching(/not come up yet/) })
+        expect(seen.text).toBeUndefined()
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(browser.target('parent')).toBe('tab-1')
+    })
+
+    it('opens while a device is taking its own picture of the tab', async () => {
+      const { ok, start, host, transport } = await setup()
+      await start('parent')
+      await ok('parent', 'browser_open', { url: 'https://one.example/' })
+      host.holdCapture()
+      const watching = transport.captureFrame('parent', 'tab-1')
+      const next = ok('parent', 'browser_open', { url: 'https://two.example/' })
+      await settled()
+      host.releaseCapture()
+      await watching
+      expect(await next).toMatchObject({ actionable: true, tab: { id: 'tab-1', url: 'https://two.example/' } })
+    })
+
+    it('opens beside the page when asked, and past four of them over the one left longest ago', async () => {
+      const { ok, start, host } = await setup()
+      await start('parent')
+      for (const n of [1, 2, 3, 4]) await ok('parent', 'browser_open', { url: `https://site${n}.example/`, newTab: true })
+      expect(ids(host)).toEqual(['tab-1', 'tab-2', 'tab-3', 'tab-4'])
+      await ok('parent', 'browser_observe', { tabId: 'tab-1' })
+      await ok('parent', 'browser_act', { action: 'click', x: 1, y: 1 })
+      const fifth = await ok('parent', 'browser_open', { url: 'https://site5.example/', newTab: true })
+      expect(fifth).toMatchObject({ tab: { id: 'tab-2', url: 'https://site5.example/' }, note: expect.stringMatching(/place of your oldest page/) })
+      expect(host.tabs).toHaveLength(4)
+    })
+
+    it("opens sent together go one after another, each over the last one's page", async () => {
+      const { ok, start, host } = await setup()
+      await start('parent')
+      const seen = await Promise.all([1, 2, 3].map((n) => ok('parent', 'browser_open', { url: `https://site${n}.example/` })))
+      expect(seen.map(({ tab }) => [tab.id, tab.url])).toEqual([1, 2, 3].map((n) => ['tab-1', `https://site${n}.example/`]))
+      expect(ids(host)).toEqual(['tab-1'])
+    })
+
+    it("two runs at once never load over or close each other's tabs", async () => {
+      const at = await setup()
+      const { ok, start, end, host } = at
+      await start('bot-run')
+      await start('bot-run-2')
+      await ok('bot-run', 'browser_open', { url: 'https://a.example/' })
+      await ok('bot-run-2', 'browser_open', { url: 'https://b.example/' })
+      await ok('bot-run-2', 'browser_tabs', { select: 'tab-1' })
+      expect((await ok('bot-run-2', 'browser_open', { url: 'https://c.example/' })).tab.id).toBe('tab-3')
+      end('bot-run')
+      await settled()
+      end('bot-run-2')
+      await settled()
+      expect(ids(host)).toEqual(['tab-1', 'tab-2', 'tab-3'])
+      // Work that starts after both of them ended leaves only its own.
+      await works(at, 'bot-home', () => ok('bot-home', 'browser_open', { url: 'https://d.example/' }))
+      expect(ids(host)).toEqual(['tab-4'])
+    })
+
+    it('ten runs of a bot leave one tab, the last one, and a run that did not browse closes nothing', async () => {
+      const at = await setup()
+      for (let n = 1; n <= 10; n++) await works(at, 'bot-run', async () => {
+        const seen = await at.ok('bot-run', 'browser_open', { url: `https://day${n}.example/` })
+        expect(at.host.tabs.length).toBeLessThanOrEqual(2)
+        expect(seen.tab.id).toBe(`tab-${n}`)
+      })
+      expect(ids(at.host)).toEqual(['tab-10'])
+      await works(at, 'bot-home', () => at.ok('bot-home', 'browser_tabs'))
+      expect(ids(at.host)).toEqual(['tab-10'])
+    })
+
+    it('ten runs that type in a page that never loads another leave one tab', async () => {
+      const at = await setup()
+      for (let n = 1; n <= 10; n++) await works(at, 'bot-run', async () => {
+        await at.ok('bot-run', 'browser_open', { url: 'https://app.example/' })
+        await at.ok('bot-run', 'browser_act', { action: 'type', text: 'hello' })
+      })
+      expect(ids(at.host)).toEqual(['tab-10'])
+    })
+
+    it("an agent's half-filled form stays through lookups that leave nothing typed, and is not loaded over", async () => {
+      const at = await setup()
+      await works(at, 'bot-run', async () => {
+        await at.ok('bot-run', 'browser_open', { url: 'https://form.example/' })
+        await at.ok('bot-run', 'browser_act', { action: 'type', text: 'half of it' })
+        const beside = await at.ok('bot-run', 'browser_open', { url: 'https://lookup.example/' })
+        expect(beside).toMatchObject({ tab: { id: 'tab-2' }, note: expect.stringMatching(/typed there.*tab tab-1 stays/) })
+      })
+      for (const n of [3, 4]) {
+        await works(at, 'bot-run', () => at.ok('bot-run', 'browser_open', { url: `https://lookup${n}.example/` }))
+        expect(ids(at.host)).toEqual(['tab-1', `tab-${n}`])
+      }
+      // Sent: its next page is an ordinary one.
+      at.host.navigate('tab-1')
+      await works(at, 'bot-run', () => at.ok('bot-run', 'browser_open', { url: 'https://later.example/' }))
+      expect(ids(at.host)).toEqual(['tab-5'])
+    })
+
+    it('a page a person used stays: a handed-back form is neither loaded over nor closed, until it moves on', async () => {
+      const at = await setup()
+      await at.start('bot-run')
+      await at.ok('bot-run', 'browser_open', { url: 'https://form.example/' })
+      await desk(at, 'take', 'bot-home', 'tab-1')
+      await desk(at, 'release', 'bot-home', 'tab-1')
+      // The agent goes on in it, and looks something up beside it.
+      await at.ok('bot-run', 'browser_observe')
+      await at.ok('bot-run', 'browser_act', { action: 'click', x: 1, y: 1 })
+      const seen = await at.ok('bot-run', 'browser_open', { url: 'https://lookup.example/' })
+      expect(seen).toMatchObject({ tab: { id: 'tab-2' }, note: expect.stringMatching(/a person used that page/) })
+      expect(refusalOf(await at.call('bot-run', 'browser_tabs', { close: 'tab-1' }))?.message).toMatch(/a person used that page/)
+      at.end('bot-run')
+      await settled()
+      await works(at, 'bot-run', () => at.ok('bot-run', 'browser_open', { url: 'https://lookup.example/2' }))
+      expect(ids(at.host)).toEqual(['tab-1', 'tab-3'])
+      expect(at.host.tabs[0]!.url).toBe('https://form.example/')
+
+      // The agent sends the form: what comes up is the agent's, and closes as its other pages do.
+      await works(at, 'bot-run', async () => {
+        await at.ok('bot-run', 'browser_observe', { tabId: 'tab-1' })
+        await at.ok('bot-run', 'browser_act', { action: 'key', key: 'Enter' })
+        at.host.navigate('tab-1')
+        await at.ok('bot-run', 'browser_observe')
+      })
+      await works(at, 'bot-run', () => at.ok('bot-run', 'browser_open', { url: 'https://lookup.example/3' }))
+      expect(ids(at.host)).toEqual(['tab-4'])
+    })
+
+    it("a person's click or key in a free page takes it, and in one an agent has only keeps it", async () => {
+      const at = await setup()
+      const { ok, start, end, host, transport } = at
+      const state = (id: string) => transport.controls.get(id)!.current
+      await start('parent')
+      await ok('parent', 'browser_open', { url: 'https://one.example/' })
+      const epoch = state('tab-1').epoch
+      await uses(at, 'parent', 'tab-1')
+      expect(state('tab-1')).toMatchObject({ kind: 'agent', epoch })
+      expect((await ok('parent', 'browser_open', { url: 'https://two.example/' })).tab.id).toBe('tab-2')
+      end('parent')
+      await settled()
+      // Free now: the person has it, and the next run works beside it.
+      await uses(at, 'parent', 'tab-2')
+      expect(state('tab-2')).toMatchObject({ kind: 'human', interrupted: null })
+      await start('parent')
+      expect(await ok('parent', 'browser_observe', { tabId: 'tab-2' })).toMatchObject({ actionable: false, tab: { holder: 'person' } })
+      expect((await ok('parent', 'browser_open', { url: 'https://three.example/' })).tab.id).toBe('tab-3')
+      end('parent')
+      await settled()
+      expect(ids(host)).toEqual(['tab-1', 'tab-2', 'tab-3'])
+      // One said of a page that is gone by now says nothing of the new one.
+      host.navigate('tab-3')
+      await expect(uses(at, 'parent', 'tab-3', host.tabs[2]!.documentVersion - 1)).rejects.toMatchObject({ code: 'conflict' })
+      expect(state('tab-3').kind).toBe('idle')
+      expect(transport.controls.get('tab-3')!.page.touched).toBe(false)
+    })
+
+    it('a message gives back only the tab a person used on their own, which the agent then starts from', async () => {
+      const at = await setup()
+      const { ok, start, host, browser, transport } = at
+      host.tabs.push(tabOf('parent', 'desk', 'https://mine.example/'), tabOf('other', 'theirs'))
+      await transport.listTabs()
+      await uses(at, 'parent', 'desk')
+      await uses(at, 'other', 'theirs')
+      expect(browser.target('parent')).toBe('desk')
+      browser.personWrote((threadId) => threadId === 'parent')
+      expect(transport.controls.get('desk')?.current.kind).toBe('idle')
+      expect(transport.controls.get('theirs')?.current.kind).toBe('human')
+      await start('parent')
+      // "Do this here": it acts there, and still opens nothing over it.
+      expect(await ok('parent', 'browser_observe')).toMatchObject({ actionable: true, tab: { id: 'desk' } })
+      expect(await ok('parent', 'browser_open', { url: 'https://two.example/' })).toMatchObject({ tab: { id: 'tab-1' }, note: expect.stringMatching(/a person opened it/) })
+      // Taken from the agent at work: a message halfway through a password never gives it back.
+      const person = phone(transport, (thread) => thread === 'parent')
+      await person.take('tab-1')
+      browser.personWrote((threadId) => threadId === 'parent')
+      expect(transport.controls.get('tab-1')?.current.kind).toBe('human')
+      // The agent at work keeps its own tab, whatever the person clicks meanwhile.
+      await uses(at, 'parent', 'desk')
+      expect(browser.target('parent')).toBe('tab-1')
+    })
+
+    it('keeps a page that objects to being left, and opens the address beside it', async () => {
+      const at = await setup()
+      await works(at, 'bot-run', async () => {
+        await at.ok('bot-run', 'browser_open', { url: 'https://draft.example/' })
+        at.host.unsaved.add('tab-1')
+        const seen = await at.ok('bot-run', 'browser_open', { url: 'https://next.example/' })
+        expect(seen).toMatchObject({ actionable: true, tab: { id: 'tab-2', url: 'https://next.example/' }, note: expect.stringMatching(/tab tab-1 stays/) })
+      })
+      await works(at, 'bot-run', () => at.ok('bot-run', 'browser_open', { url: 'https://later.example/' }))
+      expect(ids(at.host)).toEqual(['tab-1', 'tab-3'])
+      expect(at.host.tabs[0]!.url).toBe('https://draft.example/')
+    })
+
+    it('leaves a page on screen, one a device watches and one that waits for a person', async () => {
+      const at = await setup()
+      const { ok, host, transport, browser, runs } = at
+      const lookup = (n: number) => works(at, 'bot-run', () => ok('bot-run', 'browser_open', { url: `https://lookup${n}.example/` }))
+      await lookup(1)
+      host.tabs[0]!.onScreen = true
+      await lookup(2)
+      expect(ids(host)).toEqual(['tab-1', 'tab-2'])
+      host.tabs[0]!.onScreen = undefined
+      await transport.captureFrame('bot-home', 'tab-2')
+      await lookup(3)
+      expect(ids(host)).toEqual(['tab-2', 'tab-3'])
+
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
+      try {
+        await at.start('bot-run-2')
+        const waiting = browser.requestHuman({ threadId: 'bot-run-2', runId: runs.get('bot-run-2')! }, 'tab-3', 'Sign in', new AbortController().signal)
+        await vi.waitFor(() => expect(transport.askOf('tab-3')).toBeTruthy())
+        await lookup(4)
+        // Watched no more: closed. Asked: still there, and what a run beside it left too.
+        expect(ids(host)).toEqual(['tab-3', 'tab-4'])
+        at.end('bot-run-2')
+        await expect(waiting).rejects.toThrow()
+      } finally {
+        now.mockRestore()
+      }
+    })
+
+    it('takes a tab a page opened with it, but leaves a sign-in window of another tab and what a person opened', async () => {
+      const at = await setup()
+      await works(at, 'bot-run', async () => {
+        await at.ok('bot-run', 'browser_open', { url: 'https://site.example/' })
+        at.host.tabs.push({ ...tabOf('bot-home', 'popup', 'https://site.example/more'), openedBy: 'agent', openerId: 'tab-1' },
+          { ...tabOf('bot-home', 'sign-in', 'https://accounts.example/'), openedBy: 'agent', openerId: 'tab-1', tied: true },
+          tabOf('bot-home', 'mine', 'https://mine.example/'))
+        await at.ok('bot-run', 'browser_tabs', { select: 'popup' })
+        expect((await at.ok('bot-run', 'browser_open', { url: 'https://next.example/' })).tab.id).toBe('popup')
+      })
+      await works(at, 'bot-run', () => at.ok('bot-run', 'browser_open', { url: 'https://later.example/' }))
+      expect(ids(at.host)).toEqual(['sign-in', 'mine', 'tab-2'])
+    })
+
+    it("closes one of the agent's own tabs when asked, even with what it typed, and none of a person's or another run's", async () => {
+      const at = await setup()
+      const { ok, call, start, host } = at
+      host.tabs.push(tabOf('bot-home', 'mine'))
+      await start('bot-run')
+      await start('bot-run-2')
+      await ok('bot-run', 'browser_open', { url: 'https://one.example/' })
+      await ok('bot-run', 'browser_act', { action: 'type', text: 'x' })
+      await ok('bot-run-2', 'browser_open', { url: 'https://two.example/' })
+      const tabs = (await ok('bot-run', 'browser_tabs', { close: 'tab-1' })).tabs as Array<{ id: string }>
+      expect(tabs.map((tab) => tab.id)).toEqual(['mine', 'tab-2'])
+      expect(refusalOf(await call('bot-run', 'browser_tabs', { close: 'mine' }))?.message).toMatch(/a person opened it/)
+      expect(refusalOf(await call('bot-run', 'browser_tabs', { close: 'tab-2' }))?.message).toMatch(/Another run/)
+      expect(host.closed).toEqual(['tab-1'])
+    })
+
+    it('a turn that only reads closes nothing', async () => {
+      const { call, start, host } = await setup({ readOnlyTurn: true })
+      host.tabs.push({ ...tabOf('parent', 'left'), openedBy: 'agent' })
+      await start('parent')
+      expect(refusalOf(await call('parent', 'browser_tabs', { close: 'left' }))?.message).toMatch(/only reads/)
+      expect(host.closed).toEqual([])
+    })
+
+    it('at twelve tabs of agents closes what earlier runs left, and when all are kept says why each is', async () => {
+      const at = await setup()
+      const { ok, call, start, host } = at
+      for (let n = 1; n <= 12; n++) host.tabs.push({ ...tabOf('parent', `left-${n}`), openedBy: 'agent' })
+      host.tabs.push(tabOf('parent', 'mine'))
+      await start('parent')
+      expect((await ok('parent', 'browser_open', { url: 'https://one.example/' })).tab.id).toBe('tab-1')
+      expect(ids(host)).toEqual(['mine', 'tab-1'])
+      for (let n = 2; n <= 12; n++) {
+        host.tabs.push({ ...tabOf('parent', `kept-${n}`), openedBy: 'agent' })
+        await at.transport.listTabs()
+        await uses(at, 'parent', `kept-${n}`)
+      }
+      const refused = refusalOf(await call('parent', 'browser_open', { url: 'https://two.example/', newTab: true }))
+      expect(refused).toMatchObject({ refused: { code: 'conflict' }, message: expect.stringMatching(/12 tabs are open.*browser_tabs \(close\).*tab-1 .*in use.*kept-2 \(blank\): a person used that page/) })
+      expect(host.tabs).toHaveLength(13)
+    })
+
+    it('a person closing what an agent left, or their own tab, starts no turn', async () => {
+      const notified: unknown[] = []
+      const at = await setup({ onPersonClosed: (event) => notified.push(event) })
+      await works(at, 'parent', () => at.ok('parent', 'browser_open', { url: 'https://one.example/' }))
+      at.transport.notifyPersonClosed('parent', 'tab-1')
+      expect(at.browser.target('parent')).toBeNull()
+      expect(notified).toEqual([])
+    })
   })
 
   it('refuses acting before observing, outside the picture, on bad input and after navigation, sending nothing', async () => {
     const { ok, call, start, host } = await setup()
     await start('parent')
+    host.tabs.push(tabOf('parent', 'desk'))
     await ok('parent', 'browser_open')
-    expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 1, y: 1 }))?.message).toMatch(/Observe the tab/)
-    await ok('parent', 'browser_observe')
+    expect(refusalOf(await call('parent', 'browser_act', { tabId: 'desk', action: 'click', x: 1, y: 1 }))?.message).toMatch(/Observe the tab/)
     expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 201, y: 1 }))?.refused.code).toBe('invalid_arguments')
     expect(refusalOf(await call('parent', 'browser_act', { action: 'key', key: 'F12' }))?.refused.code).toBe('invalid_arguments')
     expect(refusalOf(await call('parent', 'browser_open', { url: 'file:///etc/passwd' }))?.refused.code).toBe('invalid_arguments')
@@ -337,7 +685,7 @@ describe('agent browser tools', () => {
     const { ok, start, host, transport } = await setup()
     await start('bot-home')
     await ok('bot-home', 'browser_open')
-    await ok('bot-home', 'browser_open')
+    await ok('bot-home', 'browser_open', { newTab: true })
     const person = phone(transport, (thread) => thread === 'bot-home')
     const other = phone(transport, (thread) => thread === 'bot-home')
     expect(await other.take('tab-2')).toMatchObject({ held: true })
@@ -358,15 +706,15 @@ describe('agent browser tools', () => {
 
     // Independent thread tab and user-opened bot home tab.
     await ok('parent', 'browser_open', { url: 'https://parent.example/' })
-    host.tabs.push({ id: 'user-a', threadId: 'bot-home', url: 'https://user.example/', title: 'Draft A', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.tabs.push({ id: 'user-a', threadId: 'bot-home', url: 'https://user.example/', title: 'Draft A', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
     // bot-run opens tab B: owned under bot-home so the owner panel sees it immediately.
     await ok('bot-run', 'browser_open', { url: 'https://bot.example/b' })
-    expect(host.opened[1]).toEqual({ threadId: 'bot-home', session: { kind: 'bot', botId: 'bot' }, url: 'https://bot.example/b' })
+    expect(host.opened[1]).toEqual({ threadId: 'bot-home', session: { kind: 'bot', botId: 'bot' }, openedBy: 'agent', url: 'https://bot.example/b' })
 
     // Listing does not claim idle user-opened tab A; bot-home and bot-run-2 see both A and B.
     const listedByRun2 = (await ok('bot-run-2', 'browser_tabs')).tabs as Array<{ id: string; holder: string }>
     expect(listedByRun2.map((t) => [t.id, t.holder])).toEqual([['user-a', 'free'], ['tab-2', 'another_run']])
-    expect(transport.controls.get('user-a')).toBeUndefined()
+    expect(transport.controls.get('user-a')?.current.kind).toBe('idle')
 
     // Concurrent run cannot seize tab B while bot-run holds it.
     expect((await ok('bot-run-2', 'browser_observe', { tabId: 'tab-2' })).actionable).toBe(false)
@@ -386,7 +734,7 @@ describe('agent browser tools', () => {
     expect(refusalOf(await call('parent', 'browser_tabs', { select: 'tab-2' }))?.message).toMatch(/No such tab/)
     // Private bot thread opens under its own threadId, never bot-home.
     await ok('bot-private', 'browser_open', { url: 'https://private.example/' })
-    expect(host.opened[2]).toEqual({ threadId: 'bot-private', session: { kind: 'bot', botId: 'bot' }, url: 'https://private.example/' })
+    expect(host.opened[2]).toEqual({ threadId: 'bot-private', session: { kind: 'bot', botId: 'bot' }, openedBy: 'agent', url: 'https://private.example/' })
     expect(((await ok('bot-home', 'browser_tabs')).tabs as Array<{ id: string }>).some((t) => t.id === 'tab-3')).toBe(false)
 
     // Per-call check on captureFrame, readPage, and sendInput rejects private, unrelated, and revoked/archived callers even with the shared tab's threadId.
@@ -409,7 +757,7 @@ describe('agent browser tools', () => {
     await start('bot-run-2')
     await start('bot-private')
     await start('other')
-    host.tabs.push({ id: 'home-tab', threadId: 'bot-home', url: 'https://bot.example/home', title: 'Home', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.tabs.push({ id: 'home-tab', threadId: 'bot-home', url: 'https://bot.example/home', title: 'Home', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
     host.pageText.set('home-tab', { text: 'Home visible text' })
 
     const observed = await ok('bot-run-2', 'browser_observe', { tabId: 'home-tab' })
@@ -438,7 +786,7 @@ describe('agent browser tools', () => {
     const { call, start, host, threads } = await setup({ toolImages: true })
     await start('bot-home')
     await start('bot-run-2')
-    host.tabs.push({ id: 'home-tab', threadId: 'bot-home', url: 'https://bot.example/home', title: 'Home', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.tabs.push({ id: 'home-tab', threadId: 'bot-home', url: 'https://bot.example/home', title: 'Home', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
     host.setCaptureError({ code: 'empty_frame', message: 'Empty frame' })
     host.holdRead()
     const pending = call('bot-run-2', 'browser_observe', { tabId: 'home-tab' })
@@ -450,7 +798,7 @@ describe('agent browser tools', () => {
   })
 
   it('explicit close of a shared bot tab notifies the actual consuming run', async () => {
-    const notified: Array<{ threadId: string; tabId: string; runId: string | null }> = []
+    const notified: Array<{ threadId: string; tabId: string; runId: string }> = []
     const { ok, start, end, transport, runs, browser } = await setup({ onPersonClosed: (event) => notified.push(event) })
     await start('bot-home')
     await start('bot-run')
@@ -541,7 +889,7 @@ describe('agent browser tools', () => {
     await start('parent')
     const runId = runs.get('parent')!
     host.holdOpen()
-    const opening = browser.open({ threadId: 'parent', runId }, 'https://example.com/', new AbortController().signal)
+    const opening = browser.open({ threadId: 'parent', runId }, 'https://example.com/', { signal: new AbortController().signal })
     await new Promise((resolve) => setTimeout(resolve, 0))
     browser.runEnded(runId)
     host.releaseOpen()
@@ -609,7 +957,7 @@ describe('agent browser tools', () => {
     const { ok, call, start, host, transport } = await setup({ readOnlyTurn: true })
     await start('parent')
     // A person's tab in the thread, opened from the desktop.
-    host.tabs.push({ id: 'desk', threadId: 'parent', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.tabs.push({ id: 'desk', threadId: 'parent', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
     expect(refusalOf(await call('parent', 'browser_open'))?.message).toMatch(/only reads/)
     expect(await ok('parent', 'browser_observe', { tabId: 'desk' })).toMatchObject({ actionable: false, note: 'This turn only reads pages.' })
     expect(transport.controls.get('desk')?.current.kind).toBe('idle')
@@ -635,7 +983,7 @@ describe('agent browser tools', () => {
   it('a model without image input gets visible text, no picture, actionable false, and cannot blind-click', async () => {
     const { ok, call, start, host, transport } = await setup({ toolImages: false })
     await start('parent')
-    host.tabs.push({ id: 'desk', threadId: 'parent', url: 'https://example.org/', title: 'Example', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.tabs.push({ id: 'desk', threadId: 'parent', url: 'https://example.org/', title: 'Example', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
     host.pageText.set('desk', { text: 'Welcome to Example', truncated: false })
     const seen = await ok('parent', 'browser_observe', { tabId: 'desk' })
     expect(seen).toMatchObject({
@@ -680,7 +1028,7 @@ describe('agent browser tools', () => {
     const settled = await ok('parent', 'browser_observe')
     expect(settled.tab.pendingUrl).toBeUndefined()
     expect(settled.tab.loading).toBe(false)
-    expect(host.captureObserveFlags()).toEqual([true, true])
+    expect(host.captureObserveFlags()).toEqual([true, true, true])
 
     // Each capture failure uses typed error codes (not message matching), falls back to visible text, and refuses acting.
     const cases: Array<[string, string, string, RegExp]> = [
@@ -801,8 +1149,8 @@ describe('agent browser tools', () => {
     // Open two tabs on run 1, observe tab-1 so it has a cached screenshot.
     const ac = new AbortController()
     const run1 = { threadId: 'parent', runId: 'run-1' }
-    await browser.open(run1, 'https://example.org/one', ac.signal)
-    await browser.open(run1, 'https://example.org/two', ac.signal)
+    await browser.open(run1, 'https://example.org/one', { signal: ac.signal })
+    await browser.open(run1, 'https://example.org/two', { newTab: true, signal: ac.signal })
     await browser.observe(run1, 'tab-1', { mayAct: true, signal: ac.signal })
 
     // Requesting human help on tab-1 returns immediately (does not hold provider call open across 180s).
@@ -879,7 +1227,7 @@ describe('an open the service gave up on', () => {
     await vi.waitFor(() => expect(transport.attached).toBe(true))
     host.holdOpen()
     const stop = new AbortController()
-    const opening = transport.openTab('t-1', { signal: stop.signal })
+    const opening = transport.openTab('t-1', { openedBy: 'agent', signal: stop.signal })
     await new Promise((resolve) => setTimeout(resolve, 5))
     stop.abort()
     await expect(opening).rejects.toMatchObject({ code: 'cancelled' })
@@ -935,8 +1283,8 @@ describe("a deleted bot's or thread's browser data", () => {
       // An app connects; the open comes before the drain reaches the erase.
       const host = fakeHost(transport, { holdList: true })
       await vi.waitFor(() => expect(transport.attached).toBe(true))
-      await transport.openTab('home-2')
-      await transport.openTab('t-1')
+      await transport.openTab('home-2', { openedBy: 'agent' })
+      await transport.openTab('t-1', { openedBy: 'agent' })
       expect(host.events).toEqual(['erase bot-2', 'open home-2', 'erase t-1', 'open t-1'])
       expect(transport.pendingForgotten()).toEqual([])
       host.releaseList()
@@ -956,7 +1304,7 @@ describe("a deleted bot's or thread's browser data", () => {
       await transport.forgetSession({ kind: 'bot', botId: 'bot-2' }, { erase: true })
       const host = fakeHost(transport, { holdList: true, failForget: true })
       await vi.waitFor(() => expect(transport.attached).toBe(true))
-      await expect(transport.openTab('home-2')).rejects.toMatchObject({ message: expect.stringMatching(/could not be erased/) })
+      await expect(transport.openTab('home-2', { openedBy: 'agent' })).rejects.toMatchObject({ message: expect.stringMatching(/could not be erased/) })
       expect(host.opened).toEqual([])
       expect(transport.pendingForgotten()).toEqual([{ kind: 'bot', botId: 'bot-2' }])
     } finally {
@@ -1002,7 +1350,7 @@ describe("a deleted bot's or thread's browser data", () => {
       await vi.waitFor(() => expect(transport.attached).toBe(true))
       await transport.listTabs()
       // The drain's erase is on its way; the open joins it rather than sending its own.
-      const opening = transport.openTab('home-2')
+      const opening = transport.openTab('home-2', { openedBy: 'agent' })
       await new Promise((resolve) => setTimeout(resolve, 5))
       expect(host.opened).toEqual([])
       host.releaseForget()

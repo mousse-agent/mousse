@@ -253,7 +253,7 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
     "- You can ask for \"run commands\" (permission_ask with the tool shell) when you don't have it. Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. For a job that needs many of them, ask for \"full commands\" (permission_ask with the tool shell_full): every command then runs without asking."
   ],
   browser: [
-    "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, call browser_tabs first to inspect existing tabs before opening a new one with browser_open.",
+    "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, browser_open loads an address and shows you the page; browser_tabs lists the tabs open in your browser.",
     "- Use the browser tools directly: browser_observe returns visible page text (with what is typed in its fields) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
     "- A site signed in to in your browser stays signed in for you."
   ],

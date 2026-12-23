@@ -143,7 +143,7 @@ app.whenReady().then(async () => {
   await secondPage.executeJavaScript("draft.value = 'agent-edit'; true")
   // Opening a tab in the background leaves the panel's selection on `first`.
   const bgTab = await host.background.openTab(
-    { threadId: 'one', session: { kind: 'thread' }, url: origin + '/two' },
+    { threadId: 'one', session: { kind: 'thread' }, openedBy: 'agent', url: origin + '/two' },
     { profileId: 'p1', requestId: 'bg-open', signal: new AbortController().signal }
   )
   assert.equal(host.state(me, 'one').selectedId, first)

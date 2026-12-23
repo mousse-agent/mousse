@@ -1,7 +1,7 @@
 import { BROWSER_HOST_INPUT_KEYS, BROWSER_HOST_MAX_INPUT_TEXT_LENGTH, BROWSER_HOST_MAX_URL_LENGTH, BROWSER_HOST_MAX_WHEEL_DELTA, BROWSER_TAB_ASK_MAX_LENGTH, isValidBrowserTabId, type BrowserHostInputKey } from '../../../../shared/browserHostTransport'
 import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import { isWebUrl } from '../../../../shared/nativeBrowser'
-import { AgentBrowserError, type AgentBrowser, type AgentBrowserAction, type AgentBrowserCaller, type AgentBrowserErrorCode } from '../../../browser/AgentBrowser'
+import { AgentBrowserError, type AgentBrowser, type AgentBrowserAction, type AgentBrowserCaller, type AgentBrowserErrorCode, type AgentObservation } from '../../../browser/AgentBrowser'
 import type { AppToolHost } from './host'
 import { refused, type RefusalCode } from './refusal'
 import { disabledInSettings, type AppToolTurn, type Availability, type JsonSchema, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
@@ -18,14 +18,18 @@ const TAB_ID: JsonSchema = { type: 'string', maxLength: 64, description: 'A tab 
 const OPEN_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
-    url: { type: 'string', maxLength: BROWSER_HOST_MAX_URL_LENGTH, description: 'An http or https address to load. Omit for a blank tab.' }
+    url: { type: 'string', maxLength: BROWSER_HOST_MAX_URL_LENGTH, description: 'An http or https address to load. Omit for a blank tab.' },
+    newTab: { type: 'boolean', description: 'true keeps your current page open and loads this one beside it, to compare pages. At most four are kept.' }
   },
   additionalProperties: false
 }
 
 const TABS_SCHEMA: JsonSchema = {
   type: 'object',
-  properties: { select: { ...TAB_ID, description: 'Make this tab your current tab.' } },
+  properties: {
+    select: { ...TAB_ID, description: 'Make this tab your current tab.' },
+    close: { ...TAB_ID, description: 'Close this tab. Only one an agent opened and no person used.' }
+  },
   additionalProperties: false
 }
 
@@ -80,6 +84,7 @@ const CODES: Readonly<Record<AgentBrowserErrorCode, RefusalCode>> = {
   observe_first: 'conflict',
   person: 'conflict',
   busy: 'conflict',
+  full: 'conflict',
   invalid: 'invalid_arguments',
   refused: 'scope_denied',
   cancelled: 'cancelled',
@@ -130,6 +135,17 @@ function mayAct(host: AppToolHost, turn: AppToolTurn): boolean {
   return !turn.modeFacts.readOnly && host.readOnlyThread?.(turn.threadId) !== true
 }
 
+/** What a tab showed, for the model: its page text and state, and its picture when the model can see one. */
+function observed(seen: AgentObservation, ctx: ToolCallContext): ToolOutcome {
+  const { image, ...rest } = seen
+  const text = JSON.stringify({
+    ...rest,
+    ...(image ? { width: image.width, height: image.height } : {}),
+    ...(ctx.turn.toolImages ? {} : { picture: 'not shown: this model cannot read images in tool results' })
+  })
+  return { text, ...(image && ctx.turn.toolImages ? { images: [{ data: image.data, mimeType: image.mimeType }] } : {}) }
+}
+
 async function run(work: () => Promise<ToolOutcome>): Promise<ToolOutcome> {
   try {
     return await work()
@@ -163,7 +179,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
   const tools: MousseTool[] = [
     {
       name: 'browser_open',
-      description: 'Opens a new browser tab for this thread, at url when given, and makes it your current tab. Check existing tabs with browser_tabs first before opening another. It opens even with no Mousse window; the person can watch or take it over. Returns the tab.',
+      description: 'Loads url in this thread\'s browser and reads the page as browser_observe does, so you can act on it right away. It replaces the page you opened last in this turn, and takes a new tab when that page has to stay: a person used it, something is typed there, or it is from an earlier turn. The tabs you leave close after a later turn that browses. It works with no Mousse window open; the person can watch or take a tab over.',
       inputSchema: OPEN_SCHEMA,
       access: 'actsAsCaller',
       class: 'mutation',
@@ -172,18 +188,24 @@ export function browserTools(host: AppToolHost): MousseTool[] {
         const url = args.url
         if (url !== undefined && (typeof url !== 'string' || url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(url)))
           throw new AgentBrowserError('invalid', 'url must be an http or https address.')
-        const tab = await browser().open(caller(ctx), url as string | undefined, ctx.signal)
-        return { text: JSON.stringify({ tab }) }
+        return observed(await browser().open(caller(ctx), url as string | undefined, {
+          newTab: args.newTab === true,
+          maySeeImages: ctx.turn.toolImages === true,
+          signal: ctx.signal
+        }), ctx)
       })
     },
     {
       name: 'browser_tabs',
-      description: 'Lists the browser tabs you may use (this thread\'s), with who holds each: you, free, a person, paused after a person left, or another run. select makes a tab your current tab.',
+      description: 'Lists the browser tabs you may use (this thread\'s), with who holds each: you, free, a person, paused after a person left, or another run. select makes a tab your current tab; close closes one, with anything you typed there.',
       inputSchema: TABS_SCHEMA,
       access: 'reads',
       class: 'read',
       ...common('browser_tabs', false),
       handler: (args, ctx) => run(async () => {
+        const close = tabIdOf(args.close)
+        if (close && !mayAct(host, ctx.turn)) throw new AgentBrowserError('refused', 'This turn only reads pages.')
+        if (close) await browser().close(caller(ctx), close, ctx.signal)
         const select = tabIdOf(args.select)
         if (select) await browser().select(caller(ctx), select, ctx.signal)
         return { text: JSON.stringify({ tabs: await browser().tabs(caller(ctx), ctx.signal) }) }
@@ -197,18 +219,11 @@ export function browserTools(host: AppToolHost): MousseTool[] {
       class: 'read',
       ...common('browser_observe', false),
       handler: (args, ctx) => run(async () => {
-        const seen = await browser().observe(caller(ctx), tabIdOf(args.tabId), {
+        return observed(await browser().observe(caller(ctx), tabIdOf(args.tabId), {
           mayAct: mayAct(host, ctx.turn),
           maySeeImages: ctx.turn.toolImages === true,
           signal: ctx.signal
-        })
-        const { image, ...rest } = seen
-        const text = JSON.stringify({
-          ...rest,
-          ...(image ? { width: image.width, height: image.height } : {}),
-          ...(ctx.turn.toolImages ? {} : { picture: 'not shown: this model cannot read images in tool results' })
-        })
-        return { text, ...(image && ctx.turn.toolImages ? { images: [{ data: image.data, mimeType: image.mimeType }] } : {}) }
+        }), ctx)
       })
     },
     {

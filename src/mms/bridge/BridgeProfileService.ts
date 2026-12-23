@@ -295,10 +295,10 @@ export class BridgeProfileService {
         services.browserHost.sendInput(threadId, tabId, version, input, { signal, ...(focus !== undefined ? { focus } : {}) }),
       capture: (threadId, tabId, signal) => services.browserHost.captureFrame(threadId, tabId, { signal }),
       // A person's tab operations and address bar from another device, under their hold's rules (`LegacyBrowsers`).
-      open: (threadId, url, signal) => services.browserHost.openTab(threadId, { signal, ...(url ? { url } : {}) }),
+      open: (threadId, url, signal) => services.browserHost.openTab(threadId, { openedBy: 'person', signal, ...(url ? { url } : {}) }),
       close: (threadId, tabId, signal) => services.browserHost.closeTab(threadId, tabId, { signal }),
       personClosed: (threadId, tabId, runId) => services.browserHost.notifyPersonClosed(threadId, tabId, runId),
-      navigate: (threadId, tabId, version, to, signal) => services.browserHost.navigate(threadId, tabId, version, to, { signal }),
+      navigate: async (threadId, tabId, version, to, signal) => { await services.browserHost.navigate(threadId, tabId, version, to, { signal }) },
       setPageSize: (threadId, tabId, page, signal) => services.browserHost.setPageSize(threadId, tabId, page, { signal })
     }
     // Its threads' browsers, watched and used from the user's other computers and its phones under the routed checks.

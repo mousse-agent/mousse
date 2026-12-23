@@ -23,9 +23,9 @@ async function setup() {
   const threads: Record<string, BrowserThreadFacts> = { t: { id: 't' }, other: { id: 'other' }, old: { id: 'old', archivedAt: '2026-01-01' } }
   const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => threads[id] })
   const tabs: BrowserHostLiveTab[] = [
-    { id: 'tab', threadId: 't', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 },
-    { id: 'theirs', threadId: 'other', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 },
-    { id: 'archived', threadId: 'old', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 }
+    { id: 'tab', threadId: 't', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 },
+    { id: 'theirs', threadId: 'other', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 },
+    { id: 'archived', threadId: 'old', url: '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 }
   ]
   const pushed: BrowserHostDownstreamMessage[] = []
   const cancels: string[] = []
@@ -226,6 +226,10 @@ describe('the control messages', () => {
     expect(parseBrowserHostControlParams(take)).toEqual(take)
     expect(parseBrowserHostControlParams({ ...take, profileId: 'p1' })).toEqual(take)
     expect(parseBrowserHostControlParams({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })).toEqual({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })
+    const { epoch: _epoch, ...used } = { ...take, op: 'used' }
+    expect(parseBrowserHostControlParams(used)).toEqual(used)
+    expect(parseBrowserHostControlParams({ ...used, epoch: 2 })).toBeNull()
+    expect(parseBrowserHostControlParams({ ...used, documentVersion: undefined })).toBeNull()
     const closed = { hostSessionId: take.hostSessionId, lease: LEASE, op: 'closed', threadId: 't', tabId: 'tab' }
     expect(parseBrowserHostControlParams(closed)).toEqual(closed)
     for (const bad of [{ ...take, op: 'input' }, { ...take, lease: 'nope' }, { ...take, threadId: 'node:t' }, { ...take, epoch: 0 }, { ...take, extra: 1 },

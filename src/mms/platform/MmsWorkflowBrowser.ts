@@ -111,7 +111,8 @@ export class MmsWorkflowBrowser {
           if (url !== undefined && (url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(url))) {
             throw new DomainRpcError('invalid_input', 'browser-session url must be an http or https address')
           }
-          const tab = await browser.open(caller, url, request.signal)
+          // Later steps name each session's tab, so every session brings up one of its own.
+          const { tab } = await browser.open(caller, url, { newTab: true, maySeeImages: false, signal: request.signal })
           return { output: { ...tab, tabId: tab.id } }
         }
         case 'browser-observe': {
