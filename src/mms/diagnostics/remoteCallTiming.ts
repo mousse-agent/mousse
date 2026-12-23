@@ -10,18 +10,18 @@ import { mainThreadHeldMs } from './mainThreadHeld'
  * `[remote-call] {"to":"nod_…","method":"orchestrator.send","threadId":…,"ms":…,"outcome":"ok","waits":{"versions":…,"placeHere":…},"heldMs":…}`
  *
  * `outcome` is `ok` or the error's code. `waits` names each wait on this computer that kept the call from going on, with
- * its milliseconds (`RemoteCallWait`); the rest of `ms` is the request's way there and back and the other computer's
+ * its milliseconds (`RemoteCallWait`); the rest of `ms` is the requests' way there and back and the other computer's
  * work. A wait can hold another (a place waited for while the versions are read counts in both), so they may add up to
  * more than `ms`. `heldMs` is a lower bound on how long the service's main thread was held meanwhile
  * (`mainThreadHeld.ts`). A line has ids, method names and times, never what a call carries.
  *
- * A call that is long by design (`long`: a push, a wait for a run) is logged for its waits alone. Lines for the same
- * method and computer come at most once every `EVERY_MS` (for a write, per thread or bot), since slow reads come in
- * bursts; `unlogged` says how many were left out since the last. Nothing waits for any of this and nothing reads it back.
+ * A call that is long by design (`long`: a push, a wait for a run) is logged for its waits alone. Every slow write has
+ * its line. Slow reads come in bursts, so they have one per method and computer every `READS_EVERY_MS`, and `unlogged`
+ * says how many were left out since the last. Nothing waits for any of this and nothing reads it back.
  */
 
 export const SLOW_REMOTE_CALL_MS = 2_000
-const EVERY_MS = 10_000
+const READS_EVERY_MS = 10_000
 
 export type RemoteCallWait =
   /** For a computer that is still connecting. */
@@ -55,7 +55,7 @@ export interface RemoteCall {
 }
 
 const calls = new AsyncLocalStorage<Map<RemoteCallWait, number>>()
-const lines = new SpacedLines(EVERY_MS)
+const reads = new SpacedLines(READS_EVERY_MS)
 
 /** Runs one call to another computer and logs it when it was slow. */
 export async function timeRemoteCall<T>(call: RemoteCall, work: () => Promise<T>): Promise<T> {
@@ -75,13 +75,13 @@ export async function timeRemoteCall<T>(call: RemoteCall, work: () => Promise<T>
 }
 
 /**
- * The call this runs in, if any, waits for `name` from now (or since `agoMs`) until the returned function is first
- * called. A wait that is never ended is not counted.
+ * The call this runs in, if any, waits for `name` from now until the returned function is first called. A wait that is
+ * never ended is not counted.
  */
-export function remoteCallWait(name: RemoteCallWait, agoMs = 0): () => void {
+export function remoteCallWait(name: RemoteCallWait): () => void {
   const waits = calls.getStore()
   if (!waits) return () => undefined
-  const start = performance.now() - agoMs
+  const start = performance.now()
   let ended = false
   return () => {
     if (ended) return
@@ -102,7 +102,7 @@ export async function remoteCallWaiting<T>(name: RemoteCallWait, wait: () => Pro
 
 /** @internal Forgets which calls were logged, for tests. */
 export function resetRemoteCallLog(): void {
-  lines.clear()
+  reads.clear()
 }
 
 function logSlow(call: RemoteCall, waits: Map<RemoteCallWait, number>, start: number, heldAt: number | undefined, outcome: string): void {
@@ -110,12 +110,12 @@ function logSlow(call: RemoteCall, waits: Map<RemoteCallWait, number>, start: nu
   const ms = now - start
   let waited = 0
   for (const wait of waits.values()) waited += wait
-  if ((call.long ? waited : ms) < SLOW_REMOTE_CALL_MS) return
+  if (ms < SLOW_REMOTE_CALL_MS || (call.long && waited < SLOW_REMOTE_CALL_MS)) return
   const about = {
     ...(typeof call.threadId === 'string' ? { threadId: call.threadId } : {}),
     ...(typeof call.botId === 'string' ? { botId: call.botId } : {})
   }
-  const unlogged = lines.take([call.to, call.method, ...(call.write ? Object.values(about) : [])].join('\n'), now)
+  const unlogged = call.write ? 0 : reads.take(`${call.to}\n${call.method}`, now)
   if (unlogged === undefined) return
   const held = mainThreadHeldMs(now)
   const line = {

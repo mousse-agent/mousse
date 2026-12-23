@@ -333,7 +333,7 @@ export class RoutedClient {
     if (!row) throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
     // A wait for a run is as long as the run, whatever its deadline.
     const long = method === 'runs.wait' || deadlineOf(method) > DEFAULT_DEADLINE_MS
-    return timeRemoteCall({ to: node, method, threadId: given.threadId, write: !!row.durable, long }, () =>
+    return timeRemoteCall({ to: node, method, threadId: given.threadId, botId: given.botId, write: !!row.durable, long }, () =>
       this.callRow(node, method, row, given, options))
   }
 

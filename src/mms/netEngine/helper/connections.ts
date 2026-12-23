@@ -378,9 +378,12 @@ export class HelperConnection implements EngineConnection {
 
   open(label: EngineLabel, method?: string): EngineStream {
     if (!this.open_) throw new NetError('peer_offline')
-    const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () =>
+    // The wait for a place on this side, if there is one: it ends with the place, a refusal or the stream itself.
+    let placed: (() => void) | undefined
+    const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () => {
+      placed?.()
       this.released(stream)
-    )
+    })
     stream.userAction = isUserActionMethod(method)
     this.streams.add(stream)
     const start = (): void => {
@@ -409,11 +412,10 @@ export class HelperConnection implements EngineConnection {
         stream.failed(REFUSED_HERE)
       }, engineLimits().refusedStreamWaitMs)
       timer.unref?.()
-      // Only a place it gets is counted here: one refused is counted by the exchange, with its next tries.
-      const placed = remoteCallWait('placeHere')
+      placed = remoteCallWait('placeHere')
       this.slots.enqueue(stream, () => {
         clearTimeout(timer)
-        placed()
+        placed?.()
         start()
       })
     }

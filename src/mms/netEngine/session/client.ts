@@ -701,7 +701,7 @@ export class EngineClient implements BridgeClient {
       let reopen: ReturnType<typeof setTimeout> | undefined
       // The connection's events run outside the call that made this exchange; its waits are counted inside it.
       const inCall = AsyncLocalStorage.snapshot()
-      let placed: (() => void) | undefined
+      let retried: (() => void) | undefined
       const lost = (reason: string): void => finish(linkLost(reason))
       const running = this.running.get(on) ?? new Set<(reason: string) => void>()
       running.add(lost)
@@ -715,7 +715,7 @@ export class EngineClient implements BridgeClient {
         this.wake()
         clearTimeout(timer)
         clearTimeout(reopen)
-        placed?.()
+        retried?.()
         options.signal?.removeEventListener('abort', abort)
         if (error) {
           channel?.reset(error.code)
@@ -754,7 +754,7 @@ export class EngineClient implements BridgeClient {
         finish(error instanceof NetError ? error : new NetError('internal'))
       const open = (): void => {
         waitingToReopen = false
-        placed?.()
+        retried?.()
         const openedAt = Date.now()
         const opened = new Channel(on.open(label, method))
         channel = opened
@@ -773,7 +773,8 @@ export class EngineClient implements BridgeClient {
             refusedHere = reason === REFUSED_HERE
             const left =
               Math.min(firstRefusal + limits.busyRetryMs, startedAt + options.deadlineMs - limits.refusedStreamWaitMs) - now
-            placed = inCall(() => remoteCallWait(refusedHere ? 'placeHere' : 'placeThere', now - openedAt))
+            // Until it asks again; the wait for a place on this side is counted where it happens (`HelperConnection.open`).
+            retried = inCall(() => remoteCallWait(refusedHere ? 'placeHere' : 'placeThere'))
             if (left <= 0) return finish(busy())
             waitingToReopen = true
             const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)

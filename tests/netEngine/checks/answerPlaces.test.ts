@@ -75,11 +75,10 @@ describe('an answer to a question over a connection whose places are full', () =
       expect(read).toBe('rate_limited')
       expect(log.find((line) => line.startsWith('[warn:busy]'))).toContain(`appStreamsPerConnection ${engineLimits().appStreamsPerConnection}`)
       const slow = log.find((line) => line.startsWith('[remote-call]') && line.includes('orchestrator.pendingQuestions'))
-      expect(JSON.parse(slow!.slice('[remote-call] '.length))).toMatchObject({
-        to: ownerOnCaller,
-        outcome: 'rate_limited',
-        waits: { placeHere: expect.any(Number) }
-      })
+      const told = JSON.parse(slow!.slice('[remote-call] '.length)) as { to: string; outcome: string; ms: number; waits: { placeHere: number } }
+      expect(told).toMatchObject({ to: ownerOnCaller, outcome: 'rate_limited' })
+      // Every try is counted, not only the last: nearly all of the call was this wait.
+      expect(told.waits.placeHere).toBeGreaterThan(told.ms * 0.8)
 
       const answer = { threadId, requestId, answers: { q1: 'yes' }, clientRequestId: 'answer-1' }
       const started = Date.now()

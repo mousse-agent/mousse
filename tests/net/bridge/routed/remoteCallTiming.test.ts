@@ -14,6 +14,7 @@ import type { ComputerStatus } from '../../../../src/shared/netEngine/computerSt
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { resetRemoteCallLog } from '../../../../src/mms/diagnostics/remoteCallTiming'
 import { setDiagSink } from '../../../../src/mms/log/diag'
+import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
 import type { EngineConnection, EngineStream } from '../../../../src/mms/netEngine/session/transport'
@@ -45,9 +46,14 @@ function computer(options: { work?: (method: string) => unknown; full?: () => bo
   const inbound: EngineConnection = Object.create(link.inbound)
   // A real connection tells of a refusal from its own socket, outside the call that is waiting.
   const outside = AsyncLocalStorage.snapshot()
+  // A second and a half passes before the call asks again.
+  const refuse = (stream: EngineStream) => {
+    stream.reset('refused_stream')
+    setImmediate(() => pass(1_500))
+  }
   inbound.onStream = (listener: (stream: EngineStream) => void) =>
     link.inbound.onStream((stream) =>
-      stream.label !== 'mousse.hello' && options.full?.() ? outside(() => stream.reset('refused_stream')) : listener(stream))
+      stream.label !== 'mousse.hello' && options.full?.() ? outside(() => refuse(stream)) : listener(stream))
   new EngineHost(inbound, {
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
@@ -84,19 +90,11 @@ function computer(options: { work?: (method: string) => unknown; full?: () => bo
 }
 
 const send = { threadId: 't1', content: 'hello' }
-const steer = { threadId: 't1', text: 'hello' }
 
 describe('a slow call to another computer', () => {
   it('names the wait for a place the other computer refused, however often', async () => {
-    let refusals = 0
-    const c = computer({
-      full: () => {
-        if (refusals === 2) return false
-        refusals += 1
-        pass(1_500)
-        return true
-      }
-    })
+    let refusals = 2
+    const c = computer({ full: () => refusals-- > 0 })
     await c.routed.call(c.node, 'orchestrator.send', send)
     // The versions are read first, so that is the request that met a full connection: both waits say so.
     expect(lines).toEqual([
@@ -112,10 +110,10 @@ describe('a slow call to another computer', () => {
         first = false
       }
     })
-    await Promise.all([c.routed.call(c.node, 'orchestrator.steer', steer), c.routed.call(c.node, 'orchestrator.send', send)])
-    expect(lines).toMatchObject([
-      { method: 'orchestrator.steer', ms: 4_000, waits: {} },
-      { method: 'orchestrator.send', ms: 4_000, waits: { order: 4_000 } }
+    await Promise.all([c.routed.call(c.node, 'orchestrator.send', send), c.routed.call(c.node, 'orchestrator.send', send)])
+    expect(lines).toEqual([
+      { to: c.node, method: 'orchestrator.send', threadId: 't1', ms: 4_000, outcome: 'ok', waits: {} },
+      { to: c.node, method: 'orchestrator.send', threadId: 't1', ms: 4_000, outcome: 'ok', waits: { order: 4_000 } }
     ])
   })
 
@@ -130,8 +128,8 @@ describe('a slow call to another computer', () => {
     })
     await busy.routed.call(busy.node, 'pullRequests.list', {}).catch(() => undefined)
     expect(lines).toMatchObject([
-      { method: 'threads.rename', outcome: 'ok', waits: { connect: 5_000 } },
-      { method: 'pullRequests.list', outcome: 'rate_limited', waits: { busy: 30_000 } }
+      { method: 'threads.rename', outcome: 'ok', waits: { connect: engineLimits().connectWaitMs } },
+      { method: 'pullRequests.list', outcome: 'rate_limited', waits: { busy: engineLimits().busyRetryMs } }
     ])
   })
 
@@ -153,12 +151,12 @@ describe('a slow call to another computer', () => {
     expect(lines).toEqual([])
   })
 
-  it('has one line per method for a burst of reads, which counts the rest, and one per thread for writes', async () => {
+  it('has one line per method for a burst of reads, which counts the rest, and one for every write', async () => {
     const c = computer({ work: () => pass(2_000) })
     for (let i = 0; i < 6; i += 1) await c.routed.call(c.node, 'pullRequests.list', {})
     expect(lines).toMatchObject([{ ms: 2_000 }, { ms: 2_000, unlogged: 4 }])
     lines.length = 0
-    for (const threadId of ['t1', 't2']) await c.routed.call(c.node, 'threads.rename', { threadId, name: 'New name' })
-    expect(lines).toMatchObject([{ threadId: 't1' }, { threadId: 't2' }])
+    for (let i = 0; i < 2; i += 1) await c.routed.call(c.node, 'threads.rename', { threadId: 't1', name: 'New name' })
+    expect(lines).toMatchObject([{ ms: 2_000 }, { ms: 2_000 }])
   })
 })
