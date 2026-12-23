@@ -4,25 +4,28 @@
  * - a failed turn an earlier provider version may fix offers "Roll back to <version>" for the entry the thread runs on
  *   there, read from that computer only while that turn is the last one, and rolled back there, never here;
  * - a send that computer did not confirm, while it cannot be read, is asked about again once it is back: a message it
- *   never got leaves the transcript and its text comes back to the composer.
+ *   never got leaves the transcript and its text comes back to the composer;
+ * - a queued send that computer never answers for is never locked in the queue, and settles once it answers again.
  * Mounted over a stubbed bridge; the shell shows the composer and the failed turn's Roll back button.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-// The transcript is tested on its own (`chatFailureNextSteps.test.ts`): the shell here shows the composer and the
-// Roll back action the chat hands the transcript.
+// The transcript is tested on its own (`chatFailureNextSteps.test.ts`): the shell here shows the composer, the
+// queue and the Roll back action the chat hands the transcript.
 vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
   const { createElement: create, Fragment } = await import('react')
   const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
+  const { QueuedMessages } = await import('../../src/renderer/components/QueuedMessages')
   return {
-    MousseAgentChatShell: ({ composer, turnActions }: { composer: never; turnActions?: { rollback?: { label: string; run: () => Promise<void> } } | null }) =>
+    MousseAgentChatShell: ({ composer, turnActions, queue }: { composer: never; queue?: never; turnActions?: { rollback?: { label: string; run: () => Promise<void> } } | null }) =>
       create(Fragment, null,
+        queue ? create(QueuedMessages, { queue }) : null,
         turnActions?.rollback ? create('button', { type: 'button', className: 'rollback', onClick: () => void turnActions.rollback!.run() }, turnActions.rollback.label) : null,
         create(ComposerNoticeProvider, null, composer))
   }
@@ -66,7 +69,12 @@ let queued: unknown[]
 let pushQueue: ((update: { threadId: string; items: unknown[] }) => void) | undefined
 /** What that computer answers `orchestrator.sendAccepted`. */
 let accepted: boolean
+/** Whether that computer is still taking the send in. */
+let taking: boolean
 let acceptedAsked: number
+/** That computer answers no question about the thread. */
+let silent: boolean
+let removeQueued: ReturnType<typeof vi.fn>
 
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
@@ -88,7 +96,8 @@ function stubBridge(): void {
     orchestrator: section({ isTurnActive: async () => false, sendToThread: (...args: unknown[]) => send(...args) }),
     chatReferences: section({ resolve: async (reference: unknown) => reference }),
     queue: section({
-      list: async () => queued,
+      list: async (id: string) => { if (silent) throw new Error('No answer'); return id === LOCAL.id ? [] : queued },
+      remove: (...args: unknown[]) => removeQueued(...args),
       onUpdated: (handler: typeof pushQueue) => { pushQueue = handler; return () => { pushQueue = undefined } }
     }),
     providers: section({
@@ -111,7 +120,7 @@ function stubBridge(): void {
         if (method === 'bridge.hub.composerOptions') return Promise.resolve({ providers: catalog(), defaultModel: null, permission: { defaultMode: 'ask' }, skills: [] })
         if (method === 'orchestrator.sendAccepted') {
           acceptedAsked += 1
-          return Promise.resolve({ accepted })
+          return silent ? Promise.reject(new Error('No answer')) : Promise.resolve({ accepted, ...(taking ? { pending: true } : {}) })
         }
         return pending()
       }
@@ -156,7 +165,10 @@ beforeEach(async () => {
   queued = []
   pushQueue = undefined
   accepted = false
+  taking = false
+  silent = false
   acceptedAsked = 0
+  removeQueued = vi.fn(async () => null)
   localUpdate = vi.fn(async () => ({ operationId: 'local-op', instanceId: 'claude-studio', kind: 'rollback' }))
   send = vi.fn(() => new Promise(() => undefined))
   select = vi.fn(async () => undefined)
@@ -249,5 +261,178 @@ describe("a queued send another computer's thread did not confirm", () => {
     expect(box().value).toBe('')
     expect(host.textContent).not.toContain('back in the composer')
     expect(useAppStore.getState().composerDrafts[REMOTE.id] ?? '').toBe('')
+  })
+})
+
+describe("a queued send another computer's thread never answers for", () => {
+  const uncertain = { message: '', actions: [], requestAcknowledged: false, error: { code: 'outcome_uncertain', message: 'Studio did not confirm this.', details: { node: STUDIO } } }
+  const earlier = { id: 'q-0', threadId: REMOTE.id, content: 'Earlier', mode: 'chat', enqueuedAt: now, order: 0, intent: 'normal', state: 'pending', source: 'gui' }
+  const box = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+  const row = () => [...host.querySelectorAll<HTMLElement>('.queued-message')].find((item) => item.textContent?.includes('resume'))
+  const rowButton = (label: string) => row()!.querySelector<HTMLButtonElement>(`button[aria-label^="${label}"]`)!
+  const sentId = (call = 0) => (send.mock.calls[call] as [string, { requestId: string }])[1].requestId
+  let digest: MockInstance<SubtleCrypto['digest']>
+  beforeEach(() => { digest = vi.spyOn(crypto.subtle, 'digest') })
+  /** Real turns of the event loop. The send hashes the message off this thread, which takes any time on a busy machine. */
+  const flush = async () => {
+    for (let i = 0; i < 12; i++) await act(async () => {
+      await Promise.allSettled(digest.mock.results.map((result) => result.value))
+      await new Promise((resolve) => setImmediate(resolve))
+    })
+  }
+  const pass = async (ms: number, step = 5_000) => {
+    for (let left = ms; left > 0; left -= step) await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(step, left)) })
+    await flush()
+  }
+  const press = async () => {
+    await act(async () => { box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await flush()
+  }
+  const sendResume = async () => {
+    await render(REMOTE, [{ id: 'm-1', role: 'user', content: 'First', timestamp: now }, { id: 'm-2', role: 'assistant', content: 'Reply', timestamp: now }])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    // A message already waits in the queue there, so this one queues behind it.
+    queued = [earlier]
+    await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: queued }) })
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box(), 'resume')
+      box().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await flush()
+    await press()
+    expect(send).toHaveBeenCalledOnce()
+    expect(row()).toBeTruthy()
+  }
+  afterEach(() => { vi.useRealTimers(); digest.mockRestore() })
+
+  // The computer stays connected all along and answers nothing for 20 minutes, then answers again.
+  it.each([
+    { has: 'neither', row: 'gone', text: 'resume' },
+    { has: 'started it', row: 'gone', text: '' },
+    { has: 'queues it', row: 'the one it lists', text: '' }
+  ])('settles by itself after 20 silent minutes when that computer has: $has', async ({ has, row: expected, text }) => {
+    send.mockResolvedValue(uncertain)
+    silent = true
+    await sendResume()
+    await pass(20 * 60_000)
+    expect(row()).toBeTruthy()
+
+    silent = false
+    accepted = has !== 'neither'
+    if (has === 'queues it') queued = [earlier, { ...earlier, id: 'q-1', content: 'resume', order: 1, clientRequestId: sentId() }]
+    await pass(30_000)
+    expect(row()?.dataset.queuedId).toBe(expected === 'gone' ? undefined : 'q-1')
+    if (row()) expect(rowButton('Remove').disabled).toBe(false)
+    expect(box().value).toBe(text)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('settles too when another thread was open as the send failed', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    let fail!: (answer: unknown) => void
+    send.mockImplementation(() => new Promise((resolve) => { fail = resolve }))
+    await sendResume()
+    await act(async () => { useAppStore.setState({ activeThreadId: LOCAL.id, threads: [REMOTE, LOCAL], messages: [] } as never) })
+    await act(async () => { fail(uncertain) })
+    await pass(30_000)
+    await act(async () => { useAppStore.setState({ activeThreadId: REMOTE.id } as never) })
+    await flush()
+    expect(row()).toBeUndefined()
+    expect(box().value).toBe('resume')
+  })
+
+  it('says nothing arrived only once that computer is done taking it in', async () => {
+    send.mockResolvedValue(uncertain)
+    taking = true
+    await sendResume()
+    await pass(60_000)
+    expect(row()).toBeTruthy()
+    expect(box().value).toBe('')
+    // The folder it waited for answers there: the message is in.
+    taking = false
+    accepted = true
+    await pass(30_000)
+    expect(row()).toBeUndefined()
+    expect(box().value).toBe('')
+  })
+
+  it('is kept, and asked about, when the connection to the service goes with it', async () => {
+    send.mockResolvedValue({ message: '', actions: [], error: { code: 'workspace_connection_lost', message: 'Lost.' } })
+    silent = true
+    await sendResume()
+    await pass(10_000)
+    expect(row()).toBeTruthy()
+    silent = false
+    await pass(30_000)
+    expect(row()).toBeUndefined()
+    expect(box().value).toBe('resume')
+  })
+
+  it('can be removed while its send still waits, and is taken out there if it was queued after all', async () => {
+    await sendResume()
+    expect(rowButton('Remove').disabled).toBe(true)
+    await pass(10_000)
+    expect(row()!.textContent).toContain('No answer from Studio yet')
+    await act(async () => { rowButton('Remove').click() })
+    expect(row()).toBeUndefined()
+    expect(box().value).toBe('')
+    const listed = { ...earlier, id: 'q-1', content: 'resume', order: 1, clientRequestId: sentId() }
+    await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: [earlier, listed] }) })
+    await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: [earlier, listed] }) })
+    expect(removeQueued.mock.calls).toEqual([[REMOTE.id, 'q-1']])
+  })
+
+  it('is taken out there too when its send failed and another thread is open by the time that computer answers', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    send.mockResolvedValue(uncertain)
+    silent = true
+    await sendResume()
+    await pass(10_000)
+    await act(async () => { rowButton('Remove').click() })
+    await act(async () => { useAppStore.setState({ activeThreadId: LOCAL.id, threads: [REMOTE, LOCAL], messages: [] } as never) })
+    await pass(60_000)
+    expect(removeQueued).not.toHaveBeenCalled()
+    silent = false
+    queued = [earlier, { ...earlier, id: 'q-1', content: 'resume', order: 1, clientRequestId: sentId() }]
+    removeQueued.mockRejectedValueOnce(Object.assign(new Error('No answer'), { code: 'outcome_uncertain' }))
+    await pass(90_000)
+    // Asked again after the first removal got no answer, and not once more after the second did.
+    expect(removeQueued.mock.calls).toEqual([[REMOTE.id, 'q-1'], [REMOTE.id, 'q-1']])
+  })
+
+  // That computer answers a repeated id with the message it took, removed or not, so the old id would send nothing.
+  it('is a new message when sent again after its first copy was taken out there', async () => {
+    let out!: () => void
+    removeQueued.mockImplementation(() => new Promise<void>((resolve) => { out = resolve }))
+    await sendResume()
+    await pass(10_000)
+    await act(async () => { rowButton('Put the message back').click() })
+    await flush()
+    await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: [earlier, { ...earlier, id: 'q-1', content: 'resume', order: 1, clientRequestId: sentId() }] }) })
+    await press()
+    // It waits for the removal's answer.
+    expect(send).toHaveBeenCalledOnce()
+    await act(async () => { out() })
+    await flush()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(sentId(1)).not.toBe(sentId(0))
+    expect(removeQueued).toHaveBeenCalledOnce()
+  })
+
+  it('gives its text back, and the same text sent again is the same send, so it cannot run twice', async () => {
+    await sendResume()
+    await pass(10_000)
+    await act(async () => { rowButton('Put the message back').click() })
+    await flush()
+    expect(row()).toBeUndefined()
+    expect(box().value).toBe('resume')
+    await press()
+    await pass(1_000)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(sentId(1)).toBe(sentId(0))
+    // Listed now, it is the message the person sent: it stays.
+    await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: [earlier, { ...earlier, id: 'q-1', content: 'resume', order: 1, clientRequestId: sentId() }] }) })
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(host.querySelectorAll('.queued-message')).toHaveLength(2)
   })
 })

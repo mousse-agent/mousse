@@ -101,7 +101,7 @@ function api(index: AutomationIndex, inbox: AutomationInbox) {
     },
     personalBots: { onChanged: vi.fn(() => () => undefined) },
     threads: { select: vi.fn(async () => undefined), listAll: vi.fn(async () => []) },
-    pullRequests: { detail: vi.fn(async () => ({ state: 'open', checks: 'passing', headSha: 'abc' })) },
+    pullRequests: { detail: vi.fn(async () => ({ url: 'u', state: 'open', checks: 'passing', headSha: 'abc' })) },
     settings: { getOptions: async () => ({ llmProviders: [] }), get: async () => ({ permissions: { defaultMode: 'accept_edits' }, provider: {} }) },
     projects: { list: async () => [] },
     orchestrator: { sendToThread: vi.fn(async () => ({})), abort: vi.fn(async () => true), answerQuestionsDetailed: vi.fn(async () => ({ ok: true })) },

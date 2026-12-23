@@ -314,8 +314,11 @@ export function claudeCacheTtlChoice(env: NodeJS.ProcessEnv, options: AccountSub
   return on(claudeTurnVariable(env, 'ENABLE_PROMPT_CACHING_1H', options)) ? '1h' : undefined
 }
 
-/** Where a turn's settings come from: its folder, and the `--settings` launch argument (a file's path, or the settings as JSON). */
-export type ClaudeSettingsOptions = AccountSubjectOptions & { cwd?: string; launchSettings?: string }
+/**
+ * Where a turn's settings come from: its folder, and the launch arguments `--settings` (a file's path, or the settings as
+ * JSON) and `--disallowedTools` (deny rules in one text, read by `claudeAskSources` alone).
+ */
+export type ClaudeSettingsOptions = AccountSubjectOptions & { cwd?: string; launchSettings?: string; launchDenied?: string }
 
 /** Whether a failed read says that nothing is there. */
 const absent = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')
@@ -397,18 +400,29 @@ export interface ClaudeAskSources {
   hooks: boolean
   /** `permissions.blockReadsOutsideWorkingDirectories`: a shell command that reads outside the working folder asks. */
   blockedReads: boolean
+  /**
+   * A `permissions.deny` rule on files, `Read(…)` or `Edit(…)`. Claude Code refuses a shell command that touches such a
+   * file, but asks instead when its own check stops the command first, and does not mention the rule. A rule on the
+   * command itself is refused all the same, and one on a whole file tool does not reach the shell.
+   */
+  deniedFiles: boolean
 }
 
+/** Whether a deny rule, or a list of them in one text, holds one on files; what is no text may be anything. */
+const deniesFiles = (rule: unknown) => typeof rule !== 'string' || /(^|[\s,])(Read|Edit)\(/.test(rule)
+
 /**
- * Which of these the settings Claude Code reads for a turn in `options.cwd` hold (`claudeSettingsTexts`). A file that is
- * there but cannot be read, or is not what Claude Code writes, may hold any of them, so it counts as all.
+ * Which of these the settings Claude Code reads for a turn in `options.cwd` hold (`claudeSettingsTexts`), or those an
+ * organization's server sent, of which Claude Code keeps a copy in its home. A file that is there but cannot be read, or
+ * is not what Claude Code writes, may hold any of them, so it counts as all.
  * A hook that comes with a plugin or a skill is not in these files and is not seen.
  */
 export function claudeAskSources(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions = {}): ClaudeAskSources {
-  const found: ClaudeAskSources = { rules: false, hooks: false, blockedReads: false }
+  const found: ClaudeAskSources = { rules: false, hooks: false, blockedReads: false, deniedFiles: options.launchDenied !== undefined && deniesFiles(options.launchDenied) }
   // Anything but an absent or empty list counts: a shape Mousse does not know may still be a rule.
   const holds = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && !value.length)
-  for (const read of claudeSettingsTexts(env, options)) {
+  const sent = () => (options.readText ?? ((path: string) => readFileSync(path, 'utf8')))(join(env.CLAUDE_CONFIG_DIR?.trim() || join(options.home ?? homedir(), '.claude'), 'remote-settings.json'))
+  for (const read of [...claudeSettingsTexts(env, options), sent]) {
     try {
       const text = read()
       if (!text.trim()) continue
@@ -416,10 +430,12 @@ export function claudeAskSources(env: NodeJS.ProcessEnv, options: ClaudeSettings
       if (!isRecord(settings)) throw new Error('Not a settings object')
       const { permissions, hooks } = settings
       if (isRecord(permissions) ? holds(permissions.ask) : holds(permissions)) found.rules = true
+      const deny = isRecord(permissions) ? permissions.deny : permissions
+      if (Array.isArray(deny) ? deny.some(deniesFiles) : holds(deny)) found.deniedFiles = true
       if (isRecord(permissions) && permissions.blockReadsOutsideWorkingDirectories === true) found.blockedReads = true
       if (isRecord(hooks) ? holds(hooks.PreToolUse) : holds(hooks)) found.hooks = true
     } catch (error) {
-      if (!absent(error)) return { rules: true, hooks: true, blockedReads: true }
+      if (!absent(error)) return { rules: true, hooks: true, blockedReads: true, deniedFiles: true }
     }
   }
   return found
