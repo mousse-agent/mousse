@@ -271,6 +271,23 @@ describe('a routed call runs as a person on another computer', () => {
     turn.release()
   }, 60_000)
 
+  it("keeps the sender's id on a message it queues, and hands the message's pictures over one at a time, never in an answer", async () => {
+    const { ok, thread, f } = await owner({ maxMode: 'ask' })
+    const t = thread()
+    const turn = holdTurn(f.mms, 'Done.')
+    void ok('orchestrator.send', { threadId: t.id, content: 'work' })
+    await turn.entered
+    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const queued = await ok('queue.enqueue', { threadId: t.id, content: 'Unable to enable', images: [{ name: 'shot.png', mimeType: 'image/png', data }], requestId: 'send-1' })
+    const waiting = { id: queued.item.id, clientRequestId: 'send-1', images: [{ name: 'shot.png', mimeType: 'image/png' }] }
+    expect(queued.item).toMatchObject(waiting)
+    const listed = await ok('queue.list', { threadId: t.id })
+    expect(listed.items).toMatchObject([waiting])
+    expect(JSON.stringify([queued, listed])).not.toContain(data)
+    expect(await ok('thread.messageImage', { threadId: t.id, queueItemId: queued.item.id, index: 0 })).toMatchObject({ name: 'shot.png', mimeType: 'image/png', data })
+    turn.release()
+  }, 60_000)
+
   it('runs a message a phone adds to the queue of an idle thread, first after a Stop, and then what the Stop held', async () => {
     const { ok, thread, f } = await owner({ maxMode: 'full' })
     const t = thread()
