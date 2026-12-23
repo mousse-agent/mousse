@@ -132,6 +132,7 @@ export interface ListsSnapshot {
           | 'automationManager'
           | 'runsOn'
           | 'goal'
+          | 'setupFailure'
         >
       >
   >
@@ -484,6 +485,8 @@ export class MmsListsSource {
                 ...(thread.firstSendPending ? { firstSendPending: true } : {}),
                 // Its goal (`/goal`), which the composer there shows and changes as here.
                 ...(thread.goal ? { goal: thread.goal } : {}),
+                // Why its last message did not start: the chat and the row there say it, and offer Retry, as here.
+                ...(thread.setupFailure ? { setupFailure: thread.setupFailure } : {}),
                 // A title still being named shows dimmed there as here; the other sources look the same, so only this one is sent.
                 ...(thread.titleSource === 'provisional' ? { titleSource: 'provisional' as const } : {})
               }

@@ -217,6 +217,9 @@ export function threadRow(
   // Its goal: the composer here shows it and its Stop or Continue as on that computer.
   const goal = goalRow(raw.goal)
   if (goal) row.goal = goal
+  // Its last message did not start there: said here with the same Retry.
+  if (isRecord(raw.setupFailure) && typeof raw.setupFailure.reason === 'string' && typeof raw.setupFailure.at === 'string')
+    row.setupFailure = raw.setupFailure as unknown as Thread['setupFailure']
   if (context.notShared) row.notShared = true
   else if (context.offline) row.offline = true
   return row

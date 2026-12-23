@@ -2144,10 +2144,11 @@ export type TurnStep =
   | { kind: 'preparing'; what: TurnSetupStep }
 
 /**
- * A step of a turn's setup that can take long: checking the thread's worktree, making it, making it again from its
- * snapshot, or recording its files before the turn (each may wait for other work on the same repository).
+ * A step of a turn's setup that can take long: waiting for the disk its folder is on, checking the thread's worktree,
+ * making it, making it again from its snapshot, or recording its files before the turn (each but the first may wait for
+ * other work on the same repository).
  */
-export type TurnSetupStep = 'check' | 'worktree' | 'restore' | 'snapshot'
+export type TurnSetupStep = 'folder' | 'check' | 'worktree' | 'restore' | 'snapshot'
 
 export function isTurnActivePhase(phase: TurnPhase): boolean {
   return phase === 'queued' || phase === 'thinking' || phase === 'streaming' || phase === 'tool_running' || phase === 'finalizing'

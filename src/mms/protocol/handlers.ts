@@ -2264,12 +2264,13 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 /**
  * Methods that read or write a project folder synchronously (Git, files, the checkout, project config). They
  * wait for the folder's volume first; every other method (Stop, thread metadata, queues, settings) answers
- * at once whatever a folder is waiting for.
+ * at once whatever a folder is waiting for. A send, a Retry and a fork are not here: the turn and the fork check their
+ * folder themselves, once the message is recorded, and say so when it does not answer (`waitForThreadFolders`).
  */
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
-  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
-  'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
+  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.trustSetupFolder',
+  'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
@@ -2279,9 +2280,6 @@ const FOLDER_METHODS = new Set([
  * folder is never waited for.
  */
 const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view'])
-
-/** Methods that start a turn: like the turn, they wait for a volume that is not answering instead of failing. */
-const WAIT_WHEN_NOT_ANSWERING = new Set(['orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup'])
 
 function readsFolder(method: string): boolean {
   if (FOLDER_FREE_METHODS.has(method)) return false
@@ -2301,7 +2299,7 @@ async function waitForRequestFolders(ctx: HandlerContext, method: string, params
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
   // A volume that stopped answering fails other requests at once, so polls do not pile up behind it.
-  const whenNotAnswering = WAIT_WHEN_NOT_ANSWERING.has(method) ? 'wait' as const : 'fail' as const
+  const whenNotAnswering = 'fail' as const
   let waited: 'ready' | 'stopped' | 'aborted'
   try {
     waited = ctx.mms.orchestrator?.waitForThreadFolders
@@ -2311,7 +2309,7 @@ async function waitForRequestFolders(ctx: HandlerContext, method: string, params
         return 'aborted' as const
       })
   } catch (error) {
-    if (error instanceof FolderNotAnsweringError) throw new DomainRpcError('folder_not_answering', error.message, { volume: error.volume })
+    if (error instanceof FolderNotAnsweringError) throw new DomainRpcError('folder_not_answering', error.message, { volume: error.volume, folder: error.folder })
     throw error
   }
   if (waited === 'stopped') throw new DomainRpcError('thread_stopped', 'The thread was stopped before this request started.', { threadId })
