@@ -1,3 +1,5 @@
+import type { BrowserHostLiveTab } from '../../shared/browserHostTransport'
+
 type Control =
   | { kind: 'idle' }
   | { kind: 'agent'; runId: string }
@@ -8,6 +10,16 @@ type Control =
 
 let nextEpoch = 0
 let nextAsk = 0
+
+/** What happened on the page a tab shows, and so whether an agent may load over it or close it (`AgentBrowser`). */
+export interface TabPage {
+  /** The run that brought the page up: it was working in the tab, or had just stopped, when the page came. */
+  loadedByRun?: string
+  /** A person clicked or typed in it, or took the tab. */
+  touched: boolean
+  /** An agent typed in it, or the page objected to being left: what is there may not be sent yet. */
+  typed: boolean
+}
 
 /**
  * An agent's ask for a person that is still open (`browser_request_human`): its reason and the id a Resume names. It
@@ -26,6 +38,9 @@ export class TabControl {
   private state: Control = { kind: 'idle' }
   private revision = ++nextEpoch
   private pending = new AbortController()
+  /** Who had the tab last, a run or a person: the next page is theirs. */
+  private last: { runId?: string } = {}
+  page: TabPage = { touched: false, typed: false }
 
   /** `onChange` hears every change of holder or epoch, after pending work was cancelled. */
   constructor(private readonly onChange?: () => void) {}
@@ -43,7 +58,11 @@ export class TabControl {
     const previous = this.pending
     if (this.state.kind === 'human') this.state.connection.removeEventListener('abort', this.disconnected)
     this.state = next
-    if (next.kind === 'human') next.connection.addEventListener('abort', this.disconnected, { once: true })
+    if (next.kind === 'human') {
+      next.connection.addEventListener('abort', this.disconnected, { once: true })
+      this.page.touched = true
+      this.last = {}
+    } else if (next.kind === 'agent') this.last = { runId: next.runId }
     this.revision = ++nextEpoch
     this.pending = new AbortController()
     // Abort listeners can synchronously inspect the new owner.
@@ -123,6 +142,11 @@ export class TabControl {
     this.change(state.interrupted === null ? { kind: 'idle' } : { kind: 'paused', interrupted: state.interrupted })
   }
 
+  /** A person's message to the agent gives back a tab they only used themselves; one taken from a run, only they do. */
+  handBackOwn(): void {
+    if (this.state.kind === 'human' && this.state.interrupted === null) this.change({ kind: 'idle' })
+  }
+
   endRun(runId: string): void {
     const state = this.state
     if (state.kind === 'human' && state.interrupted === runId) this.change({ kind: 'human', connection: state.connection, interrupted: null })
@@ -133,6 +157,18 @@ export class TabControl {
 
   navigated(): void {
     if (this.state.kind !== 'closed') this.change(this.state)
+  }
+
+  /** The tab shows another page: whoever had it last brought it up. */
+  pageShown(): void {
+    const { runId } = this.last
+    this.page = { ...(runId ? { loadedByRun: runId } : {}), touched: !runId && this.page.touched, typed: false }
+  }
+
+  /** A tab this one's page opened begins as this one's next page would. */
+  adopt(opener: TabControl): void {
+    this.last = opener.last
+    this.page = { ...(this.last.runId ? { loadedByRun: this.last.runId } : {}), touched: false, typed: false }
   }
 
   close(): void {
@@ -159,30 +195,45 @@ export class TabControl {
 
 /** Control exists only for tabs seen on the current profile's live host. */
 export class TabControls {
-  private readonly tabs = new Map<string, { version: number; control: TabControl }>()
+  private readonly tabs = new Map<string, { version: number; pageCount: number; control: TabControl }>()
 
   /** `changed` hears each tab's control change, its close included. */
   constructor(private readonly changed?: (id: string, control: TabControl) => void) {}
 
-  reconcile(live: readonly { id: string; documentVersion: number }[]): void {
-    const versions = new Map(live.map(tab => [tab.id, tab.documentVersion]))
+  reconcile(live: readonly Pick<BrowserHostLiveTab, 'id' | 'documentVersion' | 'pageCount' | 'openerId'>[]): void {
+    const listed = new Map(live.map(tab => [tab.id, tab]))
     for (const [id, entry] of this.tabs) {
-      const version = versions.get(id)
-      if (version === undefined) {
+      const tab = listed.get(id)
+      if (!tab) {
         this.tabs.delete(id)
         entry.control.close()
-      } else if (version > entry.version) {
-        entry.version = version
+        continue
+      }
+      if (tab.pageCount > entry.pageCount) {
+        entry.pageCount = tab.pageCount
+        entry.control.pageShown()
+      }
+      if (tab.documentVersion > entry.version) {
+        entry.version = tab.documentVersion
         entry.control.navigated()
       }
     }
+    for (const tab of live) {
+      if (this.tabs.has(tab.id)) continue
+      const opener = tab.openerId ? this.get(tab.openerId) : undefined
+      const control = this.observe(tab.id, tab.documentVersion, tab.pageCount)
+      if (opener) control.adopt(opener)
+      // Used before this service knew it (the app reconnected): a person may have something in it.
+      else control.page.touched = tab.pageCount > 1
+    }
   }
 
-  observe(id: string, version: number): TabControl {
+  /** The control of a tab, made for one just opened. */
+  observe(id: string, version: number, pageCount = 1): TabControl {
     let entry = this.tabs.get(id)
     if (!entry) {
       const control: TabControl = new TabControl(() => this.changed?.(id, control))
-      entry = { version, control }
+      entry = { version, pageCount, control }
       this.tabs.set(id, entry)
     }
     return entry.control

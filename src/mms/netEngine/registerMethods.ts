@@ -2,7 +2,7 @@ import { isRunning } from '../../shared/bridge/workRunning'
 import { AppError } from '../../shared/errors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { isId, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
-import type { AccessPresetFields } from '../../shared/net/accessPresets'
+import { isAccessPresetId, type AccessPresetFields } from '../../shared/net/accessPresets'
 import { isAgentReach } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
 import {
@@ -14,12 +14,20 @@ import {
   NET_ENGINE_WAYS,
   type NetEngineLocalMethod
 } from '../../shared/netEngine/local'
-import type { DeviceRemoval } from '../bridge/routed/deviceRuns'
+import type { DevicePolicyChange, DeviceRemoval } from '../bridge/routed/deviceRuns'
 import { DomainRpcError, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { NetEngineService } from './NetEngineService'
 import { isPlusPhoto, isPlusPictureId } from './plus'
 import type { SshRemote } from './ssh/remote'
 import { KEYS } from '../../shared/bridge/refDeclarations'
+
+/** What each takes `running` for: the person's answer about threads the change would leave running (`Running`). */
+const RUNNING_METHODS: ReadonlySet<NetEngineLocalMethod> = new Set([
+  'netEngine.remove',
+  'netEngine.access.answer',
+  'netEngine.access.let',
+  'netEngine.access.lower'
+])
 
 /** The string fields each method needs. */
 const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
@@ -62,6 +70,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.relay.dismiss': ['node', 'destination'],
   'netEngine.access.ask': ['node'],
   'netEngine.access.cancel': ['node'],
+  'netEngine.access.lower': ['node'],
   'netEngine.access.answer': ['node', 'request'],
   'netEngine.access.let': ['node'],
   'netEngine.versionNotice.claim': ['node'],
@@ -129,7 +138,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs yes`)
   if (method === 'netEngine.removeEverywhere.answer' && !Number.isSafeInteger(fields.grant))
     throw new DomainRpcError('bad_request', `${method} needs grant`)
-  if (method === 'netEngine.remove' && fields.running !== undefined && !isRunning(fields.running))
+  if (RUNNING_METHODS.has(method) && fields.running !== undefined && !isRunning(fields.running))
     throw new DomainRpcError('bad_request', `${method} takes running as ask, or the answer to it`)
   if (method === 'netEngine.remove' && fields.hosts !== undefined) {
     const hosts = fields.hosts
@@ -199,7 +208,11 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     (fields.choice !== 'allow' || !hexList(fields.computers))
   )
     throw new DomainRpcError('bad_request', `${method} takes computers, a list of memberships, with allow`)
-  if ((method === 'netEngine.account.acceptShared' || method === 'netEngine.account.automaticComputers') && typeof fields.on !== 'boolean')
+  if (method === 'netEngine.access.ask' && !isAccessPresetId(fields.level))
+    throw new DomainRpcError('bad_request', `${method} takes level view, work or full`)
+  if (method === 'netEngine.access.lower' && fields.level !== 'none' && (!isAccessPresetId(fields.level) || fields.level === 'full'))
+    throw new DomainRpcError('bad_request', `${method} takes level none, view or work`)
+  if (method === 'netEngine.account.acceptShared' && typeof fields.on !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs on`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs yes`)
@@ -213,13 +226,6 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} takes share as a list of addresses`)
   if (method === 'netEngine.join' && fields.back !== undefined && typeof fields.back !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} takes back as true or false`)
-  if (
-    method === 'netEngine.remove' &&
-    fields.direction !== undefined &&
-    fields.direction !== 'in' &&
-    fields.direction !== 'out'
-  )
-    throw new DomainRpcError('bad_request', `${method} takes direction "in" or "out"`)
   if (
     (method === 'netEngine.join' ||
       method === 'netEngine.join.check' ||
@@ -261,7 +267,9 @@ export function registerNetEngineMethods(
   registry: DomainHandlerRegistry,
   forProfile: (id: string) => NetEngineService | Promise<NetEngineService>,
   /** Carries out a removal the way the person answered about the threads the device runs here (`removeDevice`). */
-  removal: (id: string, removal: DeviceRemoval) => Promise<void> = (_id, { remove }) => remove(() => undefined).then(() => undefined)
+  removal: (id: string, removal: DeviceRemoval) => Promise<void> = (_id, { remove }) => remove(() => undefined).then(() => undefined),
+  /** Sets what a device may do here, the way the person answered about the threads it runs here (`setDevicePolicy`). */
+  policy: (id: string, change: DevicePolicyChange) => Promise<unknown> = async (id, { node, change }) => (await forProfile(id)).setPolicy(node, change)
 ): void {
   for (const method of NET_ENGINE_LOCAL_METHODS)
     registry.register({
@@ -273,6 +281,8 @@ export function registerNetEngineMethods(
       async handle(context, params, binding) {
         const engine = await forProfile(binding!.profileId)
         const p = params as Record<string, any>
+        const save = (access: AccessPresetFields): Promise<void> =>
+          policy(binding!.profileId, { node: p.node, change: { ...access, blocked: false }, running: p.running }).then(() => undefined)
         try {
           switch (method) {
             case 'netEngine.status':
@@ -359,22 +369,19 @@ export function registerNetEngineMethods(
               await engine.retry(p.node)
               return engine.status()
             case 'netEngine.remove':
-              // This computer uses it no more: what the device runs here is not touched.
-              if (p.direction === 'out') await engine.pairing().removeDirection(p.node, 'out')
-              else
-                await removal(binding!.profileId, {
-                  node: p.node,
-                  running: p.running,
-                  remove: async (ask) => {
-                    // "Also from": taken off the owner's other computers first, while its id is still known here.
-                    if (p.hosts) {
-                      const { identity, name } = engine.device(p.node)
-                      await engine.plus.removeEverywhere(identity, name, p.hosts)
-                    }
-                    if (p.direction === 'in') await engine.pairing().removeDirection(p.node, 'in', ask)
-                    else await engine.removeDevice(p.node, ask)
+              engine.pairing().refuseManaged(p.node)
+              await removal(binding!.profileId, {
+                node: p.node,
+                running: p.running,
+                remove: async (ask) => {
+                  // "Also from": taken off the owner's other computers first, while its id is still known here.
+                  if (p.hosts) {
+                    const { identity, name } = engine.device(p.node)
+                    await engine.plus.removeEverywhere(identity, name, p.hosts)
                   }
-                })
+                  await engine.removeDevice(p.node, ask)
+                }
+              })
               return engine.status()
             case 'netEngine.address.add':
               if (p.replaces !== undefined && typeof p.replaces !== 'string') throw new NetError('bad_request', 'replaces must be an address.')
@@ -488,17 +495,20 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.access.ask':
               engine.refuseCutOff(p.node)
-              engine.access().ask(p.node)
+              engine.access().request(p.node, p.level)
               return engine.status()
             case 'netEngine.access.cancel':
               engine.access().cancel(p.node)
               return engine.status()
+            case 'netEngine.access.lower':
+              await engine.lowerAccess(p.node, p.level, p.running)
+              return engine.status()
             case 'netEngine.access.answer':
-              await engine.access().answer(p.node, p.request, p.yes, p.access)
+              await engine.access().answer(p.node, p.request, p.yes, p.access, save)
               return engine.status()
             case 'netEngine.access.let':
               engine.refuseCutOff(p.node)
-              await engine.access().let(p.node, p.access)
+              await engine.access().let(p.node, p.access, save)
               return engine.status()
             case 'netEngine.keyNotice.dismiss':
               engine.dismissKeyNotice()
@@ -516,9 +526,6 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.account.reopen':
               engine.plus.account.reopen(p.request)
-              return engine.status()
-            case 'netEngine.account.automaticComputers':
-              await engine.setAutomaticComputers(p.on)
               return engine.status()
             case 'netEngine.account.acceptShared':
               await engine.plus.account.setAcceptShared(p.on)

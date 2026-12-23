@@ -45,6 +45,9 @@ export function createIsolatedMousseHome(environment: NodeJS.ProcessEnv) {
   // Worktrees stay in the test home's own folder: on Windows they would otherwise go to a short folder in the OS
   // user's home (`shortWorktreeRoot`). A test of that folder names its own base.
   environment.MOUSSE_WORKTREE_ROOT = 'off'
+  // The lock that lets one checkout write to a disk at a time is the whole account's: a test that holds it would stop the
+  // installed Mousse from making worktrees. Processes a test starts inherit this folder and share the lock with it.
+  environment.MOUSSE_CHECKOUT_SLOTS_DIR = join(home, 'checkout-slots')
   // A CLI started by a test would otherwise sign in with a token or key inherited from whatever
   // launched the test run, whatever its empty home says.
   for (const name of Object.keys(environment)) {

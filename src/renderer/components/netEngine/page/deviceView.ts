@@ -1,4 +1,5 @@
-import { inSide, linkState, outSide, type DeviceLink, type InSide, type LinkState, type OutSide } from '../../../../shared/netEngine/deviceState'
+import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
+import { linkState, type DeviceLink, type LinkState } from '../../../../shared/netEngine/deviceState'
 import { groupedId, type NetEngineDevice, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
@@ -6,6 +7,18 @@ import { needsLook } from './diagnostics'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone } from './pairState'
 import { pairWays, type PairWay } from './pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'
+
+/** Whether this computer can use the device. */
+export type OutSide = 'on' | 'never'
+/** Whether the device can use this computer: on, turned off here (its settings are kept), or never let in. */
+export type InSide = 'on' | 'blocked' | 'never'
+
+function outSide(there: NonNullable<DeviceAccess['there']>): OutSide {
+  const level = there.kind === 'level' ? there.level : there.kind === 'offline' || there.kind === 'reading' ? there.last : undefined
+  return level === 'none' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
+}
+
+const inSide = ({ level, kept }: DeviceAccess['here']): InSide => (level !== 'none' ? 'on' : kept ? 'blocked' : 'never')
 
 /** One device as the page shows it, worked out from its pairing every time and never stored. */
 export interface DeviceView {
@@ -91,9 +104,9 @@ export function engineView(
     ...version,
     ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
     fromAccount: !!device.fromAccount || !!device.automaticComputer,
-    inside: inSide(device, !!policy?.blocked),
+    inside: inSide(device.access.here),
     ...(policy ? { policy } : {}),
-    ...(phone ? {} : { outside: outSide(device) }),
+    ...(device.access.there ? { outside: outSide(device.access.there) } : {}),
     online: state.kind === 'connected',
     line: fix ? { tone: 'warn', text: fix.title, detail: fix.text } : line,
     ...(fix ? { fix } : {}),

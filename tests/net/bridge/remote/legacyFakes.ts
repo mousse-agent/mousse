@@ -18,8 +18,8 @@ export interface Page extends BrowserHostLiveTab {
 /** The native host as the layer sees it: the bot's tabs (and another bot's), pictures, focus and input. */
 export function nativeHost() {
   const pages: Page[] = [
-    { id: 'tab-a', threadId: 'home', url: 'https://example.org/a', title: 'A', loading: false, canGoBack: false, canGoForward: false, documentVersion: 3, picture: 'first', focus: { kind: 'none', generation: 7 } },
-    { id: 'tab-x', threadId: 'other-bot', url: 'https://example.org/x', title: 'X', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, picture: 'other', focus: { kind: 'none', generation: 1 } }
+    { id: 'tab-a', threadId: 'home', url: 'https://example.org/a', title: 'A', loading: false, canGoBack: false, canGoForward: false, documentVersion: 3, openedBy: 'agent', pageCount: 1, picture: 'first', focus: { kind: 'none', generation: 7 } },
+    { id: 'tab-x', threadId: 'other-bot', url: 'https://example.org/x', title: 'X', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1, picture: 'other', focus: { kind: 'none', generation: 1 } }
   ]
   const controls = new TabControls()
   const typed: Array<{ tabId: string; version: number; input: BrowserHostInput; focus?: number }> = []
@@ -36,7 +36,7 @@ export function nativeHost() {
   const source: LegacyBotBrowserSource = {
     controls,
     open: async (threadId, url) => {
-      const page: Page = { id: `tab-new-${++opened}`, threadId, url: url ?? '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, picture: `new-${opened}`, focus: { kind: 'none', generation: 1 } }
+      const page: Page = { id: `tab-new-${++opened}`, threadId, url: url ?? '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1, picture: `new-${opened}`, focus: { kind: 'none', generation: 1 } }
       pages.push(page)
       done.push(`open ${threadId} ${url ?? ''}`.trim())
       const { picture: _picture, focus: _focus, ...tab } = page

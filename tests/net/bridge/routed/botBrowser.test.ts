@@ -16,7 +16,7 @@ it('delivers a maximum-size browser picture across the real RPC link in order an
       controls: new TabControls(),
       input: vi.fn(),
       list: async () => [{ id: 'tab-a', threadId: 'home', title: 'Report', url: 'https://example.org/private',
-        loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 }],
+        loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 }],
       owns: (_botId, threadId) => threadId === 'home',
       capture: async (threadId, tabId) => ({ threadId, tabId, width: 1024, height: 768, documentVersion: 1, data, mimeType: 'image/jpeg' })
     }

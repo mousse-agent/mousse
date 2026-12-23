@@ -179,6 +179,25 @@ describe('a message sent just before another thread is opened', () => {
   })
 })
 
+describe('a message whose worktree could not be set up, sent again', () => {
+  it('comes back to the composer under the reason, with the files in the way named', async () => {
+    const setupFailure = {
+      reason: "Couldn't set up this thread's worktree: files are in the way.", at: new Date().toISOString(), retryable: true,
+      detail: 'error: The following untracked working tree files would be overwritten by checkout:\n\tnotes.md\n\tsrc/page.ts\nand 12 more'
+    }
+    ;(await store()).setState((state) => ({ threads: state.threads.map((thread) => ({ ...thread, setupFailure })) }))
+    // What the service refuses it with, once the thread says why.
+    orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error(setupFailure.reason), { code: 'thread_setup_failed' }) })
+    await mount()
+    await type('For A')
+    await pressEnter()
+    expect(sends()).toHaveLength(1)
+    expect(box().value).toBe('For A')
+    const notice = host.querySelector('.composer-notice')!.textContent!
+    for (const said of ['notes.md', 'src/page.ts', '12 more', 'Retry']) expect(notice).toContain(said)
+  })
+})
+
 describe('an answer to questions whose thread was left', () => {
   it('is not sent, and waits in its own thread, where its questions are', async () => {
     const asked: Array<(payload: unknown) => void> = []

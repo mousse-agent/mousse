@@ -646,6 +646,11 @@ export interface UserQuestion {
   prompt: string
   options: UserQuestionOption[]
   allowMultiple?: boolean
+  /**
+   * The question asks for a step in the thread's browser (`browser_request_human`): its card opens the tab, and its one
+   * option says the step is done. Only a person answers it, and it ends with the tab.
+   */
+  browser?: { tabId: string }
 }
 
 /**
@@ -1568,6 +1573,10 @@ export interface PtyOutput {
   gap: boolean
   chunks: Array<{ sequence: number; data: string }>
   scrollback?: string
+  /** Whether the asker's screen is the one of the terminal's screens in use; absent when none is. */
+  here?: boolean
+  /** The size the terminal has now, that of the screen in use. */
+  size?: { cols: number; rows: number }
 }
 
 /**

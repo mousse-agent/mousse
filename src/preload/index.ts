@@ -720,8 +720,9 @@ const api = {
     /** `threadId` names the terminal's thread; a terminal on another computer needs it. */
     write: (ptyId: string, data: string, threadId?: string): Promise<void> =>
       invoke('pty:write', ptyId, data, threadId),
-    resize: (ptyId: string, cols: number, rows: number, threadId?: string): Promise<void> =>
-      invoke('pty:resize', ptyId, cols, rows, threadId),
+    /** `use`: the person uses the terminal here, so it has this size and not that of another device's screen. */
+    resize: (ptyId: string, cols: number, rows: number, use: boolean, threadId?: string): Promise<void> =>
+      invoke('pty:resize', ptyId, cols, rows, use, threadId),
     /**
      * The terminals of `threadId` (absent: the thread the window shows). `heldBy` is set on a terminal another of the
      * user's computers opened on this thread.
@@ -757,6 +758,15 @@ const api = {
       return () => ipcRenderer.removeListener('pty:exit', handler)
     },
     /**
+     * Another screen of a terminal is used from now on, or it has another size. `here`: this computer's windows; absent
+     * when none is. Without `size` nothing is said of it.
+     */
+    onUsed: (cb: (payload: { ptyId: string } & Pick<PtyOutput, 'here' | 'size'>) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
+      ipcRenderer.on('pty:used', handler)
+      return () => ipcRenderer.removeListener('pty:used', handler)
+    },
+    /**
      * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers
      * (`ref.node`). The computer it runs on picks the folder and answers with it. Output and the end come as any
      * terminal's (`onData`, `onExit`).
@@ -767,8 +777,8 @@ const api = {
       outputSince: (ref: BotTerminalRef, ptyId: string, afterSequence: number): Promise<PtyOutput> =>
         invoke('pty:bot:outputSince', ref, ptyId, afterSequence),
       write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
-      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
-        invoke('pty:bot:resize', ref, ptyId, cols, rows),
+      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number, use: boolean): Promise<void> =>
+        invoke('pty:bot:resize', ref, ptyId, cols, rows, use),
       kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId)
     }
   },
@@ -1333,9 +1343,15 @@ const api = {
     /** One image of a queued message that arrived without its bytes (a queue list sends large ones by name). */
     queueImage: (threadId: string, queueItemId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
       invoke('threads:queueImage', threadId, queueItemId, index),
-    /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
-    replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
-      invoke('threads:replyImage', threadId, messageId, src),
+    /**
+     * A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). Given what
+     * a copy read before was (`ifDifferentFrom`), null while the file still matches it.
+     */
+    replyImage: ((threadId: string, messageId: string, src: string, ifDifferentFrom?: Pick<FileAsset, 'size' | 'mtimeMs'>) =>
+      invoke('threads:replyImage', threadId, messageId, src, ...(ifDifferentFrom ? [ifDifferentFrom] : []))) as {
+      (threadId: string, messageId: string, src: string): Promise<FileAsset>
+      (threadId: string, messageId: string, src: string, ifDifferentFrom: Pick<FileAsset, 'size' | 'mtimeMs'>): Promise<FileAsset | null>
+    },
     /**
      * A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id.
      * Another computer's is copied whole to this one (at most 25 MiB) and read from the copy.

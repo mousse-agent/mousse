@@ -29,6 +29,8 @@ const initialStore = useAppStore.getState()
 interface Printed { ptyId: string; data: string; sequence: number; pieces?: number[]; replay?: boolean }
 const dataListeners = new Set<(p: Printed) => void>()
 const exitListeners = new Set<(p: { ptyId: string; agentId: string }) => void>()
+type Used = { ptyId: string } & Pick<PtyOutput, 'here' | 'size'>
+const usedListeners = new Set<(p: Used) => void>()
 let sequence = 0
 const emit = (ptyId: string, data: string, at = ++sequence) => act(() => { for (const cb of dataListeners) cb({ ptyId, data, sequence: at }) })
 /** What a shell printed before a view asks. */
@@ -56,6 +58,7 @@ const pty = {
   outputSince: vi.fn(async () => past),
   onData: (cb: (p: Printed) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) },
   onExit: (cb: (p: { ptyId: string; agentId: string }) => void) => { exitListeners.add(cb); return () => exitListeners.delete(cb) },
+  onUsed: (cb: (p: Used) => void) => { usedListeners.add(cb); return () => usedListeners.delete(cb) },
   bot
 }
 
@@ -281,10 +284,190 @@ describe('what a view shows of its shell', () => {
     expect(started.resize).not.toHaveBeenCalled()
     made.connect(found)
     made.fit()
-    expect(found.resize.mock.calls).toEqual([[80, 24]])
+    expect(found.resize.mock.calls).toEqual([[80, 24, true]])
     fitSize.current = { cols: 100, rows: 30 }
     made.fit()
-    expect(found.resize).toHaveBeenLastCalledWith(100, 30)
+    expect(found.resize).toHaveBeenLastCalledWith(100, 30, false)
+    made.dispose()
+  })
+
+  /** Another screen of shell p is used now: this computer's, another device's, or none that is known. */
+  const usedOn = (here?: boolean, cols?: number, rows = 40) => act(() => { for (const cb of usedListeners) cb({ ptyId: 'p', here, ...(cols ? { size: { cols, rows } } : {}) }) })
+  const ASKS = '\u001b[6n', ANSWER = '\u001b[1;1R'
+
+  it.each(['click', 'wheel', 'keydown', 'beforeinput', 'paste', 'drop'])('takes the shell back from another screen on %s, and else only tells its size', async (event) => {
+    const made = view(), shell = shellFor('p')
+    const use = () => made.wrapper.dispatchEvent(new Event(event))
+    made.connect(shell)
+    await flush()
+    usedOn(true)
+    use()
+    // Opened by the person, and used here all along.
+    expect(shell.resize.mock.calls.splice(0)).toEqual([[80, 24, true]])
+    usedOn(false)
+    fitSize.current = { cols: 100, rows: 30 }
+    made.fit()
+    expect(shell.resize.mock.calls.splice(0)).toEqual([[80, 24, false], [100, 30, false]])
+    // Refused or lost: used again, it is asked for again.
+    use()
+    use()
+    expect(shell.resize.mock.calls.splice(0)).toEqual([[100, 30, true], [100, 30, true]])
+    usedOn(true)
+    use()
+    expect(shell.resize).not.toHaveBeenCalled()
+    // The shell's computer lost this one, and knows of no screen now.
+    usedOn(undefined)
+    expect(shell.resize.mock.calls).toEqual([[100, 30, false]])
+    made.dispose()
+  })
+
+  it('answers what a program asked while the shell was used here, and leaves the rest to the other screen', async () => {
+    const made = view(), shell = shellFor('p')
+    const sent = () => shell.write.mock.calls.splice(0).flat()
+    made.connect(shell)
+    // Before what the shell printed so far is read: in their place in the output all the same.
+    await emit('p', ASKS)
+    usedOn(false)
+    await emit('p', ASKS)
+    await flush()
+    expect(sent()).toEqual([ANSWER])
+    made.wrapper.dispatchEvent(new Event('keydown'))
+    await emit('p', ASKS)
+    const xterm = xterms.at(-1)!
+    // What a terminal sends by itself, and what a person types.
+    const answers = ['\u001b[?1;2c', '\u001b[0n', '\u001b[?2004;1$y', '\u001b]11;rgb:0000/0000/0000\u001b\\', '\u001bP1$r0m\u001b\\', '\u001b[I', '\u001b[<35;4;5M']
+    const typed = ['c', '\u001b[A', '\u001b', '\u001bP', '\r']
+    for (const data of [...answers, ...typed]) xterm.input!(data)
+    expect(sent()).toEqual(typed)
+    usedOn(true)
+    await emit('p', ASKS)
+    expect(sent()).toEqual([ANSWER])
+    // Drawn only after another screen took the shell.
+    xterm.waiting = []
+    await emit('p', ASKS)
+    usedOn(false)
+    await emit('p', ASKS)
+    for (const draw of xterm.waiting) draw()
+    expect(sent()).toEqual([ANSWER])
+    made.dispose()
+  })
+
+  it('shows all of the screen in use, at its size, in smaller text where it must, until it is used here', async () => {
+    const made = view(), shell = shellFor('p'), usual = { cols: 80, rows: 24, font: 13 }
+    const { shows, widths } = xterms.at(-1)!
+    made.connect(shell)
+    await flush()
+    usedOn(true, 80, 24)
+    expect(shows).toEqual(usual)
+    // Its own size is not news: measured again after each answer, it could go back and forth between two.
+    shell.resize.mockClear()
+    fitSize.current = { cols: 79, rows: 24 }
+    usedOn(true, 80, 24)
+    expect(shows).toEqual(usual)
+    fitSize.current = { cols: 80, rows: 24 }
+    usedOn(false, 160, 30)
+    expect(shows).toEqual({ cols: 160, rows: 30, font: 6.5 })
+    // Taller than there is room here; then smaller, as with the phone's keyboard open.
+    usedOn(false, 45, 40)
+    expect(shows).toEqual({ cols: 45, rows: 40, font: 7.5 })
+    usedOn(false, 45, 20)
+    expect(shows).toEqual({ cols: 45, rows: 20, font: 13 })
+    // The shell's computer is told what fits here as another screen takes over, and not with each size of that one.
+    expect(shell.resize.mock.calls).toEqual([[80, 24, false]])
+    // Its own room is still what it tells, and gets back.
+    shell.resize.mockClear()
+    fitSize.current = { cols: 100, rows: 30 }
+    made.fit()
+    expect(shell.resize.mock.calls).toContainEqual([100, 30, false])
+    expect(shows).toEqual({ cols: 45, rows: 20, font: 13 })
+    // What was printed before is drawn at the size it was printed for.
+    const xterm = xterms.at(-1)!
+    xterm.waiting = []
+    await emit('p', 'narrow')
+    usedOn(true, 100, 30)
+    await emit('p', 'wide')
+    for (const draw of xterm.waiting.splice(0)) draw()
+    expect(widths.splice(0)).toEqual([45, 100])
+    expect(shows).toEqual({ cols: 100, rows: 30, font: 13 })
+    made.dispose()
+  })
+
+  it('draws what a found shell printed at the size it has, turns to its own at once, and back when it does not get the shell', async () => {
+    past = { sequence: 1, gap: false, chunks: [{ sequence: 1, data: 'long line' }], here: false, size: { cols: 160, rows: 30 } }
+    const made = view(), shell = shellFor('p')
+    let refuse = () => {}
+    shell.resize.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = () => reject(new Error('offline')) }))
+    const { shows, widths } = xterms.at(-1)!
+    made.connect(shell)
+    await flush()
+    expect(widths).toEqual([160])
+    expect(shows).toEqual({ cols: 80, rows: 24, font: 13 })
+    // Refused, or another screen took it since: it shows that one, though nothing more is told.
+    vi.useFakeTimers()
+    const settled = () => act(() => vi.advanceTimersByTimeAsync(500))
+    refuse()
+    await settled()
+    expect(shows).toEqual({ cols: 160, rows: 30, font: 6.5 })
+    // Got, lost and got again: each shows as it is told, and nothing follows from the click later.
+    const use = () => made.wrapper.dispatchEvent(new Event('click'))
+    use()
+    await act(() => vi.advanceTimersByTimeAsync(300))
+    usedOn(true, 80, 24)
+    usedOn(false, 160, 30)
+    expect(shows).toEqual({ cols: 160, rows: 30, font: 6.5 })
+    usedOn(true, 80, 24)
+    await settled()
+    expect(shows).toEqual({ cols: 80, rows: 24, font: 13 })
+    made.dispose()
+  })
+
+  it('keeps to the shell\'s size while it is out of sight', async () => {
+    const made = view(), { shows } = xterms.at(-1)!
+    made.connect(shellFor('p'))
+    await flush()
+    made.wrapper.style.display = 'none'
+    usedOn(false, 45, 40)
+    expect(shows).toMatchObject({ cols: 45, rows: 40 })
+    usedOn(true, 80, 24)
+    expect(shows).toEqual({ cols: 80, rows: 24, font: 13 })
+    made.dispose()
+  })
+
+  it.each([
+    ['of a button that went down while the shell was used here', true, false, ['down', 'up']],
+    ['nothing of a click that takes the shell back', false, true, []]
+  ] as const)('tells a program %s', async (_what, before, after, told) => {
+    const made = view(), shell = shellFor('p')
+    made.connect(shell)
+    await flush()
+    usedOn(before)
+    const mouse = { down: '\u001b[<0;4;5M', up: '\u001b[<0;4;5m' }
+    made.wrapper.dispatchEvent(new Event('mousedown'))
+    xterms.at(-1)!.input!(mouse.down)
+    usedOn(after)
+    window.dispatchEvent(new Event('mouseup'))
+    xterms.at(-1)!.input!(mouse.up)
+    expect(shell.write.mock.calls.flat()).toEqual(told.map((half) => mouse[half]))
+    await new Promise((resolve) => setTimeout(resolve))
+    usedOn(true)
+    made.wrapper.dispatchEvent(new Event('mousedown'))
+    xterms.at(-1)!.input!(mouse.down)
+    expect(shell.write).toHaveBeenLastCalledWith(mouse.down)
+    made.dispose()
+  })
+
+  it.each([[false, 0], [true, 1], [undefined, 1]])('of a shell found before it is laid out, used here: %s, it answers programs %i times', async (here, answers) => {
+    const made = view(), shell = shellFor('p')
+    made.wrapper.style.display = 'none'
+    past = { sequence: 0, gap: false, chunks: [], here } as typeof past
+    made.connect(shell)
+    await flush()
+    await emit('p', ASKS)
+    expect(shell.write).toHaveBeenCalledTimes(answers)
+    // Shown later, it only tells its size.
+    made.wrapper.style.display = ''
+    made.fit()
+    expect(shell.resize.mock.calls).toEqual([[80, 24, false]])
     made.dispose()
   })
 

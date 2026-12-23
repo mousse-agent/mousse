@@ -6,6 +6,10 @@ import { ViewStream } from './ViewStream'
 
 /** A view nobody reads is kept this long, so a device whose connection dropped continues where it was. */
 const IDLE_MS = 10 * 60_000
+/** How long a device whose connection dropped may take to read a view again before it counts as having left it. */
+const BACK_MS = 10_000
+/** The same for one that let go of a view: it may open it again at once, as over another path. */
+const LEFT_MS = 300
 /** Views nobody reads kept at most; the one let go longest ago goes first. */
 const IDLE_MAX = 32
 
@@ -17,7 +21,10 @@ export interface LiveViewsOptions {
   source(subject: LiveSubject, reader: NodeId): { source: LiveSource; key?: string; limits?: Partial<LiveViewLimits> }
   /** What only takes time to find out: whether a terminal belongs to the thread it is named with. */
   admit?(subject: LiveSubject, reader: NodeId): Promise<void>
+  /** `reader` left the subject: it let go of it, or its connection dropped and it did not come back. */
+  left?(subject: LiveSubject, reader: NodeId): void
   idleMs?: number
+  backMs?: number
 }
 
 interface Held {
@@ -29,6 +36,8 @@ interface Held {
 export class LiveViews {
   private readonly views = new Map<string, Held>()
   private readonly streams = new Map<ViewStream, { subject: LiveSubject; reader: NodeId }>()
+  /** What devices let go of, or lost, and may still come back to. */
+  private readonly leaving = new Map<string, ReturnType<typeof setTimeout>>()
   private closed = false
 
   constructor(private readonly options: LiveViewsOptions) {}
@@ -66,9 +75,10 @@ export class LiveViews {
       reader,
       ...(after ? { after } : {}),
       check,
-      gone: () => {
+      gone: (dropped) => {
         this.streams.delete(stream)
         this.letGo(key, held)
+        if (this.options.left) this.leaves(subject, reader, dropped ? undefined : LEFT_MS)
       }
     })
     this.streams.set(stream, { subject, reader })
@@ -81,6 +91,18 @@ export class LiveViews {
    */
   recheck(narrowed: boolean): void {
     for (const stream of [...this.streams.keys()]) stream.recheck(narrowed)
+  }
+
+  /** `reader` left `subject` unless it reads it within `ms`. */
+  leaves(subject: LiveSubject, reader: NodeId, ms = this.options.backMs ?? BACK_MS): void {
+    const key = `${reader}\n${subjectKey(subject)}`
+    clearTimeout(this.leaving.get(key))
+    const timer = setTimeout(() => {
+      this.leaving.delete(key)
+      if (!this.readBy(reader).some((read) => subjectKey(read) === subjectKey(subject))) this.options.left?.(subject, reader)
+    }, ms)
+    timer.unref?.()
+    this.leaving.set(key, timer)
   }
 
   /** What `reader` reads now. */

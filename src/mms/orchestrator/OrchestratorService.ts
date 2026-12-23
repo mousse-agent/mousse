@@ -8,7 +8,7 @@ import { forEachYielding } from '../startup/startupTiming'
 import { inTurnBoundary, turnBoundaryMark, turnBoundaryOutput, turnBoundaryReplyDone, turnBoundaryStarted } from '../diagnostics/turnBoundary'
 import { closeRepositoryFacts, forgetRepositoryFacts, openRepositoryFacts, withRepositoryFactsScope } from '../git/repositoryFacts'
 import { describeQuestionAnswers } from './questionAnswers'
-import { isQuestionAnswerRow, type OpenQuestionCloseReason } from '../run/OpenQuestions'
+import { isQuestionAnswerRow, type OpenQuestionCloseReason, type OpenQuestionRecord } from '../run/OpenQuestions'
 import { latestReplyPreview } from '../../shared/threadPreview'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
 import { readTerminals } from '../run/mcp/appTools/terminals'
@@ -38,7 +38,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { addRetrySent, joinKept, keepTogether, keptAgain, readKeptMessages, sameMessage, SETUP_RETRY_FILE, takeRetrySent, writeKeptMessages, type KeptMessage, type RetrySent } from './keptMessages'
-import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../shared/setupFailure'
+import { setupFailureDetail, setupFailureFix, setupFailureReason, THREAD_SETUP_FAILED } from '../../shared/setupFailure'
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
 import type { UserAction } from '../git/gitPolicy'
 import {
@@ -2488,7 +2488,11 @@ export class OrchestratorService extends EventEmitter {
   /** What the thread runs in the background changed: the app is told (`thread.backgroundWork`). */
   backgroundWorkChanged(threadId: string): void {
     this.emit('background-work', { threadId })
-    // What the thread runs holds its tasks (`threadBackgroundWork`): one that ended may let them publish.
+    this.settleHeldTasks(threadId)
+  }
+
+  /** What the thread runs or waits on holds its tasks (`threadBackgroundWork`): one that ended may let them publish. */
+  private settleHeldTasks(threadId: string): void {
     try {
       this.runEngine.store.settleHold(threadId)
     } catch (error) {
@@ -3109,7 +3113,7 @@ export class OrchestratorService extends EventEmitter {
       this.refreshSessionQueueFromDisk(session)
       return session.isTurnRunning() || session.turnAdmitted || listPendingQueue(session.queue).some((item) => item.intent === 'normal')
     },
-    waitingForPerson: (threadId) => this.questions.listPendingForThread(threadId).length > 0 || this.runEngine.approvals.listPending(threadId).length > 0,
+    waitingForPerson: (threadId) => this.questions.waitsForPerson(threadId) || this.runEngine.approvals.listPending(threadId).length > 0,
     now: () => new Date().toISOString()
   })
   /** Whether goals cut off by the previous daemon were marked stopped (once, before any queue drains). */
@@ -4034,9 +4038,9 @@ export class OrchestratorService extends EventEmitter {
     this.attachInFlightCanceller()
     // Input (4) of the hold predicate: synchronous, in memory, never throws (it is read inside transactions).
     engine.store.setProviderBackgroundWork((threadId) => this.providerBackground.has(threadId))
-    // Input (6): what the thread's agent left running (monitors, background commands, holds); each end tells it, and that
-    // turn's answer is the task's result.
-    engine.store.setThreadBackgroundWork((threadId) => this.monitors?.has(threadId) === true)
+    // Input (6): what the thread's agent left running (monitors, background commands, holds) or waits on a person for in
+    // its browser (read from the open questions); each end tells it, and that turn's answer is the task's result.
+    engine.store.setThreadBackgroundWork((threadId) => this.monitors?.has(threadId) === true || this.questions.browserAsks(threadId).length > 0)
     // Input (5): steers a live turn has not read yet become a follow-up turn only after its terminal write.
     engine.store.setUnreadSteers((threadId) => this.hasUnreadSteers(threadId))
     this.questionRouterOff = this.routeSubagentQuestions(engine)
@@ -4167,18 +4171,30 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting: nothing would act on
-   * their answers. The thread says which were closed, so the card's going away is explained.
+   * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting (`only`: a tab that is
+   * gone closes the request made there): nothing would act on their answers. The thread keeps which were closed, but for
+   * a tab that closed while Mousse ran: its agent is told, and says how it goes on.
    */
-  private closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason): void {
+  closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason, only?: readonly OpenQuestionRecord[]): void {
     try {
-      const closed = this.questions.closeOpenForThread(threadId, reason)
-      if (closed.length === 0 || reason === 'thread_deleted') return
-      const what = closed.length === 1 ? `The open question "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} open questions were`
-      this.noteProviderNotice(threadId, `${what} closed because the thread was ${reason === 'archived' ? 'archived' : 'stopped'}.`)
+      const closed = this.questions.closeOpen(only ?? threadId, reason)
+      if (closed.length === 0 || reason === 'thread_deleted' || reason === 'tab_closed') return
+      // Mousse closing under a request is said to the person too; a Stop or an archive is their own doing.
+      const lost = reason === 'restarted'
+      const noun = lost ? 'request' : 'open question'
+      const what = closed.length === 1 ? `The ${noun} "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} ${noun}s were`
+      const why = lost ? 'Mousse closed or restarted. Send a message to go on' : `the thread was ${reason}`
+      this.noteProviderNotice(threadId, `${what} closed because ${why}.`, lost ? 'warning' : undefined)
     } catch (error) {
       console.warn('open questions could not be closed', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /** The person did a step at its browser tab and handed the tab back: answered, and shown, as Done on its card is. */
+  answerBrowserStep({ requestId, threadId, questions }: OpenQuestionRecord): void {
+    const answers = Object.fromEntries(questions.map((question) => [question.id, question.options[0]!.id]))
+    if (!this.questions.settle(requestId, answers, { kind: 'user' }).ok) return
+    this.recordQuestionResponseMessage(threadId, formatQuestionAnswersMessage(questions, answers), describeQuestionAnswers(questions, answers))
   }
 
   /**
@@ -4412,10 +4428,11 @@ export class OrchestratorService extends EventEmitter {
   noteThreadNotice(threadId: string, text: string): void { this.noteProviderNotice(threadId, text) }
 
   /** A line in the thread about its provider's process (a helper's result that may not have arrived). */
-  private noteProviderNotice(threadId: string, text: string): void {
+  /** Kept for agents (`thread_read`); a `warning` shows in the thread too. */
+  private noteProviderNotice(threadId: string, text: string, kind?: 'warning'): void {
     try {
       const session = this.getOrCreateSession(threadId)
-      this.sessionAls.run(session, () => this.addSystemMessage(text))
+      this.sessionAls.run(session, () => this.addSystemMessage(text, undefined, kind))
     } catch (error) {
       console.warn('provider notice could not be written', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -4765,7 +4782,9 @@ export class OrchestratorService extends EventEmitter {
    * Returns the function that removes the listeners.
    */
   private routeSubagentQuestions(engine: RunEngine): () => void {
-    const onPending = (event: { requestId: string; threadId: string }): void => {
+    const onPending = (event: PendingUserQuestions & { threadId: string }): void => {
+      // A step in the subagent's browser: only a person can do it, so its parent has nothing to answer.
+      if (event.questions[0]?.browser) return
       try {
         const lineage = engine.delegations.getLineage(event.threadId)
         if (!lineage || lineage.relationship !== 'subagent' || this.titleOf(lineage.parentThreadId) === undefined) return
@@ -4794,6 +4813,7 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('a cleared question\'s notice could not be acknowledged', { threadId: event.threadId, error: error instanceof Error ? error.message : String(error) })
       }
+      this.settleHeldTasks(event.threadId)
       this.drainAfterAnswer(event.threadId)
     }
     this.questions.on('pending', onPending)
@@ -5779,7 +5799,12 @@ export class OrchestratorService extends EventEmitter {
       signal.addEventListener('abort', stopped, { once: true })
       this.unwatchEffectWorker = () => signal.removeEventListener('abort', stopped)
       // Answers committed before the previous process died continue their threads once turns can run.
-      setImmediate(() => { if (this.effectWorker === worker) this.resumeUndeliveredApprovals() })
+      setImmediate(() => {
+        if (this.effectWorker !== worker) return
+        this.resumeUndeliveredApprovals()
+        // The tabs of steps asked for before a restart are lost to the browser here, whoever kept them open.
+        for (const ask of this.questions.browserAsks()) this.closeOpenQuestions(ask.threadId, 'restarted', [ask])
+      })
     }
   }
 
@@ -9336,6 +9361,14 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * Whether a message is accepted for the thread and may not have started: one being sent, one whose run is committed or
+   * whose turn is setting up, or one in its queue (held after a Stop, or left there by a restart).
+   */
+  hasAcceptedMessage(threadId: string): boolean {
+    return this.sendsInFlight.has(threadId) || this.hasLocalTurn(threadId) || this.runEngine.getActiveRun(threadId) !== null || this.queuedCount(threadId) > 0
+  }
+
+  /**
    * `turn.steer`: delivers to the live turn; a steer that missed it becomes a new turn (SPEC §5).
    * A steer that carries notices owns only the rows it still delivers: it is rebuilt now from those
    * (a row read since, or taken over by another delivery, is dropped), and with none left nothing is
@@ -11807,7 +11840,7 @@ export class OrchestratorService extends EventEmitter {
       inbox: engine.inbox,
       store: engine.store,
       thread: (threadId) => this.threadStore?.getThread(threadId),
-      hasPendingQuestion: (threadId) => this.questions.listPendingForThread(threadId).length > 0,
+      hasPendingQuestion: (threadId) => this.questions.waitsForPerson(threadId),
       remote: (threadId) => this.remoteSubagentOverlay(threadId),
       hasWake: (threadId) => this.hasThreadWake(threadId)
     }, parentThreadId)
@@ -12705,9 +12738,9 @@ export class OrchestratorService extends EventEmitter {
    * Setting up the thread's worktree failed before its agent ran: the thread says why in its chat and sidebar row
    * (`Thread.setupFailure`), and keeps `messages` (`SETUP_RETRY_FILE`) so Retry sends them again, once. The ones kept
    * from before stay with them: none is in the chat, so replacing them would lose them. Best effort: a failure to record
-   * it never hides the setup's own error. True when the messages were kept.
+   * it never hides the setup's own error. `reason` when the failure was recorded; `kept` when the messages were kept.
    */
-  private recordSetupFailure(threadId: string, threadDir: string, messages: readonly KeptMessage[], error: unknown, options: { runId?: string; retryable: boolean }): boolean {
+  private recordSetupFailure(threadId: string, threadDir: string, messages: readonly KeptMessage[], error: unknown, options: { runId?: string; retryable: boolean }): { reason?: string; kept: boolean } {
     try {
       const message = error instanceof Error ? error.message : String(error)
       const at = new Date().toISOString()
@@ -12726,10 +12759,10 @@ export class OrchestratorService extends EventEmitter {
       if (retryable || !this.keepsMessageForRetry(threadId, threadDir)) this.threadStore?.setThreadSetupFailure(threadId, failure)
       this.setTurnPhase(threadId, 'failed', { error: failure.reason })
       this.noteSetupOutcome(threadId, options.runId, false, failure)
-      return retryable
+      return { reason, kept: retryable }
     } catch (recordError) {
       console.warn("a thread's setup failure could not be recorded", { threadId, error: recordError instanceof Error ? recordError.message : String(recordError) })
-      return false
+      return { kept: false }
     }
   }
 
@@ -17826,12 +17859,13 @@ export class OrchestratorService extends EventEmitter {
       ...(request.mode ? { mode: request.mode } : {}),
       ...(opts?.fromComposer ? { returned: true } : {})
     }
-    const recordSetupFailure = (threadDir: string, error: unknown): void => {
+    /** The plain reason the thread now shows, when it could be recorded. */
+    const recordSetupFailure = (threadDir: string, error: unknown): string | undefined => {
       const retried = this.takeRetried(session.threadId, opts?.runId)?.messages
       const messages = retried ? keptAgain(retried, message) : [message]
       // What the queue carries besides a message (a notice, a continuation) goes back there, to go with a later turn.
       const staysQueued = Boolean(queueItemId) && (!displayUserMessage || Boolean(opts?.fromInbox || opts?.settleNotice?.length || opts?.backgroundNotice?.length))
-      const kept = this.recordSetupFailure(session.threadId, threadDir, messages, error, {
+      const { reason, kept } = this.recordSetupFailure(session.threadId, threadDir, messages, error, {
         runId: opts?.runId,
         // A scheduled occurrence keeps no copy for Retry (the job's next run is its retry), nor does a wake: its notices
         // are delivered again.
@@ -17841,6 +17875,7 @@ export class OrchestratorService extends EventEmitter {
       // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed. So
       // does a scheduled occurrence: it is reported as failed, and the job's next run is its retry.
       if (queueItemId && (kept || (opts?.schedule && !staysQueued))) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
+      return reason
     }
     // A turn nobody sent (a schedule, a wake), or of a message from the queue (Send now), that got set up leaves the
     // message kept for Retry alone.
@@ -17851,8 +17886,10 @@ export class OrchestratorService extends EventEmitter {
     }
     /** Setting up the thread's folder failed: says why on the thread, unless a Stop or a shutdown cut it off. */
     const failSetup: (threadDir: string | null | undefined, error: unknown) => never = (threadDir, error) => {
-      if (threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
-      throw error
+      const reason = threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted ? recordSetupFailure(threadDir, error) : undefined
+      // What Git printed is on the thread; the sender gets the same plain reason instead of an error nobody knows. A
+      // scheduled run has no sender: its job's history keeps the error itself.
+      throw reason && !opts?.schedule && !(error instanceof AppError || error instanceof DomainRpcError) ? new DomainRpcError(THREAD_SETUP_FAILED, reason, { threadId: session.threadId }) : error
     }
     // A turn that cannot start now runs later, in its place: a claimed item goes back where it was
     // (never a replacement at the tail); anything else is queued with its run.

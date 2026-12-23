@@ -118,7 +118,7 @@ const THREADS_GUIDANCE = [
 ].join('\n')
 
 const BROWSER_GUIDANCE = [
-  'Your own browser. Check existing tabs with browser_tabs first; browser_open opens a new tab, even with no Mousse window open. Your owner can watch it from their phone or desktop and take it over. Tabs stay open until closed.',
+  'Your own browser. browser_open loads an address and shows you the page, even with no Mousse window open. It replaces the page you opened last in this turn, unless your owner used it or something is typed there; pass newTab to compare pages side by side. browser_tabs lists the open tabs: look there first when your owner points you at a page. The tabs you leave close after a later turn of yours that browses. Your owner can watch the browser from their phone or desktop and take a tab over.',
   'browser_observe returns bounded visible page text (with what is typed in its fields) and a picture when this model supports images in tool results. Screenshots are not saved to your files folder. browser_act clicks, scrolls, types or presses a key at that picture\'s pixels only when actionable is true; never blind-click when no picture is shown. Observe before acting and again after the page changes.',
   'When your owner takes a tab over, your actions there stop: wait until they hand it back, then observe it again. browser_request_human asks your owner to do something in a tab: the tab shows what you ask, and you wait until they hand it back.'
 ].join('\n')

@@ -69,6 +69,7 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   // Here a terminal's records name its thread too (another computer is sent only its output, `ROUTED_EVENT_REFS`).
   'pty.data': KEYS,
   'pty.exit': KEYS,
+  'pty.used': KEYS,
   'pty.created': KEYS,
   'secrets.shares.changed': KEYS,
   'computerUse.setupRequest.changed': KEYS,

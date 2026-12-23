@@ -16,8 +16,8 @@ export interface ViewStreamOptions {
   after?: LivePosition
   /** Throws unless the device may read the view now. Asked before every batch and notice. */
   check(): void
-  /** The stream is over, however it ended. */
-  gone(): void
+  /** The stream is over. `dropped`: the connection went, not the device. */
+  gone(dropped: boolean): void
 }
 
 /**
@@ -39,7 +39,7 @@ export class ViewStream implements ViewReader {
 
   constructor(private readonly options: ViewStreamOptions) {
     this.at = options.after
-    options.channel.onEnd(() => this.close())
+    options.channel.onEnd((reason) => this.close(reason !== undefined))
   }
 
   start(): void {
@@ -153,7 +153,7 @@ export class ViewStream implements ViewReader {
     this.close()
   }
 
-  close(): void {
+  close(dropped = false): void {
     if (this.ended) return
     this.ended = true
     if (this.timer) clearTimeout(this.timer)
@@ -163,6 +163,6 @@ export class ViewStream implements ViewReader {
     } catch {
       this.options.channel.reset('cancelled')
     }
-    this.options.gone()
+    this.options.gone(dropped)
   }
 }

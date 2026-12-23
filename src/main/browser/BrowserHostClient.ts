@@ -42,8 +42,10 @@ export interface BrowserHostRequestContext {
 /** A desktop control request as main sends it: the client adds its live host session. */
 export type BrowserHostControlRequest =
   | { lease: string; op: 'take' | 'release'; threadId: string; tabId: string; epoch: number; documentVersion: number }
+  | { lease: string; op: 'used'; threadId: string; tabId: string; documentVersion: number }
   | { lease: string; op: 'closed'; threadId: string; tabId: string }
   | { lease: string; op: 'open'; threadId: string }
+  | { op: 'gone' }
   | { lease: string; op: 'end' }
 
 export interface BrowserHostHandler {
@@ -69,9 +71,10 @@ export interface BrowserHostHandler {
     params: BrowserHostSendInputParams,
     context: BrowserHostRequestContext
   ): Promise<BrowserHostSendInputResult> | BrowserHostSendInputResult
-  /** Closes one tab of the thread (an agent's tab its ended run opened). */
+  /** Closes one tab of the thread. */
   closeTab(params: BrowserHostCloseTabParams, context: BrowserHostRequestContext): Promise<void> | void
-  navigate(params: BrowserHostNavigateParams, context: BrowserHostRequestContext): Promise<void> | void
+  /** Answers whether the tab left its page (false: the page objected). */
+  navigate(params: BrowserHostNavigateParams, context: BrowserHostRequestContext): Promise<boolean>
   /** Lays a tab out at a holding phone's CSS size and scale, or restores the desktop layout (`page: null`). */
   setPageSize?(params: { threadId: string; tabId: string; page: BrowserHostPageSize | null }, context: BrowserHostRequestContext): Promise<void> | void
   /** Closes the tabs of a bot's or thread's session, and with `erase` erases its site data. Answers how many tabs closed. */
@@ -411,8 +414,7 @@ export class BrowserHostClient {
           result = { closed: { tabId: message.params.tabId } }
           break
         case 'navigate':
-          await this.opts.handler.navigate(message.params, context)
-          result = { navigated: { tabId: message.params.tabId } }
+          result = { navigated: { tabId: message.params.tabId, left: await this.opts.handler.navigate(message.params, context) } }
           break
         case 'setPageSize':
           await this.opts.handler.setPageSize?.(message.params, context)

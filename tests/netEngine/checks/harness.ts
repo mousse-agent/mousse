@@ -367,8 +367,15 @@ export class Fabric {
     this.tap.hold = hold
   }
 
-  /** A fresh profile with its engine on; `prepare` runs on its service before the engine starts (test hooks). */
-  async computer(name: string, prepare?: (mms: MousseMainService) => void): Promise<Computer> {
+  /**
+   * A fresh profile with its engine on; `prepare` runs on its service before the engine starts (test hooks). Its fake
+   * helper's `identity` follows from its name when none is given.
+   */
+  async computer(
+    name: string,
+    prepare?: (mms: MousseMainService) => void,
+    identity = Buffer.from(`endpoint-${name}`).toString('hex')
+  ): Promise<Computer> {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'engine-check-')))
     const mms = await MousseMainService.create({
       homeDir: home,
@@ -415,7 +422,6 @@ export class Fabric {
         return { ...launched, pipe: tapPipe(launched.pipe, () => endpoint, this.tap) }
       }
     } else {
-      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
       this.routeFor(identity, ++this.made)
       mms.netEngine.launcher = async () => {
         // Hex, as a real identity is: tickets carry it as bytes.

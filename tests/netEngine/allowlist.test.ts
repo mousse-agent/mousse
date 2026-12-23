@@ -25,6 +25,7 @@ describe('the engine allow-lists', () => {
       'bridge.artifacts.open',
       'net.info',
       'bridge.access.mine',
+      'bridge.access.lower',
       'bridge.dispatch',
       // Held to Full control by the per-device policy (`checkNodePolicy`).
       ...UPDATE_NET_METHODS,

@@ -48,7 +48,7 @@ html[data-theme] .settings-search input[type='search'] {
   background: transparent;
 }
 
-.settings-search:has(.settings-search-clear) input {
+.settings-search[data-filled] input {
   padding-right: calc(20px + var(--space-8, 8px));
 }
 

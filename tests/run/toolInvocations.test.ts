@@ -49,7 +49,7 @@ describe('stopCost: what stopping a running call for a person\'s steer leaves be
     ['Mousse thread_read over Claude MCP', { toolName: 'mcp__mousse__thread_read' }, 'reads'],
     ['Mousse git_status over Codex, server apart', { toolName: 'git_status', kind: 'generic', server: 'mousse' }, 'reads'],
     ['a bot\'s files_read', { toolName: 'files_read' }, 'reads'],
-    ['browser_tabs listing', { toolName: 'mcp__mousse__browser_tabs', input: { operation: 'list' } }, 'reads'],
+    ['browser_tabs listing', { toolName: 'mcp__mousse__browser_tabs', input: {} }, 'reads'],
     ['TaskOutput', { toolName: 'TaskOutput' }, 'waits'],
     ['Mousse thread_wait over MCP', { toolName: 'mcp__mousse__thread_wait' }, 'waits'],
     ['a command that only sleeps', { toolName: 'Bash', kind: 'command', command: 'sleep 30' }, 'waits'],
@@ -63,7 +63,7 @@ describe('stopCost: what stopping a running call for a person\'s steer leaves be
     ['Claude Code KillShell', { toolName: 'KillShell' }, 'acts'],
     ['a subagent that could not be moved', { toolName: 'Agent', kind: 'subagent' }, 'acts'],
     ['Mousse thread_create over MCP', { toolName: 'mcp__mousse__thread_create' }, 'acts'],
-    ['browser_tabs opening a tab', { toolName: 'mcp__mousse__browser_tabs', input: { operation: 'new' } }, 'acts'],
+    ['browser_tabs closing a tab', { toolName: 'mcp__mousse__browser_tabs', input: { close: 'tab-1' } }, 'acts'],
     ['another MCP server\'s read-sounding tool', { toolName: 'mcp__github__get_issue' }, 'acts'],
     ['a relayed MCP tool', { toolName: 'mcp__mousse-relay__Gmail__gmail_search' }, 'acts'],
     ['Codex MCP call on another server', { toolName: 'read_file', kind: 'generic', server: 'github' }, 'acts'],
@@ -71,9 +71,8 @@ describe('stopCost: what stopping a running call for a person\'s steer leaves be
     ['a consult (another model\'s whole turn)', { toolName: 'consult' }, 'acts'],
     ['a consult over MCP', { toolName: 'mcp__mousse__consult' }, 'acts'],
     ['an escalation that waits on the owner', { toolName: 'permission_ask' }, 'acts'],
-    ['browser_tabs over MCP with no operation', { toolName: 'mcp__mousse__browser_tabs', input: {} }, 'acts'],
-    ['a bare browser_tabs with no operation', { toolName: 'browser_tabs', input: {} }, 'acts'],
-    ['a bare browser_tabs listing', { toolName: 'browser_tabs', input: { operation: 'list' } }, 'acts']
+    ['browser_tabs with arguments not known', { toolName: 'mcp__mousse__browser_tabs' }, 'acts'],
+    ['a bare browser_tabs', { toolName: 'browser_tabs', input: {} }, 'acts']
   ]
   it.each(rows)('%s', (_name, call, expected) => {
     expect(stopCost(call)).toBe(expected)
@@ -100,13 +99,13 @@ describe('ToolInvocations', () => {
     return { store, tools: new ToolInvocations(store), run, attempt }
   }
 
-  it('leaves a browser_tabs call that opens a tab unknown after a crash, and one that only lists tabs not', () => {
+  it('leaves a browser_tabs call that closes a tab unknown after a crash, and one that only lists tabs not', () => {
     const { tools, run, attempt } = open()
     const start = (invocationId: string, args: unknown) => tools.start({ invocationId, runId: run.runId, attemptId: attempt.attemptId, tool: 'browser_tabs', argsDigest: 'sha256:' + invocationId, now: NOW, args })
-    expect(start('list', { operation: 'list' }).idempotent).toBe(true)
-    expect(start('new', { operation: 'new', url: 'https://example.test/' }).idempotent).toBe(false)
-    // A crash now: only the new tab makes the run uncertain on restart.
-    expect(tools.listStartedNonIdempotentForRuns([run.runId]).map((row) => row.invocationId)).toEqual(['new'])
+    expect(start('list', { select: 'tab-1' }).idempotent).toBe(true)
+    expect(start('close', { close: 'tab-1' }).idempotent).toBe(false)
+    // A crash now: only the closed tab makes the run uncertain on restart.
+    expect(tools.listStartedNonIdempotentForRuns([run.runId]).map((row) => row.invocationId)).toEqual(['close'])
   })
 
   it('rejects an unknown run and a duplicate invocation id', () => {

@@ -2,12 +2,13 @@
  * The desktop browser host's background side, with a fake tab registry: a thread's site data is erased only once its
  * delete is final (a thread still being deleted, which an undo may bring back, only has its tabs closed); a tab opened
  * in a partition drops a removal of its folder still queued; and where the keyboard went after an input is answered
- * only with the page version it was read on; and the panel opens nothing before an erase still waiting for its browser ran.
+ * only with the page version it was read on; the panel opens nothing before an erase still waiting for its browser ran;
+ * and the service is told who opened each tab and, once a page, that a person used it.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { NativeBrowserHost, threadLookupRefusal } from '../src/main/browser/NativeBrowserHost'
 import { parseBrowserHostDownstreamMessage } from '../src/shared/browserHostTransport'
-import { browserPartition, type BrowserOwner } from '../src/main/browser/NativeTabs'
+import { browserPartition, type BrowserOwner, type NativeTabEvents } from '../src/main/browser/NativeTabs'
 import type { BrowserThreadFacts } from '../src/shared/nativeBrowser'
 
 const PROFILE = 'profile-a'
@@ -22,14 +23,19 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
   const went: string[] = []
   let next = 0
   const page = { version: 1, onFocus: () => {} }
+  const openers = new Map<string, string>()
+  const onScreen = new Set<string>()
+  let events!: NativeTabEvents
   const fakeTabs = {
     open: (owner: BrowserOwner) => { const id = `tab-${++next}`; tabs.set(id, owner); return id },
     info: (id: string) => ({ id, url: '', title: '', loading: false, canGoBack: false, canGoForward: false }),
     ownerOf: (id: string) => tabs.get(id),
     documentVersion: () => page.version,
+    pageCount: () => 1,
+    pendingUrl: () => undefined,
     input: async () => page.version,
     focus: async () => { page.onFocus(); return { kind: 'text', generation: page.version * 2 ** 20 + 1 } },
-    owners: () => [...tabs].map(([id, owner]) => ({ id, owner })),
+    owners: () => [...tabs].map(([id, owner]) => ({ id, owner, ...(openers.has(id) ? { openerId: openers.get(id) } : {}) })),
     list: ({ threadId }: { threadId: string }) => [...tabs].filter(([, owner]) => owner.threadId === threadId).map(([id]) => ({ id })),
     threadsWithTabs: () => [...new Set([...tabs.values()].map((owner) => owner.threadId))],
     closeThread: ({ threadId }: { threadId: string }) => {
@@ -46,14 +52,13 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
       return count
     },
     close: (id: string) => { tabs.delete(id) },
-    usedAt: () => 0,
     dispose: () => undefined,
     setLocked: () => undefined,
     isLocked: () => false,
-    mountOf: () => ({ kind: 'hidden' }),
+    mountOf: (id: string) => ({ kind: onScreen.has(id) ? 'panel' : 'hidden' }),
     letGo: async (id: string) => { letGo.push(id) },
-    navigate: (id: string, url: string) => { went.push(`${id} ${url}`) },
-    go: (id: string, action: string) => { went.push(`${id} ${action}`) },
+    navigate: async (id: string, url: string) => went.push(`${id} ${url}`) > 0,
+    go: async (id: string, action: string) => went.push(`${id} ${action}`) > 0,
     downloads: () => undefined
   }
   const window = { isDestroyed: () => false, webContents: { id: 1 } }
@@ -61,11 +66,17 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     window: () => window as never,
     profileOf: () => PROFILE,
     thread: async () => answer,
-    createTabs: () => fakeTabs as never,
+    createTabs: (given) => { events = given; return fakeTabs as never },
     erasePartition: async (partition) => { erased.push(partition); return true },
     keepPartition: (partition) => { kept.push(partition) }
   })
-  return { host, tabs, closedThreads, erased, kept, page, letGo, went }
+  /** A page's own new tab, as the registry announces it. */
+  const popup = (openerId: string, id: string) => {
+    tabs.set(id, tabs.get(openerId)!)
+    openers.set(id, openerId)
+    events.popup!(openerId, id, { background: true })
+  }
+  return { host, tabs, closedThreads, erased, kept, page, letGo, went, onScreen, popup, events: () => events, mayOpenPage: (id: string) => events.mayOpenPage!(id) }
 }
 
 describe('a thread the service no longer lists', () => {
@@ -78,7 +89,7 @@ describe('a thread the service no longer lists', () => {
 
   it('still being deleted: its tabs close and its site data stays until the delete is final', async () => {
     const { host, tabs, closedThreads, erased } = setup('deleting')
-    host.background.openTab({ threadId: 't-1', session: { kind: 'thread' } }, context)
+    host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'agent' }, context)
     host.threadRemoved(PROFILE, 't-1')
     await vi.waitFor(() => expect(closedThreads).toEqual(['t-1']))
     expect(tabs.size).toBe(0)
@@ -89,7 +100,7 @@ describe('a thread the service no longer lists', () => {
 
   it('gone for good: its tabs close and its site data is erased', async () => {
     const { host, tabs, erased } = setup(null)
-    host.background.openTab({ threadId: 't-1', session: { kind: 'thread' } }, context)
+    host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'agent' }, context)
     host.threadRemoved(PROFILE, 't-1')
     await vi.waitFor(() => expect(erased).toEqual([browserPartition(PROFILE, { kind: 'thread' }, 't-1')]))
     expect(tabs.size).toBe(0)
@@ -98,9 +109,9 @@ describe('a thread the service no longer lists', () => {
 
   it('keeps canonical home-owned bot tabs when a work thread archives or deletes, and closes direct work-owned tabs', async () => {
     const { host, tabs, erased } = setup(null)
-    const canonical = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
-    const directWork = host.background.openTab({ threadId: 'work-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
-    const localOnly = host.background.openTab({ threadId: 'work-private', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+    const canonical = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context) as { id: string }
+    const directWork = host.background.openTab({ threadId: 'work-1', session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context) as { id: string }
+    const localOnly = host.background.openTab({ threadId: 'work-private', session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context) as { id: string }
 
     // Archiving a work thread closes only tabs directly owned by that work thread; canonical home page survives.
     host.threadArchived(PROFILE, 'work-1')
@@ -123,32 +134,52 @@ describe('a thread the service no longer lists', () => {
 })
 
 describe('agent tab bounds and targets', () => {
-  it('uses the bot cap without evicting live agent or asked tabs, refusing with busy when full', () => {
-    const { host, tabs } = setup({ id: 'home-1', botOwned: true, ownerBot: { botId: 'bot-1' } })
-    const opened: string[] = []
-    for (let i = 0; i < 12; i++) {
-      const tab = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
-      opened.push(tab.id)
-      host.background.control!(PROFILE, { tabId: tab.id, epoch: 1, holder: i === 0 ? 'asked' : 'agent' })
+  it('closes no tab to make room, and lets agents\' pages open more only up to their limit', () => {
+    const { host, tabs, popup, mayOpenPage } = setup({ id: 'home-1', botOwned: true, ownerBot: { botId: 'bot-1' } })
+    const open = (threadId = 'home-1') => host.background.openTab({ threadId, session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context) as { id: string }
+    const first = open()
+    host.background.control!(PROFILE, { tabId: first.id, epoch: 1, holder: 'agent' })
+    for (let i = 0; i < 6; i++) open('work-1')
+    for (let i = 0; i < 5; i++) {
+      expect(mayOpenPage(first.id)).toBe(true)
+      popup(first.id, `popup-${i}`)
     }
-    expect(tabs.size).toBe(12)
-    expect(() => host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context))
-      .toThrowError(/Too many browser tabs/)
-    expect(tabs.size).toBe(12)
-    // Freeing one tab lets the next open evict only that idle hidden tab.
-    host.background.control!(PROFILE, { tabId: opened[1]!, epoch: 2, holder: 'idle' })
-    host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context)
-    expect(tabs.size).toBe(12)
-    expect(tabs.has(opened[1]!)).toBe(false)
-    expect(tabs.has(opened[0]!)).toBe(true)
+    // Twelve of one bot, whichever of its threads they are in; another browser has its own.
+    expect(mayOpenPage(first.id)).toBe(false)
+    const other = host.background.openTab({ threadId: 't-9', session: { kind: 'thread' }, openedBy: 'agent' }, context) as { id: string }
+    expect(mayOpenPage(other.id)).toBe(true)
+    open()
+    expect(tabs.size).toBe(14)
+    host.dispose()
+  })
+
+  it("tells the service who opened each tab: a page's own new tab is whose browsing it came from", async () => {
+    const { host, popup } = setup({ id: 't-1' })
+    const agents = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'agent' }, context) as { id: string }
+    const persons = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'person' }, context) as { id: string }
+    const holds = (tabId: string, epoch: number, holder: 'agent' | 'person' | 'idle') => host.background.control!(PROFILE, { tabId, epoch, holder })
+    holds(agents.id, 1, 'agent')
+    popup(agents.id, 'by-agent')
+    holds(agents.id, 2, 'person')
+    popup(agents.id, 'by-person')
+    holds(agents.id, 3, 'idle')
+    popup(agents.id, 'left-alone')
+    holds(persons.id, 1, 'agent')
+    popup(persons.id, 'agent-in-persons')
+    holds(persons.id, 2, 'idle')
+    popup(persons.id, 'persons-left-alone')
+    expect(Object.fromEntries((await host.background.listTabs(context)).map((tab) => [tab.id, tab.openedBy]))).toEqual({
+      [agents.id]: 'agent', [persons.id]: 'person', 'by-agent': 'agent', 'by-person': 'person', 'left-alone': 'agent',
+      'agent-in-persons': 'agent', 'persons-left-alone': 'person'
+    })
     host.dispose()
   })
 
   it('tracks bot run target under the home thread and clears only by actual source thread', () => {
     const { host } = setup({ id: 'home-1', botOwned: true, ownerBot: { botId: 'bot-1' } })
-    const a = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
-    const b = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
-    const c = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+    const a = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context) as { id: string }
+    const b = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context) as { id: string }
+    const c = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context) as { id: string }
     const mainFrame = {}
     const sender = { id: 1, mainFrame, on: () => undefined, once: () => undefined, send: () => undefined, isDestroyed: () => false }
     const window = { isDestroyed: () => false, webContents: sender, on: () => undefined, once: () => undefined }
@@ -173,7 +204,7 @@ describe('agent tab bounds and targets', () => {
 describe('a partition opened again', () => {
   it('drops a queued removal of its folder', () => {
     const { host, kept } = setup({ id: 'home' })
-    host.background.openTab({ threadId: 'home', session: { kind: 'bot', botId: 'bot-1' } }, context)
+    host.background.openTab({ threadId: 'home', session: { kind: 'bot', botId: 'bot-1' }, openedBy: 'agent' }, context)
     expect(kept).toEqual([browserPartition(PROFILE, { kind: 'bot', botId: 'bot-1' }, 'home')])
     host.dispose()
   })
@@ -182,7 +213,7 @@ describe('a partition opened again', () => {
 describe('where the keyboard went after an input', () => {
   it('is answered with the page version it was read on, never one the page moved on from', async () => {
     const { host, page } = setup({ id: 't-1' })
-    const tab = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' } }, context) as { id: string }
+    const tab = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'agent' }, context) as { id: string }
     const send = () => host.background.sendInput({ threadId: 't-1', tabId: tab.id, documentVersion: page.version, input: { kind: 'click', x: 0.5, y: 0.5 } }, context)
     expect(await send()).toMatchObject({ documentVersion: 1, focus: { kind: 'text' } })
     // The page moves on (a link the click followed) while the focus is read.
@@ -228,10 +259,74 @@ describe("the desktop panel's open", () => {
   })
 })
 
+describe('a person using a page on screen', () => {
+  const at = async (answer: (request: Record<string, unknown>) => Promise<object> = async () => ({})) => {
+    const w = setup({ id: 't-1' })
+    const told: Array<Record<string, unknown>> = []
+    const mainFrame = {}
+    const sender = { id: 1, mainFrame, on: () => undefined, once: () => undefined, send: () => undefined, isDestroyed: () => false }
+    const window = { isDestroyed: () => false, webContents: sender, on: () => undefined, once: () => undefined }
+    Object.assign((w.host as unknown as { deps: object }).deps, {
+      window: () => window,
+      control: async (_profileId: string, request: Record<string, unknown>) => {
+        if (request.op !== 'used') return {}
+        told.push(request)
+        return answer(request)
+      }
+    })
+    const caller = { sender, senderFrame: mainFrame } as never
+    const { selectedId } = await w.host.open(caller, 't-1')
+    const uses = async () => { w.events().used!(selectedId!); await new Promise((resolve) => setTimeout(resolve, 0)) }
+    const holds = (epoch: number, holder: 'agent' | 'idle' | 'asked' | 'person') => w.host.background.control!(PROFILE, { tabId: selectedId!, epoch, holder })
+    return { ...w, told, caller, uses, holds, tabId: selectedId!, holder: () => w.host.state(caller, 't-1').controls }
+  }
+
+  it('is told to the service once for each page and hand, and takes a free tab', async () => {
+    const lease = expect.stringMatching(/^bl_/)
+    const w = await at(async ({ tabId, lease: by }) => ({ control: { tabId, epoch: 7, holder: 'person', lease: by } }))
+    await w.uses()
+    expect(w.told).toEqual([{ lease, op: 'used', threadId: 't-1', tabId: w.tabId, documentVersion: 1 }])
+    expect(w.holder()).toMatchObject({ [w.tabId]: { epoch: 7, holder: 'you' } })
+    // Theirs: every further press is their own, and nothing to tell.
+    await w.uses()
+    w.page.version += 1
+    await w.uses()
+    expect(w.told).toHaveLength(1)
+    w.host.dispose()
+  })
+
+  it('says nothing while someone else holds the tab, says it of a page that waits for them, and again after a failure', async () => {
+    let fails = true
+    const w = await at(async () => { if (fails) throw new Error('The page changed'); return {} })
+    w.holds(1, 'agent')
+    await w.uses()
+    expect(w.told).toEqual([])
+    w.holds(2, 'asked')
+    await w.uses()
+    expect(w.told).toHaveLength(1)
+    fails = false
+    await w.uses()
+    await w.uses()
+    expect(w.told).toHaveLength(2)
+    w.page.version += 1
+    await w.uses()
+    expect(w.told).toHaveLength(3)
+    w.host.dispose()
+  })
+
+  it("counts Mousse's own toolbar as using it", async () => {
+    const w = await at()
+    w.host.navigate(w.caller, 't-1', w.tabId, 'https://example.org/')
+    expect(w.told).toEqual([expect.objectContaining({ op: 'used', tabId: w.tabId })])
+    expect(w.went).toEqual([`${w.tabId} https://example.org/`])
+    w.host.dispose()
+  })
+})
+
 describe('a button remote input pressed and never let go', () => {
   it('is let go when control of the tab changes hands, and only then', async () => {
     const { host, letGo } = setup({ id: 't-1' })
-    const tab = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' } }, context) as { id: string }
+    const tab = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'agent' }, context) as { id: string }
     const control = (epoch: number, holder: 'agent' | 'person', lease?: string) =>
       host.background.control!(PROFILE, { tabId: tab.id, epoch, holder, ...(lease ? { lease } : {}) })
     control(1, 'agent')
@@ -256,7 +351,7 @@ describe('a button remote input pressed and never let go', () => {
 describe('a person at another device moving a tab of a thread on', () => {
   it('goes to a web address, back or reload only in that thread’s tab, and only on the page they saw', async () => {
     const { host, page, went } = setup({ id: 't-1' })
-    const tab = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' } }, context) as { id: string }
+    const tab = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'agent' }, context) as { id: string }
     const go = (params: Record<string, unknown>) => {
       const message = parseBrowserHostDownstreamMessage({ kind: 'request', hostSessionId: 'bh_abcdefghijklmnop', requestId: 'br_test_1234', op: 'navigate', params })
       return message && message.kind === 'request' && message.op === 'navigate' ? message.params : null
@@ -265,13 +360,15 @@ describe('a person at another device moving a tab of a thread on', () => {
     await host.background.navigate(url, context)
     await host.background.navigate(go({ threadId: 't-1', tabId: tab.id, documentVersion: page.version, to: { history: 'back' } })!, context)
     expect(went).toEqual([`${tab.id} https://example.org/next`, `${tab.id} back`])
+    // It answers whether the page let the tab go.
+    expect(await host.background.navigate(go({ threadId: 't-1', tabId: tab.id, documentVersion: page.version, to: { history: 'reload' } })!, context)).toBe(true)
     // Not a web address, or not one of these moves: never a request.
     expect(go({ threadId: 't-1', tabId: tab.id, documentVersion: 1, to: { url: 'file:///etc/passwd' } })).toBeNull()
     expect(go({ threadId: 't-1', tabId: tab.id, documentVersion: 1, to: { history: 'home' } })).toBeNull()
     // The page moved on since; another thread's tab is not this thread's.
     await expect(async () => host.background.navigate({ threadId: 't-1', tabId: tab.id, documentVersion: page.version + 1, to: { history: 'reload' } }, context)).rejects.toMatchObject({ code: 'stale_document' })
     await expect(async () => host.background.navigate({ threadId: 't-2', tabId: tab.id, documentVersion: page.version, to: { history: 'reload' } }, context)).rejects.toMatchObject({ code: 'unauthorized_thread' })
-    expect(went).toHaveLength(2)
+    expect(went).toHaveLength(3)
     host.dispose()
   })
 })

@@ -86,6 +86,8 @@ export function accessPresetOf(
   return found?.id ?? 'custom'
 }
 
+export const isAccessPresetId = (value: unknown): value is AccessPresetId => ACCESS_PRESETS.some((preset) => preset.id === value)
+
 export const accessPreset = (id: AccessPresetId): AccessPreset =>
   ACCESS_PRESETS.find((preset) => preset.id === id)!
 

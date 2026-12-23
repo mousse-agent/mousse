@@ -61,6 +61,8 @@ export interface MmsWorkflowCoordinatorOptions {
     runPolicy?: ExecutionPolicyLayer
   }>
   onError?: (runId: string, error: unknown) => void
+  /** A run ended, however it did, child runs included. May tell of one more than once. */
+  onEnded?: (runId: string) => void
 }
 
 const ADAPTER_FOR_NODE: Record<string, keyof WorkflowExecutionAdapters> = {
@@ -175,8 +177,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
       .sort((a, b) => Number(Boolean(a.parentRunId)) - Number(Boolean(b.parentRunId)))
     for (const run of runs) {
       try {
-        // As any run that ends: its snapshot, wake timer and subscription go, and its parent is told.
-        this.scheduleWake(await this.runtime.cancel(run.runId, { profileId: this.profileId }, reason))
+        await this.runtime.cancel(run.runId, { profileId: this.profileId }, reason)
       } catch (error) {
         this.options.onError?.(run.runId, error)
       }

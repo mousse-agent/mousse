@@ -3,8 +3,9 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { app, BrowserWindow, nativeImage, type MenuItemConstructorOptions, type WebContents } from 'electron'
 import { NativeTabs } from '../../../src/main/browser/NativeTabs'
-import { AGENT_TABS_PER_THREAD, NativeBrowserHost, type NativeBrowserCaller } from '../../../src/main/browser/NativeBrowserHost'
+import { NativeBrowserHost, type NativeBrowserCaller } from '../../../src/main/browser/NativeBrowserHost'
 import type { NativeBrowserEvent } from '../../../src/shared/nativeBrowser'
+import { AGENT_TABS_MAX } from '../../../src/shared/browserHostTransport'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 // What a person does on a page: links into tabs, the right-click menu, picking an element, and pressing a page that
@@ -44,12 +45,14 @@ app.whenReady().then(async () => {
   }) as typeof main.webContents.send
   let menu: MenuItemConstructorOptions[] | undefined
   const copied: string[] = []
+  const uses: string[] = []
   let registry!: NativeTabs
   const host = new NativeBrowserHost({
     window: () => main,
     profileOf: () => 'p1',
     thread: async (_sender, id) => ({ id }),
     createTabs: (tabEvents) => (registry = new NativeTabs(tabEvents)),
+    control: async (_profileId, { op, tabId }) => { if (op === 'used') uses.push(tabId!); return {} },
     desktop: { showMenu: (template) => { menu = template }, openExternal: () => {}, copyText: (text) => { copied.push(text) }, copyPicture: async () => {} }
   })
   const me = { sender: main.webContents, senderFrame: main.webContents.mainFrame } as NativeBrowserCaller
@@ -88,6 +91,26 @@ app.whenReady().then(async () => {
   // The site's icon goes to the window's list alone: the one others read holds only plain facts.
   await until(() => state().tabs[0]?.icon, 'the icon')
   assert.equal(state().tabs[0]!.icon, `data:image/png;base64,${ICON}`)
+
+  // The toolbar, and a person's first press or key on a page, tell the service they use it, once. Reading on doesn't, nor
+  // does what Mousse sends.
+  assert.deepEqual(uses.splice(0), [first])
+  const spot = { x: 10, y: 90 }
+  for (const input of [{ kind: 'click', ...spot }, { kind: 'key', key: 'Tab' }] as const) await registry.input(first, registry.documentVersion(first), input)
+  page.sendInputEvent({ type: 'mouseWheel', ...spot, deltaX: 0, deltaY: -40 })
+  page.sendInputEvent({ type: 'keyDown', keyCode: 'PageDown' })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(uses, [])
+  await pressUntil(() => press(page, spot.x, spot.y), () => uses.length, 'the first press')
+  press(page, spot.x, spot.y)
+  page.sendInputEvent({ type: 'keyDown', keyCode: 'a' })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(uses, [first])
+  const again = once(page, 'did-finish-load')
+  page.reload()
+  await again
+  await pressUntil(() => page.sendInputEvent({ type: 'keyDown', keyCode: 'a' }), () => uses.length > 1, 'a key on the next page')
+  assert.deepEqual(uses, [first, first])
 
   // A middle click opens a tab behind, from a first tab and from one that a link opened.
   const count = () => state().tabs.length
@@ -262,7 +285,7 @@ app.whenReady().then(async () => {
 
   // Pages an agent works on stop at its cap; a person's own browsing goes on.
   host.select(me, 'one', first)
-  while (count() < AGENT_TABS_PER_THREAD + 4) {
+  while (count() < AGENT_TABS_MAX + 4) {
     const had = count()
     await page.executeJavaScript(`window.open('${origin}/'); true`, true)
     await until(() => count() === had + 1, 'a tab past the agent cap')
@@ -288,25 +311,25 @@ app.whenReady().then(async () => {
   assert.notEqual(front, held)
   const popup = registry.contents(front)
   await until(() => popup.getURL() === origin + '/' && !popup.isLoading(), 'the page of that tab')
-  for (let index = 0; index < AGENT_TABS_PER_THREAD + 2; index++) {
+  for (let index = 0; index < AGENT_TABS_MAX + 2; index++) {
     // On screen each time: only there could it pass for the person's browsing.
     host.select(me, 'two', front)
     await popup.executeJavaScript(`window.open('${origin}/'); true`, true)
   }
-  assert.equal(pages(), AGENT_TABS_PER_THREAD)
+  assert.equal(pages(), AGENT_TABS_MAX)
   host.select(me, 'two', front)
   const { lease } = (host as unknown as { surface: { lease: string } }).surface
   host.background.control!('p1', { tabId: front, epoch: ++epoch, holder: 'person', lease })
   await popup.executeJavaScript(`window.open('${origin}/'); true`, true)
-  assert.equal(pages(), AGENT_TABS_PER_THREAD + 1)
+  assert.equal(pages(), AGENT_TABS_MAX + 1)
   // Free again it is still the page's, until the person uses it through Mousse's own menu.
   hold(front, 'idle')
   host.select(me, 'two', front)
   await popup.executeJavaScript(`window.open('${origin}/'); true`, true)
-  assert.equal(pages(), AGENT_TABS_PER_THREAD + 1)
+  assert.equal(pages(), AGENT_TABS_MAX + 1)
   popup.emit('context-menu', {}, { ...asked, linkURL: origin + '/next' })
   choose('Open link in new tab')
-  await until(() => pages() === AGENT_TABS_PER_THREAD + 2, 'the link the person opened')
+  await until(() => pages() === AGENT_TABS_MAX + 2, 'the link the person opened')
 
   // Closing a tab shows the one beside it.
   host.select(me, 'one', last)

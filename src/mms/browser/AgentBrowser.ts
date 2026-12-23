@@ -1,4 +1,6 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import {
+  AGENT_TABS_MAX,
   BROWSER_HOST_INPUT_KEYS,
   BROWSER_HOST_MAX_INPUT_TEXT_LENGTH,
   BROWSER_HOST_MAX_WHEEL_DELTA,
@@ -68,6 +70,7 @@ export type AgentBrowserErrorCode =
   | 'observe_first'
   | 'person'
   | 'busy'
+  | 'full'
   | 'invalid'
   | 'refused'
   | 'cancelled'
@@ -106,14 +109,15 @@ export interface AgentBrowserOptions {
   signInSecrets?: AgentSignInSecrets
   /** Whether a thread is a live bot's own: a saved password is typed only in a bot's own browser. */
   botThread?(threadId: string): boolean
-  /** Called immediately when a person closes a tab an agent was using or targeting. */
-  onPersonClosed?(event: { threadId: string; tabId: string; runId: string | null }): void
+  /** Called immediately when a person closes a tab a run is at work in. */
+  onPersonClosed?(event: { threadId: string; tabId: string; runId: string }): void
   /**
    * Optional hook for runs that can park on human assistance without holding the MCP call open across provider timeouts.
-   * Return true when the caller accepted the handoff and will release/cancel it via `resumeParkedAsk` / `cancelParkedAsk`.
+   * Returns the id the ask is known by from now on, when the caller accepted the handoff and will end it with
+   * `endParkedAsk`; undefined leaves the call waiting.
    */
-  parkHumanAsk?(ask: AgentBrowserParkedAsk): boolean
-  /** Fired once when a parked ask ends outside `resumeParkedAsk`/`cancelParkedAsk` (tab closed, host disconnect, remote resume). */
+  parkHumanAsk?(ask: AgentBrowserParkedAsk): string | undefined
+  /** Fired once when a parked ask ends outside `endParkedAsk` (tab closed, host disconnect, handed back at the tab). */
   onParkedAskEnded?(event: { tabId: string; askId: string; outcome: 'resumed' | 'closed' | 'cancelled' }): void
 }
 
@@ -125,13 +129,45 @@ interface Seen {
 }
 
 interface RunState {
+  readonly id: string
   readonly threadId: string
   /** Tabs this run claimed: each is released when the run ends. */
   readonly claimed: Set<string>
+  /** Tabs this run loaded a page in or acted in, the latest last. */
+  readonly used: Set<string>
+  /** The tab it last looked at; absent while it has not browsed. */
+  at?: string
   /** The run's last actionable picture of each tab. */
   readonly seen: Map<string, Seen>
+  /** Runs that browsed at the same time: neither closes what the other left. */
+  readonly alongside: Set<RunState>
+  /** The run's calls, one after another (`inTurn`). */
+  queue: Promise<unknown>
 }
 
+export interface AgentOpenOptions {
+  /** Keep the current page and bring this one up beside it. */
+  newTab?: boolean
+  /** With `newTab`: past `TABS_PER_RUN` too, because the caller goes back to each page by its tab. */
+  keepAll?: boolean
+  maySeeImages?: boolean
+  signal: AbortSignal
+}
+
+/** Why a page stays: no agent loads over it, and it is not closed for them. */
+const KEPT = {
+  person_opened: 'a person opened it',
+  person_used: 'a person used that page',
+  asked: 'it waits for a person',
+  sign_in: 'it is a sign-in window of another tab',
+  typed: 'what is typed there may not be sent yet'
+} as const
+
+/** The most pages of its own one run works with at once: past it, the one it left longest ago makes room. */
+const TABS_PER_RUN = 4
+/** How long an open waits for its page to come up before it answers without it. */
+const OPEN_WAIT_MS = 8_000
+const OPEN_LOOK_MS = 100
 const ENDED_RUNS_KEPT = 512
 const KEYS: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
 
@@ -143,6 +179,9 @@ const KEYS: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
  * cancels the run's pending input there; the run may act again only after the person hands it back and the run has
  * observed the tab again. Navigation and closing fence what the run saw the same way. Opening works without any window:
  * Electron main holds the tab hidden.
+ *
+ * One rule (`kept`) says which pages agents may do away with: those an agent opened, that no person used and where
+ * nothing waits. A run loads its next page over its own (`open`), and closes what earlier runs left (`tidy`).
  */
 export class AgentBrowser {
   private readonly host: BrowserHostTransport
@@ -152,7 +191,8 @@ export class AgentBrowser {
   private readonly parkHumanAsk: AgentBrowserOptions['parkHumanAsk']
   private readonly onParkedAskEnded: AgentBrowserOptions['onParkedAskEnded']
   private readonly runs = new Map<string, RunState>()
-  private readonly parkedAsks = new Map<string, { runId: string; threadId: string; tabId: string; askId: string }>()
+  /** By tab: `askId` is the tab's own (`TabControl`), `id` the one `parkHumanAsk` gave. */
+  private readonly parkedAsks = new Map<string, { runId: string; threadId: string; askId: string; id: string }>()
   private readonly ended = new Set<string>()
   private readonly targets = new Map<string, string>()
   /** How many downloads of each tab its agents were told of. */
@@ -167,27 +207,25 @@ export class AgentBrowser {
     this.parkHumanAsk = options.parkHumanAsk
     this.onParkedAskEnded = options.onParkedAskEnded
     this.host.onPersonClosedTab?.((event) => this.personClosedTab(event))
+    this.host.onPersonTookTab?.((tabId) => this.personTookTab(tabId))
   }
 
   private personClosedTab(event: { threadId: string; tabId: string; runId: string | null }): void {
     const { threadId, tabId, runId } = event
     this.downloadsTold.delete(tabId)
-    const clearedTargets: string[] = []
-    for (const [targetThread, targetTab] of [...this.targets]) {
-      if (targetTab !== tabId) continue
-      clearedTargets.push(targetThread)
-      this.setTarget(targetThread, null)
-    }
-    // Notify the actual consuming run(s) even when a shared bot tab was owned by the bot's home thread.
-    const notified = new Map<string, string | null>()
+    const targeted = [...this.targets].filter(([, target]) => target === tabId).map(([thread]) => thread)
+    for (const thread of targeted) this.setTarget(thread, null)
+    // The runs at work in it hear of it, even when a shared bot tab was owned by the bot's home thread. With none at
+    // work there is nobody to tell: a person closing what an agent left, or their own tab, starts no turn.
+    const notified = new Map<string, string>()
     for (const [id, run] of this.runs) {
-      const touched = run.claimed.delete(tabId) || run.seen.delete(tabId)
-      if (touched || id === runId) notified.set(run.threadId, id)
+      const using = run.claimed.delete(tabId) || run.seen.delete(tabId)
+      if (using || id === runId || targeted.includes(run.threadId)) notified.set(run.threadId, id)
     }
-    if (notified.size === 0) {
-      for (const targetThread of clearedTargets) notified.set(targetThread, null)
-      if (notified.size === 0 && runId !== null) notified.set(threadId, runId)
-    }
+    if (notified.size === 0 && runId !== null) notified.set(threadId, runId)
+    // A thread's agent that waits on a person there is told by the end of its request.
+    const parked = this.parkedAsks.get(tabId)
+    if (parked && !this.botThread?.(parked.threadId)) notified.delete(parked.threadId)
     for (const [notifyThread, notifyRun] of notified) {
       try {
         this.onPersonClosed?.({ threadId: notifyThread, tabId, runId: notifyRun })
@@ -195,6 +233,17 @@ export class AgentBrowser {
         // Never break host notification handling.
       }
     }
+  }
+
+  /** The tab a person used last is where the thread's agent starts from, unless it is at work already. */
+  private personTookTab(tabId: string): void {
+    const threadId = this.host.cachedTabs().find((tab) => tab.id === tabId)?.threadId
+    if (threadId && ![...this.runs.values()].some((run) => run.threadId === threadId)) this.setTarget(threadId, tabId)
+  }
+
+  /** A person wrote to the agent of these threads: the tabs they used there on their own are free for it again. */
+  personWrote(owns: (threadId: string) => boolean): void {
+    for (const tab of this.host.cachedTabs()) if (owns(tab.threadId)) this.host.controls.get(tab.id)?.handBackOwn()
   }
 
   /** Whether a local browser host is connected now. */
@@ -219,10 +268,65 @@ export class AgentBrowser {
     return () => this.listeners.delete(listener)
   }
 
-  /** Opens a new tab for the caller's thread, at `url` when given, claims it and makes it the target. */
-  async open(caller: AgentBrowserCaller, url: string | undefined, signal: AbortSignal): Promise<AgentBrowserTab> {
-    const run = this.run(caller)
-    const tab = await hostCall(() => this.host.openTab(caller.threadId, { signal, ...(url ? { url } : {}) }))
+  /**
+   * Brings `url` up for the caller (none: a blank tab) and reads the page. It loads over the current page when that is
+   * the run's own to replace, else in a new tab; past `TABS_PER_RUN` such pages, over the one the run left longest ago.
+   */
+  open(caller: AgentBrowserCaller, url: string | undefined, options: AgentOpenOptions): Promise<AgentObservation> {
+    const { signal } = options
+    return this.inTurn(caller, signal, async (run) => {
+      const tabs = await this.visible(caller, signal)
+      this.live(caller, run, signal)
+      const order = [...run.used]
+      const own = tabs.filter((tab) => this.replaceable(run, tab)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+      const current = tabs.find((tab) => tab.id === this.current(caller, tabs))
+      const beside = options.newTab || !url
+      let tab = beside ? undefined : own.find((entry) => entry.id === current?.id)
+      let left = tab || beside ? undefined : current
+      tab ??= url && !options.keepAll && own.length >= TABS_PER_RUN ? own[0] : undefined
+      const again = tab?.url === url
+      if (tab && url && !(await this.leave(caller, run, tab, url, signal))) {
+        left = tab
+        tab = undefined
+      }
+      tab ??= await this.openNew(caller, run, tabs, url, signal)
+      this.use(run, tab.id)
+      const kept = left && this.kept(left)
+      const seen = await this.arrived(caller, run, tab.id, again, options)
+      const note = [
+        kept && `Opened in another tab: ${KEPT[kept]}, so tab ${left!.id} stays as it is.`,
+        options.newTab && own.includes(tab) && `This took the place of your oldest page: you can have ${TABS_PER_RUN} at once.`,
+        seen.note
+      ].filter(Boolean).join(' ')
+      return { ...seen, ...(note ? { note } : {}) }
+    })
+  }
+
+  /** Sends the run's own page to `url`; false when the page objects to being left, which then keeps it. */
+  private async leave(caller: AgentBrowserCaller, run: RunState, tab: BrowserHostLiveTab, url: string, signal: AbortSignal): Promise<boolean> {
+    run.seen.delete(tab.id)
+    const left = await hostCall(() => this.host.navigate(tab.threadId, tab.id, tab.documentVersion, { url }, { signal, callerThreadId: caller.threadId }))
+    this.live(caller, run, signal)
+    const control = this.host.controls.get(tab.id)
+    if (!left && control) control.page.typed = true
+    return left
+  }
+
+  private async openNew(caller: AgentBrowserCaller, run: RunState, tabs: BrowserHostLiveTab[], url: string | undefined, signal: AbortSignal): Promise<BrowserHostLiveTab> {
+    const agents = (list: BrowserHostLiveTab[]) => list.filter((tab) => tab.openedBy === 'agent')
+    if (agents(tabs).length >= AGENT_TABS_MAX) {
+      await this.tidy(run)
+      const open = agents(await this.visible(caller, signal))
+      if (open.length >= AGENT_TABS_MAX) {
+        const why = (tab: BrowserHostLiveTab) => {
+          const kept = this.kept(tab)
+          return kept ? KEPT[kept] : this.holder(caller, tab.id) === 'another_run' ? 'another run is using it' : 'in use'
+        }
+        throw new AgentBrowserError('full', `${open.length} tabs are open, which is the most. Close one of yours with browser_tabs (close), or ask the person to close some. ` +
+          open.map((tab) => `${tab.id} (${tab.title || tab.url || 'blank'}): ${why(tab)}`).join('; '))
+      }
+    }
+    const tab = await hostCall(() => this.host.openTab(caller.threadId, { openedBy: 'agent', signal, ...(url ? { url } : {}) }))
     try {
       this.live(caller, run, signal)
     } catch (error) {
@@ -232,24 +336,102 @@ export class AgentBrowser {
     }
     const control = this.host.controls.observe(tab.id, tab.documentVersion)
     this.claim(caller, run, tab.id, control)
-    this.setTarget(caller.threadId, tab.id)
-    return this.describe(caller, tab)
+    // The blank page it starts with is the run's own already.
+    control.pageShown()
+    return tab
+  }
+
+  /** Reads the page an open brought up, once it is there: never the one it replaced. */
+  private async arrived(caller: AgentBrowserCaller, run: RunState, tabId: string, again: boolean, options: AgentOpenOptions): Promise<AgentObservation> {
+    const until = Date.now() + OPEN_WAIT_MS
+    for (;;) {
+      // A device watching the tab may be taking its picture at this moment (`busy`).
+      const seen = await this.look(caller, run, tabId, { mayAct: true, ...options })
+        .catch((error: unknown) => { if (!(error instanceof AgentBrowserError && error.code === 'busy')) throw error })
+      const late = Date.now() >= until
+      // The page may have come up while it was looked at: then what was seen is of neither page, and nothing to act on.
+      const moved = seen && (options.maySeeImages === false ? seen.text === undefined
+        : seen.imageStatus === 'changed' || (seen.imageStatus === 'ok' && !seen.actionable && seen.tab.holder === 'you'))
+      if (seen && !seen.tab.pendingUrl && !(again && seen.tab.loading) && (late || !moved)) return seen
+      if (late) {
+        run.seen.delete(tabId)
+        const tab = this.describe(caller, await this.resolve(caller, tabId, options.signal))
+        return { tab, imageStatus: 'unavailable', actionable: false, note: `The page has not come up yet. ${loadingNote(tab.pendingUrl, true)} Observe the tab in a moment.` }
+      }
+      await delay(OPEN_LOOK_MS, undefined, { signal: options.signal }).catch(() => undefined)
+      this.live(caller, run, options.signal)
+    }
+  }
+
+  /** Why this page stays for a person, or for what is typed there; undefined when agents may do away with it. */
+  private kept(tab: BrowserHostLiveTab): keyof typeof KEPT | undefined {
+    const control = this.host.controls.get(tab.id)
+    if (tab.openedBy !== 'agent') return 'person_opened'
+    if (!control || control.page.touched) return 'person_used'
+    if (this.asked(tab.id)) return 'asked'
+    if (tab.tied) return 'sign_in'
+    return control.page.typed ? 'typed' : undefined
+  }
+
+  /** Whether a person is asked for a step in this tab, or in a sign-in window that would close with it. */
+  private asked(tabId: string): boolean {
+    return !!this.host.controls.get(tabId)?.openAsk || this.host.cachedTabs().some((tab) => tab.tied && tab.openerId === tabId && this.asked(tab.id))
+  }
+
+  /** Whether the run may load another page over this one: it brought the page up, and nothing keeps it. */
+  private replaceable(run: RunState, tab: BrowserHostLiveTab): boolean {
+    const control = this.host.controls.get(tab.id)
+    const state = control?.current
+    return !this.kept(tab) && control?.page.loadedByRun === run.id && (state?.kind === 'idle' || (state?.kind === 'agent' && state.runId === run.id))
+  }
+
+  /**
+   * Closes the pages earlier runs left in the run's browser, when it ends or needs their room. A page that is kept stays,
+   * as does one on screen, watched from a device, in use, or of this run and the ones beside it. What agents typed alone
+   * is kept only until a later run leaves such a page of its own.
+   */
+  private async tidy(run: RunState): Promise<void> {
+    const tabs = await this.host.visibleTabs(run.threadId)
+    const of = (runs: RunState[], tab: BrowserHostLiveTab) => runs.some((entry) =>
+      entry.used.has(tab.id) || entry.at === tab.id || this.host.controls.get(tab.id)?.page.loadedByRun === entry.id)
+    const typed = tabs.some((tab) => of([run], tab) && this.kept(tab) === 'typed')
+    for (const tab of tabs) {
+      const kept = this.kept(tab)
+      if (of([run, ...run.alongside], tab) || (kept && !(kept === 'typed' && typed))) continue
+      if (tab.onScreen || this.host.watched(tab.id) || this.host.controls.get(tab.id)?.current.kind !== 'idle') continue
+      await this.host.closeTab(tab.threadId, tab.id).catch(() => undefined)
+    }
   }
 
   /** The tabs the caller's agent may use, oldest first. */
   async tabs(caller: AgentBrowserCaller, signal: AbortSignal): Promise<AgentBrowserTab[]> {
     this.run(caller)
-    return (await this.visible(caller, signal)).map((tab) => this.describe(caller, tab))
+    const tabs = await this.visible(caller, signal)
+    const current = this.current(caller, tabs)
+    return tabs.map((tab) => this.describe(caller, tab, current))
   }
 
   /** Makes one of the caller's tabs its target. */
-  async select(caller: AgentBrowserCaller, tabId: string, signal: AbortSignal): Promise<AgentBrowserTab> {
-    const run = this.run(caller)
-    const tab = (await this.visible(caller, signal)).find((entry) => entry.id === tabId)
-    this.live(caller, run, signal)
-    if (!tab) throw new AgentBrowserError('not_found', 'No such tab in this thread. List them with browser_tabs.')
-    this.setTarget(caller.threadId, tab.id)
-    return this.describe(caller, tab)
+  select(caller: AgentBrowserCaller, tabId: string, signal: AbortSignal): Promise<void> {
+    return this.inTurn(caller, signal, async (run) => {
+      const tab = (await this.visible(caller, signal)).find((entry) => entry.id === tabId)
+      this.live(caller, run, signal)
+      if (!tab) throw new AgentBrowserError('not_found', 'No such tab in this thread. List them with browser_tabs.')
+      this.setTarget(caller.threadId, tab.id)
+    })
+  }
+
+  /** Closes a tab agents opened that no person used or is asked about, with what an agent typed there. */
+  close(caller: AgentBrowserCaller, tabId: string, signal: AbortSignal): Promise<void> {
+    return this.inTurn(caller, signal, async (run) => {
+      const tab = await this.resolve(caller, tabId, signal)
+      this.live(caller, run, signal)
+      const kept = this.kept(tab)
+      if (kept && kept !== 'typed' && kept !== 'sign_in') throw new AgentBrowserError('refused', `This tab stays open: ${KEPT[kept]}.`)
+      const holder = this.holder(caller, tab.id)
+      if (holder !== 'you' && holder !== 'free') throw this.changed(caller, tab.id)
+      await hostCall(() => this.host.closeTab(tab.threadId, tab.id, { signal, callerThreadId: caller.threadId }))
+    })
   }
 
   /**
@@ -258,12 +440,16 @@ export class AgentBrowser {
    * same document, a free tab is claimed first and the picture is what the run's next actions are measured against.
    * When images are unavailable or capture fails, `actionable` is false so blind pixel clicks are refused.
    */
-  async observe(caller: AgentBrowserCaller, tabId: string | undefined, options: { mayAct: boolean; maySeeImages?: boolean; signal: AbortSignal }): Promise<AgentObservation> {
+  observe(caller: AgentBrowserCaller, tabId: string | undefined, options: { mayAct: boolean; maySeeImages?: boolean; signal: AbortSignal }): Promise<AgentObservation> {
+    return this.inTurn(caller, options.signal, (run) => this.look(caller, run, tabId, options))
+  }
+
+  private async look(caller: AgentBrowserCaller, run: RunState, tabId: string | undefined, options: { mayAct: boolean; maySeeImages?: boolean; signal: AbortSignal }): Promise<AgentObservation> {
     const { signal } = options
     const maySeeImages = options.maySeeImages !== false
-    const run = this.run(caller)
     const tab = await this.resolve(caller, tabId, signal)
     this.live(caller, run, signal)
+    run.at = tab.id
     run.seen.delete(tab.id)
     const control = this.host.controls.observe(tab.id, tab.documentVersion)
     if (options.mayAct && maySeeImages) {
@@ -326,7 +512,7 @@ export class AgentBrowser {
     if (actionable) run.seen.set(tab.id, { documentVersion: frame.documentVersion, epoch, width: frame.width, height: frame.height })
     const held = actionable ? undefined
       : !options.mayAct ? 'This turn only reads pages.'
-      : holderNote(this.holder(caller, tab.id)) ?? 'The page changed while it was captured. Observe it again.'
+      : this.holderNote(caller, tab.id) ?? 'The page changed while it was captured. Observe it again.'
     const tabPatch = frame.loading !== undefined || frame.url !== undefined || frame.title !== undefined
       ? {
           ...(frame.url !== undefined ? { url: frame.url } : {}),
@@ -375,8 +561,11 @@ export class AgentBrowser {
   }
 
   /** One action on `tabId` (default: the target), measured against the run's last picture of it. Never retried. */
-  async act(caller: AgentBrowserCaller, tabId: string | undefined, action: AgentBrowserAction, signal: AbortSignal): Promise<{ tabId: string; note?: string }> {
-    const run = this.run(caller)
+  act(caller: AgentBrowserCaller, tabId: string | undefined, action: AgentBrowserAction, signal: AbortSignal): Promise<{ tabId: string; note?: string }> {
+    return this.inTurn(caller, signal, (run) => this.press(caller, run, tabId, action, signal))
+  }
+
+  private async press(caller: AgentBrowserCaller, run: RunState, tabId: string | undefined, action: AgentBrowserAction, signal: AbortSignal): Promise<{ tabId: string; note?: string }> {
     const id = tabId ?? this.targets.get(caller.threadId)
     if (!id) throw new AgentBrowserError('observe_first', 'No tab yet. Open one with browser_open, then observe it.')
     const seen = run.seen.get(id)
@@ -408,6 +597,9 @@ export class AgentBrowser {
       throw this.changed(caller, id)
     }
     const ownership = held.signal
+    this.use(run, id)
+    // Before it is sent: typing may itself bring the next page up, where nothing is typed.
+    if (action.kind === 'type') control.page.typed = true
     let inputResult
     try {
       inputResult = await hostCall(() => this.host.sendInput(tab.threadId, tab.id, seen.documentVersion, input,
@@ -444,29 +636,34 @@ export class AgentBrowser {
     const reason = typeof rawReason === 'string' ? rawReason.trim() : ''
     if (!reason) throw new AgentBrowserError('invalid', 'Tell the person briefly what you need them to do in the tab.')
     if (reason.length > BROWSER_TAB_ASK_MAX_LENGTH) throw new AgentBrowserError('invalid', `Keep the request under ${BROWSER_TAB_ASK_MAX_LENGTH} characters.`)
-    const run = this.run(caller)
-    const tab = await this.resolve(caller, tabId, signal)
-    this.live(caller, run, signal)
-    const control = this.host.controls.observe(tab.id, tab.documentVersion)
-    try {
-      this.claim(caller, run, tab.id, control)
-      control.ask(caller.runId, reason)
-    } catch {
-      throw this.changed(caller, tab.id)
-    }
-    // Invalidate any stale screenshot seen before the person interacts with the page.
-    run.seen.delete(tab.id)
-    this.setTarget(caller.threadId, tab.id)
+    // Only the asking takes the run's turn: its other calls go on while a person takes their time.
+    const { run, tab, control } = await this.inTurn(caller, signal, async (run) => {
+      const tab = await this.resolve(caller, tabId, signal)
+      this.live(caller, run, signal)
+      const control = this.host.controls.observe(tab.id, tab.documentVersion)
+      try {
+        this.claim(caller, run, tab.id, control)
+        control.ask(caller.runId, reason)
+      } catch {
+        throw this.changed(caller, tab.id)
+      }
+      // Invalidate any stale screenshot seen before the person interacts with the page.
+      run.seen.delete(tab.id)
+      run.at = tab.id
+      this.setTarget(caller.threadId, tab.id)
+      return { run, tab, control }
+    })
 
     const askId = control.openAsk?.askId
-    if (askId && this.parkHumanAsk?.({ threadId: caller.threadId, tabThreadId: tab.threadId, runId: caller.runId, tabId: tab.id, askId, reason, title: tab.title, url: tab.url })) {
-      this.parkedAsks.set(tab.id, { runId: caller.runId, threadId: caller.threadId, tabId: tab.id, askId })
+    const id = askId && this.parkHumanAsk?.({ threadId: caller.threadId, tabThreadId: tab.threadId, runId: caller.runId, tabId: tab.id, askId, reason, title: tab.title, url: tab.url })
+    if (askId && id) {
+      this.parkedAsks.set(tab.id, { runId: caller.runId, threadId: caller.threadId, askId, id })
       this.watchParkedAsk(tab.id, askId)
       return {
         tabId: tab.id,
-        askId,
+        askId: id,
         status: 'waiting_for_human',
-        note: 'The person was asked to help in this tab. End your turn now; this work resumes after they press Resume. Do not poll or repeat this call.'
+        note: 'The person was asked to help in this tab. End your turn now; this work resumes after they say it is done. Do not poll or repeat this call.'
       }
     }
 
@@ -505,27 +702,18 @@ export class AgentBrowser {
   }
 
   /**
-   * Answers a parked human-handoff ask once (no auto handback when a person currently holds the tab) and releases the
-   * tab to `idle` so the resumed run must call `browser_observe` before acting.
+   * Ends the parked ask `id` of a tab once; false when it is over already. `done`: the person says it is finished, so
+   * the tab is free for the agent even while they still hold it. Otherwise (a Stop, a withdrawal) it stays with whoever
+   * holds it. Either way the next run must observe the tab before acting.
    */
-  resumeParkedAsk(tabId: string, askId: string): { ok: true } | { ok: false; reason: 'held_by_person' | 'stale' } {
+  endParkedAsk(tabId: string, id: string, done: boolean): boolean {
     const parked = this.parkedAsks.get(tabId)
+    if (parked?.id !== id) return false
+    this.parkedAsks.delete(tabId)
     const control = this.host.controls.get(tabId)
-    if (!parked || parked.askId !== askId || !control) return { ok: false, reason: 'stale' }
-    const state = control.current
-    if (state.kind === 'human') return { ok: false, reason: 'held_by_person' }
-    if (state.kind !== 'asked' || state.askId !== askId) return { ok: false, reason: 'stale' }
-    this.parkedAsks.delete(tabId)
-    control.endRun(parked.runId)
-    return { ok: true }
-  }
-
-  /** Cancels a parked human-handoff ask (Stop/delete) without taking a tab away from a person who currently holds it. */
-  cancelParkedAsk(tabId: string, askId: string): void {
-    const parked = this.parkedAsks.get(tabId)
-    if (!parked || parked.askId !== askId) return
-    this.parkedAsks.delete(tabId)
-    this.host.controls.get(tabId)?.endRun(parked.runId)
+    control?.endRun(parked.runId)
+    if (done) control?.handBackOwn()
+    return true
   }
 
   private watchParkedAsk(tabId: string, askId: string): void {
@@ -543,19 +731,23 @@ export class AgentBrowser {
         return
       }
       this.parkedAsks.delete(tabId)
+      const { id } = parked
       if (state.kind === 'closed') {
-        this.onParkedAskEnded?.({ tabId, askId, outcome: 'closed' })
+        this.onParkedAskEnded?.({ tabId, askId: id, outcome: 'closed' })
       } else if ((state.kind === 'agent' && state.runId === parked.runId) || (state.kind === 'paused' && state.interrupted === parked.runId)) {
         control.endRun(parked.runId)
-        this.onParkedAskEnded?.({ tabId, askId, outcome: 'resumed' })
+        this.onParkedAskEnded?.({ tabId, askId: id, outcome: 'resumed' })
       } else {
-        this.onParkedAskEnded?.({ tabId, askId, outcome: 'cancelled' })
+        this.onParkedAskEnded?.({ tabId, askId: id, outcome: 'cancelled' })
       }
     }
     control.changeSignal.addEventListener('abort', check, { once: true })
   }
 
-  /** The run is over: it gives back every tab it claimed, except tabs parked on an open human ask. */
+  /**
+   * The run is over: it gives back every tab it claimed, except tabs parked on an open human ask, and closes what the runs
+   * before it left once it browsed itself.
+   */
   runEnded(runId: string): void {
     this.ended.add(runId)
     if (this.ended.size > ENDED_RUNS_KEPT) this.ended.delete(this.ended.values().next().value as string)
@@ -572,6 +764,7 @@ export class AgentBrowser {
       )
       if (!keepsAsk) control?.endRun(runId)
     }
+    void (run.at === undefined ? Promise.resolve() : this.tidy(run)).catch(() => undefined).finally(() => run.alongside.clear())
   }
 
   /** The thread was archived or deleted: its target is dropped. */
@@ -583,11 +776,28 @@ export class AgentBrowser {
     if (this.ended.has(caller.runId)) throw new AgentBrowserError('cancelled', 'This run has ended.')
     let run = this.runs.get(caller.runId)
     if (!run) {
-      run = { threadId: caller.threadId, claimed: new Set(), seen: new Map() }
+      run = { id: caller.runId, threadId: caller.threadId, claimed: new Set(), used: new Set(), seen: new Map(), alongside: new Set(this.runs.values()), queue: Promise.resolve() }
+      for (const other of run.alongside) other.alongside.add(run)
       this.runs.set(caller.runId, run)
     }
     if (run.threadId !== caller.threadId) throw new AgentBrowserError('refused', 'This run belongs to another thread.')
     return run
+  }
+
+  /** One call of a run at a time: calls sent together would each load over what the one before brought up. */
+  private async inTurn<T>(caller: AgentBrowserCaller, signal: AbortSignal, work: (run: RunState) => Promise<T>): Promise<T> {
+    const run = this.run(caller)
+    const turn = run.queue.then(() => {
+      this.live(caller, run, signal)
+      return work(run)
+    })
+    run.queue = turn.catch(() => undefined)
+    return turn
+  }
+
+  private use(run: RunState, tabId: string): void {
+    run.used.delete(tabId)
+    run.used.add(tabId)
   }
 
   /** Throws when the run ended or the call was cancelled while it waited. */
@@ -629,7 +839,7 @@ export class AgentBrowser {
 
   private async resolve(caller: AgentBrowserCaller, tabId: string | undefined, signal: AbortSignal): Promise<BrowserHostLiveTab> {
     const tabs = await this.visible(caller, signal)
-    const id = tabId ?? this.targets.get(caller.threadId)
+    const id = tabId ?? this.current(caller, tabs)
     if (!id) {
       if (tabs.length === 0) throw new AgentBrowserError('not_found', 'This thread has no tab. Open one with browser_open.')
       throw new AgentBrowserError('not_found', 'Pick a tab with browser_tabs (select) first.')
@@ -639,20 +849,38 @@ export class AgentBrowser {
     return tab
   }
 
+  /** The caller's current tab: its target, or in a bot's shared browser the one last worked in or used there. */
+  private current(caller: AgentBrowserCaller, tabs: readonly BrowserHostLiveTab[]): string | undefined {
+    return this.targets.get(caller.threadId) ?? this.latestTarget(tabs)
+  }
+
   private holder(caller: AgentBrowserCaller, tabId: string): AgentTabHolder {
     const state = this.host.controls.get(tabId)?.current
     if (!state || state.kind === 'idle' || state.kind === 'closed') return 'free'
     if (state.kind === 'agent') return state.runId === caller.runId ? 'you' : 'another_run'
-    if (state.kind === 'asked') return state.runId === caller.runId ? 'asked' : 'another_run'
+    if (state.kind === 'asked') return 'asked'
     return state.kind === 'human' ? 'person' : 'paused'
   }
 
+  /** Why the caller may not act in the tab. A thread whose own request waits there is told how to take it back. */
+  private holderNote(caller: AgentBrowserCaller, tabId: string): string | undefined {
+    const parked = this.parkedAsks.get(tabId)
+    const own = parked?.threadId === caller.threadId && !this.botThread?.(caller.threadId)
+      ? ` If they told you in a message that it is done, or it is no longer needed, take the request back (questionId ${parked.id}).` : ''
+    const holder = this.holder(caller, tabId)
+    if (holder === 'asked') return `This tab is waiting for a person to finish a request. Wait until they hand it back, then observe it again.${own}`
+    if (holder === 'person') return `A person has taken over this tab. Wait until they hand it back, then observe it again.${own}`
+    if (holder === 'paused') return 'A person took over this tab and left. It stays paused until they hand it back.'
+    if (holder === 'another_run') return 'Another run is using this tab.'
+    return undefined
+  }
+
   private changed(caller: AgentBrowserCaller, tabId: string): AgentBrowserError {
-    const note = holderNote(this.holder(caller, tabId))
+    const note = this.holderNote(caller, tabId)
     return note ? new AgentBrowserError('person', note) : new AgentBrowserError('observe_first', 'The page or its control changed. Observe it again before acting.')
   }
 
-  private describe(caller: AgentBrowserCaller, tab: BrowserHostLiveTab): AgentBrowserTab {
+  private describe(caller: AgentBrowserCaller, tab: BrowserHostLiveTab, current = this.targets.get(caller.threadId)): AgentBrowserTab {
     const state = this.host.controls.get(tab.id)?.current
     return {
       id: tab.id,
@@ -664,7 +892,7 @@ export class AgentBrowser {
       canGoForward: tab.canGoForward,
       holder: this.holder(caller, tab.id),
       ...(state?.kind === 'asked' ? { asks: state.reason } : {}),
-      target: this.targets.get(caller.threadId) === tab.id
+      target: current === tab.id
     }
   }
 
@@ -701,14 +929,6 @@ function captureFailureNote(status: Exclude<BrowserHostImageStatus, 'ok' | 'unav
   if (status === 'empty') return 'The page returned an empty picture. It may still be loading or blank; observe again.'
   if (status === 'changed') return 'The page changed while it was captured. Observe it again.'
   return 'Could not capture a picture of this page. Observe again.'
-}
-
-function holderNote(holder: AgentTabHolder): string | undefined {
-  if (holder === 'asked') return 'This tab is waiting for a person to finish your request. Wait until they hand it back, then observe it again.'
-  if (holder === 'person') return 'A person has taken over this tab. Wait until they hand it back, then observe it again.'
-  if (holder === 'paused') return 'A person took over this tab and left. It stays paused until they hand it back.'
-  if (holder === 'another_run') return 'Another run is using this tab.'
-  return undefined
 }
 
 function finite(value: unknown): value is number {
