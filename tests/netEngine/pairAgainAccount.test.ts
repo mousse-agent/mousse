@@ -171,9 +171,37 @@ describe('typing the address and code of a computer the Mousse ID links', { time
   it('typed again, here or there, it is the same', async () => {
     const { desk, attic } = await linked('twice')
     for (const [host, joiner] of [[attic, desk], [attic, desk], [desk, attic]] as const) {
+      const before = nodeOf(host, joiner)
       await pairByAddress(host, joiner)
+      // The one that typed it may hear that it is done first: a call to the entry it replaces would wait for that one.
+      await eventually(() => expect(nodeOf(host, joiner)).not.toBe(before))
       await bothWork(desk, attic)
     }
+  })
+
+  it('a call on its way to the entry a new pairing takes the place of ends at once, and the new entry works', async () => {
+    const { desk, attic } = await linked('on-its-way')
+    await pairByAddress(attic, desk)
+    await bothWork(desk, attic)
+    fabric.network.holdCommits = true
+    await pairByAddress(desk, attic)
+    fabric.network.holdCommits = false
+    const old = nodeOf(desk, attic)
+    // The desk takes the attic's new pairing while its own call is on the way there.
+    fabric.network.tap = (message) => {
+      if (message.from !== desk.endpoint || !message.method?.startsWith('routed.projects.')) return
+      fabric.network.tap = undefined
+      desk.fake!.directCommit(attic.fake!)
+    }
+    const from = Date.now()
+    await expect(opens(desk, attic)).rejects.toMatchObject({
+      code: 'outcome_uncertain',
+      message: 'on-its-way-attic computer was paired again before it confirmed this. It may have happened; check it there.'
+    })
+    expect(Date.now() - from).toBeLessThan(10_000)
+    expect(nodeOf(desk, attic)).not.toBe(old)
+    await eventually(() => expect(desk.mms.netEngine.online(nodeOf(desk, attic))).toBe(true))
+    expect(await opens(desk, attic)).toBeTruthy()
   })
 
   it('signing out here still ends what only the Mousse ID let in, and the computer paired by hand stays', async () => {
