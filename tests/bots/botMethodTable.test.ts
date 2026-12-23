@@ -89,6 +89,7 @@ describe('the bot method table', () => {
       'bots.reminders.snooze': 'use',
       // A reaction is the owner's feeling about a message: it grants nothing.
       'bots.chat.react': 'use',
+      'bots.settings.undo': 'use',
       // A picture from the web a message shows: reading the chat.
       'bots.chat.webPicture': 'use',
       'bots.actions.answer': 'use',

@@ -34,7 +34,6 @@ export interface TurnDetectorEvent {
 
 /** Decides turns on the audio clock, independent of how PCM is batched or when the worker replies. */
 export class TurnDetector {
-  private readonly endOfTurnSamples: number
   private sample = 0
   private speaking = false
   private confirmed = false
@@ -48,9 +47,13 @@ export class TurnDetector {
   /** Consecutive speech frames within a turn. */
   private run = 0
 
-  constructor(endOfTurnMs: number = DEFAULT_END_OF_TURN_MS) {
-    const ms = Number.isFinite(endOfTurnMs) ? Math.min(1500, Math.max(500, endOfTurnMs)) : DEFAULT_END_OF_TURN_MS
-    this.endOfTurnSamples = (ms * VAD_SAMPLE_RATE) / 1000
+  /** `endOfTurnMs` is read on every quiet frame, so a changed pause applies to the turn being heard. */
+  constructor(private readonly endOfTurnMs: () => number) {}
+
+  private endOfTurnSamples(): number {
+    const chosen = this.endOfTurnMs()
+    const ms = Number.isFinite(chosen) ? Math.min(1500, Math.max(500, chosen)) : DEFAULT_END_OF_TURN_MS
+    return (ms * VAD_SAMPLE_RATE) / 1000
   }
 
   reset(): void {
@@ -104,7 +107,7 @@ export class TurnDetector {
       this.quietSamples = 0
       return { type: 'speech-confirmed', sample: this.sample }
     }
-    if (this.quietSamples < this.endOfTurnSamples) return
+    if (this.quietSamples < this.endOfTurnSamples()) return
     const worthTranscribing = this.mayBeWord()
     this.reset()
     return { type: worthTranscribing ? 'speech-ended' : 'noise-ended', sample: this.sample }
@@ -112,7 +115,8 @@ export class TurnDetector {
 }
 
 export interface TurnDetectorOptions {
-  endOfTurnMs?: number
+  /** The quiet that ends a turn, as set now. */
+  endOfTurnMs: () => number
   onEvent?: (event: TurnDetectorEvent) => void
   /** Called in capture order, including on frames that do not change the turn. */
   onFrame?: (probability: number, event: TurnDetectorEvent | undefined) => void

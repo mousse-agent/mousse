@@ -75,8 +75,13 @@ function deferred<T = void>() {
 const PREVIOUS_PREAMBLE =
   'This message came from voice mode and your reply will be read aloud, so keep it short. Answer in one to three short spoken sentences, about 30 to 50 words, unless the user asks for more detail or a walkthrough. Lead with the answer itself: no filler intro, no recap of the steps or tools you used, no bulleted or numbered lists, and no sign-off. If you are about to run a slow search or tool and have said nothing yet, a few natural words first, like "Let me look that up.", are welcome. Avoid tables, code blocks, raw URLs, and heavy markdown. Write numbers and symbols the way they are spoken. When speaking English, write any non-English words phonetically in Latin letters, not in their own script. If there are longer details, briefly offer them as a follow-up instead of reading them out.'
 
+/** The instruction as it was while it ruled lists out. */
+const BEFORE_LISTS = SPOKEN_REPLY_PREAMBLE
+  .replace('about 30 to 50 words, or a short list, unless', 'about 30 to 50 words, unless')
+  .replace(/you used, and no sign-off\. When the answer is steps[\s\S]*?(?= If you are about to run)/, 'you used, no bulleted or numbered lists, and no sign-off.')
+
 /** The instruction as it was while voice chat asked twice before it closed. */
-const BEFORE_FIRST_CLOSE = SPOKEN_REPLY_PREAMBLE.replace('call voice_chat_end.', 'call voice_chat_end (it requires confirmation first and closes on the second call after they confirm).')
+const BEFORE_FIRST_CLOSE = BEFORE_LISTS.replace('call voice_chat_end.', 'call voice_chat_end (it requires confirmation first and closes on the second call after they confirm).')
 
 /** The instruction as it was before `chat-only` blocks: that one without the sentences about them. */
 const BEFORE_CHAT_ONLY = BEFORE_FIRST_CLOSE.replace(/Put any text meant to be read[\s\S]*?(?=Write numbers and symbols)/, '')
@@ -86,6 +91,7 @@ describe('stripSpokenSteerPreamble', () => {
     const rows: Array<[string, string, { text: string; spoken: boolean }]> = [
       ['current prefix', withSpokenSteerPreamble('Keep it brief'), { text: 'Keep it brief', spoken: true }],
       ['previous prefix', `${PREVIOUS_PREAMBLE}\n\nCurrent request:\n Keep it brief`, { text: ' Keep it brief', spoken: true }],
+      ['prefix from before replies could use lists', `${BEFORE_LISTS}\n\nCurrent request:\nKeep it brief`, { text: 'Keep it brief', spoken: true }],
       ['prefix from before voice chat closed at once', `${BEFORE_FIRST_CLOSE}\n\nCurrent request:\nKeep it brief`, { text: 'Keep it brief', spoken: true }],
       ['prefix from before chat-only blocks', `${BEFORE_CHAT_ONLY}\n\nCurrent request:\nKeep it brief`, { text: 'Keep it brief', spoken: true }],
       ['previous preamble without the request marker', `${PREVIOUS_PREAMBLE} Keep it brief`, { text: `${PREVIOUS_PREAMBLE} Keep it brief`, spoken: false }],

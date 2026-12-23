@@ -1672,6 +1672,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       throw new McpToolError('mousse_conflict', error instanceof Error ? error.message : String(error), { conflict: typeof code === 'string' ? code : 'not_sent' })
     }
   }
+  /** Whether the calling run's task tree is rooted in a webhook delivery (`rootedInWebhook`). */
+  const startedByWebhook = (ctx: ToolCallContext): boolean =>
+    rootedInWebhook(runEngineTreeFacts(engine, (run) => bots?.()?.host.webhookRun?.(run)), ctx.turn.runId)
   /**
    * Send to any of the owner's bots, tagged in this thread or not (`reachableBotsOf`). The bot receives the message in
    * its chat via the same port as `message_parent`, with its replay key and flood guard. For a bot on another computer,
@@ -1691,7 +1694,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const tagged = reachableBotsOf(host, engine, ctx.caller.threadId, ownerBotsFrom(listing && ((except) => listing.list(except))), host.selfNode?.()).find((bot) => bot.botId === botId)
     if (!tagged)
       return refused('scope_denied', 'That is not one of the owner\'s bots this computer can reach. Nothing was sent: tell the person instead.', { data: { reason: 'bot_not_found' } })
-    if (!tagged.runId && rootedInWebhook(runEngineTreeFacts(engine), ctx.turn.runId))
+    if (!tagged.runId && startedByWebhook(ctx))
       return refused('not_granted', `This work was started by a webhook, whose payload comes from outside, so it may message only a bot the person tagged in this thread. ${tagged.name} received nothing: tell the person instead.`, { retry: 'never', data: { reason: 'started_by_webhook' } })
     for (const key of ['intent', 'runId', 'interrupt', 'attention', 'subagent', 'delegationId', 'expectedRevision', 'queue'] as const)
       if (args[key] !== undefined) return refused('invalid_arguments', `${key} does not apply to a message to a bot.`)
@@ -2435,7 +2438,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * A personal bot's message to a thread that is running a turn joins that turn, as Steer in the app does, with the same
    * job in its ledger as a message that starts one. `notJoined` names why it did not and the message is sent as one that
    * starts or waits for a turn instead: the run ended or has not started its turn yet, a usage limit paused it (the send
-   * then refuses), or it runs in a looser mode than the bot's turn allows (a running turn cannot be narrowed). Every other
+   * then refuses), it runs in a looser mode than the bot's turn allows (a running turn cannot be narrowed), or a webhook
+   * request started the bot's turn (its message gets a turn of its own, held as such work is). Every other
    * refusal stands, a question or approval waiting on the owner first among them. On a thread the bot started, or one
    * that works for its owner's saved ask, it joins as the owner's Steer does (`botSteersAsOwner`). `saved`: more work for
    * the saved ask the thread works on, whose ledger row settles on the run it joined.
@@ -2447,6 +2451,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (prior && !(prior.commandKind === 'steer' && prior.status === 'accepted' && prior.threadId === threadId)) return {}
     const active = prior ? undefined : engine.getActiveRun(threadId)
     if (!prior && !active) return {}
+    if (!prior && startedByWebhook(ctx)) return { notJoined: 'started_by_webhook' }
     let result: { runId: string; sequence: number; replayed: boolean; followUp?: true }
     if (prior) {
       const stored = (prior.result ?? {}) as { runId?: string; sequence?: number }

@@ -38,7 +38,8 @@ interface VoiceInputOptions {
   /** A local model transcribes while the user speaks; a provider or another computer gets each turn's recording. */
   selection: DictationRoute
   stream: MediaStream
-  endOfTurnMs: number
+  /** The quiet that ends a turn, as set now: it may change while listening. */
+  endOfTurnMs: () => number
   signal: AbortSignal
   onSpeech: (event: SpeechEvent) => void
   onPartial: (text: string) => void

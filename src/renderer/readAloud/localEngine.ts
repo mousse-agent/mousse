@@ -165,13 +165,14 @@ export function disposeLocalEngine(reason = 'The voice model was unloaded while 
 function chunksFor(
   model: LocalTtsModel,
   text: string,
-  options?: { surface?: SpeechSurface; attachments?: SpeechAttachments }
+  options?: { surface?: SpeechSurface; attachments?: SpeechAttachments; listContinues?: boolean }
 ): SpeechChunk[] {
   const english = model.runtime === 'pocket' && model.language !== 'en' ? false : undefined
   const chunks = markdownToSpeechChunks(text, {
     english,
     surface: options?.surface,
     attachments: options?.attachments,
+    listContinues: options?.listContinues,
     capabilities: speechCapabilitiesFor(model)
   })
   if (!usesEspeak(model)) return chunks
@@ -387,6 +388,8 @@ export interface SynthesizeOptions {
   speed: number
   onClip: (samples: Float32Array, sampleRate: number, cut: SentenceCut) => void | Promise<void>
   lookahead?: number
+  /** `text` is a piece of a longer reply, whose numbered list may have begun before it. */
+  listContinues?: boolean
 }
 
 /** Voices `text` with a local model without playing it, for a paired phone. */
@@ -394,7 +397,7 @@ export function synthesizeWithLocalModel(modelId: LocalTtsModelId, text: string,
   if (options.signal.aborted) return Promise.resolve()
   const model = findLocalTtsModel(modelId)
   if (!model) return Promise.reject(new Error('This voice model is not available'))
-  const chunks = chunksFor(model, text)
+  const chunks = chunksFor(model, text, { listContinues: options.listContinues })
   if (chunks.length === 0) return Promise.resolve()
   return runLocalQueue(chunks, {
     model,

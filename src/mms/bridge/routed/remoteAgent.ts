@@ -48,13 +48,14 @@ const MARK_ID_MAX = 256
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /**
- * The mark as the owner takes it: exactly its five fields, ids that are short text, a title (cleaned and cut later), a
- * whole hop count of 1 or more, and a mode. A mode this version does not know reads as Ask, the strictest.
+ * The mark as the owner takes it: exactly its fields, ids that are short text, a title (cleaned and cut later), a whole
+ * hop count of 1 or more, a mode, and whether a webhook request started the sender's work. A mode this version does not
+ * know reads as Ask, the strictest.
  */
 export function parseRoutedAgentMark(value: unknown): RoutedAgentMark & { mode: PermissionMode } {
   if (!isRecord(value)) throw new NetError('bad_request', `${ROUTED_AGENT_KEY} names the agent that makes the call.`)
   for (const key of Object.keys(value))
-    if (!['thread', 'run', 'title', 'hops', 'mode'].includes(key)) throw new NetError('bad_request', `${ROUTED_AGENT_KEY} does not take ${key}.`)
+    if (!['thread', 'run', 'title', 'hops', 'mode', 'webhookRooted'].includes(key)) throw new NetError('bad_request', `${ROUTED_AGENT_KEY} does not take ${key}.`)
   const id = (key: 'thread' | 'run'): string => {
     const raw = value[key]
     if (typeof raw !== 'string' || !raw || raw.length > MARK_ID_MAX || raw.includes('\0')) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.${key} is not valid.`)
@@ -63,7 +64,8 @@ export function parseRoutedAgentMark(value: unknown): RoutedAgentMark & { mode: 
   if (typeof value.title !== 'string' || value.title.length > 4 * ROUTED_AGENT_TITLE_MAX) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.title is not valid.`)
   if (!Number.isSafeInteger(value.hops) || (value.hops as number) < 1 || (value.hops as number) > 1000) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.hops is not valid.`)
   if (typeof value.mode !== 'string' || value.mode.length > 32) throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.mode is not valid.`)
-  return { thread: id('thread'), run: id('run'), title: value.title, hops: value.hops as number, mode: isPermissionMode(value.mode) ? value.mode : 'ask' }
+  if (typeof value.webhookRooted !== 'boolean') throw new NetError('bad_request', `${ROUTED_AGENT_KEY}.webhookRooted is not valid.`)
+  return { thread: id('thread'), run: id('run'), title: value.title, hops: value.hops as number, mode: isPermissionMode(value.mode) ? value.mode : 'ask', webhookRooted: value.webhookRooted }
 }
 
 const LOOK_KEYS = ['colour', 'accessory', 'kind', 'eyes', 'eyeColour'] as const
@@ -457,7 +459,8 @@ export class RemoteAgentCalls {
         title: cleanRemoteSenderTitle(call.mark.title),
         mode,
         ...(bot ? { bot } : {}),
-        ...(chain ? { chain } : {})
+        ...(chain ? { chain } : {}),
+        webhookRooted: call.mark.webhookRooted
       }
     }
   }
