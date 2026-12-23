@@ -134,7 +134,7 @@ describe('a thread goal', () => {
 
     d.orch.threadGoal(id, 'set', 'Ship it')
     await waitFor(() => scripted.turns.length === 1, 'the first turn')
-    d.orch.enqueueAndDrain(id, { content: 'Also update the README', mode: 'agent' }, 'gui')
+    d.orch.enqueueAndDrain(id, { content: 'Also update the README', mode: 'agent' }, { source: 'gui' })
     release()
     await waitFor(() => goalOf(d, id)?.state === 'met' && idle(d, id), 'the goal met')
     await settle()

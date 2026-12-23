@@ -13653,11 +13653,12 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Queues a message and makes sure it runs: after the current turn settles, or now when the thread is idle.
+   * A person adds a message to the queue, from any window, phone or computer: it is queued and runs after the current
+   * turn settles, or now when the thread is idle. After a Stop it runs first, and what the Stop held follows.
    */
-  enqueueAndDrain(threadId: string, input: OrchestratorSendInput, source: string, sentFrom?: Thread['sentFrom']): QueuedMessage {
+  enqueueAndDrain(threadId: string, input: OrchestratorSendInput, opts: TurnSender & { source: string; permissionMode?: PermissionMode }): QueuedMessage {
     this.assertQueueOpen(threadId)
-    const item = this.enqueueForThread(threadId, input, { source, sentFrom })
+    const item = this.enqueueForThread(threadId, input, opts)
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
