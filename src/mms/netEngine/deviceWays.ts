@@ -118,6 +118,7 @@ export class DeviceWays {
       this.said.delete(node)
       if (!row || !uses(row) || !this.port.helper()) return
       const reach = { addresses: said.addresses.filter((route) => reaches(wayOfRoute(route))), off: said.off }
+      const near = said.addresses.filter((route) => wayOfRoute(route) === 'lan')
       // The account's link to a computer has no record of its own to add an address to.
       if (!row.computerBinding) {
         const typed = (row.addresses ?? []).filter((route) => row.typed?.includes(route) || ![row.reach, reach].some((known) => known?.addresses.includes(route)))
@@ -125,10 +126,32 @@ export class DeviceWays {
         const said = reach.addresses.filter((route) => !typed.includes(route) && !row.waysOff?.[wayOfRoute(route)!])
         const addresses = [...typed, ...said.slice(0, room)]
         if (!same(addresses, row.addresses ?? [])) await this.port.setAddresses(row, addresses)
+        await this.takeNear(row, near)
       }
       if (row.reach && same(row.reach.addresses, reach.addresses) && same(row.reach.off, reach.off)) return
       this.port.peers()!.update(node, { reach })
       this.port.changed()
+    })
+  }
+
+  /**
+   * Its addresses on the same network, for a helper that holds none: a pairing made both ways hands them over, and one
+   * that let this computer use it later did not. Without them this computer finds it only where that network passes the
+   * helper's search on, and has no way of its own once the other computer stops calling. One removed here stays removed.
+   */
+  private async takeNear(row: EnginePeerRow, near: string[]): Promise<void> {
+    const helper = this.port.helper()
+    if (!helper || !near.length || row.waysOff?.lan) return
+    const { peers } = await helper.request('peers.list')
+    const held = (Array.isArray(peers) ? (peers as Array<Record<string, unknown>>) : []).find(
+      (peer) => String(peer?.identity).toLowerCase() === row.endpoint.toLowerCase()
+    )
+    if (!held || !Array.isArray(held.routes) || held.routes.length) return
+    await helper.request('peer.add', {
+      identity: row.endpoint,
+      name: row.name,
+      ...(typeof held.role === 'string' ? { role: held.role } : {}),
+      routes: near
     })
   }
 
@@ -146,8 +169,8 @@ export class DeviceWays {
    * `node` took a grant: every way that is on opens at once, not after the helper's next list. Opening one makes the
    * helper end what it serves the device just then, so it goes before the device's first calls.
    */
-  granted(node: NodeId): void {
-    void this.turn(node, async () => {
+  granted(node: NodeId): Promise<void> {
+    return this.turn(node, async () => {
       const row = this.row(node)
       if (!row || !this.port.helper() || !this.widens(row)) return
       await this.port.grants.set(row.grant, allowedWays(row.waysOff))

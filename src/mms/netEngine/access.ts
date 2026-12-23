@@ -27,8 +27,8 @@ export interface EngineAccessPort {
   callerSays(node: NodeId, feature: string): boolean | undefined
   /** Saves the level the owner picked for `node`, before the helper's grant for it exists. */
   applyAccess(node: NodeId, access: AccessPresetFields): void
-  /** The row took a grant. */
-  granted(node: NodeId): void
+  /** The row took a grant: every way it may come over opens. Settles once they did, or could not. */
+  granted(node: NodeId): Promise<void>
   /** This computer may use `node` now: its call back on the other computer's connection is attached. */
   dial(node: NodeId): Promise<void>
   /**
@@ -256,10 +256,20 @@ export class EngineAccess {
     this.port.changed()
   }
 
-  /** What is said on an exchange that just opened: what holds here now, and to ask again (`access.changed`). */
+  /**
+   * What is said on an exchange that just opened: what holds here now, to ask again (`access.changed`), and this
+   * computer's request that still waits. It may have gone with the exchange before; one that came is known by its id.
+   */
   private greet(node: NodeId, link: AccessLink): void {
     this.tell(node, link)
     this.sayChanged(link)
+    const ask = this.asks.get(node)
+    if (ask?.state !== 'waiting' || ask.calls || !isLive(link)) return
+    try {
+      link.channel.send({ t: 'access.request', id: ask.id })
+    } catch {
+      // Said when the exchange opens again.
+    }
   }
 
   private sayChanged(link: AccessLink): void {
@@ -813,7 +823,8 @@ export class EngineAccess {
     this.port.checkpoint('let-in')
     const grant = String(answer.grant)
     peers.advance(node, ['connected'], { grant, ways: null })
-    this.port.granted(node)
+    // Before it is told: opening its ways may end what the helper serves it just then, and that is its first call here.
+    await this.port.granted(node)
     this.port.changed()
   }
 }
