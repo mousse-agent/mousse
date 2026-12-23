@@ -1,3 +1,4 @@
+import type { QualifyContext } from '../../shared/bridge/routedIds'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import type { ComputerId } from '../../shared/ref'
 /**
@@ -34,6 +35,8 @@ export interface RemoteComputersPort {
   computers(): RemoteComputer[] | undefined
   /** This computer's own Net node id, when it has one: an id another computer qualifies with it is one of this computer's. */
   self?(): string | undefined
+  /** How text sent to `node` names the threads of both computers (`ThreadRouter.outgoing`); read with `outgoingTo`. */
+  outgoing?(node: string): QualifyContext
   /**
    * The qualified ids of the other computers' threads whose id there is `id`, from the lists they share with this one
    * (`RemoteListsPort.locate`): where a plain link written on one of them points. Nothing is asked of any computer.
@@ -68,4 +71,11 @@ export interface RemoteComputersPort {
     projectPath: string,
     signal?: AbortSignal
   ): Promise<{ match: { projectId: string; weak: boolean } | null; candidates: Array<{ projectId: string; name?: string; weak?: boolean }> } | null>
+}
+
+/** How text sent to `node` names threads: as `port` says, else this computer's by its own node. */
+export function outgoingTo(port: Pick<RemoteComputersPort, 'self' | 'outgoing'> | undefined, node: string): QualifyContext {
+  if (port?.outgoing) return port.outgoing(node)
+  const self = port?.self?.()
+  return { node, ...(self ? { self } : {}) }
 }

@@ -57,7 +57,8 @@ import type { BotRouterPort } from '../../protocol/botRouterPort'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import { AttachedBots, type AttachedBotEvent } from './attachedBots'
 import { qualifyBotResult, type BotIdsHere } from './botIds'
-import { outgoingMessageText } from '../../../shared/bridge/routedIds'
+import { outgoingMessageText, type QualifyContext } from '../../../shared/bridge/routedIds'
+import { outgoingTo } from '../../protocol/remoteComputersPort'
 import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComputer, routesForPerson, translateNetError, type ComputerRef } from './computerErrors'
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
@@ -262,6 +263,8 @@ export interface BotRouterOptions {
   /** The name a person knows `node` by. */
   name(node: NodeId): string
   self(): string | undefined
+  /** How text sent to `node` names threads (`ThreadRouter.outgoing`). */
+  outgoing?(node: string): QualifyContext
   /**
    * The computer a helper identity is, as this one names it (`NetEngineService.nodeOfEndpoint`): a thread a bot started
    * on a further computer comes with it (`BotLaunchedThread.computerKey`). Absent: such a thread keeps its id.
@@ -684,10 +687,7 @@ export class BotRouter implements BotRouterPort {
     if (person && ctx.connection.clientType === 'gui') owner[BOT_PERSON_KEY] = 'person'
     // The owner's words name this computer's threads by plain links: named with this computer there, so the bot (and its
     // reply, read back here) never takes them for threads of its own (`outgoingMessageText`, as for a thread's message).
-    if (sending && typeof owner.text === 'string') {
-      const self = this.selfNode()
-      owner.text = outgoingMessageText(owner.text, { node, ...(self ? { self } : {}) })
-    }
+    if (sending && typeof owner.text === 'string') owner.text = outgoingMessageText(owner.text, outgoingTo({ self: () => this.selfNode(), outgoing: this.options.outgoing }, node))
     // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
     // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here; from version 4 it also hears what
     // becomes of them, and a message from the window holding the chat's grant carries a run token the turn's offers

@@ -4,7 +4,8 @@
  * C was never paired with B.
  */
 import { describe, expect, it } from 'vitest'
-import { agentThreadRefLink, openThreadRef, refTargetsToIds, threadRefLinkOf, type ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
+import { agentThreadRefLink, openThreadRef, outgoingThreadId, refTargetsToIds, threadRefLinkOf, type ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
+import { outgoingMessageText, qualifyRoutedResult } from '../../src/shared/bridge/routedIds'
 import { parseRef, type Ref } from '../../src/shared/ref'
 import { parseThreadLink } from '../../src/shared/threadLink'
 import { qualifyId } from '../../src/shared/threadRef'
@@ -59,6 +60,43 @@ describe('a link copied on A', () => {
     expect(agentThreadRefLink(places(a), 'thread-1', () => [old])).toBeUndefined()
     expect(agentThreadRefLink(places(a), 'thread-1', () => undefined)).toBeUndefined()
     expect(agentThreadRefLink(places(a), qualifyId(old, 'thread-3'), () => [old])).toBeUndefined()
+  })
+})
+
+describe('text sent to another computer', () => {
+  const SELF = `nod_${'s'.repeat(26)}`
+  const OLD = `nod_${'v'.repeat(26)}`
+  const link = (id: string) => `mousse://thread/${id}`
+  /** What A sends `target` for `text`; A has `thread-1`, and no `gone`. */
+  const sent = (a: Computer, target: string, text: string) =>
+    outgoingMessageText(text, { node: target, self: SELF, threadHere: (id) => outgoingThreadId(places(a, { deleted: ['gone'] }), target, id) })
+
+  it('names a thread here so that it opens there: by computer id on the new networking, by node on the old one', async () => {
+    const { a, b } = await three()
+    const toB = sent(a, a.rows.get('B')!, `Read [it](${link('thread-1')}).`)
+    expect(toB).toBe(`Read [it](${link(`${a.id}:thread-1`)}).`)
+    expect(openThreadRef(places(b), pasted(link(`${a.id}:thread-1`)))).toMatchObject({ threadId: qualifyId(b.rows.get('A')!, 'thread-1') })
+    expect(sent(a, OLD, `Read [it](${link('thread-1')}).`)).toBe(`Read [it](${link(`${SELF}:thread-1`)}).`)
+  })
+
+  it('leaves a link as written when no thread here has its id, or it names its computer', async () => {
+    const { a, b } = await three()
+    for (const target of [a.rows.get('B')!, OLD])
+      for (const id of ['gone', `${SELF}:thread-1`, `${OLD}:thread-1`, `${a.id}:thread-1`, `${b.id}:thread-1`, 'abc:thread-1', '<id>'])
+        expect(sent(a, target, `See ${link(id)}.`), `${id} to ${target}`).toBe(`See ${link(id)}.`)
+  })
+
+  it('names a referenced thread in its block and its Thread ID line the same way; its project keeps the node', async () => {
+    const { a } = await three()
+    const block = (threadId: string, projectId: string) =>
+      `[Mousse references data="${encodeURIComponent(JSON.stringify([{ kind: 'thread', threadId, projectId }]))}"]\n- thread: "T"\n  Link: ${link(threadId)}\n  Thread ID: ${threadId}\n  Project ID: ${projectId}\n[/Mousse references]`
+    const toB = block(`${a.id}:thread-1`, `${SELF}:p1`)
+    expect(sent(a, a.rows.get('B')!, block('thread-1', 'p1'))).toBe(toB)
+    // Sent again (an edited queued message), it stays; read back here, it still names A's thread.
+    expect(sent(a, a.rows.get('B')!, toB)).toBe(toB)
+    expect(qualifyRoutedResult('thread.messages', { messages: [{ id: 'm', role: 'user', content: toB }] }, { node: a.rows.get('B')!, self: SELF }))
+      .toEqual({ messages: [{ id: 'm', role: 'user', content: block(`${a.id}:thread-1`, 'p1') }] })
+    expect(sent(a, OLD, block('thread-1', 'p1'))).toBe(block(`${SELF}:thread-1`, `${SELF}:p1`))
   })
 })
 
