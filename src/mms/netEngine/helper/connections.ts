@@ -1,5 +1,6 @@
 import { NetError } from '../../../shared/net/errors'
-import { logBusy } from '../../../shared/net/busy'
+import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
+import { logBusy } from '../../log/busy'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
 import { relayDestination } from '../../../shared/netEngine/routes'
@@ -380,9 +381,12 @@ export class HelperConnection implements EngineConnection {
 
   open(label: EngineLabel, method?: string): EngineStream {
     if (!this.open_) throw new NetError('peer_offline')
-    const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () =>
+    // The wait for a place on this side, if there is one: it ends with the place, a refusal or the stream itself.
+    let placed: (() => void) | undefined
+    const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () => {
+      placed?.()
       this.released(stream)
-    )
+    })
     stream.userAction = isUserActionMethod(method)
     this.streams.add(stream)
     const start = (): void => {
@@ -411,8 +415,10 @@ export class HelperConnection implements EngineConnection {
         stream.failed(REFUSED_HERE)
       }, engineLimits().refusedStreamWaitMs)
       timer.unref?.()
+      placed = remoteCallWait('placeHere')
       this.slots.enqueue(stream, () => {
         clearTimeout(timer)
+        placed?.()
         start()
       })
     }

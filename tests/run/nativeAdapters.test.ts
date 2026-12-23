@@ -210,7 +210,7 @@ describe('AntigravityAdapter', () => {
 
 /**
  * A turn is "Starting…" (`TurnState.step`) until its runtime reports something. Once the prompt reaches the agent, the
- * runtime is up and the model is next: "Thinking…" (`status('waiting')`). Antigravity sends nothing until its reply,
+ * runtime is up and the model is next: "Waiting…" (`status('waiting')`). Antigravity sends nothing until its reply,
  * so without this the live row said "Starting…" all through a turn that was working.
  */
 describe('an agent that got the prompt is no longer starting', () => {
