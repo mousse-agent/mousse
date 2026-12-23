@@ -26,7 +26,7 @@ import { viewTone, type DeviceView } from './page/deviceView'
 import { sendAnswer } from './page/HereCard'
 import { issueItems } from './page/issueItems'
 import { IssueList } from './page/IssueList'
-import { followMoves } from './page/moves'
+import { followCards } from './page/cardMotion'
 import { OldNetworking } from './page/OldNetworking'
 import { OpenLinks } from './page/OpenLinks'
 import { PageProvider, type PageApi } from './page/pageApi'
@@ -99,7 +99,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const [granting, setGranting] = useState<Device>()
   const root = useRef<HTMLDivElement>(null)
   const drawn = !!status || !!legacy.status
-  useLayoutEffect(() => (drawn && root.current ? followMoves(root.current) : undefined), [drawn])
+  useLayoutEffect(() => (drawn && root.current ? followCards(root.current) : undefined), [drawn])
 
   // A `mousse://pair` link that opened Mousse opens Add a device with it.
   const offered = useOfferedPairLink()

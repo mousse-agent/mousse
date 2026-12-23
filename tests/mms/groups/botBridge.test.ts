@@ -237,6 +237,7 @@ describe('GroupBotBridge review fixes', () => {
     fake.call.mockImplementation(async (method, input) => {
       if (method === 'groups.bots.reply') throw Object.assign(new Error('removed'), { code: 'access_denied' })
       if (method === 'groups.info') return { bots: [] } as never
+      if (method === 'groups.bots.list') return { groupId, bots: [{ botId, name: 'Helper' }] } as never
       return real(method, input)
     })
     await expect(bridge.poll(binding)).resolves.toBe('revoked')
@@ -244,7 +245,9 @@ describe('GroupBotBridge review fixes', () => {
     expect(store.load(binding).pending).toEqual([])
     fake.call.mockClear()
     await expect(bridge.poll(binding)).resolves.toBe('revoked')
-    expect(fake.call).not.toHaveBeenCalled()
+    // Only its key here and the Group's own list are read again: that list alone says whether the bot is gone.
+    expect(fake.call.mock.calls.map(([method]) => method)).toEqual(['groups.bots.list', 'groups.info'])
+    expect(bot.mention).toHaveBeenCalledTimes(1)
   })
 
   it('cuts a long answer at a code point and never posts an empty one', async () => {
@@ -589,9 +592,9 @@ describe('GroupBotBridge: mentions before the first read', () => {
       const feed = rows.filter((r) => !r.botId && r.mentions?.includes(botId) && (g.added || r.channelId !== secret))
       switch (method) {
         case 'groups.info':
-          return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }] }
+          return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }], members: [{ memberId: owner, name: 'Mina' }] }
         case 'groups.channels.info':
-          return { channelId: i.channelId, isGeneral: i.channelId === channelId, botIds: g.added && i.channelId === secret ? [botId] : [] }
+          return { channelId: i.channelId, isGeneral: i.channelId === channelId, memberIds: [owner], botIds: g.added && i.channelId === secret ? [botId] : [] }
         case 'groups.history': {
           g.read.push(i.channelId)
           if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
@@ -742,6 +745,7 @@ describe('GroupBotBridge: refused, and permissions that change', () => {
     }
     fake.call.mockImplementation(async (method, input) => {
       if (g.refuse.has(method)) throw Object.assign(new Error('refused'), { code: 'access_denied' })
+      if (method === 'groups.bots.list') return { groupId, bots: [{ botId, name: 'Helper' }] } as never
       if (method === 'groups.info') {
         if (g.listed === 'unreadable') throw Object.assign(new Error('refused'), { code: 'access_denied' })
         return { bots: g.listed ? [{ botId }] : [] } as never
@@ -790,6 +794,134 @@ describe('GroupBotBridge: refused, and permissions that change', () => {
     g.refuse = new Set(['groups.bots.mentions'])
     await expect(g.bridge(turns(), store).poll(binding)).resolves.toBe('revoked')
     expect(store.load(binding).revoked).toBe(true)
+  })
+
+  it('answers again when an earlier version took a passing refusal for a removal', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    // What versions before #3730 saved at any `access_denied`, also while the owner was only signed out.
+    store.save(binding, { handled: [messageId(1)], pending: [], revoked: true })
+    g.post(mention(1))
+    g.post(mention(2))
+    // While the Group can't be read nothing is known: it is tried again, and nothing is asked.
+    g.listed = 'unreadable'
+    await expect(g.bridge(bot, store).poll(binding)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(store.load(binding).revoked).toBe(true)
+    expect(bot.mention).not.toHaveBeenCalled()
+    g.listed = true
+    await expect(g.bridge(bot, store).poll(binding)).resolves.toBe('ok')
+    await g.bridge(bot, store).poll(binding)
+    expect(store.load(binding).revoked).toBeUndefined()
+    // Only what was never handled, and once.
+    expect(bot.mention.mock.calls.map(([m]) => m.messageId)).toEqual([messageId(2)])
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
+  })
+
+  it('leaves alone a bot noted as gone that its Group lists as inactive', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    store.save(binding, { handled: [], pending: [], revoked: true })
+    g.call.mockImplementation(async (method) => {
+      if (method === 'groups.bots.list') return { groupId, bots: [{ botId, name: 'Helper' }] } as never
+      if (method === 'groups.info') return { bots: [{ botId, inactive: true }] } as never
+      throw new Error(`asked ${method}`)
+    })
+    await expect(g.bridge(turns(), store).poll(binding)).resolves.toBe('revoked')
+    expect(store.load(binding).revoked).toBe(true)
+  })
+
+  it('takes up nothing a bot was in the middle of when it was noted as gone, nor asks for a person taken off since', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    store.save(binding, {
+      handled: [messageId(1)], pending: [], revoked: true, cursor: '1',
+      asking: [{ channelId, messageId: messageId(1), memberId: owner, sequence: '1', mousseBotId: binding.mousseBotId }]
+    })
+    g.post(mention(1))
+    g.post(mention(2))
+    g.post(mention(3, stranger))
+    g.allowed = [stranger]
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention.mock.calls.map(([m]) => m.messageId)).toEqual([messageId(3)])
+    expect(store.load(binding).asking ?? []).toEqual([])
+  })
+
+  it.each([
+    ['has no key of it', { bots: [] }, 'unheld'],
+    ['no longer has the Group', 'access_denied', 'unheld'],
+    ['can not tell now whether it has its key', 'busy', 'busy']
+  ] as const)('keeps the mark of a bot its Group lists while this computer %s, and asks no server', async (_name, answer, outcome) => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    store.save(binding, { handled: [], pending: [], revoked: true })
+    const save = vi.spyOn(store, 'save')
+    const real = g.call.getMockImplementation()!
+    let asked = 0
+    g.call.mockImplementation(async (method, input) => {
+      if (method !== 'groups.bots.list') return real(method, input)
+      // Only the first answer fails: a later one that tells must not come after the mark was taken off.
+      if (typeof answer !== 'string' || (answer === 'busy' && asked++)) return { groupId, bots: [] } as never
+      throw Object.assign(new Error('no'), { code: answer })
+    })
+    const polled = g.bridge(turns(), store).poll(binding)
+    if (outcome === 'unheld') await expect(polled).resolves.toBe('unheld')
+    else await expect(polled).rejects.toMatchObject({ code: outcome })
+    expect(save).not.toHaveBeenCalled()
+    expect(g.calls('groups.info')).toEqual([])
+  })
+
+  it.each([
+    ['is in the channel', [owner], [owner], 1],
+    ['was taken out of the channel', [], [owner], 0],
+    ['was taken out of the Group', [owner], [], 0]
+  ] as const)('answers a person only while they can read the answer: one who %s', async (_name, inChannel, inGroup, answers) => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.groups.capabilities.mockResolvedValue([...GROUP_BOT_METHODS, 'groups.info', 'groups.channels.info'])
+    g.post(mention(1))
+    const real = g.call.getMockImplementation()!
+    g.call.mockImplementation(async (method, input) => {
+      const result = (await real(method, input)) as object
+      if (method === 'groups.channels.info') return { ...result, memberIds: inChannel } as never
+      if (method === 'groups.info') return { ...result, members: inGroup.map((memberId) => ({ memberId, name: 'Mina' })) } as never
+      return result as never
+    })
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(answers)
+    expect(store.load(binding).handled).toEqual([messageId(1)])
+  })
+
+  // The client answers `groups.bots.list` from its own records. `lists`: what it says there.
+  it.each([
+    ['the Group is gone from this computer', 'refuses', 'unheld'],
+    ['the key of the bot is gone', 'without it', 'unheld'],
+    ['the server only refuses for now', 'with it', 'refused'],
+    ['the client can not tell', 'fails', 'refused']
+  ] as const)('tells a bot it can never answer for again from a passing refusal: %s', async (_name, lists, outcome) => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    const before = store.load(binding)
+    g.listed = 'unreadable'
+    g.refuse = new Set(['groups.bots.mentions'])
+    const real = g.call.getMockImplementation()!
+    g.call.mockImplementation(async (method, input) => {
+      if (method !== 'groups.bots.list') return real(method, input)
+      if (lists === 'refuses' || lists === 'fails') throw Object.assign(new Error('no'), { code: lists === 'refuses' ? 'access_denied' : 'unavailable' })
+      return { groupId, bots: lists === 'with it' ? [{ botId, name: 'Helper' }] : [] } as never
+    })
+    const polled = g.bridge(bot, store).poll(binding)
+    if (outcome === 'unheld') await expect(polled).resolves.toBe('unheld')
+    else await expect(polled).rejects.toMatchObject({ code: 'access_denied' })
+    // Nothing is noted for good either way.
+    expect(store.load(binding)).toEqual(before)
   })
 
   it('drops an answer the bot may not post there now', async () => {

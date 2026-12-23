@@ -9,7 +9,7 @@ import { WayIcon } from './marks'
 import { usePage } from './pageApi'
 import type { PairLine } from './pairState'
 import { usableWays, waysToAdd, type PairWay, type WayToAdd } from './pairWays'
-import { deliberate, Dot, Fade, IconButton, Popup, TextButton } from './parts'
+import { deliberate, Dot, IconButton, Popup, TextButton } from './parts'
 
 /** Where This computer sets up what a way needs on this side. */
 const HERE_ANCHOR: Partial<Record<DeviceWay, string>> = { relay: 'devices-own-relay' }
@@ -41,7 +41,7 @@ export function Between({
   const page = usePage()
   const { fix, ways } = view
   const report = (
-    <IconButton label="Diagnostics" open={diagnostics} move="diagnostics" onClick={() => onDiagnostics(!diagnostics)}>
+    <IconButton label="Diagnostics" open={diagnostics} onClick={() => onDiagnostics(!diagnostics)}>
       <Gauge size={14} />
     </IconButton>
   )
@@ -55,7 +55,7 @@ export function Between({
             {fix.button}
           </button>
         </div>
-        <div className="dp-under" data-move="under">
+        <div className="dp-under">
           {report}
         </div>
       </div>
@@ -77,7 +77,7 @@ export function Between({
           <Lane key={way.way} way={way} view={view} open={box === way.way} onOpen={(open) => onBox(open ? way.way : undefined)} />
         ))}
       </div>
-      <div className="dp-under" data-move="under">
+      <div className="dp-under">
         {view.engine && <AddWay view={view} open={box === 'add'} onOpen={(open) => onBox(open ? 'add' : undefined)} />}
         {report}
       </div>
@@ -102,13 +102,13 @@ export function LineWords({ line, bare }: { line: PairLine; /** No ways under it
         <span className="dp-status-icon" role="img" aria-label="Offline" title="Offline">
           <WifiOff size={14} />
         </span>
-        {line.seen && <Fade text={`${line.seen.charAt(0).toUpperCase()}${line.seen.slice(1)}`} />}
+        {line.seen && <span>{`${line.seen.charAt(0).toUpperCase()}${line.seen.slice(1)}`}</span>}
       </span>
     )
   return (
     <span className="dp-status-text" title={line.detail}>
       {!(line.tone === 'ok' && !line.quiet) && <Dot tone={line.tone} />}
-      <Fade text={line.text} />
+      <span>{line.text}</span>
     </span>
   )
 }
@@ -171,7 +171,6 @@ function Status({
           type="button"
           className="dp-chip"
           data-popup=""
-          data-move="chip"
           aria-expanded={open}
           onFocus={(event) => event.currentTarget.matches(':focus-visible') && soon(true)}
           onClick={() => {
@@ -182,7 +181,7 @@ function Status({
           }}
         >
           <AlertTriangle size={13} aria-hidden="true" />
-          <Fade text={found[0]!.chip} />
+          <span>{found[0]!.chip}</span>
           {found.length > 1 && <em>+{found.length - 1}</em>}
         </button>
         {open && (
@@ -246,24 +245,20 @@ function Lane({ way, view, open, onOpen }: { way: PairWay; view: DeviceView; ope
         title={`${way.name}: ${WAY_STATE[way.state]}`}
         onClick={() => onOpen(!open)}
       >
-        <i className="dp-lane-line" data-move={`ll-${way.way}`} data-move-as="line" />
-        <span className="dp-lane-label" data-move={`wl-${way.way}`}>
+        <i className="dp-lane-line" />
+        <span className="dp-lane-label">
           <span className="dp-lane-icon" aria-hidden="true">
             <WayIcon way={way.way} ownRelay={way.ownRelay} size={17} />
           </span>
           <span className="dp-lane-text">
             <span>
-              <Fade text={way.name} />
+              <span>{way.name}</span>
               {(way.straight || tcp) && <em className={tcp ? 'tcp' : undefined}>{tcp ? 'TCP' : 'QUIC'}</em>}
             </span>
-            {words && (
-              <small className={way.state === 'failed' || slow ? 'dp-warn' : undefined}>
-                <Fade text={words} />
-              </small>
-            )}
+            {words && <small className={way.state === 'failed' || slow ? 'dp-warn' : undefined}>{words}</small>}
           </span>
         </span>
-        <i className="dp-lane-line end" data-move={`lr-${way.way}`} data-move-as="line" />
+        <i className="dp-lane-line end" />
       </button>
       {open && <WayPopup key={view.node} way={way} view={view} onClose={() => onOpen(false)} />}
     </div>

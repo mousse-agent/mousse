@@ -37,6 +37,8 @@ export class GroupBotRunner {
   private canWatch = false
   /** Bindings whose bot was removed: nothing more is asked for them. */
   private readonly revoked = new Set<GroupBotBinding>()
+  /** Bindings whose bot has no key here: said once. */
+  private readonly unheld = new Set<GroupBotBinding>()
   private bound: readonly GroupBotBinding[] = []
 
   constructor(
@@ -59,6 +61,12 @@ export class GroupBotRunner {
     void this.deps.bridge.poll(binding).then(
       (result) => {
         if (result === 'revoked') this.revoked.add(binding)
+        // No new try is planned: it is looked at again by the backstop, or at a new message.
+        if (result === 'unheld' && !this.unheld.has(binding)) {
+          this.unheld.add(binding)
+          this.deps.log?.('group bot bridge: this computer no longer has the key of a bot it answers for')
+        }
+        if (result === 'ok') this.unheld.delete(binding)
         if (!this.retries.get(binding)?.handle) this.retries.delete(binding)
       },
       (error: unknown) => {

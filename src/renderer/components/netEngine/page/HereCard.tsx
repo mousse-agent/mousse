@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import type { AgentReach, BridgeNodePolicy } from '../../../../shared/net/local'
 import { describePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../../../shared/permissionMode'
 import { WORKS_ON_THREADS } from '../../../lib/netDevices'
@@ -12,7 +12,7 @@ import { answerCall, answerFields, firstAnswer, type AskAnswer, type DeviceAsk }
 import type { DeviceView } from './deviceView'
 import { DeviceIcon } from './marks'
 import { usePage, type PageCall } from './pageApi'
-import { CardHead, Face, Faces, Fade, IconButton, Line, PageHead, Side, TextButton } from './parts'
+import { CardHead, Face, Faces, IconButton, Line, PageHead, Side, TextButton } from './parts'
 import { SET_DEVICE_BOTS, type DeviceBot } from './useDeviceBots'
 import { shortVersion } from './versions'
 
@@ -97,7 +97,7 @@ export function HereCard({
   const home = () => onShow('home')
   return (
     <Side id="here" label={`What ${name} can do on ${place?.name ?? 'this computer'}`}>
-      <div key={at} className="dp-page" data-move="here-page" data-move-as="swap">
+      <div key={at} className="dp-page">
         {at === 'bots' ? (
           <BotsPage view={view} bots={bots!} reload={() => reloadBots?.()} onBack={home} />
         ) : at === 'advanced' ? (
@@ -162,75 +162,79 @@ function HomePage({
           </IconButton>
         </ThisHead>
       )}
-      <Line big label={<Fade text={`${name} can use it`} />} title={cannotLet ? (other?.blocked ?? `${name} needs to be connected first.`) : `${name} can use ${here}`}>
-        <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
-      </Line>
-      {on && view.engine?.inUnused && <p className="dp-muted">{`${name} doesn’t use ${here} now.`}</p>}
-      {on && policy ? (
-        <>
-          {onWorksOnThreads && (
-            <Line label="Works on threads" title="It opens and changes this computer’s threads.">
-              <Switch
-                checked={!!view.legacy?.caps.includes(WORKS_ON_THREADS)}
-                label={`${name} works on threads here`}
+      {/* What another device may do is new content; this computer's head stays. */}
+      <Fragment key={node}>
+        <Line big label={`${name} can use it`} title={cannotLet ? (other?.blocked ?? `${name} needs to be connected first.`) : `${name} can use ${here}`}>
+          <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
+        </Line>
+        {on && view.engine?.inUnused && <p className="dp-muted">{`${name} doesn’t use ${here} now.`}</p>}
+        {on && policy ? (
+          <>
+            {onWorksOnThreads && (
+              <Line label="Works on threads" title="It opens and changes this computer’s threads.">
+                <Switch
+                  checked={!!view.legacy?.caps.includes(WORKS_ON_THREADS)}
+                  label={`${name} works on threads here`}
+                  disabled={page.busy}
+                  onChange={onWorksOnThreads}
+                />
+              </Line>
+            )}
+            <Line label="Access">
+              <Select<AccessChoice>
+                size="small"
+                align="end"
+                className={SELECT}
+                ariaLabel="Access"
+                value={accessChoice(policy, phone)}
+                options={accessOptions(phone, accessChoice(policy, phone))}
                 disabled={page.busy}
-                onChange={onWorksOnThreads}
+                onChange={pick}
               />
             </Line>
-          )}
-          <Line label="Access">
-            <Select<AccessChoice>
-              size="small"
-              align="end"
-              className={SELECT}
-              ariaLabel="Access"
-              value={accessChoice(policy, phone)}
-              options={accessOptions(phone, accessChoice(policy, phone))}
-              disabled={page.busy}
-              onChange={pick}
-            />
-          </Line>
-          {botsComing && <Line label="Bots" />}
-          {!!bots?.length && (
-            <Line label="Bots">
-              <button
-                type="button"
-                className="dp-open"
-                title={`${given!.length} of ${bots.length} bots`}
-                aria-label={`Bots ${name} can use: ${given!.length} of ${bots.length}`}
-                onClick={() => onShow('bots')}
-              >
-                {given!.length ? <Faces of="here" bots={given!.map((bot) => ({ id: bot.botId, look: bot.look }))} /> : <span>None</span>}
+            {(botsComing || !!bots?.length) && (
+              <Line label="Bots">
+                {!!bots?.length && (
+                  <button
+                    type="button"
+                    className="dp-open"
+                    title={`${given!.length} of ${bots.length} bots`}
+                    aria-label={`Bots ${name} can use: ${given!.length} of ${bots.length}`}
+                    onClick={() => onShow('bots')}
+                  >
+                    {given!.length ? <Faces bots={given!.map((bot) => ({ id: bot.botId, look: bot.look }))} /> : <span>None</span>}
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </Line>
+            )}
+            {page.status?.workOnThreads === false && (
+              <Line label={<span className="dp-warn">Work here is off</span>}>
+                <TextButton
+                  disabled={page.busy}
+                  onClick={() =>
+                    void page.change(
+                      'Your devices can work here again',
+                      { method: 'netEngine.workOnThreads', params: { enabled: true } },
+                      { method: 'netEngine.workOnThreads', params: { enabled: false } }
+                    )
+                  }
+                >
+                  Turn on
+                </TextButton>
+              </Line>
+            )}
+            {!phone && (
+              <button type="button" className="dp-line dp-goto" onClick={() => onShow('advanced')}>
+                <span>Advanced</span>
                 <ChevronRight size={13} aria-hidden="true" />
               </button>
-            </Line>
-          )}
-          {page.status?.workOnThreads === false && (
-            <Line label={<span className="dp-warn">Work here is off</span>}>
-              <TextButton
-                disabled={page.busy}
-                onClick={() =>
-                  void page.change(
-                    'Your devices can work here again',
-                    { method: 'netEngine.workOnThreads', params: { enabled: true } },
-                    { method: 'netEngine.workOnThreads', params: { enabled: false } }
-                  )
-                }
-              >
-                Turn on
-              </TextButton>
-            </Line>
-          )}
-          {!phone && (
-            <button type="button" className="dp-line dp-goto" data-move="here-advanced" onClick={() => onShow('advanced')}>
-              <span>Advanced</span>
-              <ChevronRight size={13} aria-hidden="true" />
-            </button>
-          )}
-        </>
-      ) : (
-        <p className="dp-muted">{view.inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}</p>
-      )}
+            )}
+          </>
+        ) : (
+          <p className="dp-muted">{view.inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}</p>
+        )}
+      </Fragment>
     </>
   )
 }
@@ -261,7 +265,7 @@ function BotsPage({ view, bots, reload, onBack }: { view: DeviceView; bots: read
       >
         {bots.map((bot) => (
           <div key={bot.botId} className={`dp-line dp-bot${bot.on ? '' : ' off'}`}>
-            <Face id={`here-${bot.botId}`} look={bot.look} size={24} />
+            <Face look={bot.look} size={24} />
             <span className="dp-bot-name">
               <b title={bot.name}>{bot.name}</b>
               {bot.every && <small>On all your devices</small>}
@@ -353,7 +357,7 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
   const busy = page.busy || waiting
   return (
     <Side id="here" label="This computer">
-      <div className="dp-page asking" data-move="here-page" data-move-as="swap" data-mousse-decision="">
+      <div className="dp-page asking" data-mousse-decision="">
         <ThisHead />
         <p className="dp-ask">Let {ask.name} use this computer?</p>
         <Line label="Access">
@@ -386,7 +390,7 @@ export function LettingCard({ ask }: { ask: DeviceAsk }) {
   const page = usePage()
   return (
     <Side id="here" label="This computer">
-      <div className="dp-page" data-move="here-page" data-move-as="swap">
+      <div className="dp-page">
         <ThisHead />
         <p className="dp-muted">You let {ask.name} in. It shows up as soon as it’s connected.</p>
         {ask.invitation && (

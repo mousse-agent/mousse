@@ -24,7 +24,6 @@ export function DevicePills({ pills, selected, onSelect }: { pills: readonly Pil
   const group = (list: readonly Pill[], mark?: ReactNode) =>
     list.length > 0 && (
       <div className="dp-group">
-        <i className="dp-group-fill" data-move={mark ? 'group-id' : 'group-rest'} data-move-as="size" />
         {mark}
         <div className="dp-pills">
           {list.map((pill) => (
@@ -35,10 +34,8 @@ export function DevicePills({ pills, selected, onSelect }: { pills: readonly Pil
               aria-pressed={pill.node === selected}
               title={`${pill.name}: ${pill.status}`}
               data-device-node={pill.node}
-              data-move={`pill-${pill.node}`}
               onClick={() => onSelect(pill.node)}
             >
-              {pill.node === selected && <i className="dp-sel" data-move="selected" data-move-as="size" />}
               <DeviceIcon phone={pill.phone} />
               <span>{pill.name}</span>
               {(pill.tone === 'ask' || pill.tone === 'warn') && <Dot tone={pill.tone} title={pill.tone === 'ask' ? 'Wants in' : 'Needs a look'} />}
@@ -51,7 +48,7 @@ export function DevicePills({ pills, selected, onSelect }: { pills: readonly Pil
     <div className={`dp-groups${pills.length < FEW ? ' few' : ''}`} role="group" aria-label="Devices">
       {group(
         account,
-        <span className="dp-group-mark" data-move="group-mark" role="img" aria-label="On your Mousse ID" title="On your Mousse ID">
+        <span className="dp-group-mark" role="img" aria-label="On your Mousse ID" title="On your Mousse ID">
           <MousseMark size={18} />
         </span>
       )}

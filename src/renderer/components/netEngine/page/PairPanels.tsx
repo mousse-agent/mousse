@@ -18,9 +18,9 @@ import { connectionReport, diagnosis, publicReport } from './diagnostics'
 import { usePage } from './pageApi'
 import { IconButton, TextButton } from './parts'
 
-function Panel({ id, title, onClose, children }: { id: string; title: string; onClose: () => void; children: ReactNode }) {
+function Panel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <section className="dp-panel" aria-label={title} data-move={`panel-${id}`}>
+    <section className="dp-panel" aria-label={title}>
       <div className="dp-panel-head">
         <b>{title}</b>
         <IconButton label="Close" onClick={onClose}>
@@ -73,7 +73,7 @@ export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: ()
     activity.refused ? `${activity.refused} refused` : ''
   ].filter(Boolean)
   return (
-    <Panel id="activity" title={`What ${name} did here`} onClose={onClose}>
+    <Panel title={`What ${name} did here`} onClose={onClose}>
       {activity === undefined ? null : !activity ? (
         <p className="dp-muted">This can’t be read right now.</p>
       ) : (
@@ -83,7 +83,7 @@ export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: ()
             {extra?.length ? ` (${extra.join(', ')})` : ''}.
           </p>
           {activity.entries.length > 0 && (
-            <ul className="dp-activity" data-still="">
+            <ul className="dp-activity">
               {activity.entries.map((entry, index) => (
                 <li key={`${entry.at}-${entry.method}-${index}`} className={entry.kind === 'refused' ? 'refused' : undefined}>
                   <span className="dp-muted">{formatAgo(entry.at, Date.now())}</span>
@@ -159,9 +159,9 @@ export function DiagnosticsPanel({ view, onClose }: { view: DeviceView; onClose:
     return () => clearTimeout(timer)
   }, [copied])
   return (
-    <Panel id="diagnostics" title="Diagnostics" onClose={onClose}>
+    <Panel title="Diagnostics" onClose={onClose}>
       <p>{diagnosis(view)}</p>
-      <pre className="dp-report" data-still="">
+      <pre className="dp-report">
         {report}
       </pre>
       <div className="dp-report-foot">

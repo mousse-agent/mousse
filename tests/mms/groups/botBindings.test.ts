@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { GROUP_BOT_BINDING_METHODS, GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
 import { BotBindings } from '../../../src/mms/groups/bots/bindings'
-import { registerGroupBotBindings, registerGroupCapabilities } from '../../../src/mms/groups/registerMethods'
+import { registerGroupBotBindings, registerGroupCapabilities, registerGroupMethods } from '../../../src/mms/groups/registerMethods'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
 import { PLATFORM_REQUEST_METHODS } from '../../../src/main/ipc/registerGuiIpc'
@@ -82,6 +82,29 @@ describe('Group bot bindings', () => {
         code: 'access_denied'
       })
       expect(t.bindings.list()).toEqual([])
+    } finally {
+      t.cleanup()
+    }
+  })
+
+  it('unbinds the bots of a Group its owner deleted or left, and of no other or one that only refused', async () => {
+    const t = setup()
+    try {
+      const other = { ...binding, groupId: 'd'.repeat(32) }
+      const groups = new GroupService('one', '', vi.fn(), () => undefined)
+      const call = vi.spyOn(groups, 'call')
+      registerGroupMethods(t.domains, async () => groups, undefined, (_profile, id) => t.bindings.leave(id))
+      const edit = { groupId, opId: 'op-1', expectedRevision: '3' }
+      for (const method of ['groups.delete', 'groups.leave'] as const) {
+        t.bindings.set(binding)
+        t.bindings.set(other)
+        call.mockRejectedValueOnce(Object.assign(new Error('refused'), { code: 'access_denied' }))
+        await expect(t.domains.dispatch(local() as never, method, edit)).rejects.toMatchObject({ code: 'access_denied' })
+        expect(t.bindings.list()).toEqual([binding, other])
+        call.mockResolvedValueOnce({ revision: '4' })
+        await expect(t.domains.dispatch(local() as never, method, edit)).resolves.toEqual({ revision: '4' })
+        expect(t.bindings.list()).toEqual([other])
+      }
     } finally {
       t.cleanup()
     }

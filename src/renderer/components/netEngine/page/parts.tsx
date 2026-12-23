@@ -13,16 +13,13 @@ export function IconButton({
   danger,
   disabled,
   opens,
-  move,
   children
 }: {
   label: string
   onClick: () => void
   open?: boolean
-  /** It opens a `Popup`: a press on it is left to the button, so the popup can go on to another one. */
+  /** It opens a `Popup`: a press on it is left to the button, which closes it again. */
   opens?: boolean
-  /** Its name for the page's motion (`moves.ts`). */
-  move?: string
   danger?: boolean
   disabled?: boolean
   children: ReactNode
@@ -35,7 +32,6 @@ export function IconButton({
       aria-label={label}
       {...(open === undefined ? {} : { 'aria-expanded': open })}
       data-popup={opens ? '' : undefined}
-      data-move={move}
       disabled={disabled}
       onClick={onClick}
     >
@@ -108,20 +104,17 @@ export const Line = ({ label, title, big, children }: { label: ReactNode; title?
   </div>
 )
 
-/** Text that changes in place: the old words fade out while the new ones fade in. */
-export const Fade = ({ text, title }: { text: string; title?: string }) => (
-  <span key={text} className="dp-tx" title={title}>
-    {text}
-  </span>
-)
-
-/** One side of the page, this computer's or the device's: its surface lies behind its content, so it can change shape. */
+/**
+ * One side of the page, this computer's or the device's: its surface lies behind its content, so it can change shape
+ * (`cardMotion.ts`). Another device, or another shape, is new content.
+ */
 export function Side({
   id,
   label,
   shape,
   node,
   dim,
+  manage,
   children
 }: {
   id: 'here' | 'there'
@@ -131,33 +124,37 @@ export function Side({
   /** A phone's or a tablet's own outline; without one it is a card. */
   shape?: 'phone' | 'tablet'
   node?: string
+  /** Its few buttons, which may stand outside its shape. */
+  manage?: ReactNode
   children: ReactNode
 }) {
+  const what = `${node} ${shape}`
   return (
-    <section className={`dp-side ${id}${shape ? ` device ${shape}` : ''}${dim ? ' dim' : ''}`} aria-label={label} data-device-node={node}>
-      <span className="dp-surface" data-move={`side-${id}`} data-move-as="card" aria-hidden="true">
+    <section className={`dp-side ${id}${shape ? ` device ${shape}` : ''}${dim ? ' dim' : ''}`} aria-label={label} data-device-node={node} data-card={id}>
+      <span className="dp-surface" aria-hidden="true">
         <i className="dp-camera" />
         <i className="dp-home" />
         <i className="dp-key" />
         <i className="dp-key low" />
       </span>
-      {children}
+      <div key={what} className="dp-clip">
+        {children}
+      </div>
+      {manage && (
+        <div key={`${what} manage`} className="dp-manage">
+          {manage}
+        </div>
+      )}
     </section>
   )
 }
 
 /** The name at the top of a side, or in the middle of a phone. */
-export const SideName = ({ id, name, mark, sub }: { id: string; name: string; mark?: ReactNode; sub?: ReactNode }) => (
+export const SideName = ({ name, mark, sub }: { name: string; mark?: ReactNode; sub?: ReactNode }) => (
   <div className="dp-who">
-    <b title={name} data-move={`${id}-name`}>
-      <Fade text={name} />
-    </b>
-    {mark && (
-      <span className="dp-who-mark" data-move={`${id}-mark`} data-move-as="scale">
-        {mark}
-      </span>
-    )}
-    {sub && <small data-move={`${id}-sub`}>{sub}</small>}
+    <b title={name}>{name}</b>
+    {mark && <span className="dp-who-mark">{mark}</span>}
+    {sub && <small>{sub}</small>}
   </div>
 )
 
@@ -175,20 +172,17 @@ export const PageHead = ({ title, sub, onBack, children }: { title: string; sub?
   </div>
 )
 
-/** A bot's face that keeps its place in the page's motion: the small one in a row is the same as the one in the picker. */
-export const Face = ({ id, look, size }: { id: string; look: BotLook; size: number }) => (
-  <span className="dp-face" data-move={`face-${id}`} data-move-as="scale" style={{ width: size, height: size }}>
-    <span data-still="">
-      <BotFace look={look} state="idle" size={size} view="head" still />
-    </span>
+export const Face = ({ look, size }: { look: BotLook; size: number }) => (
+  <span className="dp-face" style={{ width: size, height: size }}>
+    <BotFace look={look} state="idle" size={size} view="head" still />
   </span>
 )
 
 /** A few faces close together, and how many more there are. */
-export const Faces = ({ of, bots, shown = 4 }: { of: string; bots: ReadonlyArray<{ id: string; look: BotLook }>; shown?: number }) => (
+export const Faces = ({ bots, shown = 4 }: { bots: ReadonlyArray<{ id: string; look: BotLook }>; shown?: number }) => (
   <span className="dp-faces">
     {bots.slice(0, shown).map((bot) => (
-      <Face key={bot.id} id={`${of}-${bot.id}`} look={bot.look} size={20} />
+      <Face key={bot.id} look={bot.look} size={20} />
     ))}
     {bots.length > shown && <small>+{bots.length - shown}</small>}
   </span>
@@ -196,7 +190,7 @@ export const Faces = ({ of, bots, shown = 4 }: { of: string; bots: ReadonlyArray
 
 /**
  * The one popup of the page, under the button that opens it. A press outside it closes it, and so does Escape, which
- * gives the focus back to that button. Only one is open at a time, and from one button to the next it travels.
+ * gives the focus back to that button. Only one is open at a time.
  */
 export function Popup({ label, end, form, onClose, children }: { label: string; /** It lines up with its button's right side. */ end?: boolean; /** What it holds reads from the left. */ form?: boolean; onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
@@ -226,7 +220,7 @@ export function Popup({ label, end, form, onClose, children }: { label: string; 
     void box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
   }, [])
   return (
-    <div ref={box} className={`dp-pop${end ? ' end' : ''}${form || end ? ' form' : ''}`} role="dialog" aria-label={label} data-move="pop" data-move-as="pop">
+    <div ref={box} className={`dp-pop${end ? ' end' : ''}${form || end ? ' form' : ''}`} role="dialog" aria-label={label}>
       <div className="dp-pop-in">{children}</div>
     </div>
   )
