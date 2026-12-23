@@ -36,11 +36,13 @@ import {
   isLinkLoss,
   isUnresponsive,
   mayHaveHappened,
+  pairingGone,
   refusalError,
   statusRefusal,
   stoppedAnswering,
   translateNetError,
-  type ComputerRef
+  type ComputerRef,
+  type PairingGone
 } from './computerErrors'
 import { readPagedReply } from './pages'
 import { uploadInParts } from './stager'
@@ -86,6 +88,8 @@ export interface RoutedClientDeps {
    * without one (a v1 device), whose session is asked for as it is.
    */
   status?(node: NodeId): ComputerStatus | undefined
+  /** Why the pairing `node` can never serve again, so no call waits for its link; undefined while it may. */
+  gone?(node: NodeId): PairingGone | undefined
   /**
    * Settles at the next change of whether `node` can be reached (its status), or when `signal` aborts: a call waiting
    * for a computer listens here instead of asking again on a timer (`PeerDirectory.nextChange`).
@@ -708,6 +712,12 @@ export class RoutedClient {
     }
   }
 
+  /** The error of a call whose computer went away and that changed nothing there. */
+  private away(node: NodeId, computer: ComputerRef): DomainRpcError {
+    const gone = this.deps.gone?.(node)
+    return gone ? pairingGone(computer, gone, false) : computerOffline(computer)
+  }
+
   /** Runs `work` and turns what it throws into the error a person sees. */
   private async guard<T>(
     node: NodeId,
@@ -720,7 +730,7 @@ export class RoutedClient {
     } catch (error) {
       if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
       if (isUnresponsive(error)) throw stoppedAnswering(computer)
-      if (isLinkLoss(error) || session.state() !== 'open') throw computerOffline(computer)
+      if (isLinkLoss(error) || session.state() !== 'open') throw this.away(node, computer)
       throw translateNetError(error, computer, 'call') ?? error
     }
   }
@@ -821,8 +831,8 @@ export class RoutedClient {
     } catch (error) {
       // A part is not something a person did: one that went unconfirmed means the computer went or did not answer.
       if (error instanceof DomainRpcError && error.code === 'outcome_uncertain' && !this.deps.signal.aborted)
-        throw (error.details as { offline?: unknown } | undefined)?.offline
-          ? computerOffline(computer)
+        throw this.deps.gone?.(node) || (error.details as { offline?: unknown } | undefined)?.offline
+          ? this.away(node, computer)
           : signal.aborted
             ? new DomainRpcError('cancelled', 'The request was cancelled.')
             : timedOut(computer)
@@ -932,7 +942,7 @@ export class RoutedClient {
         }
         // The link went away with the call in flight. Ephemeral calls never retry; a read retries once; a write is
         // found again by its request id.
-        if (wire.noRetry || (afterLoss && !wire.durable)) throw computerOffline(computer)
+        if (wire.noRetry || (afterLoss && !wire.durable)) throw this.away(node, computer)
         session = await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, wire.durable)
         afterLoss = true
       }
@@ -970,6 +980,8 @@ export class RoutedClient {
       try {
         return this.deps.session(node)
       } catch {
+        const gone = this.deps.gone?.(node)
+        if (gone) throw pairingGone(computer, gone, durable)
         if (Date.now() >= giveUpAt)
           // A write may have reached the computer before the link went: say so instead of "offline".
           throw durable

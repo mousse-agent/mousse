@@ -7,7 +7,7 @@ import type { NetService } from '../net/NetService'
 import type { BridgeClient } from '../netEngine/session/client'
 import type { EngineStream } from '../netEngine/session/transport'
 import { accountDevices } from './remote/botReach'
-import type { ComputerRef } from './routed/computerErrors'
+import type { ComputerRef, PairingGone } from './routed/computerErrors'
 import type { DeviceNicknames } from './deviceNicknames'
 import { SELF_NICKNAME } from './deviceNicknames'
 import { deviceNameOf } from './routed/deviceName'
@@ -59,6 +59,8 @@ export interface EngineDirectoryPort {
   /** Whether `node` is one of this profile's engine pairings (in any state). */
   isEngine(node: NodeId): boolean
   serving(node: NodeId): boolean
+  /** Why the pairing `node` can never serve again; undefined while it may. */
+  gone?(node: NodeId): PairingGone | undefined
   /**
    * False while the other computer no longer accepts this one (it removed the pairing, revoked the grant or refused
    * this device), until it connects again.
@@ -356,6 +358,11 @@ export class PeerDirectory {
       }
       offs.push(this.onChange(done))
     })
+  }
+
+  /** Why an engine pairing can never serve again (paired again under a new id, or ended); undefined while it may. */
+  gone(node: NodeId): PairingGone | undefined {
+    return this.options.engine()?.gone?.(node)
   }
 
   /** An engine pairing that is serving (not removing or removed). */

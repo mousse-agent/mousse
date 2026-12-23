@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -58,7 +58,7 @@ describe('the first turn in a new worktree', () => {
   }, 90_000)
 
   function world() {
-    const root = home = mkdtempSync(join(tmpdir(), 'mousse-prepared-'))
+    const root = home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-prepared-')))
     vi.stubEnv('MOUSSE_HOME', root)
     vi.stubEnv('MOUSSE_CHECKOUTS_PER_DISK', '1')
     const repo = join(root, 'project')
@@ -530,6 +530,67 @@ describe('the first turn in a new worktree', () => {
     expect(w.git(stopped.worktreePath, 'status', '--porcelain')).toBe('')
     expect(existsSync(stall.proceed)).toBe(false)
   }, 90_000)
+
+  /** A checkout stopped after Git wrote two links, a file in a folder and nothing of `keep/`, and how to retry it. */
+  async function stoppedWithLinks(moreLinks = 0) {
+    const w = world()
+    // Written after keep/. Links, because no filter runs for them.
+    if (moreLinks) {
+      const target = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: w.repo, input: 'x', encoding: 'utf8' }).trim()
+      const names = Array.from({ length: moreLinks }, (_, index) => `120000 ${target}\tz-links/${String(index).padStart(200, '0')}\n`)
+      execFileSync('git', ['update-index', '--add', '--index-info'], { cwd: w.repo, input: names.join('') })
+      w.git(w.repo, 'commit', '-qm', 'links')
+    }
+    symlinkSync('keep/tracked.txt', join(w.repo, 'a-link'))
+    symlinkSync('../nowhere', join(w.repo, 'b-dangling'))
+    mkdirSync(join(w.repo, 'c-folder'))
+    writeFileSync(join(w.repo, 'c-folder', 'file.txt'), 'same\n')
+    w.git(w.repo, 'add', 'a-link', 'b-dangling', 'c-folder')
+    const stall = stallingCheckout(w)
+    unblock = () => { writeFileSync(stall.proceed, '') }
+    const directory = join(home!, 'stopped-with-links')
+    mkdirSync(directory)
+    const manager = new ThreadWorkspaceManager(directory)
+    const abort = new AbortController()
+    const stopped = manager.provision('stopped-with-links', 'main', w.repo, abort.signal).then(() => 'completed', (error: Error) => error.name)
+    pending.push(stopped)
+    await stall.running()
+    abort.abort()
+    expect(await stopped).toBe('AbortError')
+    const cwd = manager.load()!.worktreePath
+    expect([readlinkSync(join(cwd, 'a-link')), readlinkSync(join(cwd, 'b-dangling')), readFileSync(join(cwd, 'c-folder', 'file.txt'), 'utf8')])
+      .toEqual(['keep/tracked.txt', '../nowhere', 'same\n'])
+    const resume = async () => {
+      const lease = tryAcquireExecutionLease(directory, { source: 'test retry' })!
+      try { return await manager.resumeInterruptedProvision(w.repo, lease) } finally { releaseExecutionLeaseHandle(lease) }
+    }
+    return { w, cwd, manager, resume }
+  }
+
+  // Git for Windows writes a link as a plain file unless the person turned links on.
+  it.skipIf(process.platform === 'win32')('finishes a stopped checkout that had already written links', async () => {
+    // Enough of them that listing the commit takes more than the 1 MiB a Git command's output is limited to by default.
+    const { w, cwd, manager, resume } = await stoppedWithLinks(5_000)
+    expect(await resume()).toBe(true)
+    expect(manager.load()?.lifecycle).toBe('ready')
+    expect(w.git(cwd, 'status', '--porcelain')).toBe('')
+    expect([readlinkSync(join(cwd, 'a-link')), readlinkSync(join(cwd, 'b-dangling'))]).toEqual(['keep/tracked.txt', '../nowhere'])
+  }, 60_000)
+
+  it.skipIf(process.platform === 'win32')('keeps a link someone changed in a stopped checkout, and files behind a folder they linked in', async () => {
+    const { cwd, resume } = await stoppedWithLinks()
+    rmSync(join(cwd, 'b-dangling'))
+    symlinkSync('mine', join(cwd, 'b-dangling'))
+    // The file behind it holds exactly the commit's bytes, so only where it is can tell it apart.
+    const outside = join(home!, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'file.txt'), 'same\n')
+    rmSync(join(cwd, 'c-folder'), { recursive: true, force: true })
+    symlinkSync(outside, join(cwd, 'c-folder'))
+    await expect(resume()).rejects.toThrow(/b-dangling[\s\S]*c-folder/)
+    expect(readlinkSync(join(cwd, 'b-dangling'))).toBe('mine')
+    expect(existsSync(join(outside, 'file.txt'))).toBe(true)
+  }, 60_000)
 
   it('preserves the disk slot after a crash until the surviving Git writer finishes', async () => {
     const w = world()

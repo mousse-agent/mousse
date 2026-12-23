@@ -3,7 +3,7 @@
  * fork's first message resolving it — portable `full_summary` with the fork's own worktree seeded
  * from the source's checkpoint, and a native-capable adapter whose `forkSession` stub falls back.
  */
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -86,7 +86,7 @@ describe('thread fork (SPEC §16.2)', () => {
   })
 
   const plainHome = () => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-fork-'))
+    home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-fork-')))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
     return home
