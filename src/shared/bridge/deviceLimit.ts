@@ -12,9 +12,9 @@ export interface DeviceModeLimit {
 export const deviceModeLimit = (asked: PermissionMode, mode: PermissionMode): DeviceModeLimit | undefined =>
   isStricter(mode, asked) ? { asked, mode } : undefined
 
-/** What was asked, what it got and whose limit did it. */
-export const deviceModeLimitText = ({ asked, mode }: DeviceModeLimit, computer: string): string =>
-  `It runs in ${describePermissionMode(mode)}, not ${describePermissionMode(asked)}: the most ${computer} lets this computer use.`
+/** What was asked, what it got and whose limit did it. `starter` is the computer that started the work, the one the limit is for. */
+export const deviceModeLimitText = ({ asked, mode }: DeviceModeLimit, computer: string, starter = 'this computer'): string =>
+  `It runs in ${describePermissionMode(mode)}, not ${describePermissionMode(asked)}: the most ${computer} lets ${starter} use.`
 
 /** The same for the chat of the thread that started it. It names no single piece of work, so one line does for many. */
 export const deviceModeLimitNote = ({ asked, mode }: DeviceModeLimit, computer: string): string =>
