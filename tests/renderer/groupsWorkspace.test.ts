@@ -428,12 +428,13 @@ it('shows no live mention highlight when the message at that sequence has anothe
   expect(articles[1].querySelector('.chat-network-mentions')).toBeNull()
 })
 
-it('closes the Group when its watch ends with lost access, and lets the watch go on leaving', async () => {
+it('shows nothing of a Group whose watch ends with lost access, and lets the watch go', async () => {
   const { request, push } = profileClient(undefined, [], { watch: true })
   await mount('profile')
   await click('Expand Atlas')
   await click('Open #design')
   await settle()
+  vi.spyOn(api, 'groups.info').mockRejectedValue({ code: 'access_denied' })
   await push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
   expect(host.textContent).not.toContain('Notes for design')
   expect(watchCalls(request, 'groups.unwatch')).toEqual([{ groupId: 'atlas' }])
@@ -483,7 +484,7 @@ it('reads the Groups again and watches again once when only the chat Group clien
   expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
 })
 
-it('closes a Group whose lost-access end was dropped, once the windows read their Groups again', async () => {
+it('shows nothing of a Group whose lost-access end was dropped, once the windows read their Groups again', async () => {
   const { disconnect } = profileClient(undefined, [], { watch: true })
   await mount('profile')
   await click('Expand Atlas')
@@ -859,25 +860,15 @@ it('never revives a former membership or profile draft under matching channel ID
   expect(document.body.querySelector('textarea')?.value).toBe('')
 })
 
-it.each(['detail', 'history'])(
-  'clears a draft on %s denial even when the directory still lists the channel',
-  async (source) => {
-    const { open } = profileClient()
-    await mount('profile')
-    await click('Expand Atlas')
-    await click('Open #design')
-    await typeMessage('Restricted notes')
-    if (source === 'detail') {
-      vi.spyOn(api, 'groups.channels.info').mockRejectedValueOnce({ code: 'access_denied' })
-      await click('Refresh Groups')
-    } else {
-      open.mockRejectedValueOnce({ code: 'access_denied' })
-      await refreshMessages()
-    }
-    await click('Open #design')
-    expect(document.body.querySelector('textarea')?.value).toBe('')
-  }
-)
+it('clears a draft when the Group answers but refuses its channel, even when the directory still lists it', async () => {
+  profileClient()
+  await openDesign()
+  await typeMessage('Restricted notes')
+  vi.spyOn(api, 'groups.channels.info').mockRejectedValueOnce({ code: 'access_denied' })
+  await click('Refresh Groups')
+  await click('Open #design')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
+})
 
 it('does not restore a member draft after posting access is withdrawn and restored', async () => {
   const { send } = profileClient()
@@ -4367,7 +4358,7 @@ it.each([
 it('still sends in another Group, and keeps the draft, while the open Group is left out and does not answer', async () => {
   let account = 'linked'
   const { accountChanged, send } = profileClient(undefined, [], {
-    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' })
+    hosted: () => ({ available: true, linked: true, groupsOwner: 'mina', recoveryScope: account, displayName: 'Mina' })
   })
   await openDesign()
   await typeMessage('Not sent yet')
@@ -4400,29 +4391,493 @@ it('shows the Group until the bot opened from it is ready, not the New bot scree
   expect(useChatsStore.getState().activeBotId).toBe('review-bot')
 })
 
-it.each(['removed from the Group', 'deleted at Mousse Plus', 'removed while the list fails', 'signed in as another account', 'a bot is opened'])('still closes the Group when %s', async (what) => {
-  let account = 'mina'
-  const client = profileClient(undefined, [], {
-    watch: true,
-    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' })
-  })
+// The client refuses for a moment too: while a sign-in is read, or when a new pass is refused twice. A refusal never
+// says which it is, so it hides the Group's content and is asked about again; it never opens another screen.
+it.each([
+  'the message read after the window is shown again',
+  'the live updates',
+  'the Group itself, still listed',
+  'the Group itself, left out of the list',
+  'the whole list',
+  'the Group, as the helper restarts'
+])('keeps the open Group open, and the text being written, when access is refused for a moment to %s', async (where) => {
+  let hosted = { available: true, linked: true, recoveryScope: 'mina', displayName: 'Mina' }
+  const client = profileClient(undefined, [], { watch: !where.startsWith('the message'), hosted: () => hosted })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    await typeMessage('Not sent yet')
+    const screen = newBotScreen()
+    const denied = coded('access_denied')
+    const list = vi.spyOn(api, 'groups.list')
+    const info = vi.spyOn(api, 'groups.info')
+    const refresh = () => act(async () => useGroupsStore.getState().refresh())
+    if (where.startsWith('the message')) {
+      const reads = client.open.mock.calls.length
+      client.open.mockRejectedValueOnce(denied)
+      // What a screenshot tool does: it covers the window and takes its focus, then gives both back.
+      const shown = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(60_000) })
+      shown.mockRestore()
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')) })
+      expect(client.open.mock.calls.length).toBeGreaterThan(reads)
+    } else if (where === 'the whole list') {
+      list.mockRejectedValueOnce(denied)
+      await refresh()
+    } else {
+      info.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied)
+      if (where.endsWith('left out of the list')) list.mockResolvedValueOnce({ groups: [api.other] })
+      if (where === 'the live updates') await client.push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
+      else if (where.endsWith('restarts')) {
+        const before = hosted
+        list.mockResolvedValueOnce({ groups: [] })
+        for (const next of [{ ...before, linked: false, recoveryScope: 'signed-out' }, before]) {
+          hosted = next
+          await client.accountChanged()
+        }
+      } else await refresh()
+      expect(host.textContent).not.toContain('Notes for design')
+    }
+    expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    expect(screen.ever()).toBe(false)
+    expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
+    expect(host.textContent).toContain('Notes for design')
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+    if (!where.startsWith('the message')) expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['removed', 'removed and told by the live updates', 'deleted'])('shows nothing of a Group the person was %s from, and says so in its place', async (what) => {
+  const client = profileClient(undefined, [], { watch: true })
   await openDesign()
   await settle()
-  if (what === 'a bot is opened') await act(async () => useChatsStore.getState().openBot('review-bot'))
-  else {
-    vi.spyOn(api, 'groups.info').mockRejectedValue(coded(what === 'deleted at Mousse Plus' ? 'pass_required' : 'access_denied'))
-    const list = vi.spyOn(api, 'groups.list').mockResolvedValue({ groups: [api.other] })
-    if (what === 'removed from the Group' || what === 'deleted at Mousse Plus') await act(async () => useGroupsStore.getState().refresh())
-    else if (what === 'removed while the list fails') {
-      list.mockRejectedValueOnce(coded('unavailable'))
-      await client.push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
-    } else {
-      account = 'jo'
-      await client.accountChanged()
-    }
+  vi.useFakeTimers()
+  try {
+    const screen = newBotScreen()
+    vi.spyOn(api, 'groups.info').mockRejectedValue(coded(what === 'deleted' ? 'pass_required' : 'access_denied'))
+    vi.spyOn(api, 'groups.channels.info').mockRejectedValue(coded('access_denied'))
+    client.open.mockRejectedValue(coded('access_denied'))
+    vi.spyOn(api, 'groups.list').mockResolvedValue({ groups: [api.other] })
+    if (what.includes('told')) await client.push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
+    else await act(async () => useGroupsStore.getState().refresh())
+    expect(host.textContent).not.toContain('Notes for design')
+    // Checked a few times, then not again until asked.
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    const asked = client.request.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(600_000))
+    expect(client.request.mock.calls.length).toBe(asked)
+    expect(host.textContent).not.toContain('Notes for design')
+    expect(useGroupsStore.getState().view).toBeNull()
+    expect(find('Send message')?.disabled ?? true).toBe(true)
+    expect(find('Retry')).toBeTruthy()
+    expect(screen.ever()).toBe(false)
+    // Opening something else ends it, and the Group is gone from the list.
+    await act(async () => useChatsStore.getState().openGroup('second', 'general'))
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['second'])
+  } finally {
+    vi.useRealTimers()
   }
-  await settle()
+})
+
+it('closes the Group when another account is not in it', async () => {
+  let account = 'mina'
+  const client = profileClient(undefined, [], { hosted: () => ({ available: true, linked: true, recoveryScope: account, groupsOwner: account, displayName: 'Mina' }) })
+  await openDesign()
+  vi.useFakeTimers()
+  try {
+    vi.spyOn(api, 'groups.info').mockRejectedValue(coded('access_denied'))
+    vi.spyOn(api, 'groups.list').mockResolvedValue({ groups: [api.other] })
+    account = 'jo'
+    await client.accountChanged()
+    expect(host.querySelector('.chat-workspace')?.textContent).not.toMatch(/Notes for design|Atlas|#design/)
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    expect(openChannel()).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('closes the Group when a bot is opened', async () => {
+  profileClient()
+  await openDesign()
+  await act(async () => useChatsStore.getState().openBot('review-bot'))
   expect(openChannel()).toBeNull()
-  expect(host.textContent).not.toContain('Notes for design')
-  expect(useChatsStore.getState().activeBotId).toBe(what === 'a bot is opened' ? 'review-bot' : null)
+  expect(useChatsStore.getState().activeBotId).toBe('review-bot')
+})
+
+/** What a channel on screen says and holds, whichever screen it is. */
+const onScreen = () => (host.querySelector('.chat-workspace')?.textContent ?? '') + [...host.querySelectorAll('textarea')].map((t) => t.value).join()
+
+it.each(['is not in the Group', 'cannot get a pass for the Group', 'is in the Group itself'])('shows and keeps nothing of one account for another that %s', async (who) => {
+  let account = 'mina'
+  const { accountChanged, send } = profileClient(undefined, [], {
+    // The worst case: this computer still answers with what it kept.
+    kept: async () => kept(rows(1, 3)),
+    hosted: () => ({ available: true, linked: true, recoveryScope: account, groupsOwner: account, displayName: account })
+  })
+  await openDesign()
+  await typeMessage('Private draft')
+  vi.useFakeTimers()
+  try {
+    const { chat } = useGroupsStore.getState()
+    const info = vi.spyOn(api, 'groups.info')
+    // Refused first, so the draft is held while access is asked about again. Then somebody else signs in.
+    info.mockRejectedValueOnce(coded('access_denied'))
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(onScreen()).not.toMatch(/Private draft|Notes for design/)
+    if (who !== 'is in the Group itself') {
+      info.mockRejectedValue(coded(who.startsWith('cannot') ? 'pass_required' : 'access_denied'))
+      vi.spyOn(api, 'groups.list').mockResolvedValue({ groups: [api.other] })
+    } else {
+      api.group.members = [{ memberId: 'kim', name: 'Kim', role: 'member' }, { memberId: 'jo', name: 'Jo', role: 'owner' }]
+      api.group.bots = []
+      Object.assign(api.group, { myMemberId: 'kim', role: 'member', channels: api.group.channels.filter((c) => c.isGeneral) })
+    }
+    account = 'kim'
+    await accountChanged()
+    expect(onScreen()).not.toMatch(/Private draft|Notes for design|#design/)
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    expect(onScreen()).not.toMatch(/Private draft|Notes for design|#design/)
+    expect([...chat!.store.getState().drafts.values()]).toEqual([])
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['its answer was lost', 'it was still on its way', 'its answer was lost and the Group is still listed'])('delivers a message once when access is refused for a moment while %s', async (when) => {
+  const { send, disconnect } = profileClient(undefined, [], { watch: true })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    const answer = Promise.withResolvers<never>()
+    if (when.startsWith('its answer was lost')) send.mockRejectedValueOnce(coded('service_timeout'))
+    else send.mockImplementationOnce(() => answer.promise)
+    await composeMessage('Report')
+    vi.spyOn(api, 'groups.info').mockRejectedValueOnce(coded('access_denied')).mockRejectedValueOnce(coded('access_denied'))
+    if (!when.endsWith('listed')) vi.spyOn(api, 'groups.list').mockResolvedValueOnce({ groups: [api.other] })
+    if (when.endsWith('listed')) await act(async () => useGroupsStore.getState().refresh())
+    else await disconnect(useGroupsStore.getState().profile!)
+    const before = send.mock.calls.length
+    expect(useGroupsStore.getState().view).toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(1100))
+    // Nothing goes to a Group that refuses this device.
+    expect(send).toHaveBeenCalledTimes(before)
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    // The server takes one message per ID, so asking again under the same one cannot post it twice.
+    expect(new Set(send.mock.calls.map(([input]) => input.clientMessageId)).size).toBe(1)
+    expect(bubbles()).toEqual(['Report'])
+    const settled = send.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    expect(send).toHaveBeenCalledTimes(settled)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not keep asking for a Group whose messages alone are refused', async () => {
+  const { open, request, forget, send } = profileClient(undefined, [], { watch: true })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    await typeMessage('Not sent yet')
+    const answers = open.getMockImplementation()!
+    open.mockRejectedValue(coded('access_denied'))
+    await act(async () => useGroupsStore.getState().chat!.invalidate())
+    // MMS also tells the windows to drop what they show after each refusal.
+    for (let told = 0, second = 0; second < 600; second++) {
+      if (open.mock.calls.length > told) {
+        told = open.mock.calls.length
+        await forget({ groupId: 'atlas', channelId: 'design' })
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+    }
+    expect(onScreen()).not.toContain('Notes for design')
+    expect(watchCalls(request, 'groups.info').length).toBeLessThan(6)
+    expect(open.mock.calls.length).toBeLessThan(60)
+    // Nothing can be written to it meanwhile.
+    expect(find('Send message')?.disabled ?? true).toBe(true)
+    expect(document.body.querySelector('textarea')?.disabled).toBe(true)
+    // Not by a message that waits, either: the Group's own details are no answer for its messages.
+    await act(async () => {
+      const { chat, view } = useGroupsStore.getState()
+      chat!.outbox.add(chat!.key(view!), { groupId: 'atlas', channelId: 'design', clientMessageId: 'c'.repeat(32), text: 'Waiting', mentions: [] })
+      await useGroupsStore.getState().refresh()
+      await vi.advanceTimersByTimeAsync(20_000)
+    })
+    expect(send).not.toHaveBeenCalled()
+    open.mockImplementation(answers)
+    await act(async () => vi.advanceTimersByTimeAsync(40_000))
+    expect(onScreen()).toContain('Notes for design')
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+    expect(document.body.querySelector('textarea')?.disabled).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('slows down when the live updates start and are refused again and again', async () => {
+  const { request, push } = profileClient(undefined, [], { watch: true })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    const started = watchCalls(request, 'groups.watch').length
+    let seen = started - 1
+    for (let second = 0; second < 600; second++) {
+      const watches = watchCalls(request, 'groups.watch').length
+      if (watches > seen) {
+        seen = watches
+        // The watch answers first, and is ended right after.
+        await act(async () => vi.advanceTimersByTimeAsync(20))
+        await push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+    }
+    // Once every thirty seconds at most, after the first few.
+    expect(watchCalls(request, 'groups.watch').length - started).toBeLessThan(30)
+    expect(watchCalls(request, 'groups.watch').length - started).toBeGreaterThan(3)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the messages of a newer read when an older one is refused late', async () => {
+  profileClient()
+  await openDesign()
+  const late = Promise.withResolvers<never>()
+  vi.spyOn(api, 'groups.list').mockResolvedValueOnce({ groups: [api.other] })
+  vi.spyOn(api, 'groups.info').mockImplementationOnce(() => late.promise)
+  await act(async () => { void useGroupsStore.getState().refresh() })
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(host.textContent).toContain('Notes for design')
+  await act(async () => late.reject(coded('access_denied')))
+  expect(host.textContent).toContain('Notes for design')
+})
+
+/** The hosted state as MMS tells it. `owner`: whose Groups this computer holds, or null while it can't tell. */
+const accountIs = (owner: string | null, helper: 'named' | 'reading' | 'away' = 'named'): HostedGroupsState => ({
+  available: helper !== 'away', linked: helper === 'named' && owner !== 'local', groupsOwner: owner,
+  recoveryScope: helper === 'named' ? String(owner) : 'signed-out', displayName: 'Mina'
+})
+
+it.each([
+  ['the same account', 'kept', 'mina'],
+  ['another account', 'cleared', 'kim'],
+  ['nobody', 'cleared', 'local'],
+  ['the same account, in the Group as another member', 'cleared', 'mina'],
+  ['the same account, without the channel', 'cleared', 'mina']
+] as const)('holds unsent text out of reach through a long outage, and when it ends with %s the text is %s', async (who, end, account) => {
+  let hosted = accountIs('mina')
+  const { accountChanged, send, connection } = profileClient(undefined, [], { hosted: () => hosted })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await typeMessage('Not sent yet')
+    const { chat } = useGroupsStore.getState()
+    const list = vi.spyOn(api, 'groups.list').mockRejectedValue(coded('pass_required'))
+    const info = vi.spyOn(api, 'groups.info').mockRejectedValue(coded('pass_required'))
+    // An account is being cleared, or MMS can't tell whose Groups these are, and nothing can be read for ten minutes.
+    hosted = accountIs(null, 'reading')
+    await accountChanged()
+    await connection('disconnected')
+    await connection('ready')
+    await act(async () => vi.advanceTimersByTimeAsync(600_000))
+    expect(onScreen()).not.toContain('Not sent yet')
+    expect([...chat!.store.getState().drafts.values()]).toEqual([])
+    expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
+    // The Group answers before it is known whose it is: still nothing.
+    list.mockRestore()
+    info.mockRestore()
+    if (who.endsWith('another member')) {
+      api.group.members[0].memberId = api.group.myMemberId = 'mina-again'
+      api.group.bots = []
+      api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+    }
+    if (who.endsWith('without the channel')) api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(onScreen()).not.toContain('Not sent yet')
+    hosted = accountIs(account)
+    await accountChanged()
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect([...chat!.store.getState().drafts.values()]).toEqual(end === 'kept' ? ['Not sent yet'] : [])
+    if (end === 'kept') expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+    else {
+      // Not later either, with everything as it was.
+      hosted = accountIs('mina')
+      await accountChanged()
+      await act(async () => useGroupsStore.getState().refresh())
+      expect([...chat!.store.getState().drafts.values()]).toEqual([])
+    }
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the text on screen while the helper alone is away: whose Groups these are is still known', async () => {
+  let hosted = accountIs('mina')
+  const { accountChanged } = profileClient(undefined, [], { hosted: () => hosted })
+  await openDesign()
+  await typeMessage('Not sent yet')
+  for (const helper of ['away', 'reading', 'named'] as const) {
+    hosted = accountIs('mina', helper)
+    await accountChanged()
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+  }
+})
+
+it('gives text written before the account was known to nobody', async () => {
+  let hosted = accountIs(null, 'reading')
+  const { accountChanged } = profileClient(undefined, [], { hosted: () => hosted })
+  await openDesign()
+  await typeMessage('Whose is this')
+  hosted = accountIs('kim')
+  await accountChanged()
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(onScreen()).not.toContain('Whose is this')
+  expect([...useGroupsStore.getState().chat!.store.getState().drafts.values()]).toEqual([])
+})
+
+it('loses no text when more is written while the first is held, through a second reconnect', async () => {
+  let hosted = accountIs('mina')
+  const { accountChanged, connection } = profileClient(undefined, [], { hosted: () => hosted })
+  await openDesign()
+  await typeMessage('First')
+  hosted = accountIs(null, 'reading')
+  for (const more of ['Second', '']) {
+    await connection('disconnected')
+    await connection('ready')
+    if (more) await typeMessage(more)
+  }
+  expect(onScreen()).not.toMatch(/First|Second/)
+  hosted = accountIs('mina')
+  await accountChanged()
+  await act(async () => undefined)
+  expect(document.body.querySelector('textarea')?.value).toBe('First\nSecond')
+})
+
+it.each(['answers', 'fails first'])('returns no text on a late answer for the earlier account, when the next one %s', async (next) => {
+  const asked: PromiseWithResolvers<HostedGroupsState>[] = []
+  let slow = false
+  const { accountChanged, connection } = profileClient(undefined, [], {
+    hosted: () => {
+      if (!slow) return accountIs('mina')
+      asked.push(Promise.withResolvers())
+      return asked.at(-1)!.promise as never
+    }
+  })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await typeMessage('Private draft')
+    slow = true
+    await connection('disconnected')
+    await connection('ready')
+    // Another account signs in while the first question is on its way.
+    await accountChanged()
+    await act(async () => asked[0]!.resolve(accountIs('mina')))
+    expect(onScreen()).not.toContain('Private draft')
+    expect(asked).toHaveLength(2)
+    if (next === 'fails first') {
+      await act(async () => asked[1]!.reject(coded('unavailable')))
+      await act(async () => useGroupsStore.getState().refresh())
+      expect(onScreen()).not.toContain('Private draft')
+      await act(async () => vi.advanceTimersByTimeAsync(5000))
+      expect(asked).toHaveLength(3)
+    }
+    await act(async () => asked.at(-1)!.resolve(accountIs('kim')))
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect([...useGroupsStore.getState().chat!.store.getState().drafts.values()]).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('leaves what is being written alone while MMS keeps saying it cannot tell whose Groups these are', async () => {
+  let asked = 0
+  profileClient(undefined, [], { hosted: () => (asked++, accountIs(null, 'reading')) })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await typeMessage('Being written')
+    await act(async () => vi.advanceTimersByTimeAsync(600_000))
+    expect(document.body.querySelector('textarea')?.value).toBe('Being written')
+    expect(asked).toBeGreaterThan(3)
+    expect(asked).toBeLessThan(30)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  ['named', accountIs('kim')],
+  ['still being cleared', accountIs(null, 'away')]
+])('takes no late answer for an earlier account while the Groups are first being found, with the next one %s', async (_what, second) => {
+  const first = Promise.withResolvers<HostedGroupsState>()
+  const answers = [first.promise as never, second]
+  const { accountChanged } = profileClient(undefined, [], { hosted: () => answers.shift() ?? accountIs('kim') })
+  vi.useFakeTimers()
+  try {
+    await mount('profile')
+    await accountChanged()
+    await act(async () => first.resolve(accountIs('mina')))
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    await click('Expand Atlas')
+    await click('Open #design')
+    await typeMessage('Kim writes')
+    await accountChanged()
+    expect(document.body.querySelector('textarea')?.value).toBe('Kim writes')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps text out of reach through a reconnect when it was never told whose Groups these are, then gives it to nobody', async () => {
+  let hosted: () => HostedGroupsState = () => { throw coded('unavailable') }
+  const { connection } = profileClient(undefined, [], { hosted: () => hosted() })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await typeMessage('Whose is this')
+    await connection('disconnected')
+    await connection('ready')
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(onScreen()).not.toContain('Whose is this')
+    hosted = () => accountIs('kim')
+    await act(async () => vi.advanceTimersByTimeAsync(30_000))
+    expect(document.body.querySelector('textarea')?.value).toBe('')
+    // Known now, without another signal: the next text is Kim's.
+    await typeMessage('Kim writes')
+    await connection('disconnected')
+    await connection('ready')
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(document.body.querySelector('textarea')?.value).toBe('Kim writes')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('brings text back when the Group client restarts while it is asked whose Groups these are', async () => {
+  let answer: Promise<HostedGroupsState> | undefined
+  const { connection, disconnect } = profileClient(undefined, [], { watch: true, hosted: () => (answer ?? accountIs('mina')) as never })
+  await openDesign()
+  await typeMessage('Not sent yet')
+  const slow = Promise.withResolvers<HostedGroupsState>()
+  answer = slow.promise
+  await connection('disconnected')
+  await connection('ready')
+  await disconnect(useGroupsStore.getState().profile!)
+  answer = undefined
+  await act(async () => slow.resolve(accountIs('mina')))
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
 })

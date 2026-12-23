@@ -627,6 +627,11 @@ export type HostedGroupsState = {
   usage?: GroupUsage
   available: boolean
   linked: boolean
+  /**
+   * Whose Groups this computer holds: a short hash of the account, or `local` for none. The same while the helper is
+   * away. Null while an account's Groups are being cleared, or when it can't be told. Missing from an older service.
+   */
+  groupsOwner?: string | null
   recoveryScope: string
   displayName: string
 }
