@@ -412,15 +412,17 @@ export interface ClaudeAskSources {
 const deniesFiles = (rule: unknown) => typeof rule !== 'string' || /(^|[\s,])(Read|Edit)\(/.test(rule)
 
 /**
- * Which of these the settings Claude Code reads for a turn in `options.cwd` hold (`claudeSettingsTexts`). A file that is
- * there but cannot be read, or is not what Claude Code writes, may hold any of them, so it counts as all.
+ * Which of these the settings Claude Code reads for a turn in `options.cwd` hold (`claudeSettingsTexts`), or those an
+ * organization's server sent, of which Claude Code keeps a copy in its home. A file that is there but cannot be read, or
+ * is not what Claude Code writes, may hold any of them, so it counts as all.
  * A hook that comes with a plugin or a skill is not in these files and is not seen.
  */
 export function claudeAskSources(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions = {}): ClaudeAskSources {
   const found: ClaudeAskSources = { rules: false, hooks: false, blockedReads: false, deniedFiles: options.launchDenied !== undefined && deniesFiles(options.launchDenied) }
   // Anything but an absent or empty list counts: a shape Mousse does not know may still be a rule.
   const holds = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && !value.length)
-  for (const read of claudeSettingsTexts(env, options)) {
+  const sent = () => (options.readText ?? ((path: string) => readFileSync(path, 'utf8')))(join(env.CLAUDE_CONFIG_DIR?.trim() || join(options.home ?? homedir(), '.claude'), 'remote-settings.json'))
+  for (const read of [...claudeSettingsTexts(env, options), sent]) {
     try {
       const text = read()
       if (!text.trim()) continue

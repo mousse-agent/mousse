@@ -3,8 +3,9 @@
  * fake Messages endpoint in this process has the agent run one command, such as `rm -f $S/*.png` with `S` in its
  * environment, which Claude Code's own check stops even while it bypasses permissions. Under Full access Mousse lets it
  * run; Auto-accept edits asks. Under Full access it still asks for what the user or their organization chose (a rule, a
- * hook, blocked reads, a file a rule refuses), and for every command when Claude Code does not bypass permissions at all. Run it on a new
- * Claude Code version to see whether the shapes in `tests/claudeFullAccessAsk.test.ts` still hold.
+ * hook, blocked reads, a file a rule refuses), and for every command when Claude Code does not bypass permissions at all.
+ * A command a rule refuses is refused. Run it on a new Claude Code version to see whether the shapes in
+ * `tests/claudeFullAccessAsk.test.ts` still hold.
  *
  * Everything is in a throwaway folder, with a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, and needs no sign-in. Runs only
  * with MOUSSE_LIVE_CLAUDE=1; MOUSSE_CLAUDE_BINARY may name the executable. Not for Windows (the command is a shell's).
@@ -182,6 +183,25 @@ describe.skipIf(!live)('a call the real Claude Code asks about although it bypas
     // Refused without a question, but its own check hides that: it asks, and a yes would let the command read the file.
     expect(refused).toEqual({ cards: [], removed: false, made: false })
     expect(refusedUnread).toEqual(asks(/^Claude Code asks about this and does not say whether/))
+  }, 120_000)
+
+  it('asks for or refuses a command a rule names, wherever its own check stops it and also when Mousse cannot see the rule', async () => {
+    const ask = { permissions: { ask: ['Bash(touch:*)'] } }
+    const deny = { permissions: { deny: ['Bash(touch:*)'] } }
+    const unread = `cd . && ${UNREAD}`
+    const removal = `rm -f $S/*.png; ${TOUCH}`
+    const asked = await Promise.all([
+      turns('ask-removal', 'full', { settings: ask, command: removal }),
+      turns('ask-hidden', 'full', { hidden: ask, command: unread }),
+      turns('ask-hidden-removal', 'full', { hidden: ask, command: removal })
+    ])
+    for (const turn of asked) expect(turn).toEqual(asks(/^One of your own Claude Code rules asks about this/))
+    const refused = await Promise.all([
+      turns('deny', 'full', { settings: deny, command: unread }),
+      turns('deny-removal', 'full', { settings: deny, command: removal }),
+      turns('deny-hidden', 'full', { hidden: deny, command: unread })
+    ])
+    for (const turn of refused) expect(turn).toEqual({ cards: [], removed: false, made: false })
   }, 120_000)
 
   it('asks for every command when Claude Code does not bypass permissions, also when Mousse cannot see why', async () => {

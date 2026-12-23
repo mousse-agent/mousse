@@ -169,6 +169,12 @@ describe('what the user\'s Claude settings hold that can ask', () => {
     }
   })
 
+  it('is found in the copy Claude Code keeps of the settings an organization\'s server sent', () => {
+    const deny = JSON.stringify({ permissions: { deny: ['Read(./.env)'] } })
+    expect(check({ [join('/users/me', '.claude', 'remote-settings.json')]: deny })).toEqual(FILES)
+    expect(check({ [join('/homes/work', 'remote-settings.json')]: hook }, { env: { CLAUDE_CONFIG_DIR: '/homes/work' } })).toEqual(HOOKS)
+  })
+
   it('is found in the launch argument --settings, given as JSON or as a file', () => {
     expect(check({}, { launchSettings: ask })).toEqual(RULES)
     expect(check({ [resolve('/work/app', 'extra.json')]: hook }, { cwd: '/work/app', launchSettings: 'extra.json' })).toEqual(HOOKS)
