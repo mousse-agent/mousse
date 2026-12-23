@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deviceLinks, linkState, outSide, type LinkFacts } from '../../src/shared/netEngine/deviceState'
+import { deviceLinks, linkState, type LinkFacts } from '../../src/shared/netEngine/deviceState'
 
 const PROBLEMS: Partial<LinkFacts> = {
   certificateWindow: true,
@@ -30,14 +30,6 @@ describe('the one state of a link', () => {
   it('says every way is off only while nothing connects it', () => {
     expect(linkState(facts({}), true).kind).toBe('no_way')
     expect(linkState(facts({ state: 'connected', online: true }), true).kind).toBe('connected')
-  })
-
-  it('tells apart who ended this computer’s use of a device', () => {
-    expect(outSide({ direction: 'in', outEnded: 'here' })).toBe('stopped')
-    expect(outSide({ direction: 'in', outEnded: 'there' })).toBe('refused')
-    expect(outSide({ direction: 'in' })).toBe('never')
-    // An open question wins over how it ended before.
-    expect(outSide({ direction: 'in', outEnded: 'here', other: { offer: 'ask', asked: 'waiting' } })).toBe('asking')
   })
 })
 

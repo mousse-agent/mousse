@@ -32,9 +32,8 @@ const NOTICES_KEPT = 20
 /** The request id of an account phone's approval (`account-<identity>-<endpoint>`). */
 export const ACCOUNT_REQUEST_PREFIX = 'account-'
 
-/** What Remove on an account phone reads as (the helper answers `managed_by_account`). */
-export const MANAGED_BY_ACCOUNT_TEXT =
-  'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
+/** What Remove on a device of the Mousse ID reads as (the helper answers `managed_by_account`). */
+export const MANAGED_BY_ACCOUNT_TEXT = 'This device is on your Mousse ID. Unlink it from there on the website.'
 
 /** What `account.unblock` fails with, in plain words. */
 const UNBLOCK_TEXT: Record<string, string> = {

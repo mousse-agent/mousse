@@ -83,11 +83,13 @@ describe('Remove and Stop finish whatever happens', () => {
     const hit = crashOnce(owner, 'forgetting')
     await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true).catch(() => undefined)
     expect(hit()).toBe(true)
-    expect(device(owner, callerOnOwner)).toMatchObject({ direction: 'in', outEnded: 'here' })
+    expect(device(owner, callerOnOwner)?.direction).toBe('in')
+    expect(stored(owner, callerOnOwner)?.stoppedUsing).toBe(true)
     expect(fabric.network.peersOf(owner.endpoint)).toContain(caller.endpoint)
     await fabric.restartEngine(owner)
     await eventually(() => expect(fabric.network.peersOf(owner.endpoint)).not.toContain(caller.endpoint))
-    expect(device(owner, callerOnOwner)).toMatchObject({ direction: 'in', outEnded: 'here' })
+    expect(device(owner, callerOnOwner)?.direction).toBe('in')
+    expect(stored(owner, callerOnOwner)?.stoppedUsing).toBe(true)
   }, 60_000)
 
   it('retries each stopped direction on its own when the helper fails', async () => {
@@ -96,7 +98,8 @@ describe('Remove and Stop finish whatever happens', () => {
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
     owner.fake!.refuse('peer.forget', 'store_failed')
     await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true).catch(() => undefined)
-    expect(device(owner, callerOnOwner)).toMatchObject({ direction: 'in', outEnded: 'here' })
+    expect(device(owner, callerOnOwner)?.direction).toBe('in')
+    expect(stored(owner, callerOnOwner)?.stoppedUsing).toBe(true)
     await eventually(() => expect(fabric.network.peersOf(owner.endpoint)).not.toContain(caller.endpoint))
     caller.fake!.refuse('peer.forget', 'store_failed')
     // The other computer's own access: revoking it fails once, and it is refused from the start all the same.

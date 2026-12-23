@@ -59,6 +59,10 @@ describe('access under a Plus account grant', () => {
     onTestFinished(() => fabric.close())
     const { owner, kept, link, reaches, policy, saved } = await linked(fabric, 'rebound')
     const first = await link(9320, 'a')
+    // It does nothing here until its owner lets it.
+    expect(policy(first).blocked).toBe(true)
+    expect(reaches(first)).toEqual([false, false])
+    await owner.dispatch('bridge.policy', { node: first, blocked: false }, true)
     expect(reaches(first)).toEqual([true, true])
     await owner.dispatch('bots.forDevice.set', { node: first, botIds: [kept] }, true)
     const second = await link(9321, 'b')
@@ -79,7 +83,7 @@ describe('access under a Plus account grant', () => {
     expect(reaches(fourth)).toEqual([false, true])
   }, 120_000)
 
-  it('turning automatic computers off disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {
+  it('signing out disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const { owner, laptop, kept, link, reaches } = await linked(fabric, 'opt-out')
@@ -88,20 +92,18 @@ describe('access under a Plus account grant', () => {
     fabric.network.computerBindings.set('9331', '2'.repeat(64))
     fabric.network.grant(owner.endpoint, studio.endpoint, 9331, 'work')
     const node = await link(9330, '1')
+    await owner.dispatch('bridge.policy', { node, blocked: false }, true)
     await eventually(() => expect(rowFor(owner, studio)?.grant).toBe('9331'))
     await owner.dispatch('bots.forDevice.set', { node, botIds: [kept] }, true)
-    const engine = owner.mms.netEngine
-    const helper = owner.fake!
-    await engine.setAutomaticComputers(false)
-    expect([laptop, studio].filter((peer) => rowFor(owner, peer))).toEqual([])
-    await eventually(() => expect(owner.fake).not.toBe(helper))
-    expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('0')
-    await owner.dispatch('netEngine.account.automaticComputers', { on: true }, true)
-    await eventually(() => expect(engine.status().automaticComputers).toBe(true))
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    for (const grant of [9330, 9331]) fabric.network.revoke(owner.endpoint, grant)
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect([laptop, studio].filter((peer) => rowFor(owner, peer))).toEqual([]))
+    owner.fake!.answer('account.status', () => ({ state: 'active', account: 'me' }))
     expect(reaches(await link(9332, '1'))).toEqual([false, true])
   }, 120_000)
 
-  it('an automatic computer gets both directions, limited runs and only the bots on every device', async ({ onTestFinished }) => {
+  it('an automatic computer gets both directions and no access; let in, limited runs and only the bots on every device', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     fabric.network.minor = 2
@@ -123,7 +125,9 @@ describe('access under a Plus account grant', () => {
     const node = rowFor(owner, caller)!.localId
     const host = rowFor(caller, owner)!.localId
     const policy = (id = node) => owner.mms.net.runtime().policy.get(id)
-    expect(policy()).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'use' })
+    expect(policy()).toMatchObject({ blocked: true, work: false, bots: 'off' })
+    await owner.dispatch('bridge.policy', { node, blocked: false }, true)
+    expect(policy()).toMatchObject({ blocked: false, maxPermissionMode: 'accept_edits', bots: 'use' })
     expect(rowFor(owner, caller)?.ways).toBeUndefined()
     expect(rowFor(caller, owner)?.ways).toBeUndefined()
     // The helper's keeper reports both paths without a desktop pairing or dial.
@@ -164,9 +168,10 @@ describe('access under a Plus account grant', () => {
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
     await owner.dispatch('bridge.policy', { node: next, blocked: true }, true)
     expect(policy(next).blocked).toBe(true)
-    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
-    expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('0')
-    expect(rowFor(owner, caller)).toBeUndefined()
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    fabric.network.revoke(owner.endpoint, 9307)
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
     expect(engine.online(next)).toBe(false)
     await eventually(() => expect(engine.status().automaticComputers).toBe(false))
     await owner.dispatch('netEngine.account.automaticComputers', { on: true }, true)

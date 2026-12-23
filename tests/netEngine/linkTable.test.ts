@@ -1,8 +1,8 @@
 /**
  * One table over every way a link can be made and end: paired by hand, by the Mousse ID account, or both; removed here,
  * removed there, or not; blocked here or not; the other computer reachable or off meanwhile. Each case says what BOTH
- * computers list, that nothing brings the removed device back, and that pairing the two again always leaves one entry on
- * each side that works in both directions.
+ * computers list, that nothing brings a removed pairing back, that what the Mousse ID links stays linked until the
+ * account ends it, and that pairing the two again always leaves one entry on each side that works in both directions.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
@@ -31,12 +31,22 @@ interface Expected {
   /** Whether its row at `here` is the same one after that. */
   row: 'same' | 'new'
 }
-/** How it was made, whether it is blocked and whether the other one was reachable never change what is listed. */
-const EXPECTED: Record<Ended, Expected> = {
+/** Whether it is blocked and whether the other one was reachable never change what is listed. */
+const BY_HAND: Record<Ended, Expected> = {
   here: { here: 'nothing', there: 'removed_there', access: 'new', row: 'new' },
   there: { here: 'removed_there', there: 'nothing', access: 'kept', row: 'same' },
   not: { here: 'device', there: 'device', access: 'kept', row: 'new' }
 }
+/** Remove is refused where only the Mousse ID links the two: nothing changes. */
+const BY_ACCOUNT: Expected = BY_HAND.not
+/** Remove ends what was paired by hand: the Mousse ID links the two on, and the access here is a new device's. */
+const BY_BOTH: Record<Ended, Expected> = {
+  here: { here: 'device', there: 'device', access: 'new', row: 'new' },
+  there: { here: 'device', there: 'device', access: 'kept', row: 'new' },
+  not: BY_HAND.not
+}
+const expected = (made: Made, ended: Ended): Expected =>
+  made === 'by hand' ? BY_HAND[ended] : made === 'by Mousse ID' ? BY_ACCOUNT : BY_BOTH[ended]
 
 const CASES = (['by hand', 'by Mousse ID', 'by both'] as Made[]).flatMap((made) =>
   (['here', 'there', 'not'] as Ended[]).flatMap((ended) =>
@@ -101,8 +111,6 @@ describe('every way a link is made and ends', () => {
   it('pairs again at once with a computer that gives no answer to the removal before', async () => {
     const [here, there] = await Promise.all([computer(fabric, 'h-silent'), computer(fabric, 't-silent')])
     await fabric.pair(there!, here!)
-    account(here!, there!)
-    await eventually(() => expect([rowFor(here!, there!)?.accountGrant, rowFor(there!, here!)?.accountGrant]).toEqual([expect.anything(), expect.anything()]))
     const node = rowFor(here!, there!)!.localId
     await here!.dispatch('netEngine.remove', { node }, true)
     await eventually(() => expect(listed(there!)).toBe('removed_there'))
@@ -168,11 +176,13 @@ describe('every way a link is made and ends', () => {
     const [remover, other] = ended === 'here' ? [here!, there!] : [there!, here!]
     if (!reachable) await fabric.away(other)
     if (ended !== 'not') {
-      await remover.dispatch('netEngine.remove', { node: rowFor(remover, other)!.localId }, true)
-      expect(remover.mms.netEngine.status().devices).toEqual([])
+      const removal = remover.dispatch('netEngine.remove', { node: rowFor(remover, other)!.localId }, true)
+      if (made === 'by Mousse ID') await expect(removal).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
+      else await removal
+      if (made === 'by hand') expect(remover.mms.netEngine.status().devices).toEqual([])
     }
     if (!reachable) await fabric.back(other)
-    const want = EXPECTED[ended]
+    const want = expected(made, ended)
     const asExpected = () => {
       expect({ here: listed(here!), there: listed(there!) }).toEqual({ here: want.here, there: want.there })
     }

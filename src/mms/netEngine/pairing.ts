@@ -3101,14 +3101,13 @@ export class EnginePairing {
   /**
    * Remove on one of a pairing's two rows: only that direction ends. `in` (it uses this computer) revokes the grant
    * here and keeps the peer record; `out` (this computer uses it) forgets the peer record and keeps the grant. A
-   * pairing with only that direction, or one added over SSH, is removed whole. What the Mousse ID account links has both
-   * ways for as long as it is on the account, a pairing made by hand beside it included.
+   * pairing with only that direction, or one added over SSH, is removed whole. An owner can't ask it of what the Mousse
+   * ID links (`refuseManaged`); the account's own end of a computer paired by hand as well comes here.
    */
   async removeDirection(node: NodeId, direction: EngineWays, ask?: () => void): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
-    this.refuseManaged(node, direction)
     // It has only the other direction: this one ended already (there, a moment ago, say), and nothing else is asked for.
     const only = directionOf(row)
     if (only && only !== direction && isServingState(row.state)) return

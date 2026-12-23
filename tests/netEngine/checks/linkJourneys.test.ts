@@ -208,7 +208,9 @@ describe('journeys of two computers', () => {
         const gives = direction === 'in' ? { listed: ['connected out'], letsIn: 0 } : { listed: ['connected both'], letsIn: 1 }
         expect(await sees(user, host)).toEqual({ ...gives, ended: [], dials: 1 })
         expect(await sees(host, user)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, dials: 0 })
-        expect(user.mms.netEngine.status().devices[0]?.inUnused).toBe(direction === 'in' ? undefined : true)
+        // What each may do on the other: the one left using it, all it had; the other way, nothing until it asks.
+        expect(user.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'work' })
+        expect(host.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'none' })
       }
       await eventually(settled)
       await Promise.all([fabric.restartEngine(a), fabric.restartEngine(b)])

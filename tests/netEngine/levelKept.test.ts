@@ -231,33 +231,36 @@ describe('a computer of the Mousse ID that comes back', () => {
     await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ grant: String(grant), computerBinding: binding.repeat(64) }))
     return rowFor(owner, caller)!.localId
   }
-  const automatic = async (owner: Computer, on: boolean) => {
-    await owner.dispatch('netEngine.account.automaticComputers', { on }, true)
-    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(on))
+  /** This computer signs out of the account, which lets nothing in here from then on; and in again. */
+  const signedOut = async (owner: Computer, caller: Computer) => {
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
   }
+  const signedIn = (owner: Computer) => owner.fake!.answer('account.status', () => ({ state: 'active', account: 'me' }))
 
-  it.each([['raised', FULL], ['lowered', VIEW]] as const)('keeps its level through another sign-in and automatic computers turned off and on: %s', async (name, level) => {
+  it.each([['raised', FULL], ['lowered', VIEW]] as const)('keeps its level through another sign-in there, and signing out and in here: %s', async (name, level) => {
     const [owner, caller] = await Promise.all([computer(fabric, `id-${name}-owner`), computer(fabric, `id-${name}-caller`)])
     const first = await listed(owner!, caller!, 'a')
-    expect(saved(owner!, first)).toMatchObject(WORK)
-    await give(owner!, first, level)
+    // It does nothing here until its owner lets it.
+    expect(saved(owner!, first)).toMatchObject({ ...WORK, blocked: true })
+    await give(owner!, first, { ...level, blocked: false })
     const second = await listed(owner!, caller!, 'b')
     expect(second).not.toBe(first)
-    expect(saved(owner!, second)).toMatchObject(level)
-    await automatic(owner!, false)
-    expect(rowFor(owner!, caller!)).toBeUndefined()
-    await automatic(owner!, true)
+    expect(saved(owner!, second)).toMatchObject({ ...level, blocked: false })
+    await signedOut(owner!, caller!)
+    signedIn(owner!)
     const third = await listed(owner!, caller!, 'b')
-    expect(saved(owner!, third)).toMatchObject(level)
+    expect(saved(owner!, third)).toMatchObject({ ...level, blocked: false })
     expect(device(owner!, third)?.hadAccess).toBeUndefined()
   }, 90_000)
 
   it.each([['raised', FULL], ['lowered', VIEW]] as const)('keeps its level when this computer adds it over SSH, and not after a Remove: %s', async (name, level) => {
     const [owner, caller] = await Promise.all([computer(fabric, `add-${name}-owner`), computer(fabric, `add-${name}-caller`)])
     const first = await listed(owner!, caller!, 'e')
-    await give(owner!, first, level)
-    await automatic(owner!, false)
-    expect(rowFor(owner!, caller!)).toBeUndefined()
+    await give(owner!, first, { ...level, blocked: false })
+    await signedOut(owner!, caller!)
     const { node } = await sshAdd(fabric, owner!, caller!, `add-${name}-caller.test`)
     expect(saved(owner!, node)).toMatchObject({ ...level, blocked: false })
     await owner!.dispatch('netEngine.remove', { node }, true)
@@ -268,31 +271,13 @@ describe('a computer of the Mousse ID that comes back', () => {
   it('starts from the default when its request to the account was refused', async () => {
     const [owner, caller] = await Promise.all([computer(fabric, 'id-refused-owner'), computer(fabric, 'id-refused-caller')])
     const first = await listed(owner!, caller!, 'f')
-    await give(owner!, first, FULL)
+    await give(owner!, first, { ...FULL, blocked: false })
     const request = `account-${caller!.endpoint}-${caller!.endpoint}`
     owner!.fake!.emit({ ev: 'approval.ended', kind: 'account', request, reason: 'denied' })
     await eventually(() => expect(['connected', 'accepted']).not.toContain(peersOf(owner!).get(first)?.state))
     const second = await listed(owner!, caller!, '0')
     expect(second).not.toBe(first)
-    expect(saved(owner!, second)).toMatchObject(WORK)
-  }, 90_000)
-
-  it('starts from the default when it was removed, blocked or not, however it comes back', async () => {
-    const [owner, caller] = await Promise.all([computer(fabric, 'id-gone-owner'), computer(fabric, 'id-gone-caller')])
-    const first = await listed(owner!, caller!, 'c')
-    await give(owner!, first, FULL)
-    // Kept once already, by a sign-in: the Remove after it takes that too.
-    const second = await listed(owner!, caller!, 'd')
-    await give(owner!, second, { blocked: true })
-    await owner!.dispatch('netEngine.remove', { node: second }, true)
-    expect(rowFor(owner!, caller!)).toBeUndefined()
-    await automatic(owner!, false)
-    await automatic(owner!, true)
-    const third = await listed(owner!, caller!, 'd')
-    expect(saved(owner!, third)).toMatchObject({ ...WORK, blocked: true })
-    await owner!.dispatch('netEngine.remove', { node: third }, true)
-    const { callerOnOwner } = await fabric.pair(owner!, caller!)
-    expect(saved(owner!, callerOnOwner)).toMatchObject({ ...WORK, blocked: false })
+    expect(saved(owner!, second)).toMatchObject({ ...WORK, blocked: true })
   }, 90_000)
 })
 
@@ -317,16 +302,19 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
     await eventually(() => expect(rowFor(owner, caller)?.grant).toBe(grant))
     return rowFor(owner, caller)!.localId
   }
-  const automaticOff = async (owner: Computer) => {
-    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
-    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(false))
-  }
-  /** Its owner had given it Full control while it was linked by itself, which was turned off since. */
-  async function hadFull(owner: Computer, caller: Computer) {
-    await give(owner, await letIn(owner, caller, true), FULL)
+  /** This computer signs out of the account: what that let in is let in no more. */
+  async function signedOut(owner: Computer, caller: Computer) {
     fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
-    await automaticOff(owner)
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+  }
+  const signedIn = (owner: Computer) => owner.fake!.answer('account.status', () => ({ state: 'active', account: 'me' }))
+  /** Its owner had given it Full control while it was linked by itself, and signed out and in since. */
+  async function hadFull(owner: Computer, caller: Computer) {
+    await give(owner, await letIn(owner, caller, true), { ...FULL, blocked: false })
+    await signedOut(owner, caller)
+    signedIn(owner)
     expect(saved(owner, peersOf(owner).reserved(computerReservation(caller.endpoint))!)).toMatchObject(FULL)
   }
   const refuse = (owner: Computer, caller: Computer) => {
@@ -355,26 +343,18 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
     const { owner, caller } = await two('left')
     await hadFull(owner, caller)
     await give(owner, await letIn(owner, caller, false), VIEW)
-    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
-    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
-    owner.fake!.emit({ ev: 'account' })
-    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    await signedOut(owner, caller)
     expect(await byHand(owner, caller, 'it joins this one')).toMatchObject({ ...WORK, blocked: false })
   }, 90_000)
 
   it('is still lowered and blocked when this computer signed out, and links the computers of its account by itself again', async () => {
     const { owner, caller } = await two('shut')
     await give(owner, await letIn(owner, caller, true), { ...VIEW, blocked: true })
-    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
-    await automaticOff(owner)
-    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    await signedOut(owner, caller)
+    signedIn(owner)
     await letIn(owner, caller, false)
-    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
-    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
-    owner.fake!.emit({ ev: 'account' })
-    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
-    await owner.dispatch('netEngine.account.automaticComputers', { on: true }, true)
-    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(true))
+    await signedOut(owner, caller)
+    signedIn(owner)
     expect(saved(owner, await letIn(owner, caller, true))).toMatchObject({ ...VIEW, blocked: true })
   }, 90_000)
 
@@ -388,7 +368,6 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
 
   it.each(WAYS)('starts from the default when it was refused and the helper has not forgotten it yet: %s', async (way) => {
     const { owner, caller } = await two(`held-${WAYS.indexOf(way)}`)
-    await automaticOff(owner)
     const node = await letIn(owner, caller, false)
     await give(owner, node, FULL)
     owner.fake!.answer('peer.forget', () => ({ error: 'busy', reason: 'refused by the test' }))
@@ -399,7 +378,7 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
   }, 90_000)
 })
 
-describe('a computer of the Mousse ID that was blocked or removed', () => {
+describe('a computer of the Mousse ID whose access was taken away, or that left it', () => {
   const fabric = fabricOf()
   fabric.network.features!.push('account-computers')
   fabric.network.strict = true
@@ -419,10 +398,14 @@ describe('a computer of the Mousse ID that was blocked or removed', () => {
     await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ state: 'connected', grant: String(grant) }))
     return rowFor(owner, caller)!.localId
   }
-  const automatic = async (owner: Computer, on: boolean) => {
-    await owner.dispatch('netEngine.account.automaticComputers', { on }, true)
-    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(on))
+  /** This computer signs out of the account, which lets nothing in here from then on; and in again. */
+  const signedOut = async (owner: Computer, caller: Computer) => {
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
   }
+  const signedIn = (owner: Computer) => owner.fake!.answer('account.status', () => ({ state: 'active', account: 'me' }))
 
   it('is blocked from the moment it is back, whichever way it comes, and no call of its is answered', async () => {
     const [owner, caller] = await Promise.all([computer(fabric, 'shut-owner'), computer(fabric, 'shut-caller')])
@@ -442,7 +425,7 @@ describe('a computer of the Mousse ID that was blocked or removed', () => {
       fabric.network.dial(owner!.fake!, caller!.endpoint)
     }
     reach()
-    await give(owner!, node, FULL)
+    await give(owner!, node, { ...FULL, blocked: false })
     await eventually(async () => expect(await answer()).toBe('answered'))
     await give(owner!, node, { blocked: true })
     expect(await answer()).not.toBe('answered')
@@ -482,9 +465,9 @@ describe('a computer of the Mousse ID that was blocked or removed', () => {
     }
     try {
       await back('b', 'another sign-in')
-      await automatic(owner!, false)
-      await automatic(owner!, true)
-      await back('b', 'automatic computers off and on')
+      await signedOut(owner!, caller!)
+      signedIn(owner!)
+      await back('b', 'signed out here and in again')
       owner!.mms.netEngine.pairing().endedByOther(node, 'signed_out_there')
       await eventually(() => expect(peers.get(node)?.state).toBe('ended'))
       await back('c', 'signed out there and in again')
@@ -503,9 +486,9 @@ describe('a computer of the Mousse ID that was blocked or removed', () => {
     const [owner, caller] = await Promise.all([computer(fabric, `took-${name}-owner`), computer(fabric, `took-${name}-caller`)])
     const again = async () => (name === 'in' ? (await fabric.pair(owner!, caller!)).callerOnOwner : (await fabric.pair(caller!, owner!)).ownerOnCaller)
     const first = await lists(owner!, caller!, 'd')
-    await give(owner!, first, FULL)
+    await give(owner!, first, { ...FULL, blocked: false })
     // Kept for its account, and nothing uses it up: no row of the account comes back.
-    await automatic(owner!, false)
+    await signedOut(owner!, caller!)
     expect(peersOf(owner!).reserved(computerReservation(caller!.endpoint))).toBeDefined()
     const byHand = await again()
     expect(saved(owner!, byHand)).toMatchObject({ ...FULL, blocked: false })

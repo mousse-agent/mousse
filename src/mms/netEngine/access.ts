@@ -510,7 +510,7 @@ export class EngineAccess {
       row.source !== 'ssh' &&
       !row.revoking &&
       !row.forgetting &&
-      (!row.stoppedUsing || !!row.accountGrant) &&
+      (!row.stoppedUsing || row.source === 'account' || !!row.accountGrant) &&
       this.links(node).some((link) => link.granted)
     )
   }

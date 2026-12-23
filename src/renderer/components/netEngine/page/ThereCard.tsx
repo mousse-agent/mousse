@@ -70,7 +70,8 @@ export function ThereCard({
   const page = usePage()
   const { name, phone, outside } = view
   // Just let in and not connected yet: whether it is a phone or a computer is for it to say, or for the Mousse ID.
-  const unmet = !phone && !view.fromAccount && outside === 'never' && !view.platform && !view.version
+  const unmet =
+    !phone && !view.fromAccount && view.engine?.access.there?.kind === 'offline' && outside === 'never' && !view.platform && !view.version
   const words = [view.platform, view.version && (phone ? view.version : `Mousse ${view.version}`)].filter((word): word is string => !!word)
   const sub: ReactNode = view.behind ? (
     <>
