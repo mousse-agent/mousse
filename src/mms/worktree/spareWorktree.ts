@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { constants, watch, type FSWatcher } from 'node:fs'
-import { copyFile, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, link, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
@@ -45,7 +45,7 @@ const FEW_CHANGES = 1_000
 export const SPARE_TIMING = { afterThreadMs: 2_000, afterMoveMs: 5_000 }
 /** For tests: runs at each step of making or using a spare, with the folder it works on. */
 export const spareProbe: { step?: (step: SpareStep, folder: string) => void | Promise<void> } = {}
-export type SpareStep = 'build-made' | 'build-written' | 'refresh-taken' | 'refresh-written' | 'claim-taken' | 'claim-written' | 'claim-moving' | 'claim-copied' | 'claim-moved' | 'drop'
+export type SpareStep = 'build-made' | 'build-written' | 'refresh-taken' | 'refresh-written' | 'claim-taken' | 'claim-written' | 'claim-parts' | 'claim-moving' | 'claim-moved' | 'drop'
 
 interface SpareRecord {
   schemaVersion: 1
@@ -535,32 +535,49 @@ async function moveIndex(from: string, to: string): Promise<void> {
   }
 }
 
-/** Copies made at once in one folder. */
-const COPIES = 16
+/** Files moved at once in one folder. */
+const FILES_AT_ONCE = 16
+
+/** Moves a file or link to a name nothing has, or copies a file that cannot move. What has the name already stays. */
+async function placeFile(from: string, to: string, isLink: boolean): Promise<void> {
+  const taken = (error: NodeJS.ErrnoException): void => { if (error.code !== 'EEXIST') throw error }
+  if (isLink && process.platform === 'win32') {
+    // A new link there needs the type of its target, which may not be in the worktree yet.
+    if (!await exists(to)) await rename(from, to)
+  } else if (isLink) await symlink(await readlink(from, 'buffer'), to).catch(taken)
+  else {
+    // A rename would replace a file that came meanwhile; a second name is refused then.
+    const moved = await link(from, to).then(() => true, (error: NodeJS.ErrnoException) => error.code === 'EEXIST' ? undefined : false)
+    if (moved) await unlink(from).catch(() => undefined)
+    else if (moved === false) await copyFile(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE).catch(taken)
+  }
+}
 
 /**
- * Copies a file, link or folder of the spare that cannot be moved, as when a program has a file in it open. It never
- * writes over what is there, so a file someone wrote meanwhile stays, as their change.
+ * Moves a file, link or folder of the spare into the worktree, and never over anything that is there: a file someone wrote
+ * meanwhile stays, as their change. A folder that cannot move whole moves in parts, as when a program has a file in it
+ * open or someone made that folder too.
  */
-async function copyMissing(from: string, to: string, signal: AbortSignal | undefined): Promise<void> {
+async function place(from: string, to: string, signal: AbortSignal | undefined, top = true): Promise<void> {
   signal?.throwIfAborted()
   const entry = await lstat(from)
-  if (!entry.isDirectory()) {
-    // There a link has a type, which only shows once its target is in the worktree.
-    if (entry.isSymbolicLink() && process.platform === 'win32') throw new Error('A link of the spare worktree could not be moved.')
-    await (entry.isSymbolicLink() ? symlink(await readlink(from, 'buffer'), to) : copyFile(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE))
-      .catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error })
-    return
+  if (!entry.isDirectory()) return placeFile(from, to, entry.isSymbolicLink())
+  if (!await exists(to)) {
+    // Only the first waits for a program to let go. The system refuses a folder in place of a file or of a filled folder.
+    try { return await (top ? renameFolderAsync : rename)(from, to) } catch (error) {
+      if (top) console.info('[spare] a folder moves in parts', { reason: errorText(error) })
+    }
   }
   await mkdir(to).catch(async (error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST' || !await isFolder(to)) throw error })
   const entries = await readdir(from, { withFileTypes: true })
   const others = entries.filter((each) => !each.isDirectory())
-  for (let at = 0; at < others.length; at += COPIES) {
+  for (let at = 0; at < others.length; at += FILES_AT_ONCE) {
     // None may still write when this fails: a checkout starts next.
-    const copied = await Promise.allSettled(others.slice(at, at + COPIES).map(({ name }) => copyMissing(join(from, name), join(to, name), signal)))
-    for (const each of copied) if (each.status === 'rejected') throw each.reason
+    const placed = await Promise.allSettled(others.slice(at, at + FILES_AT_ONCE).map(({ name }) => place(join(from, name), join(to, name), signal, false)))
+    for (const each of placed) if (each.status === 'rejected') throw each.reason
   }
-  for (const each of entries) if (each.isDirectory()) await copyMissing(join(from, each.name), join(to, each.name), signal)
+  if (top) await spareProbe.step?.('claim-parts', dirname(dirname(from)))
+  for (const each of entries) if (each.isDirectory()) await place(join(from, each.name), join(to, each.name), signal, false)
 }
 
 /** Puts a claimed spare's files and index into the worktree. `placed` says whether files of the spare may be in it. */
@@ -587,16 +604,7 @@ async function useSpare(folder: string, input: WorktreeFilesInput & { spare: Non
   const names = (await readdir(files)).filter((name) => name !== '.git')
   placed.files = true
   for (const name of names) {
-    const [from, to] = [join(files, name), join(worktreePath, name)]
-    try {
-      // A rename would replace a file that came meanwhile.
-      if (await exists(to)) throw new Error('It is already in the new worktree.')
-      await renameFolderAsync(from, to)
-    } catch (error) {
-      console.info('[spare] copied instead of moved', { reason: errorText(error) })
-      await copyMissing(from, to, signal)
-      await spareProbe.step?.('claim-copied', folder)
-    }
+    await place(join(files, name), join(worktreePath, name), signal)
     await spareProbe.step?.('claim-moving', folder)
   }
   // Last, as in a checkout: a start after a stop takes a worktree with an index for one that has all its files.
