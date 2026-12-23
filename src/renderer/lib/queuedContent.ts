@@ -41,6 +41,20 @@ const MARKER_START = /\[(?:Attached files: |Voice message \(|Selected browser el
 
 export const isOptimisticQueueItem = (item: QueuedMessage): boolean => item.id.startsWith('optimistic:')
 
+/** A message on its way whose computer has not said whether it got it: the person may take it away meanwhile. */
+export interface UnansweredSend {
+  /** The computer that has not answered, by the name a person knows it by. */
+  computer: string
+  remove: () => void
+  /** Puts its text and files back in the composer. */
+  takeBack: () => void
+}
+
+/** The copy of a message on its way from this window, as the queue shows it. */
+export type SendingQueueItem = QueuedMessage & { unanswered?: UnansweredSend }
+
+export const unansweredSendOf = (item: QueuedMessage): UnansweredSend | undefined => (item as SendingQueueItem).unanswered
+
 /**
  * The queued message the steer chord sends now from an empty composer: the first one that waits and can be sent
  * now. Messages still on their way, being sent, or fixed steer items (a subagent result, another process's steer) are
