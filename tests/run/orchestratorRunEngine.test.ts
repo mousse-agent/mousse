@@ -323,7 +323,7 @@ describe('OrchestratorService over the Run Engine', () => {
     orch.recoverAndDrainPendingQueues()
     await waitFor(() => engine.listRuns(thread.id)[0]?.status === 'completed', 10_000, 'legacy run')
     expect(engine.listRuns(thread.id)[0]).toMatchObject({
-      clientRequestId: `queue:${item.id}`,
+      clientRequestId: expect.stringContaining(`queue:${item.id}:`),
       source: 'queue'
     })
   }, 30_000)

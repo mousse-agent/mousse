@@ -670,19 +670,24 @@ un_time_limits). */
   }
 
   /**
-   * A send whose run, receipt and `turn.start` effect are written in one transaction (PR 6 §4, as
-   * `commitDelegation` does for a child): the run never exists without its effect, and a crash
-   * leaves either all three or none. `payload` builds the effect's payload from the new run's id.
-   * A repeat with the same `clientRequestId` replays the receipt and writes nothing.
+   * A send whose run and receipt are written in one transaction with what `write` writes for the new run: the run never
+   * exists without it, and a crash leaves either all of it or none. A repeat with the same `clientRequestId` replays
+   * the receipt and writes nothing.
    */
-  sendWithStart(command: Extract<RunCommand, { kind: 'send' }>, payload: (runId: string) => unknown): Promise<CommandResult> {
+  sendWith(command: Extract<RunCommand, { kind: 'send' }>, write: (runId: string) => void): Promise<CommandResult> {
     return this.mutex.withLock(command.threadId, () => this.store.db.transaction((): CommandResult => {
       const result = this.decide(command, {})
-      if (result.status !== 'accepted' || result.replayed) return result
-      this.outbox.enqueue({ threadId: command.threadId, runId: result.runId, kind: 'turn.start', payload: payload(result.runId) })
-      this.store.db.checkpoint('sendWithStart.beforeCommit')
+      if (result.status === 'accepted' && !result.replayed) write(result.runId)
       return result
     }))
+  }
+
+  /** `sendWith` its `turn.start` effect (PR 6 §4, as `commitDelegation` does for a child). `payload` builds the effect's payload from the new run's id. */
+  sendWithStart(command: Extract<RunCommand, { kind: 'send' }>, payload: (runId: string) => unknown): Promise<CommandResult> {
+    return this.sendWith(command, (runId) => {
+      this.outbox.enqueue({ threadId: command.threadId, runId, kind: 'turn.start', payload: payload(runId) })
+      this.store.db.checkpoint('sendWithStart.beforeCommit')
+    })
   }
 
   /** queued -> starting. Creates the `initial` attempt when the run has none. */

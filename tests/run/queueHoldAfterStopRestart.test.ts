@@ -60,10 +60,10 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 300))
 
   /** Starts the daemon again on the same home and runs startup recovery, both ways the profile can. */
-  const restart = async (dir: string, crashed: Phase6Daemon) => {
+  const restart = async (dir: string, crashed: Phase6Daemon, holds: string[] = []) => {
     await crashed.crash()
     daemons.splice(daemons.indexOf(crashed), 1)
-    const adapter = piAdapter(script(new Set()))
+    const adapter = piAdapter(script(new Set(holds)))
     const d = phase6Daemon(dir, [adapter], { pid: 2, orchestratorBoot: true })
     daemons.push(d)
     d.orch.scheduleStartupQueueRecovery()
@@ -192,6 +192,41 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
 
   it.each(['at once', 'after a restart'])('a queued message stopped while its turn is set up waits, held, and Send now runs it %s', async (when) => {
     const w = setup()
+  /** The runs that wait to start, and the ones the queue's messages carry. */
+  const waitingRuns = (d: Phase6Daemon, threadId: string) => d.engine.listRuns(threadId).filter((run) => run.status === 'queued').map((run) => run.runId)
+  const carriedRuns = (d: Phase6Daemon, threadId: string) => d.engine.queue.list(threadId).flatMap((item) => item.runId ?? [])
+
+  it.each([
+    ['removed', 'at once'], ['removed', 'after a restart'],
+    ['cleared', 'at once'],
+    ['sent now into a running turn', 'at once'], ['sent now into a running turn', 'after a restart']
+  ])('a queued message stopped while its turn is set up and then %s %s leaves no run waiting', async (how, when) => {
+    const w = setup(['first', 'next'])
+    const answer = await settingUp(w)
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    answer()
+    await settle()
+    // The run made for it is the one it still has.
+    expect(waitingRuns(w.d, w.thread.id)).toHaveLength(3)
+    expect(carriedRuns(w.d, w.thread.id).sort()).toEqual(waitingRuns(w.d, w.thread.id).sort())
+
+    const { d, adapter } = when === 'at once' ? w : await restart(w.dir, w.d, ['next'])
+    const item = d.engine.queue.list(w.thread.id)[2]!
+    if (how === 'removed') d.orch.removeQueuedItem(w.thread.id, item.id)
+    else if (how === 'cleared') await d.orch.stopThread(w.thread.id, 'user', { clearQueue: true })
+    else {
+      void d.orch.send('next', false, { threadId: w.thread.id, clientRequestId: 'next' }).catch(() => undefined)
+      await waitFor(() => prompts(adapter).includes('next'), 'the next turn')
+      d.orch.promoteQueueItem(w.thread.id, item.id)
+      await settle()
+      await d.orch.stopThread(w.thread.id, 'user')
+      await waitFor(() => !d.orch.isActiveTurnRunning(w.thread.id), 'the turn to end')
+    }
+    await settle()
+    expect(waitingRuns(d, w.thread.id).sort()).toEqual(carriedRuns(d, w.thread.id).sort())
+    expect(d.engine.getRun(item.runId!)?.status).toBe('cancelled')
+  })
+
     const answer = await settingUp(w)
     await w.d.orch.stopThread(w.thread.id, 'user')
     answer()

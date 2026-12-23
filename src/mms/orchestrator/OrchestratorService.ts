@@ -102,6 +102,7 @@ import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
 import { childBusy, childHoldReasons, currentRun, deleteRunResults, readRunResultText } from '../run/delegation/hold'
 import { SettleNotices, type PlannedSettleNotice } from './settleNotices'
+import { queueRunPrefix } from '../run/settle/follow'
 import { decideUsageLimit, usageLimitOf, type UsageLimitDecision } from '../run/pausePolicy'
 import { boundedResetIso, estimatedReset } from './providerErrors'
 import { TURN_RETRY, continuationPrompt, turnRetryCause, turnRetryPlan, waitOrAbort, withRetries } from './turnRetry'
@@ -4558,7 +4559,7 @@ export class OrchestratorService extends EventEmitter {
         getRun: (runId) => engine.getRun(runId),
         continuationOf: (threadId, runId) => engine.listRuns(threadId, { limit: 50 }).find((run) => run.outcome?.continuationOf === runId),
         queueRun: (threadId, itemId) => {
-          const row = engine.store.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND client_request_id = ? ORDER BY ordinal DESC LIMIT 1').get(threadId, `queue:${itemId}`)
+          const row = engine.store.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND instr(client_request_id, ?) = 1 ORDER BY ordinal DESC LIMIT 1').get(threadId, queueRunPrefix(itemId))
           return row ? engine.getRun(String(row.run_id)) ?? undefined : undefined
         },
         queueItemForRun: (threadId, runId) => queueOf(threadId).find((item) => item.runId === runId && item.state !== 'claimed')?.id,
@@ -9387,13 +9388,13 @@ export class OrchestratorService extends EventEmitter {
       const stale = Boolean(pause && original.source !== 'resume_now' && (pause.stale || this.autoResumeIsStale(pause)))
       if (stale) this.markPauseStale(original.continuationOfRunId!, original.threadId)
       else {
-        const result = await engine.dispatch({
+        const result = await engine.sendWith({
           kind: 'send',
           threadId: original.threadId,
           clientRequestId: queueOwner(original.id),
           source: original.source ?? 'resume',
           continuationOfRunId: original.continuationOfRunId!
-        })
+        }, (runId) => this.saveQueueItemRun(original, runId))
         if (result.status === 'accepted') return result.runId
         console.warn('the continue message of a paused run was refused', { itemId: original.id, reason: result.status === 'rejected' ? result.reason : result.status })
       }
@@ -12589,13 +12590,18 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** Queue entries created by a steer or automation may acquire their run at drain time. */
+  /**
+   * A queued message with no run of its own (sent from a phone, added with Queue, a steer that goes back to the queue)
+   * gets one as it drains. The run is saved on the message as it is made, so whatever happens to the message next
+   * (removed, sent now, a restart) finds it.
+   */
   private async ensureQueueItemRun(item: QueuedMessage): Promise<string> {
     if (item.runId) return item.runId
-    const result = await this.runEngine.dispatch({
+    const result = await this.runEngine.sendWith({
       kind: 'send',
       threadId: item.threadId,
-      clientRequestId: `queue:${item.id}`,
+      // Its own each time: a message whose run was cancelled (Send now, Send again) gets a new one.
+      clientRequestId: `${queueRunPrefix(item.id)}${uuidv4()}`,
       source: item.source ?? 'queue',
       // A message another computer queued is that computer's, recorded with its run.
       ...(item.sentFrom?.node ? { sentFrom: item.sentFrom.node } : {}),
@@ -12604,9 +12610,13 @@ export class OrchestratorService extends EventEmitter {
       ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}), ...(item.origin.runId ? { runId: item.origin.runId } : {}) } } : {}),
       // A settle notice's turn carries the count of the work it reports on and adds none (SPEC §15.1).
       ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}) } : {})
-    })
+    }, (runId) => this.saveQueueItemRun(item, runId))
     if (result.status !== 'accepted') throw new DomainRpcError(result.reason, `Queued turn could not start: ${result.reason}.`)
     return result.runId
+  }
+
+  private saveQueueItemRun(item: QueuedMessage, runId: string): void {
+    this.mutateQueue(item.threadId, (items) => items.map((entry) => entry.id === item.id ? { ...entry, runId } : entry))
   }
 
   setRuntimeManager(
