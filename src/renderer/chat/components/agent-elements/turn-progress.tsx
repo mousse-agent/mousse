@@ -254,6 +254,7 @@ const STARTING: TurnProgress = { kind: "starting", label: "Starting…", title: 
 const WAITING: TurnProgress = { kind: "waiting", label: "Thinking…", title: "Waiting for the model's first output" };
 /** A step of the turn's setup that took a moment (`TurnStep` `preparing`), before the agent starts. */
 const PREPARING: Record<TurnSetupStep, TurnProgress> = {
+  folder: { kind: "preparing", label: "Waiting for the folder…", title: "This thread's folder hasn't answered yet: its disk may be asleep, or macOS may be asking whether Mousse may use it" },
   check: { kind: "preparing", label: "Checking worktree…", title: "Checking this thread's worktree before the turn. Waits for other work on the same repository." },
   worktree: { kind: "preparing", label: "Creating worktree…", title: "Making this thread's worktree: a copy of the project on a new branch" },
   restore: { kind: "preparing", label: "Restoring worktree…", title: "Making this thread's worktree again from its last snapshot" },

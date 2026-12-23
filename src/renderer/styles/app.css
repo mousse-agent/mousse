@@ -1346,6 +1346,12 @@ html[data-chat-width='full'] .chat {
   text-overflow: ellipsis;
 }
 
+.composer-notice[data-wrap] .composer-notice-text {
+  padding: 4px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /*
  * With a detail after it, the title keeps its width and the detail is the part that is cut. On a narrow line the title
  * is cut too, leaving the detail a short stub, so neither ever runs under the notice's buttons.
