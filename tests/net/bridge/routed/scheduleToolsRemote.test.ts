@@ -79,7 +79,7 @@ async function caller(options: { localOnly?: boolean } = {}) {
 const ownerTool = (name: string, args: Record<string, unknown>) =>
   t.owner.orchestrator.scheduleForRemoteAgent(name, args, {
     node: t.callerNode,
-    mark: { thread: 'caller-thread', run: 'caller-run', title: 'Caller', hops: 1, mode: 'auto' },
+    mark: { thread: 'caller-thread', run: 'caller-run', title: 'Caller', hops: 1, mode: 'auto', webhookRooted: false },
     mode: 'auto',
     actor: { kind: 'agent', threadId: 'caller-thread', runId: 'caller-run' } as never,
     checkThread: () => undefined,

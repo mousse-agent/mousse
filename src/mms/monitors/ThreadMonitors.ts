@@ -112,6 +112,7 @@ interface RecordRow {
   threadId: string
   kind: MonitorKind
   description: string
+  setByRun?: string
 }
 
 /**
@@ -191,7 +192,7 @@ export class ThreadMonitors {
   // ---------------------------------------------------------------- starting
 
   /** Starts a monitor: a script (`command`) or a WebSocket (`url`). Throws `MonitorInputError` for bad input. */
-  startMonitor(input: { threadId: string; description: string; command?: string; url?: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
+  startMonitor(input: { threadId: string; setByRun?: string; description: string; command?: string; url?: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
     const replay = this.replayed(input.requestKey)
     if (replay) return replay
     const description = this.description(input.description)
@@ -202,15 +203,15 @@ export class ThreadMonitors {
     if (command) {
       if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
       if (!input.cwd) throw new MonitorInputError('A command monitor needs a project folder, and this thread has none.')
-      return this.start({ threadId: input.threadId, kind: 'command', description, command, cwd: input.cwd, minutes }, input.requestKey)
+      return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'command', description, command, cwd: input.cwd, minutes }, input.requestKey)
     }
     const problem = monitorUrlProblem(url!)
     if (problem) throw new MonitorInputError(problem)
-    return this.start({ threadId: input.threadId, kind: 'url', description, url: url!, minutes }, input.requestKey)
+    return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'url', description, url: url!, minutes }, input.requestKey)
   }
 
   /** Runs a command in the background; the agent is told once, when it ends. */
-  startBackground(input: { threadId: string; description: string; command: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
+  startBackground(input: { threadId: string; setByRun?: string; description: string; command: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
     const replay = this.replayed(input.requestKey)
     if (replay) return replay
     const description = this.description(input.description)
@@ -219,16 +220,16 @@ export class ThreadMonitors {
     if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
     if (!input.cwd) throw new MonitorInputError('background_run needs a project folder, and this thread has none.')
     const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, this.maxMinutes('background'))
-    return this.start({ threadId: input.threadId, kind: 'background', description, command, cwd: input.cwd, minutes }, input.requestKey)
+    return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'background', description, command, cwd: input.cwd, minutes }, input.requestKey)
   }
 
   /** Keeps the thread showing as Working for `minutes`, for `reason`. */
-  keepWorking(input: { threadId: string; reason: string; minutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
+  keepWorking(input: { threadId: string; setByRun?: string; reason: string; minutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
     const replay = this.replayed(input.requestKey)
     if (replay) return replay
     const description = this.description(input.reason, 'reason')
     const minutes = monitorMinutes(input.minutes, KEEP_WORKING_DEFAULT_MINUTES)
-    return this.start({ threadId: input.threadId, kind: 'keep_working', description, minutes }, input.requestKey)
+    return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'keep_working', description, minutes }, input.requestKey)
   }
 
   /**
@@ -271,14 +272,14 @@ export class ThreadMonitors {
     return { ...(running ? this.view(running) : known), replayed: true }
   }
 
-  private start(input: { threadId: string; kind: MonitorKind; description: string; command?: string; url?: string; cwd?: string; minutes: number }, requestKey: string | undefined): MonitorView {
+  private start(input: { threadId: string; setByRun?: string; kind: MonitorKind; description: string; command?: string; url?: string; cwd?: string; minutes: number }, requestKey: string | undefined): MonitorView {
     if (this.closed) throw new MonitorInputError('Mousse is shutting down.')
     let job: JobInfo
     let ended = false
     try {
       job = this.jobs.start({
         idPrefix: input.kind === 'background' ? 'bg' : input.kind === 'keep_working' ? 'kw' : 'mon',
-        owner: { kind: 'thread', threadId: input.threadId },
+        owner: { kind: 'thread', threadId: input.threadId, ...(input.setByRun ? { setByRun: input.setByRun } : {}) },
         kind: input.kind,
         label: input.description,
         // The thread's environment, as its caller chose it; the service never falls back to this process's.
@@ -333,7 +334,8 @@ export class ThreadMonitors {
       ...(sent.leftMs !== undefined ? { minutesLeft: wholeMinutes(sent.leftMs) } : {}),
       ...(sent.end ? { end: sent.end } : {}),
       ...(sent.tail !== undefined ? { tail: sent.tail } : {}),
-      attention: sent.attention
+      attention: sent.attention,
+      ...setByRunOf(job)
     }
     try {
       this.deps.post(threadId, payload, `monitor:${job.id}:${sent.notice}`)
@@ -442,7 +444,7 @@ export class ThreadMonitors {
     let told = 0
     for (const row of leftovers) {
       if (this.deps.threadExists && !this.deps.threadExists(row.threadId)) continue
-      const payload: MonitorEventPayload = { kind: 'monitor_event', monitorId: row.id, monitorKind: row.kind, description: row.description, events: [], end: { reason: 'restart' }, attention: 'needed' }
+      const payload: MonitorEventPayload = { kind: 'monitor_event', monitorId: row.id, monitorKind: row.kind, description: row.description, events: [], end: { reason: 'restart' }, attention: 'needed', ...(row.setByRun ? { setByRun: row.setByRun } : {}) }
       try {
         this.deps.post(row.threadId, payload, `monitor:${row.id}:restart`)
         told += 1
@@ -520,7 +522,7 @@ export class ThreadMonitors {
     if (!file) return
     // What runs now, taken when asked: a write that waits behind another still writes what ran then, never what a
     // `close()` in between left (nothing), so a restart still tells those threads.
-    const running: RecordRow[] = this.own().filter((job) => job.kind !== 'keep_working').map((job) => ({ id: job.id, threadId: threadOf(job), kind: job.kind as MonitorKind, description: job.label }))
+    const running: RecordRow[] = this.own().filter((job) => job.kind !== 'keep_working').map((job) => ({ id: job.id, threadId: threadOf(job), kind: job.kind as MonitorKind, description: job.label, ...setByRunOf(job) }))
     this.writing = this.writing.then(async () => {
       // The last run's leftovers are read only once the old record is loaded, which every write waits for.
       const rows: RecordRow[] = [...this.leftovers, ...running]
@@ -539,6 +541,8 @@ export class ThreadMonitors {
 }
 
 const threadOf = (job: JobInfo): string => (job.owner as Extract<JobOwner, { kind: 'thread' }>).threadId
+/** The run that started it, which its notices name. */
+const setByRunOf = ({ owner }: JobInfo): { setByRun?: string } => (owner.kind === 'thread' && owner.setByRun ? { setByRun: owner.setByRun } : {})
 
 const KINDS: ReadonlySet<string> = new Set<MonitorKind>(['command', 'url', 'background'])
 
@@ -549,7 +553,7 @@ function parseRecord(text: string): RecordRow[] {
     return parsed.monitors.flatMap((row): RecordRow[] => {
       const value = row as Partial<RecordRow> | null
       if (!value || typeof value.id !== 'string' || typeof value.threadId !== 'string' || typeof value.kind !== 'string' || !KINDS.has(value.kind)) return []
-      return [{ id: value.id, threadId: value.threadId, kind: value.kind, description: typeof value.description === 'string' ? value.description : '' }]
+      return [{ id: value.id, threadId: value.threadId, kind: value.kind, description: typeof value.description === 'string' ? value.description : '', ...(typeof value.setByRun === 'string' ? { setByRun: value.setByRun } : {}) }]
     })
   } catch {
     return []

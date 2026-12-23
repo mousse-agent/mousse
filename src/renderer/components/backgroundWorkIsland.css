@@ -5,8 +5,9 @@
  * works (only in the open list), a timed wake-up's ring empties as it nears.
  */
 
-/* Takes no room: the capsule floats over the transcript a small gap above the composer, so the transcript, its fade and
-   Go to latest stay where they are and the chat scrolls on beneath it. */
+/* Takes no room in the composer's stack: the capsule floats over the transcript a small gap above the composer, so the
+   transcript, its fade and Go to latest stay where they are and the chat scrolls on beneath it. Only the transcript's end
+   moves up by what the capsule covers (composer-pill-room.ts), so the last row is clear of it. */
 .bgi-slot {
   position: relative;
   height: 0;
