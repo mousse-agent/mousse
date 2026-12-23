@@ -1,6 +1,6 @@
 import { approvalWorker } from './support/approvalWorker'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -17,6 +17,7 @@ import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
 import { parseModelCatalog, type ModelCatalog } from '../src/shared/modelCatalog'
 import { fakeDelivery } from './support/deliveryControl'
+import { saveClaudeSession, savedClaudeSession } from './support/claudeSessions'
 
 /** No catalog models: a test that checks older models passes its own made-up catalog. */
 const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
@@ -67,7 +68,8 @@ function fixture(
     questions,
     runAuth,
     setLaunch: (next: { args?: string[]; env?: Record<string, string> }) => { launch = { binaryPath: binary, ...next } },
-    settings: () => JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'))
+    settings: () => JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8')),
+    session: (threadId = 'thread') => savedClaudeSession(directory, threadId)
   }
 }
 /** A single request on `claude:cli`, as the runner sends it (`ClaudeSubscriptionProviderService.oneShotTransport`). */
@@ -149,10 +151,7 @@ describe('Claude Subscription native provider', () => {
       }
     })
     saveKey('original-fixture-key')
-    writeFileSync(f.settingsPath, JSON.stringify({
-      ...f.settings(),
-      sessions: { thread: { sessionId: 'vendor-session', cwd: f.home, headEntryId: history } }
-    }))
+    saveClaudeSession(dirname(f.settingsPath), 'thread', { sessionId: 'vendor-session', cwd: f.home, headEntryId: history })
     const service = f.openService()
     try {
       const send = service.chat({ ...chatInput(f.home), headEntryId: history, history })
@@ -167,7 +166,7 @@ describe('Claude Subscription native provider', () => {
       const transcript: unknown[] = []
       for await (const message of prompt as AsyncIterable<unknown>) transcript.push(message)
       expect(JSON.stringify(transcript)).toContain(history)
-      expect(f.settings().sessions.thread).toMatchObject({
+      expect(f.session()).toMatchObject({
         sessionId: 'replacement-session',
         credentialIdentity: expect.any(String)
       })
@@ -299,7 +298,7 @@ describe('Claude Subscription native provider', () => {
       },
       result
     ]
-    const { service, home, settings } = fixture((input) => {
+    const { service, home, settings, session } = fixture((input) => {
       inputs.push(input)
       return fakeQuery(events)
     })
@@ -310,7 +309,7 @@ describe('Claude Subscription native provider', () => {
     expect(onTool).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'start', toolName: 'Read' })
     )
-    expect(settings().sessions.thread.headEntryId).toBeUndefined()
+    expect(session().headEntryId).toBeUndefined()
     service.commitConversation('thread', 'canonical history')
     await service.chat({ ...chatInput(home), headEntryId: 'canonical history', history: 'canonical history' })
     expect(inputs[1].options.resume).toBe('vendor-session')
@@ -335,7 +334,7 @@ describe('Claude Subscription native provider', () => {
   it('/compact resumes the saved session with the focus, returns a checkpoint without mutating settings mid-flight, and adopts rotated sessionId via priorCheckpoint', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
     const boundary = { type: 'system', subtype: 'compact_boundary', session_id: 'compacted-session', compact_metadata: { trigger: 'manual', pre_tokens: 1000 } }
-    const { service, home, settings } = fixture((input) => {
+    const { service, home, session } = fixture((input) => {
       inputs.push(input)
       return fakeQuery(input.prompt === '/compact keep the test names' ? [boundary, { ...result, session_id: 'compacted-session' }] : [result])
     })
@@ -352,7 +351,7 @@ describe('Claude Subscription native provider', () => {
     expect(inputs[1].options.resume).toBe('vendor-session')
     expect(inputs[1].options.model).toBe('sonnet')
     // Settings file is NOT mutated mid-flight; RunEngine publishes the replacement sessionId atomically.
-    expect(settings().sessions.thread.sessionId).toBe('vendor-session')
+    expect(session().sessionId).toBe('vendor-session')
     const denied = await inputs[1].options.canUseTool!('Bash', {}, { signal, suggestions: [], toolUseID: 'x' } as never)
     expect(denied.behavior).toBe('deny')
     // Next turn adopts the published replacement sessionId via priorCheckpoint.
@@ -375,10 +374,9 @@ describe('Claude Subscription native provider', () => {
     await f.service.chat(chatInput(f.home))
     f.service.commitConversation('thread', history)
     await f.service.stop()
-    const state = f.settings()
     if (binding === 'legacy') {
-      delete state.sessions.thread.credentialIdentity
-      writeFileSync(f.settingsPath, JSON.stringify(state))
+      const { credentialIdentity: _unbound, ...session } = f.session()
+      saveClaudeSession(dirname(f.settingsPath), 'thread', session)
     }
     const service = f.openService()
     try {
@@ -459,7 +457,7 @@ describe('Claude Subscription native provider', () => {
   })
   it('a one-shot runs one turn with no tools and no saved session, and returns the answer', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const { service, settings, setLaunch, home } = fixture((input) => {
+    const { service, session, setLaunch, home } = fixture((input) => {
       inputs.push(input)
       return fakeQuery([{ type: 'stream_event', event: {} }, { ...result, result: 'Login redirect fix' }])
     })
@@ -506,7 +504,7 @@ describe('Claude Subscription native provider', () => {
     expect(denied.behavior).toBe('deny')
     expect(onActivity).toHaveBeenCalledTimes(2)
     // No thread session is recorded for it.
-    expect(settings().sessions ?? {}).toEqual({})
+    expect(session()).toBeUndefined()
   })
   it('a single request reads the sign-in as last checked: it never waits for a check that is due', async () => {
     const query = vi.fn(() => fakeQuery([{ ...result, result: 'Login redirect fix' }]))
@@ -742,25 +740,84 @@ describe('Claude Subscription native provider', () => {
       }
     }, 30_000)
   })
+  it('a turn writes its own thread\'s session only, and a damaged one starts over with the history', async () => {
+    const inputs: Array<{ options: Options; prompt: unknown }> = []
+    const f = fixture((input) => { inputs.push(input); return fakeQuery([result]) })
+    const directory = join(dirname(f.settingsPath), 'sessions')
+    await f.service.chat({ ...chatInput(f.home), threadId: 'other' })
+    f.service.commitConversation('other', 'other history')
+    const [otherFile] = readdirSync(directory)
+    const before = [otherFile!, '../settings.json'].map((name) => statSync(join(directory, name), { bigint: true }).ino)
+    await f.service.chat(chatInput(f.home))
+    f.service.commitConversation('thread', 'history')
+    expect([otherFile!, '../settings.json'].map((name) => statSync(join(directory, name), { bigint: true }).ino)).toEqual(before)
+    expect(readdirSync(directory)).toHaveLength(2)
+
+    const own = join(directory, readdirSync(directory).find((name) => name !== otherFile)!)
+    const record = JSON.parse(readFileSync(own, 'utf8')) as { threadId: string; session: Record<string, unknown> }
+    expect(record.session).toMatchObject({ sessionId: 'vendor-session', headEntryId: 'history' })
+    const history = 'what the thread said before'
+    // Cut short, or whole JSON that is not a session: fields a turn, a cut and the usage count read.
+    const damaged = ['{"threadId":', ...[{ turns: {} }, { turns: [null] }, { sessionId: 7 }, { cwd: null }, { fork: { from: 'a' } }, { usageBaseline: { sessionId: 'vendor-session' } }]
+      .map((wrong) => JSON.stringify({ ...record, session: { ...record.session, ...wrong } }))]
+    for (const content of damaged) {
+      writeFileSync(own, content)
+      inputs.length = 0
+      const again = f.openService()
+      await expect(again.chat({ ...chatInput(f.home), headEntryId: 'history', history }), content).resolves.toBeDefined()
+      expect(inputs.map((input) => input.options.resume), content).toEqual([undefined])
+      const sent: unknown[] = []
+      for await (const message of inputs[0]!.prompt as AsyncIterable<unknown>) sent.push(message)
+      expect(JSON.stringify(sent), content).toContain(history)
+      await again.stop()
+    }
+    // The other thread's session, and the same record undamaged, are continued.
+    writeFileSync(own, JSON.stringify(record))
+    inputs.length = 0
+    const again = f.openService()
+    await again.chat({ ...chatInput(f.home), headEntryId: 'history', history })
+    await again.chat({ ...chatInput(f.home), threadId: 'other', headEntryId: 'other history', history: 'other history' })
+    expect(inputs.map((input) => input.options.resume)).toEqual(['vendor-session', 'vendor-session'])
+    await again.stop()
+  })
+  it('a session file that cannot be written fails its turn before anything is sent, and the next turn continues the session', async () => {
+    const inputs: Array<{ options: Options; prompt: unknown }> = []
+    const f = fixture((input) => { inputs.push(input); return fakeQuery([result]) })
+    const directory = join(dirname(f.settingsPath), 'sessions')
+    await f.service.chat(chatInput(f.home))
+    f.service.commitConversation('thread', 'history')
+    // A file where the folder was: nothing can be written in it, on any system.
+    renameSync(directory, `${directory}.away`)
+    writeFileSync(directory, '')
+    await expect(f.service.chat({ ...chatInput(f.home), headEntryId: 'history', history: 'history' })).rejects.toThrow(/EEXIST|ENOTDIR/)
+    expect(inputs).toHaveLength(1)
+    rmSync(directory)
+    renameSync(`${directory}.away`, directory)
+    await f.service.chat({ ...chatInput(f.home), headEntryId: 'history', history: 'history' })
+    expect(inputs.map((input) => input.options.resume)).toEqual([undefined, 'vendor-session'])
+    await f.service.stop()
+  })
   it('resumes a saved session only on the instance that created it', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const { service, home, settings } = fixture((input) => {
+    const { service, home, settings, session } = fixture((input) => {
       inputs.push(input)
       return fakeQuery([result])
     })
     await service.chat({ ...chatInput(home), instanceId: 'claude' })
-    expect(settings().sessions.thread).toMatchObject({ sessionId: 'vendor-session', instanceId: 'claude' })
-    const { credentialIdentity } = settings().sessions.thread
+    expect(session()).toMatchObject({ sessionId: 'vendor-session', instanceId: 'claude' })
+    const { credentialIdentity } = session()
     service.commitConversation('thread', 'history')
     // Another instance never resumes this instance's session.
     await service.chat({ ...chatInput(home), instanceId: 'claude-work', headEntryId: 'history', history: 'history' })
     expect(inputs[1].options.resume).toBeUndefined()
-    expect(settings().sessions.thread.instanceId).toBe('claude-work')
+    expect(session().instanceId).toBe('claude-work')
 
     // A credential-bound session with no instance field belongs to the default instance.
     const directory = join(home, 'providers', 'claude-subscription')
-    const legacy = (session: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-      writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...settings(), ...extra, sessions: { thread: session } }))
+    const legacy = (session: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+      writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...settings(), ...extra }))
+      saveClaudeSession(directory, 'thread', session)
+    }
     legacy({ sessionId: 'old-session', cwd: home, model: 'sonnet', headEntryId: 'history', credentialIdentity })
     const reloaded = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
       launchConfig: () => ({ binaryPath: join(home, 'claude') }),
@@ -1271,7 +1328,7 @@ describe('Claude Subscription native provider', () => {
     await first
   })
   it('does not persist successful-looking sessions after stop', async () => {
-    const { service, home, settings } = fixture(() => {
+    const { service, home, session } = fixture(() => {
       const q = fakeQuery()
       q[Symbol.asyncIterator] = async function* () {
         service.stop()
@@ -1280,7 +1337,7 @@ describe('Claude Subscription native provider', () => {
       return q
     })
     await expect(service.chat(chatInput(home))).rejects.toThrow()
-    expect(settings().sessions).toBeUndefined()
+    expect(session()).toBeUndefined()
   })
   it('cancels a pending permission question on turn abort', async () => {
     const controller = new AbortController()
@@ -1302,7 +1359,7 @@ describe('Claude Subscription native provider', () => {
   })
 
   it('fences a late authentication response after stop', async () => {
-    const { home, settings } = fixture(() => fakeQuery())
+    const { home, session } = fixture(() => fakeQuery())
     let finish!: (value: string) => void
     const query = vi.fn(() => fakeQuery([result]))
     const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
@@ -1319,10 +1376,10 @@ describe('Claude Subscription native provider', () => {
     finish(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     await expect(turn).rejects.toThrow()
     expect(query).not.toHaveBeenCalled()
-    expect(settings().sessions).toBeUndefined()
+    expect(session()).toBeUndefined()
   })
   it('disconnects and dismisses pending permissions during logout', async () => {
-    const { service, home, questions, settings } = fixture((input) => {
+    const { service, home, questions, settings, session } = fixture((input) => {
       const q = fakeQuery()
       q[Symbol.asyncIterator] = async function* () {
         await input.options.canUseTool!('Bash', { command: 'touch file' }, {
@@ -1340,7 +1397,7 @@ describe('Claude Subscription native provider', () => {
     await loggedOut
     expect(questions.listAllPending()).toEqual([])
     // The service drops its sessions; the signed-out flag is the gateway's (and its mirror's), never written here.
-    expect(settings()).toMatchObject({ sessions: {} })
+    expect(session()).toBeUndefined()
     expect(settings().cliDisconnected).toBeUndefined()
   })
   it('interrupts and resumes steering exactly once without replaying the original request', async () => {
@@ -1624,14 +1681,14 @@ it("hides the thread's secrets in its own tools' results before Claude Code keep
 })
 
 it('reports the vendor OAuth refresh lock as recoverable without committing a session', async () => {
-  const { service, home, settings } = fixture(() => fakeQuery([{
+  const { service, home, session } = fixture(() => fakeQuery([{
     ...result, subtype: 'error_during_execution', is_error: true,
     errors: ['Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh.']
   }]))
   await expect(service.chat(chatInput(home))).rejects.toMatchObject({
     code: 'claude_subscription_auth_refresh_busy', errorInfo: { category: 'unavailable', retryable: true }
   })
-  expect(settings().sessions?.thread).toBeUndefined()
+  expect(session()).toBeUndefined()
 })
 
 describe('a plan usage limit (one-shot query)', () => {
