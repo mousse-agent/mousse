@@ -8,7 +8,8 @@
  * to another bot (at once, after the owner's Continue, from another
  * computer), and a wake, a question's default and Resume's retry of those. A held call's result is in
  * botReadOutside.test.ts, how a thread's run remembers the bot's run that sent it in tests/run/botThreadsDaemon.test.ts, a
- * thread's own webhook in tests/run/webhookRootedTools.test.ts.
+ * message to a working thread in tests/run/botThreadTools.test.ts, a thread's message to a bot of another computer in
+ * botMessagesElsewhere.test.ts, a thread's own webhook in tests/run/webhookRootedTools.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { JobThreadView } from '../../src/mms/bots/jobs'

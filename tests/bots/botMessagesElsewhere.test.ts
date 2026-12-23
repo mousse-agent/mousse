@@ -299,6 +299,19 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect(threadTurns()).toEqual([])
   })
 
+  it.each([['a webhook\'s', 'schedule:job-1:webhook:delivery-1', true], ['its schedule\'s', 'schedule:job-1:2026-12-01T00:00:00.000Z', undefined]] as const)(
+    'a message from %s turn starts a turn that is held the same there', async (_whose, clientRequestId, webhookRooted) => {
+      const { runs } = laptop.f
+      const sent = await runs.dispatch({ kind: 'send', threadId: 'desk', clientRequestId, source: 'schedule' })
+      if (sent.status !== 'accepted') throw new Error(sent.reason)
+      runs.markStarting(sent.runId)
+      runs.markRunning(sent.runId)
+      await tell()
+      await flush()
+      expect((threadTurns()[0]!.trigger as { webhookRooted?: true }).webhookRooted).toBe(webhookRooted)
+    }
+  )
+
   describe('a turn a person on a third computer wrote (from)', () => {
     const STUDIO = 'nod_00000000000000000000000002'
     const tellFrom = (requestKey: string) =>
