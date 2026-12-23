@@ -3,7 +3,7 @@
  * output. Both helpers run on a manual clock moved into the caller's renewal window; the
  * helper opens a renewed path (`path.reopen`), the app moves its subscriptions there and new calls with them,
  * keeps the old path for the call still running on it (here only `MOUSSE_NET_ENGINE_PATH_DRAIN_MS`, so the call is
- * cut off), then says `path.reopened` and the old path closes with `PATH_REPLACED`. The cut-off call is collected
+ * cut off), and the old path closes with `PATH_REPLACED`. The cut-off call is collected
  * on the new path; the terminal reads on without a reset.
  *
  * It needs the real helper (`MOUSSE_NET_HELPER`, a debug build: the manual clock is debug-only); without it, a

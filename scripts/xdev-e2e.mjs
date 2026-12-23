@@ -242,9 +242,12 @@ export async function until(check, timeoutMs, every = 100) {
 // ---------------------------------------------------------------------------------------------------------------
 // Pairing, as windows pair
 
+/** The addresses a device offered that wait for Use. */
+const offeredBy = (device) => (device.routes ?? []).filter((route) => route.status === 'offered').map((route) => route.key)
+
 /**
- * While setup runs, says Yes to every computer asking to join, Allow to every relay offered and Use to every address
- * offered, on every computer, as their windows would.
+ * While setup runs, says Yes to every computer asking to join and Use to every address offered, on every computer, as
+ * their windows would.
  */
 function startTapping() {
   const done = new Set()
@@ -257,12 +260,10 @@ function startTapping() {
         const status = answer.result
         const taps = [
           ...(status.approvals ?? []).map((approval) => ['netEngine.approve', { request: approval.request, yes: true }]),
-          ...(status.devices ?? []).flatMap((device) =>
-            (device.relay?.offered ?? []).map((destination) => ['netEngine.relay.allow', { node: device.node, destination }])
-          ),
           ...(status.devices ?? [])
-            .filter((device) => device.offered?.length)
-            .map((device) => ['netEngine.address.use', { node: device.node, _key: device.offered.join(' ') }])
+            .map((device) => ({ node: device.node, _key: offeredBy(device).join(' ') }))
+            .filter(({ _key }) => _key)
+            .map((params) => ['netEngine.address.use', params])
         ]
         for (const [method, params] of taps) {
           const key = `${name} ${method} ${JSON.stringify(params)}`

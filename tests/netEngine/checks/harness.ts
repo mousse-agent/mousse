@@ -825,26 +825,21 @@ export class Fabric {
   }
 
   /**
-   * The grants the helper of `identity` holds, as the fake network lists them: a computer's default profile or a
+   * The grants the helper of `identity` holds, each with the ways its device may use, as the fake network has them: a computer's default profile or a
    * profile an SSH add made there.
    */
   async grantsAt(identity: string): Promise<Array<{ caller: string; grant: number | string; ways: string[] }>> {
     if (!REAL_HELPER)
-      return this.network.grantsAt(identity).map((one) => ({ ...one, ways: this.network.waysOf(one.grant) }))
+      return this.network.grantsAt(identity).map((one) => ({ ...one, ways: this.network.record(identity, one.caller).ways }))
     for (const computer of this.all) {
       const host = computer.mms.getInstallationHost()
       const ids = host ? host.manager.list().map((record) => record.id) : [computer.mms.profileId]
       for (const id of ids) {
         const helper = (await computer.mms.getProfileServices(id)).netEngine.currentHelper()
         if (String(helper?.info.identity ?? '') !== identity) continue
-        const answer = await helper!.request('grants.list')
-        return (answer.grants as Array<{ identity: string; grant: number | string; ways: string[] }>).map(
-          (one) => ({
-            caller: one.identity,
-            grant: one.grant,
-            ways: one.ways
-          })
-        )
+        const { grants } = (await helper!.request('grants.list')) as { grants: Array<{ identity: string; grant: number | string }> }
+        const { peers } = (await helper!.request('peers.list')) as { peers: Array<{ identity: string; ways: string[] }> }
+        return grants.map(({ identity: caller, grant }) => ({ caller, grant, ways: peers.find((peer) => peer.identity === caller)?.ways ?? [] }))
       }
     }
     throw new Error(`no helper is ${identity}`)
