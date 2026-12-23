@@ -348,7 +348,6 @@ export class BrowserHostTransport {
       ? (state.kind === 'agent' || state.kind === 'asked' ? state.runId
         : state.kind === 'human' || state.kind === 'paused' ? state.interrupted : null)
       : null
-    control?.close()
     this.liveTabs = this.liveTabs.filter((tab) => tab.id !== tabId)
     for (const listener of this.personClosedListeners) {
       try {
@@ -357,6 +356,7 @@ export class BrowserHostTransport {
         // A listener failure must not break control acknowledgement.
       }
     }
+    control?.close()
   }
 
   /** Who controls `id` as main may know it: never a run id or another device's connection. */

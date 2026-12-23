@@ -211,7 +211,7 @@ export class AgentBrowser {
   }
 
   private personClosedTab(event: { threadId: string; tabId: string; runId: string | null }): void {
-    const { threadId, tabId, runId } = event
+    const { tabId, runId } = event
     this.downloadsTold.delete(tabId)
     const targeted = [...this.targets].filter(([, target]) => target === tabId).map(([thread]) => thread)
     for (const thread of targeted) this.setTarget(thread, null)
@@ -222,7 +222,9 @@ export class AgentBrowser {
       const using = run.claimed.delete(tabId) || run.seen.delete(tabId)
       if (using || id === runId || targeted.includes(run.threadId)) notified.set(run.threadId, id)
     }
-    if (notified.size === 0 && runId !== null) notified.set(threadId, runId)
+    // An agent that waits on a person there is told by the end of its request.
+    const parked = this.parkedAsks.get(tabId)
+    if (parked) notified.delete(parked.threadId)
     for (const [notifyThread, notifyRun] of notified) {
       try {
         this.onPersonClosed?.({ threadId: notifyThread, tabId, runId: notifyRun })
@@ -858,7 +860,7 @@ export class AgentBrowser {
   private holderNote(caller: AgentBrowserCaller, tabId: string): string | undefined {
     const parked = this.parkedAsks.get(tabId)
     const own = parked?.threadId === caller.threadId && !this.botThread?.(caller.threadId)
-      ? ` If they told you in a message that it is done, or it is no longer needed, take the request back with question_withdraw (questionId ${parked.id}).` : ''
+      ? ` If they told you in a message that it is done, or it is no longer needed, take the request back (questionId ${parked.id}).` : ''
     const holder = this.holder(caller, tabId)
     if (holder === 'asked') return `This tab is waiting for a person to finish a request. Wait until they hand it back, then observe it again.${own}`
     if (holder === 'person') return `A person has taken over this tab. Wait until they hand it back, then observe it again.${own}`

@@ -17,6 +17,7 @@ import type { InboxRecord } from './types'
  * - `dismissed`: the person closed it without answering; the agent is told the same way;
  * - `withdrawn`: the agent no longer needs it;
  * - `closed`: the thread was stopped, archived or deleted, or the browser tab it asked about is gone (`close_reason`).
+ *   The agent is told only of a tab that closed by itself (`tab_closed`): a sign-in window often closes once it is done.
  *
  * A request for a step in the thread's browser (`browser_request_human`) is such a question too (`UserQuestion.browser`).
  */
@@ -34,13 +35,13 @@ export interface OpenQuestionRecord {
   answers: UserQuestionAnswers | null
   answeredBy: AnsweredBy | null
   closeReason: string | null
-  /** The inbox row that carries the answer or the dismissal to the agent. */
+  /** The inbox row that carries the answer, the dismissal or the closed tab to the agent. */
   inboxId: string | null
   createdAt: string
   settledAt: string | null
 }
 
-/** What the inbox row of an answered or dismissed open question carries (a `reconcile_notice`). */
+/** What the inbox row of a settled open question carries (a `reconcile_notice`). */
 export interface QuestionAnswerPayload {
   kind: 'question_answer'
   requestId: string
@@ -50,6 +51,8 @@ export interface QuestionAnswerPayload {
   answered: AnsweredQuestion[]
   /** The person closed the question without answering. */
   dismissed?: true
+  /** Its browser tab closed first (`tab_closed`): nobody said whether the step is done. */
+  tabClosed?: true
   /** The question asked for a step in this browser tab (`UserQuestion.browser`). */
   tabId?: string
 }
@@ -133,7 +136,7 @@ export class OpenQuestions {
     })
   }
 
-  /** Closes these questions, nothing being left to act on an answer. Returns the ones that were open. */
+  /** Closes these questions; the agent goes on from a tab that closed, and hears of no other reason. Returns the ones that were open. */
   close(questions: readonly Pick<OpenQuestionRecord, 'requestId'>[], reason: OpenQuestionCloseReason): OpenQuestionRecord[] {
     return this.db.transaction(() => {
       const at = this.now()
@@ -143,6 +146,9 @@ export class OpenQuestions {
           .statement("UPDATE open_questions SET status = 'closed', close_reason = ?, settled_at = ? WHERE request_id = ? AND status = 'open'")
           .run(reason, at, requestId)
         if (Number(result.changes) !== 1) continue
+        if (reason === 'tab_closed') {
+          this.db.statement('UPDATE open_questions SET inbox_id = ? WHERE request_id = ?').run(this.tell(this.get(requestId)!, null, { tabClosed: true }), requestId)
+        }
         const record = this.get(requestId)!
         this.event('question.closed', record, { reason })
         closed.push(record)
@@ -161,24 +167,29 @@ export class OpenQuestions {
       const current = this.get(requestId)
       if (!current) return { ok: false, reason: 'unknown' }
       if (current.status !== 'open') return { ok: false, reason: current.status === 'answered' || current.status === 'dismissed' ? 'already_answered' : 'cancelled', record: current }
-      const tabId = current.questions[0]?.browser?.tabId
-      const payload: QuestionAnswerPayload = {
-        kind: 'question_answer',
-        requestId,
-        questionIds: current.questions.map((question) => question.id),
-        answered: answered ?? current.questions.map((question) => ({ prompt: question.prompt, chosen: [] })),
-        ...(status === 'dismissed' ? { dismissed: true as const } : {}),
-        ...(tabId ? { tabId } : {})
-      }
-      const row = this.inbox.append({ threadId: current.threadId, runId: current.runId, kind: 'reconcile_notice', payload })
+      const inboxId = this.tell(current, answered, status === 'dismissed' ? { dismissed: true } : {})
       const result = this.db
         .statement('UPDATE open_questions SET status = ?, answers = ?, answered_by = ?, inbox_id = ?, settled_at = ? WHERE request_id = ? AND status = \'open\'')
-        .run(status, answers ? stableStringify(answers) : null, stableStringify(answeredBy), row.inboxId, this.now(), requestId)
+        .run(status, answers ? stableStringify(answers) : null, stableStringify(answeredBy), inboxId, this.now(), requestId)
       if (Number(result.changes) !== 1) throw new Error(`open question ${requestId} changed while it was answered`)
       const record = this.get(requestId)!
-      this.event(status === 'answered' ? 'question.answered' : 'question.dismissed', record, { inboxId: row.inboxId })
+      this.event(status === 'answered' ? 'question.answered' : 'question.dismissed', record, { inboxId })
       return { ok: true, record }
     })
+  }
+
+  /** Writes the inbox row that tells the agent how its question ended, and returns its id. */
+  private tell({ requestId, threadId, runId, questions }: OpenQuestionRecord, answered: AnsweredQuestion[] | null, how: Pick<QuestionAnswerPayload, 'dismissed' | 'tabClosed'>): string {
+    const tabId = questions[0]?.browser?.tabId
+    const payload: QuestionAnswerPayload = {
+      kind: 'question_answer',
+      requestId,
+      questionIds: questions.map((question) => question.id),
+      answered: answered ?? questions.map((question) => ({ prompt: question.prompt, chosen: [] })),
+      ...how,
+      ...(tabId ? { tabId } : {})
+    }
+    return this.inbox.append({ threadId, runId, kind: 'reconcile_notice', payload }).inboxId
   }
 
   private event(type: string, record: OpenQuestionRecord, payload: Record<string, unknown> = {}): void {

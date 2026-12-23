@@ -80,7 +80,10 @@ describe('a step a thread asks a person to do in its browser', () => {
     const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => ({ id }) })
     // Wired as the profile does (`MmsProfileServices.agentBrowser`).
     const asks = threadBrowserAsks({ questions: d.questions, browser: () => browser, hostAttached: () => transport.attached, answer: (record) => d.orch.answerBrowserStep(record), close: (threadId, reason, only) => d.orch.closeOpenQuestions(threadId, reason, only) })
-    browser = new AgentBrowser({ host: transport, parkHumanAsk: asks.park, onParkedAskEnded: asks.ended })
+    browser = new AgentBrowser({
+      host: transport, parkHumanAsk: asks.park, onParkedAskEnded: asks.ended,
+      onPersonClosed: ({ threadId, runId }) => { d.engine.inbox.append({ threadId, runId, kind: 'reconcile_notice', payload: { text: 'A person closed the browser tab you were using.' } }) }
+    })
     d.orch.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
       if (event.type === 'run.status' && TERMINAL_RUN_STATUSES.has(run.status)) browser.runEnded(run.runId)
@@ -228,7 +231,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(w.runtimes.get(w.thread.id)!.activity).toBe('awaiting_input')
     // The tab is not the agent's yet, and says how to change that.
     const later = { threadId: w.thread.id, runId: 'later' }
-    expect(await w.browser.observe(later, 'tab-1', { mayAct: true, signal: never })).toMatchObject({ actionable: false, note: expect.stringContaining(`question_withdraw (questionId ${id})`) })
+    expect(await w.browser.observe(later, 'tab-1', { mayAct: true, signal: never })).toMatchObject({ actionable: false, note: expect.stringContaining(`take the request back (questionId ${id})`) })
     await expect(w.browser.close(later, 'tab-1', never)).rejects.toMatchObject({ code: 'refused' })
     expect(w.d.orch.mcpToolHost().withdrawQuestion!(w.thread.id, id)).toBe(true)
     expect(w.control().current.kind).toBe('idle')
@@ -237,16 +240,34 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(await w.next()).toBeUndefined()
   })
 
-  it('closed with its tab: the card goes, the thread says why, and no turn starts', async () => {
+  it.each([
+    ['by itself', (w: ReturnType<typeof world>) => w.transport.controls.reconcile([])],
+    ['by a person', (w: ReturnType<typeof world>) => w.transport.notifyPersonClosed(w.thread.id, 'tab-1')]
+  ])('its tab closed %s: the card goes without a word to the person, and the agent is told once to look and go on', async (_how, close) => {
     const w = world()
     const id = await w.asked()
     w.tabs.splice(0)
-    w.transport.controls.reconcile([])
+    close(w)
     expect(w.cards()).toEqual([])
     expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'tab_closed' })
-    // A warning is a line people see; Mousse's other lines are kept for agents.
-    expect(w.notes()).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because its browser tab closed.` })
-    expect(await w.next()).toBeUndefined()
+    expect(w.notes().filter((note) => note.kind === 'warning')).toEqual([])
+    const told = await w.next()
+    expect(told).toContain('The step may be done')
+    expect(told).toContain('browser_tabs')
+    expect(told).not.toContain('A person closed the browser tab')
+    await expect(w.answer(id, 'done')).resolves.toMatchObject({ ok: false, reason: 'cancelled' })
+  })
+
+  it('a person closing the tab while the turn that asked still runs is told to the agent once', async () => {
+    const w = world()
+    let endTurn!: () => void
+    w.held.turn = new Promise((resolve) => { endTurn = resolve })
+    await w.send('please sign in')
+    await waitFor(() => w.results.length === 1, 'the request')
+    w.transport.notifyPersonClosed(w.thread.id, 'tab-1')
+    expect(w.d.engine.inbox.listForThread(w.thread.id)).toMatchObject([{ payload: { kind: 'question_answer', tabClosed: true } }])
+    endTurn()
+    await w.idle()
   })
 
   it.each([
