@@ -4,6 +4,7 @@ import { isQualifiedId } from '../../shared/threadRef'
 import { applyOperationEvent, isActive, newOperationState, type GitOperationState } from '../components/git/gitOperationLogic'
 import { gitErrorCode } from '../components/sideCard/gitSectionLogic'
 import { errorText } from '../lib/errorText'
+import { sourceControlClient } from '../lib/sourceControl'
 
 /**
  * The Git action each folder is running or has just ended, followed live. The daemon sends events
@@ -24,8 +25,8 @@ interface GitOperationStoreState {
   waiting: Record<string, GitOperationState[]>
 }
 
-/** What a followed action is about, for its cancel: a thread's own worktree, or else a project's folder. */
-export type GitOperationOwner = Pick<GitOperationState, 'threadId' | 'projectId'>
+/** What a followed action is about, for its cancel: a thread's own worktree, or else a project's folder; a clone's computer. */
+export type GitOperationOwner = Pick<GitOperationState, 'threadId' | 'projectId' | 'computer'>
 
 /**
  * The owner a followed action of this scope names to the daemon: the thread when the folder is its own
@@ -99,6 +100,7 @@ export function beginGitOperation(path: string, kind: GitOperationKind, now: num
   const operationId = crypto.randomUUID()
   const action = {
     ...newOperationState(operationId, kind, now),
+    ...(owner?.computer === undefined ? {} : { computer: owner.computer }),
     ...(owner?.threadId ? { threadId: owner.threadId } : owner?.projectId ? { projectId: owner.projectId } : {})
   }
   useGitOperationStore.setState((state) => {
@@ -107,6 +109,21 @@ export function beginGitOperation(path: string, kind: GitOperationKind, now: num
     return { ...state, operations: { ...state.operations, [path]: action } }
   })
   return operationId
+}
+
+/** The computer a clone runs on has an older Mousse: no event will come, and it cannot be cancelled. */
+export function reportsNoProgress(operationId: string): void {
+  patchById(operationId, (action) => ({ ...action, phase: 'running', cancellable: false, cancelling: false, reportsNothing: true }))
+}
+
+/** Stops a clone. Pressed before its computer has begun it, the cancel is sent again until it has. */
+async function cancelClone(computer: string, operationId: string, key: string): Promise<{ cancelled: boolean }> {
+  for (;;) {
+    const answer = await sourceControlClient.cancelClone(computer, operationId)
+    const now = useGitOperationStore.getState().operations[key]
+    if (answer.cancelled || now?.operationId !== operationId || now.phase !== 'starting') return answer
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
 }
 
 /** Records how the request ended. The daemon's own last event usually got here first. */
@@ -131,7 +148,9 @@ export async function cancelGitOperation(path: string): Promise<void> {
   if (!state || !isActive(state) || !state.cancellable || state.cancelling) return
   patchById(state.operationId, (action) => ({ ...action, cancelling: true }))
   try {
-    const { cancelled } = state.threadId
+    const { cancelled } = state.computer !== undefined
+      ? await cancelClone(state.computer, state.operationId, path)
+      : state.threadId
       ? await window.mousse.git.cancelOperation(state.operationId, state.threadId)
       : state.projectId
         ? await window.mousse.git.cancelOperation(state.operationId, undefined, state.projectId)

@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GitHubService } from '../../../../src/mms/git/GitHubService'
 import { GitHubAccount } from '../../../../src/mms/git/GitHubAccount'
+import type { GitOperationEvent } from '../../../../src/shared/types'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { cleanupAll, homeOf, linked } from './routerFixture'
 
@@ -44,7 +45,7 @@ describe('Clone on another computer', () => {
     const cloned = cloneMakesFolder()
     const destination = join(folder, 'web-app')
     const result = await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path: destination })
-    expect(cloned).toHaveBeenCalledWith({ repository: 'acme/web-app', destination: expect.any(String) }, expect.objectContaining({ via: 'device' }))
+    expect(cloned).toHaveBeenCalledWith({ repository: 'acme/web-app', destination: expect.any(String) }, expect.objectContaining({ via: 'device' }), expect.anything())
     expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('cloned')
     expect(result.project.id).toBe(t.qualified(result.project.id.split(':').pop()))
     expect(t.owner.projects.listProjects().map((project) => project.path)).toContain(destination)
@@ -58,10 +59,53 @@ describe('Clone on another computer', () => {
     ))
     const path = join(folder, 'clone-failed')
     const refused = await t.refused(t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path }))
-    expect(refused).toMatchObject({ code: 'clone_failed', message: expect.stringContaining('The requested URL returned error: 403') })
-    expect(refused.message).not.toContain(credential)
+    expect(refused).toMatchObject({ code: 'clone_failed', details: { reason: 'no_access', gitOutput: [expect.stringContaining('The requested URL returned error: 403')] } })
+    expect(JSON.stringify([refused.message, refused.details])).not.toContain(credential)
     expect(existsSync(path)).toBe(false)
     expect(cloned).toHaveBeenCalledOnce()
+  }, 60_000)
+
+  /** A clone on the owner that has downloaded 40% and goes on until it is stopped. */
+  const cloneHangs = () =>
+    vi.spyOn(GitHubService.prototype, 'cloneRepository').mockImplementation(async (input, _user, follow) => {
+      mkdirSync(input.destination, { recursive: true })
+      follow?.onLine?.({ text: 'Receiving objects:  40% (4/10), 2.00 MiB | 1.00 MiB/s', transient: true })
+      await new Promise((_resolve, reject) => follow!.signal!.addEventListener('abort', () => reject(new Error('stopped')), { once: true }))
+      return input.destination
+    })
+  const windowThatListens = (id: string) => {
+    const heard: GitOperationEvent[] = []
+    const connection = { ...t.connection(id), emitConnectionEvent: async (type: string, data: unknown) => { if (type === 'git.operation') heard.push((data as { event: GitOperationEvent }).event) } }
+    return { heard, connection }
+  }
+
+  it('reports where it is to the window that started it alone, which alone can cancel it, and leaves no folder', async () => {
+    cloneHangs()
+    const mine = windowThatListens('window-clone')
+    const other = windowThatListens('window-other')
+    const parent = join(folder, 'followed')
+    mkdirSync(parent)
+    const params = { node: t.node, provider: 'github', repository: 'acme/web-app', path: join(parent, 'web-app'), operationId: 'clone-1' }
+    const ended = t.refused(t.dispatch('sourceControl.clone', params, mine.connection))
+    await vi.waitFor(() => expect(mine.heard.at(-1)?.progress).toEqual({ stage: 'downloading', percent: 40, receivedBytes: 2 * 1024 ** 2, bytesPerSecond: 1024 ** 2 }), { timeout: 15_000 })
+    const cancel = { node: t.node, operationId: 'clone-1' }
+    expect(await t.dispatch('sourceControl.cancelClone', cancel, other.connection)).toEqual({ cancelled: false })
+    expect(await t.dispatch('sourceControl.cancelClone', cancel, mine.connection)).toEqual({ cancelled: true })
+    expect((await ended).code).toBe('git_cancelled')
+    expect(readdirSync(parent)).toEqual([])
+    expect(other.heard).toEqual([])
+  }, 60_000)
+
+  it('refuses a followed clone before it starts when that computer is too old, and still runs it unfollowed', async () => {
+    const cloned = cloneMakesFolder()
+    const client = t.client()
+    const versions = client.versions.bind(client)
+    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({ ...await versions(node, session), 'sourceControl.clone': 2 }))
+    const params = { node: t.node, provider: 'github', repository: 'acme/web-app', path: join(folder, 'older', 'web-app') }
+    expect((await t.refused(t.dispatch('sourceControl.clone', { ...params, operationId: 'clone-2' }))).code).toBe('computer_outdated')
+    expect(cloned).not.toHaveBeenCalled()
+    await t.dispatch('sourceControl.clone', params)
+    expect(existsSync(join(folder, 'older', 'web-app', 'README.md'))).toBe(true)
   }, 60_000)
 
   it("refuses a folder in the owner's data folder or one that is not empty, and makes nothing", async () => {
