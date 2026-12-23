@@ -14,6 +14,7 @@ import {
 import type { SubagentHoldReason } from '../../../shared/subagents'
 import { BOT_WORK_ROW_SQL } from './botWork'
 import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation, shareReviewReply } from './forkedSubagent'
+import { isRemoteStandIn } from './remoteSubagents'
 import { FOLLOW_UP_SOURCES } from './sources'
 
 /**
@@ -264,11 +265,13 @@ export function isResultRun(run: RunRecord, ownRunId: string): boolean {
  * (issue #142): the turn that reads their results, after later tasks' runs, is how that task ends. So does a task
  * whose thread was woken once the next task's run was made (`WAKE_SOURCES`): work it left running (a Claude
  * background helper, a monitor, a background command) told the subagent it ended, and the turn that answers that
- * notice, even one Claude folded into the next task's turn, is how the task ends.
+ * notice, even one Claude folded into the next task's turn, is how the task ends. A task on another computer publishes
+ * what that computer sent, which its own run holds, never another turn of its stand-in here.
  */
 export function latestResultRun(store: RunStore, delegation: Pick<DelegationRecord, 'childThreadId' | 'childRunId'>): RunRecord | null {
   const runs = store.listRuns(delegation.childThreadId)
   const own = runs.find((run) => run.runId === delegation.childRunId)
+  if (own && isRemoteStandIn(store, delegation.childThreadId)) return isResultRun(own, own.runId) ? own : null
   const nextTask = own ? nextTaskOrdinal(store, delegation.childThreadId, own.ordinal) : undefined
   const part = own && nextTask !== undefined ? runs.filter((run) => run.ordinal >= own.ordinal && run.ordinal < nextTask) : undefined
   const wokenLater = nextTask !== undefined && runs.some((run) => run.ordinal > nextTask && WAKE_SOURCES.has(run.source))

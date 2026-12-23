@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A message one agent sends another thread now goes into the reply that thread is writing, instead of waiting for it to end. It never cuts off a running command, and an agent can still ask to wait its turn.
+- An agent's note to a subagent on another of your computers now reaches that subagent while it works. Before, a note to all subagents started a stray turn on this computer, whose words could come back as the subagent's answer.
 - Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.
 - For agents and bots to work with threads or schedules on another of your computers, both computers now need this version.
 - Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.

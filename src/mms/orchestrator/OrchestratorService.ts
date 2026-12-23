@@ -8547,7 +8547,8 @@ export class OrchestratorService extends EventEmitter {
     if (bot && options.clientRequestId.startsWith(OWNER_ASK_REQUEST_PREFIX)) bot = this.limitOwnerAskLaunch(options.clientRequestId, bot)
     // A steer settles what waits on the owner there (a question, an approval): a bot leaves those to them, with the same
     // words as a message it may not send.
-    if (bot && this.awaitsAnswer(threadId)) return { status: 'rejected', reason: 'questions_pending' }
+    // An agent on another computer can't see what waits here, so its note never settles it either.
+    if ((bot || (options.actor.remote && !engine.store.getReceipt(options.clientRequestId))) && this.awaitsAnswer(threadId)) return { status: 'rejected', reason: 'questions_pending' }
     // Only into the turn itself: a run whose answer is already complete would take the text as the thread's next turn
     // instead, so it is refused and the caller sends it as a message (a retry of an accepted steer still replays).
     if (options.joinOnly && this.turnInputClosed(threadId, runId) && !engine.store.getReceipt(options.clientRequestId))
@@ -11830,7 +11831,7 @@ export class OrchestratorService extends EventEmitter {
       const name = remote.computerName(first.node)
       const open = bindings.find((binding) => binding.state === 'starting' || binding.state === 'running')
       if (open?.waitingInput) return refuse('needs_answer', `"${target.title}" is waiting for an answer on ${name}; the user answers it there.`)
-      if (open) return refuse('subagent_busy', `"${target.title}" is still working on ${name}. Wait for its result, then continue it.`)
+      if (open) return refuse('subagent_busy', `"${target.title}" is still working on ${name}. Wait for its result, then continue it, or send it a note (thread_send with intent "note"), which goes into the turn it runs now.`)
       const unreached = await this.remoteFirstRead(first.node)
       if (unreached) return refuse(unreached.code, unreached.message)
     }

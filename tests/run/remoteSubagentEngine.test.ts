@@ -12,6 +12,7 @@ import { RUN_MIGRATIONS } from '../../src/mms/run/db/migrations'
 import type { RemoteDelegationTarget } from '../../src/mms/run/RunEngine'
 import { RemoteSubagentRecords } from '../../src/mms/run/delegation/remoteSubagents'
 import type { RunStore } from '../../src/mms/run/RunStore'
+import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
 const REMOTE: RemoteDelegationTarget = {
@@ -91,6 +92,52 @@ describe('remote subagent tasks in the engine (issue #469)', () => {
     expect(f.engine.remoteSubagents.get(next.delegationId)).toMatchObject({ remoteThreadId: 'far-thread', remoteRunId: null, state: 'starting' })
     expect(await f.engine.requestRemoteFollowUp(request)).toMatchObject({ delegationId: next.delegationId, replayed: true })
     expect(f.engine.remoteSubagents.listForChildThread(first.childThreadId)).toHaveLength(2)
+  })
+
+  // A stand-in has no turn of its own: whatever reaches it must not start one, end its task or answer for it.
+  describe('nothing but its computer\'s run speaks for a remote task', () => {
+    const working = async () => {
+      f = delegationFixture()
+      f.engine.reconcileOnBoot()
+      const parent = await f.runningRun('parent')
+      const task = await f.delegate(parent.runId, 'call-1', { remote: REMOTE, title: 'Mac tester' })
+      f.engine.remoteSubagents.update(task.delegationId, { remoteThreadId: 'far-thread', remoteRunId: 'far-run-1', state: 'running' })
+      return { parent, task }
+    }
+    /** A turn a stand-in got before it could not: run by an older version, it is in the store. */
+    const strayTurn = (threadId: string) => {
+      const run = f.store.createRun({ threadId, source: 'wake', clientRequestId: 'wake:stray' })
+      f.engine.markStarting(run.runId)
+      return f.engine.markRunning(run.runId)
+    }
+
+    it('a note left on its stand-in starts no turn there', async () => {
+      const { task } = await working()
+      postNote(f.engine, 'note-1', { kind: 'agent_note', senderThreadId: 'parent', senderRunId: 'r', senderTitle: null, senderAccess: 'agent', from: 'parent', text: 'use v2', attention: 'needed' }, task.childThreadId)
+      f.reconciler.runOnce()
+      expect(f.store.listRuns(task.childThreadId).map((run) => run.runId)).toEqual([task.childRunId])
+      // Nor does it hold the task's result back.
+      await f.engine.settleRemoteRun(task.childRunId, 'completed', undefined, 'All 40 tests pass.')
+      expect(f.engine.delegations.get(task.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'All 40 tests pass.' } })
+    })
+
+    it('a Stop of another turn on its stand-in leaves the task running; one of the subagent still ends it', async () => {
+      const { task } = await working()
+      const stray = strayTurn(task.childThreadId)
+      expect(f.engine.stopSubtree({ threadId: task.childThreadId, runId: stray.runId, reason: 'agent' })).toMatchObject({ status: 'stopped', delegations: [], cancelledRuns: [], activeRuns: [{ runId: stray.runId }] })
+      expect(f.engine.getRun(task.childRunId)!.status).toBe('queued')
+      expect(f.engine.delegations.get(task.delegationId)!.status).toBe('running')
+      expect(f.engine.stopSubtree({ threadId: task.childThreadId, reason: 'agent' })).toMatchObject({ status: 'stopped', delegations: [task.delegationId] })
+      expect(f.engine.getRun(task.childRunId)!.status).toBe('cancelled')
+    })
+
+    it('its result is what that computer sent, never the words of another turn on its stand-in', async () => {
+      const { task } = await working()
+      const stray = strayTurn(task.childThreadId)
+      f.engine.markTerminal(stray.runId, 'completed', undefined, 'I have no such file here.')
+      await f.engine.settleRemoteRun(task.childRunId, 'completed', undefined, 'All 40 tests pass.')
+      expect(f.engine.delegations.get(task.delegationId)).toMatchObject({ status: 'result_available', result: { runId: task.childRunId, text: 'All 40 tests pass.' } })
+    })
   })
 })
 

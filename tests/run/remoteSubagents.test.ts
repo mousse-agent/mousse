@@ -153,6 +153,23 @@ describe('remote subagents (issue #469)', () => {
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
   })
 
+  it('work for one that is busy there is refused with what does reach it, and starts nothing in its thread here', async () => {
+    const { d, parent, steps, out, say, startOnMac, mac } = remoteWorld()
+    steps['go'] = async (tools, input) => {
+      out.started = await startOnMac(tools, 'Mac tester')
+      const child = String(out.started!.childThreadId)
+      out.more = await tools.continueSubagent({ subagent: 'Mac tester', prompt: 'And iOS' } as never, { toolCallId: 'more' }) as Json
+      // Another thread of the family sends its work to the thread here by id.
+      out.sibling = await d.orch.mcpToolHost().sendToThread!(child, { content: 'And iOS' }, { clientRequestId: 'thread_send:x:1', actor: { threadId: parent.id, runId: input.runId, toolCallId: 'x' }, joinRunning: true })
+        .then((value) => value as unknown as Json, (error: { code?: string }) => ({ code: error.code }))
+      expect(d.engine.store.listRuns(child)).toHaveLength(1)
+    }
+    await say('go')
+    expect(out.more).toMatchObject({ code: 'subagent_busy', message: expect.stringContaining('intent "note"') })
+    expect(out.sibling).toMatchObject({ code: 'runs_on_other_computer' })
+    expect(mac.methods().filter((method) => method === 'orchestrator.send')).toHaveLength(1)
+  })
+
   it('keeps the selected model and effort when remote setup is retried', async () => {
     const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
     mac.snapshots = [snapshot({ models: { entries: [model('opus', { capabilities: { efforts: ['high'], images: false } })], source: 'live' } })]

@@ -1662,7 +1662,8 @@ un_time_limits). */
    * Anything admitted after the transaction (a fresh message to a subagent the Stop has not reached)
    * carries the new generation, is not in the set and survives. The caller then aborts the active
    * runs locally, removes the queue entries of the subtree (`StopResult.threads`) and stops provider
-   * background work. A stale `runId` (not the thread's active run) is ignored without cascading; a
+   * background work. A Stop that names a turn of a remote subagent's stand-in which is no task's leaves the tasks there
+   * alone: they run on another computer. A stale `runId` (not the thread's active run) is ignored without cascading; a
    * repeat of `clientRequestId` returns the first result (a Stop aimed at a run keeps the id itself as
    * its receipt key, as it always did, so another command cannot reuse it; a Stop of a thread has the
    * thread-scoped `stopReceiptKey`).
@@ -1694,7 +1695,10 @@ un_time_limits). */
       const generations = bumpStopGenerations(this.store, threads, now)
 
       // Delegations first, top down: a thread is never judged idle while a task into it is still running.
-      const running = this.runningDelegationsInto(threads).sort((a, b) => depths.get(a.childThreadId)! - depths.get(b.childThreadId)!)
+      const elsewhere = request.runId && !this.remoteSubagents.getByChildRun(request.runId)
+        ? new Set(this.remoteSubagents.listForChildThread(threadId).map((task) => task.childRunId))
+        : new Set<string>()
+      const running = this.runningDelegationsInto(threads).filter((delegation) => !elsewhere.has(delegation.childRunId)).sort((a, b) => depths.get(a.childThreadId)! - depths.get(b.childThreadId)!)
       for (const delegation of running) {
         // The owner's notice goes in first: leaving `running` re-evaluates the owner's own held tasks at once,
         // and an owner that has not read the notice yet must still count as busy, or its task would publish the
@@ -1738,7 +1742,7 @@ un_time_limits). */
           continue
         }
         if (run.status === 'queued') {
-          if (this.survivesStop(run, request.clearQueue === true)) continue
+          if (elsewhere.has(run.runId) || this.survivesStop(run, request.clearQueue === true)) continue
           if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: stopBy ?? 'user' }, claimed))
             cancelledRuns.push({ threadId: run.threadId, runId: run.runId })
           continue

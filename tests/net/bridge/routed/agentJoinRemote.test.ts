@@ -198,4 +198,23 @@ describe('work an agent sends a thread that is writing a reply on another comput
     expect(w.sends()[0]).not.toHaveProperty(ROUTED_AGENT_JOIN_KEY)
     await ranNext(w, sent, 'accept_edits')
   }, 60_000)
+
+  it('what a webhook started waits there for a turn of its own', async () => {
+    const w = await working()
+    vi.spyOn(callerOrch(), 'webhookRooted').mockReturnValue(true)
+    const sent = await w.send({ content: 'do more' })
+    expect(w.sends()[0]).toMatchObject({ agent: { webhookRooted: true } })
+    expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'started_by_webhook' })
+    await ranNext(w, sent, 'accept_edits')
+  }, 60_000)
+
+  it('while the thread there waits on a question, a message waits behind it and a note is refused: neither settles it', async () => {
+    const w = await working()
+    vi.spyOn(t.owner.orchestrator as unknown as Loose, 'awaitsAnswer').mockImplementation(((id: string) => id === w.far) as never)
+    await expect(w.send({ content: 'use v2', intent: 'note', runId: w.reply })).rejects.toThrow('questions_pending')
+    const sent = await w.send({ content: 'do more' })
+    expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'questions_pending' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(owner.read).toEqual([])
+  }, 60_000)
 })

@@ -29,7 +29,7 @@ import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/pe
 import { RESTART_CHOICE_MESSAGE } from '../../../../shared/bots/personal/questions'
 import { isDirectForkDelegation, isDirectReviewWork } from '../../delegation/forkedSubagent'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
-import { isQualifiedId, parseQualifiedId } from '../../../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../../shared/threadRef'
 import { RemoteThreadRefusal, SEARCH_MS, type RemoteComputerReach, type RemoteTarget, type RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import {
   checkMessageCursor,
@@ -1340,7 +1340,7 @@ const REMOTE_LISTS ='computer (a name or id from computer_list) lists or searche
 const THREAD_LIST_TEXT = `with their project, activity and what is waiting on them. Subagent threads are folded under their parents unless includeSubagents. Threads you launched are listed even before they start; archived threads, launched by you or not, only with includeArchived. A row says archived: true (with archivedAt) when the thread is archived, and hidden: true when it is out of the sidebar; an open, shown thread has neither. ${REMOTE_LISTS} It is read there at this call; a response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB (capped: true says rows were left out). Here, a page ends with nextCursor (pass it as cursor for the next page; null on the last) and complete.`
 
 /** How a `thread_wait` ended before its result was read. */
-type WaitEnd = { kind: 'finished' } | { kind: 'timeout' } | { kind: 'needs_input' } | { kind: 'caller_ended' } | { kind: 'refused'; text: string }
+type WaitEnd = { kind: 'finished' } | { kind: 'timeout' } | { kind: 'needs_input' } | { kind: 'caller_ended' } | { kind: 'refused'; text: string } | { kind: 'failed'; error: unknown }
 
 /** How often a personal bot's wait checks that its turn still holds "use your threads" (Remove, the switch off). */
 export const BOT_WAIT_CHECK_MS = 1_000
@@ -2399,6 +2399,20 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     return json({ threadId: target.threadId, computer: target.computer, runId: result.runId })
   })
+  /**
+   * A note to a subagent that runs on another computer, named by its thread here: that thread only stands in for the one
+   * there and never runs a turn, so the note goes into the run of its task there. A retry replays that computer's answer.
+   */
+  const noteToStandIn = (threadId: string, runsOn: NonNullable<Thread['runsOn']>, args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> | ToolOutcome => {
+    const task = engine.remoteSubagents.listForChildThread(threadId).at(-1)
+    if (!task?.remoteThreadId || !task.remoteRunId)
+      throw new McpToolError('mousse_conflict', `This subagent is still being started on ${runsOn.computerName}, so there is no running turn to join yet; nothing was sent. Send the note again in a moment.`, { conflict: 'steer_target_not_ready' })
+    // A steer would settle what it asks: the note never answers a question or an approval waiting there.
+    if (task.state !== 'done' && task.waitingInput)
+      throw new McpToolError('mousse_conflict', `This subagent waits on a question or an approval on ${runsOn.computerName}, which a note never answers; nothing was sent. A person answers it there.`, { conflict: 'waiting_on_request' })
+    const runId = args.runId === undefined || args.runId === task.childRunId ? task.remoteRunId : args.runId
+    return steerOnComputer(qualifyId(task.node, task.remoteThreadId), { ...args, runId, text: args.content }, ctx)
+  }
   /** The thread when it is a native helper's mirror (docs/plans/tool-api.md §2.7), whose runtime owns its turns. */
   const mirrorOf = (threadId: string): (Thread & { native: ThreadNativeHelper }) | undefined => {
     const meta = host.threadMeta?.(threadId)
@@ -2573,6 +2587,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         throw new McpToolError('mousse_conflict', `Run ${joins} already finished its answer, so the note was not turned into new work. Read the thread again.`, { conflict: 'run_input_closed', expectedRunId: joins })
       return json({ threadId, intent: 'note', delivery: 'presented' satisfies SendDelivery, ...result })
     }
+    const runsOn = host.threadMeta?.(threadId)?.runsOn
+    if (runsOn) return noteToStandIn(threadId, runsOn, args, ctx)
     // A steer an older build accepted for this request (its `thread_steer` key) joined its run already: a retry replays it.
     const steered = engine.store.getReceipt(`thread_steer:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
     if (steered?.commandKind === 'steer' && steered.status === 'accepted' && steered.threadId === threadId) {
@@ -3556,11 +3572,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           })
           : undefined
         // A bot's wait ends at once when its turn no longer holds "use your threads" (Remove, or this computer switched
-        // it off): it returns the refusal and nothing of the thread.
+        // it off): it returns the refusal and nothing of the thread. A check that can't read the database ends this wait
+        // with its error: thrown from the timer, it would stop the whole service (`waitUntil`).
         const held = bot?.stillHolds
           ? setInterval(() => {
-            const refusal = bot.stillHolds!('thread_wait')
-            if (refusal) settle({ kind: 'refused', text: refusal })
+            try {
+              const refusal = bot.stillHolds!('thread_wait')
+              if (refusal) settle({ kind: 'refused', text: refusal })
+            } catch (error) {
+              settle({ kind: 'failed', error })
+            }
           }, BOT_WAIT_CHECK_MS)
           : undefined
         const onAbort = (): void => settle({ kind: 'caller_ended' })
@@ -3612,6 +3633,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             end = await ended
           }
           if (end.kind === 'caller_ended') return json({ status: 'caller_ended', threadId })
+          if (end.kind === 'failed') throw end.error
           if (end.kind === 'refused') return refused('not_granted', end.text)
           // A bot's wait that ends after its owner removed "use your threads", or this computer switched it off, or the
           // thread went out of its reach, returns the refusal and nothing of the thread.
