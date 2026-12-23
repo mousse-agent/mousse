@@ -1,12 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRight, Gauge, Laptop, Pencil, Settings, User, X } from '../../lib/icons'
 import { modalBackdrop } from '../../lib/modalBackdrop'
 import { coverMotion } from '../../lib/offscreenMotion'
 import { PlusAvatar } from '../profiles/PlusAvatar'
 import { useDialogFocus } from '../ui/Modal'
-import { followMoves, movesMs } from './page/moves'
-import { Fade, IconButton } from './page/parts'
+import { cardMotionMs, followCards } from './page/cardMotion'
+import { IconButton } from './page/parts'
 import { closestUse, planLine, plusDevices, plusUse, percentUsed, USAGE_WARN_SHARE, type plusStateWord } from './plusRows'
 import { AccountPage, DevicesPage, ProfilePage, UsagePage, type PlusApi, type PlusTab } from './PlusTabs'
 import { plusAccountName } from './usePlusAccount'
@@ -17,30 +17,27 @@ type Props = PlusApi & { state: NonNullable<ReturnType<typeof plusStateWord>> }
 
 /**
  * The signed-in Mousse ID: a bar with who it is, how much of the plan is used and how many computers it has. Anything
- * pressed on it opens it as a window, which grows out of the bar and goes back into it: the picture, the name and the
- * ring are the same ones all along.
+ * pressed on it opens it as a window: the bar itself, grown downwards, so who it is stays where it was.
  */
 export function PlusAccount(props: Props) {
-  const bar = useRef<HTMLDivElement>(null)
   const [shown, setShown] = useState<{ tab: PlusTab; closing?: boolean }>()
   const last = useRef<PlusTab>('usage')
-  const show = (tab: PlusTab) => {
+  const show = (tab: PlusTab = last.current) => {
     last.current = tab
     setShown({ tab })
   }
   return (
     <>
-      <div ref={bar} className={`plus-slot${shown ? ' away' : ''}`} data-settings-anchor="account-mousse-plus" data-still="">
-        <Card {...props} onTab={(tab) => show(tab ?? last.current)} />
+      <div className={`plus-slot plus-bar${shown ? ' away' : ''}`} data-settings-anchor="account-mousse-plus">
+        <Card {...props} onTab={show} />
       </div>
       {shown &&
         createPortal(
           <PlusWindow
             {...props}
-            bar={() => bar.current!.getBoundingClientRect()}
             tab={shown.tab}
             closing={!!shown.closing}
-            onTab={(tab) => show(tab ?? last.current)}
+            onTab={show}
             onClose={() => setShown({ ...shown, closing: true })}
             onGone={() => setShown(undefined)}
           />,
@@ -50,48 +47,40 @@ export function PlusAccount(props: Props) {
   )
 }
 
-/** The window over the page. It starts as the bar, in the bar's place, so that opening it only changes what is there. */
+/** The window over the page. It starts and ends as the bar, in the bar's place, so that only its lower edge moves. */
 function PlusWindow({
-  bar,
   tab,
   closing,
   onClose,
   onGone,
   ...props
-}: Props & { bar: () => DOMRect; tab: PlusTab; closing: boolean; onTab: (tab?: PlusTab) => void; onClose: () => void; onGone: () => void }) {
-  const layer = useRef<HTMLDivElement>(null)
+}: Props & { tab: PlusTab; closing: boolean; onTab: (tab?: PlusTab) => void; onClose: () => void; onGone: () => void }) {
   const panel = useRef<HTMLDivElement>(null)
   const [grown, setGrown] = useState(false)
-  const [place, setPlace] = useState(bar)
   const open = grown && !closing
   useLayoutEffect(() => {
-    const stop = followMoves(layer.current!)
+    const stop = followCards(panel.current!.parentElement!)
     setGrown(true)
     return stop
   }, [])
-  const measure = useRef(bar)
-  measure.current = bar
   const gone = useRef(onGone)
   gone.current = onGone
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!closing) return
-    setPlace(measure.current())
-    const timer = setTimeout(() => gone.current(), movesMs())
+    const timer = setTimeout(() => gone.current(), cardMotionMs())
     return () => clearTimeout(timer)
   }, [closing])
   useDialogFocus(panel, open, onClose)
-  const at = { '--plus-left': `${place.left}px`, '--plus-top': `${place.top}px`, '--plus-width': `${place.width}px` } as CSSProperties
   return (
     <div ref={coverMotion} className={`plus-layer settings-scope${open ? ' open' : ''}`} {...modalBackdrop}>
-      <div ref={layer} className="plus-stage" style={at}>
-        <div
-          ref={panel}
-          className="plus-slot plus-window"
-          tabIndex={-1}
-          {...(open ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Mousse ID' } : { inert: true })}
-        >
-          <Card {...props} tab={open ? tab : undefined} onClose={onClose} />
-        </div>
+      <div
+        ref={panel}
+        className="plus-slot plus-window"
+        data-card="plus"
+        tabIndex={-1}
+        {...(open ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Mousse ID' } : { inert: true })}
+      >
+        <Card {...props} tab={open ? tab : undefined} onClose={onClose} />
       </div>
     </div>
   )
@@ -107,32 +96,30 @@ function Card({ tab, onTab, onClose, state, ...api }: Props & { tab?: PlusTab; o
   const picture = <PlusAvatar plus={plus} large />
   return (
     <section className={`plus-card${tab ? ' open' : ''}`} aria-label="Mousse ID" data-plus-state={plus.state}>
-      <i className="plus-fill" data-move="plus-fill" data-move-as="size" />
-      <div className="plus-clip" data-move="plus-clip" data-move-as="clip">
+      <i className="dp-surface" />
+      <div className="dp-clip">
         {!tab && <button type="button" className="plus-whole" aria-haspopup="dialog" aria-label="Manage Mousse ID" title="Manage Mousse ID" onClick={() => onTab()} />}
         <div className="plus-id">
           {profile && !tab ? (
-            <button type="button" className="plus-picture" data-move="plus-picture" aria-label="Your profile" title="Your profile" onClick={() => onTab('profile')}>
+            <button type="button" className="plus-picture" aria-label="Your profile" title="Your profile" onClick={() => onTab('profile')}>
               {picture}
             </button>
           ) : (
-            <span className="plus-picture" data-move="plus-picture">
+            <span className="plus-picture">
               {picture}
             </span>
           )}
           <span className="plus-name">
             <span>
-              <b data-move="plus-name">
-                <Fade text={plusAccountName(plus)} />
-              </b>
+              <b>{plusAccountName(plus)}</b>
               {profile && !tab && (
                 <IconButton label="Edit profile" onClick={() => onTab('profile')}>
                   <Pencil size={13} />
                 </IconButton>
               )}
             </span>
-            <small className={state.ok ? undefined : 'dp-warn'} title={state.detail} data-move="plus-plan">
-              <Fade text={state.ok ? planLine(plus) : state.text} />
+            <small className={state.ok ? undefined : 'dp-warn'} title={state.detail}>
+              {state.ok ? planLine(plus) : state.text}
             </small>
           </span>
           {tab ? (
@@ -157,7 +144,7 @@ function Card({ tab, onTab, onClose, state, ...api }: Props & { tab?: PlusTab; o
           <>
             <Tabs id={id} tab={tab} tabs={(['usage', 'devices', 'profile', 'account'] as const).filter((item) => item !== 'profile' || profile)} share={use?.share} onTab={onTab} />
             <div className="plus-scroll">
-              <div key={tab} id={`${id}-page`} className="plus-page" role="tabpanel" aria-labelledby={`${id}-${tab}`} data-move="plus-page" data-move-as="swap">
+              <div key={tab} id={`${id}-page`} className="plus-page" role="tabpanel" aria-labelledby={`${id}-${tab}`}>
                 {tab === 'usage' ? (
                   <UsagePage {...api} />
                 ) : tab === 'devices' ? (
@@ -196,7 +183,7 @@ const Figure = ({ title, value, text, onClick, children }: { title: string; valu
 const Ring = ({ share, size }: { share: number; size: number }) => {
   const round = 2 * Math.PI * 11
   return (
-    <span className={`plus-ring${share >= USAGE_WARN_SHARE ? ' warn' : ''}`} data-move="plus-ring" data-move-as="scale" style={{ width: size, height: size }} aria-hidden="true">
+    <span className={`plus-ring${share >= USAGE_WARN_SHARE ? ' warn' : ''}`} style={{ width: size, height: size }} aria-hidden="true">
       {share > 0 ? (
         <svg viewBox="0 0 28 28">
           <circle cx="14" cy="14" r="11" />
@@ -213,7 +200,7 @@ const TabIcon = ({ tab, size = 15, share = 0 }: { tab: PlusTab; size?: number; s
   tab === 'usage' ? (
     <Ring share={share} size={17} />
   ) : (
-    <span className="plus-tab-icon" data-move={`plus-icon-${tab}`} data-move-as="scale" style={{ width: size, height: size }} aria-hidden="true">
+    <span className="plus-tab-icon" style={{ width: size, height: size }} aria-hidden="true">
       {tab === 'devices' ? <Laptop size={size} /> : tab === 'profile' ? <User size={size} /> : <Settings size={size} />}
     </span>
   )
@@ -247,7 +234,6 @@ function Tabs({ id, tab, tabs, share, onTab }: { id: string; tab: PlusTab; tabs:
           tabIndex={item === tab ? 0 : -1}
           onClick={() => onTab(item)}
         >
-          {item === tab && <i className="dp-sel" data-move="plus-tab" data-move-as="size" />}
           <TabIcon tab={item} share={share} />
           <span>{TAB_NAME[item]}</span>
         </button>

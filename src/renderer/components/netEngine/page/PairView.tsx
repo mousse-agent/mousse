@@ -5,7 +5,7 @@ import { Between, type BetweenBox } from './Between'
 import type { DeviceView } from './deviceView'
 import { AskCard, HereCard, LettingCard, type HerePage } from './HereCard'
 import { ActivityPanel, DiagnosticsPanel } from './PairPanels'
-import { Dot, Fade } from './parts'
+import { Dot } from './parts'
 import { AskingDevice, ThereCard, type ThereBox } from './ThereCard'
 import type { DeviceUpdate } from './useDeviceUpdates'
 import { useDeviceBots } from './useDeviceBots'
@@ -74,6 +74,7 @@ export function PairView({
           />
         )}
         <Between
+          key={node}
           view={view}
           box={box === 'details' || box === 'remove' ? undefined : box}
           onBox={open}
@@ -105,7 +106,7 @@ export const AskView = ({ ask }: { ask: DeviceAsk }) => (
       <div className="dp-slot" role="status">
         <span className="dp-status-text">
           <Dot tone="ask" waiting />
-          <Fade text={ask.letting === 'away' ? 'Waiting for it to come back' : ask.letting ? 'Letting it in…' : 'Waiting for you'} />
+          <span>{ask.letting === 'away' ? 'Waiting for it to come back' : ask.letting ? 'Letting it in…' : 'Waiting for you'}</span>
         </span>
       </div>
     </div>

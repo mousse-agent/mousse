@@ -1,15 +1,14 @@
 /* Settings → Devices: this computer and one device face to face, and the Mousse ID card (also in first-run setup).
-   Two raised cards on the page's own canvas, the ways between them drawn as lines; everything else stays flat.
-   How things travel when they change is `moves.ts`; what only changes colour or shape in place does it here. */
+   Raised cards of one surface on the page's own canvas, the ways between the two devices drawn as lines. The accent is
+   only on what is chosen or on. A card that changes shape does so in `cardMotion.ts`, on the same clock as here. */
 
 .dp,
 .dp-id,
 .plus-slot {
-  --dp-soft: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
-  --dp-id-fill: color-mix(in srgb, var(--accent) 13%, transparent);
   --dp-small: 12.5px;
   --dp-tiny: 11.5px;
-  --dp-move: calc(420ms * var(--ui-motion-scale, 1)) cubic-bezier(0.32, 0.72, 0, 1);
+  /* The one clock of the page: 200ms, and the app's mild ease-out. */
+  --dp-move: var(--ui-dur-slow) var(--ui-collapse-ease);
   /* A card: its colour, light falling on it from above, and a thin ring that is brightest along the top. */
   --dp-face: color-mix(in srgb, var(--text-primary) 8%, var(--surface-base));
   --dp-sheen: radial-gradient(125% 80% at 50% -12%, rgb(255 255 255 / 0.045) 0%, rgb(255 255 255 / 0.012) 40%, transparent 70%);
@@ -44,14 +43,16 @@ html[data-theme='light'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 html[data-theme='blacksphere-plus'] :is(.dp, .dp-id, .plus-slot) {
-  --dp-soft: color-mix(in srgb, var(--ui-lift) 5%, transparent);
   --dp-face: color-mix(in srgb, var(--ui-lift) 7%, var(--surface-base));
   --dp-up: color-mix(in srgb, var(--ui-lift) 12%, var(--surface-base));
 }
 
+/* Solarized's selection is a neutral lift that its dim text lets go no higher, so the cards stay well under it. */
+html[data-theme='solarized-dark'] :is(.dp, .dp-id, .plus-slot) {
+  --dp-face: color-mix(in srgb, var(--text-primary) 3%, var(--surface-base));
+}
+
 html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
-  --dp-soft: transparent;
-  --dp-id-fill: transparent;
   --dp-face: var(--surface-base);
   --dp-sheen: none;
   --dp-ring: linear-gradient(var(--ui-line-strong), var(--ui-line-strong));
@@ -60,8 +61,47 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   --dp-up-edge: var(--ui-line-strong);
 }
 
-html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .dp-links, .dp-remote-work, .plus-slot:not(.plus-window) .plus-fill) {
-  box-shadow: inset 0 0 0 1px var(--ui-line-strong);
+/* Every card is this one surface. */
+.dp-surface,
+.dp-group,
+.dp-id,
+.dp-panel,
+.dp-remove,
+.dp-links,
+.dp-remote-work,
+.dp-issues-list,
+.dp .dp-banner {
+  position: relative;
+  border-radius: 12px;
+  background: var(--dp-sheen), var(--dp-face);
+}
+
+:is(.dp-surface, .dp-group, .dp-id, .dp-panel, .dp-remove, .dp-links, .dp-remote-work, .dp-issues-list, .dp-banner, .dp-pop)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: var(--dp-ring);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+
+/* ---------- What is new fades in, all at once ---------- */
+:is(.dp, .dp-add-page) > :not(.dp-duo, .dp-add-page),
+.dp-side > .dp-clip > :not(.dp-page, .dp-uses),
+:is(.dp-page, .dp-uses) > *,
+.dp-manage,
+.dp-mid,
+.plus-window .plus-figures,
+.plus-tabs,
+.plus-page,
+.plus-id > .dp-icon {
+  animation: dp-in var(--ui-dur-slow) linear;
+}
+
+@keyframes dp-in {
+  from { opacity: 0; }
 }
 
 .dp p,
@@ -193,29 +233,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   .dp-dot.waiting { animation: none; }
 }
 
-/* Words that change in place: each is its own element, so the old ones can fade while the new ones come. */
-.dp-tx {
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: top;
-}
-
-/* The fill of what is selected. There is one, and it slides to the next. */
-.dp-sel {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: 8px;
-  background: var(--ui-selected-fill);
-}
-
-/* What just left, fading where it stood. */
-[data-ghost] {
-  max-width: none !important;
-}
-
 /* ---------- Head ---------- */
 .dp {
   position: relative;
@@ -225,7 +242,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 /* What opens under a phone hangs over the page's end: the page makes room for it. */
-.dp:has(.dp-side.device .dp-pop:not([data-ghost])) {
+.dp:has(.dp-side.device .dp-pop) {
   padding-bottom: 210px;
 }
 
@@ -283,8 +300,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   gap: 4px 8px;
   margin-bottom: 8px;
   padding: 4px 6px 4px 12px;
-  border-radius: 9px;
-  background: var(--dp-id-fill);
 }
 
 .dp-banner > span:first-child {
@@ -313,9 +328,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 
 .dp-issues-list {
   margin-top: 4px;
-  border-radius: 11px;
-  background: var(--dp-soft);
-  overflow: hidden;
 }
 
 .dp-issue {
@@ -328,10 +340,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 
 .dp-issue + .dp-issue {
   border-top: 1px solid var(--ui-line);
-}
-
-.dp-issue.ask {
-  background: color-mix(in srgb, var(--accent) 11%, transparent);
 }
 
 .dp-issue p {
@@ -371,8 +379,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 .dp-id {
   width: 100%;
   margin-bottom: 8px;
-  border-radius: 11px;
-  background: var(--dp-soft);
   box-sizing: border-box;
 }
 
@@ -448,8 +454,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 .dp-group {
-  position: relative;
-  isolation: isolate;
   display: flex;
   align-items: flex-start;
   min-width: 0;
@@ -458,14 +462,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 
 .dp-groups.few .dp-group {
   flex: 1 1 auto;
-}
-
-.dp-group-fill {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  border-radius: 12px;
-  background: var(--dp-soft);
 }
 
 .dp-group-mark {
@@ -485,7 +481,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 .dp-pill {
-  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -496,7 +491,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   border-radius: 8px;
   font-size: var(--dp-small);
   color: var(--text-primary);
-  transition: opacity var(--dp-move);
+  transition: background-color var(--dp-move);
 }
 
 .dp-pill > span:not(.dp-dot) {
@@ -508,7 +503,10 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 .dp-pill > svg {
   flex: none;
   color: var(--text-secondary);
-  transition: color var(--dp-move);
+}
+
+.dp-pill.selected {
+  background-color: var(--ui-selected-fill);
 }
 
 .dp-pill.selected > svg {
@@ -516,7 +514,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 .dp-pill:not(.selected):hover {
-  background: var(--ui-hover);
+  background-color: var(--ui-hover);
 }
 
 .dp-pill.dim:not(.selected) {
@@ -535,9 +533,18 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   margin-bottom: 12px;
 }
 
-/* The names and buttons of a phone stand under it. */
+/* The buttons of a phone stand under it. */
 .dp-duo:has(.dp-side.device) {
-  margin-bottom: 42px;
+  padding-bottom: 30px;
+}
+
+.dp-duo:has(.dp-pop) {
+  z-index: 2;
+}
+
+/* On its way down with the cards it covers a phone's buttons, not they its words. */
+.dp-duo ~ :is(.dp-links, .dp-remote-work) {
+  z-index: 1;
 }
 
 .dp-duo.stale {
@@ -548,14 +555,20 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   position: relative;
   z-index: 1;
   display: flex;
-  flex-direction: column;
   align-self: stretch;
   width: 248px;
   min-width: 0;
   min-height: max(150px, var(--dp-mid));
-  padding: 10px 13px;
   box-sizing: border-box;
   transition: opacity var(--dp-move);
+}
+
+.dp-side > .dp-clip {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 10px 13px;
 }
 
 .dp-side.dim {
@@ -572,22 +585,8 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   position: absolute;
   inset: 0;
   z-index: -1;
-  border-radius: 14px;
-  background: var(--dp-sheen), var(--dp-face);
-  box-shadow: 0 0 0 0 var(--rim), 0 0 0 0 var(--rim-edge), 0 1px 2px color-mix(in srgb, var(--dp-shade) 40%, transparent), 0 14px 26px -14px var(--dp-shade);
+  box-shadow: inset 0 0 0 0 var(--rim-edge), inset 0 0 0 0 var(--rim), 0 1px 2px color-mix(in srgb, var(--dp-shade) 40%, transparent), 0 14px 26px -14px var(--dp-shade);
   transition: border-radius var(--dp-move), box-shadow var(--dp-move);
-}
-
-:is(.dp-surface, .dp-pop, .dp-panel, .dp-remove)::after,
-.plus-fill::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  padding: 1px;
-  border-radius: inherit;
-  background: var(--dp-ring);
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  pointer-events: none;
 }
 
 .dp-surface > i {
@@ -597,7 +596,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 .dp-camera {
-  top: 9px;
+  top: 14px;
   left: 50%;
   width: 8px;
   height: 8px;
@@ -609,7 +608,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 .dp-home {
-  bottom: 7px;
+  bottom: 12px;
   left: 50%;
   width: 40px;
   height: 3px;
@@ -621,7 +620,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 
 .dp-key {
   top: 22%;
-  right: -7px;
+  right: -2px;
   width: 2px;
   height: 13%;
   border-radius: 0 2px 2px 0;
@@ -637,10 +636,13 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 /* A phone or a tablet has its own outline, in the proportions of a real one, as tall as the ways beside it. */
 .dp-side.device {
   --tall: max(268px, var(--dp-mid));
-  align-self: center;
+  align-self: start;
   width: calc(var(--tall) * 0.474);
   height: var(--tall);
   min-height: 0;
+}
+
+.device > .dp-clip {
   padding: 0;
 }
 
@@ -650,12 +652,25 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 .device > .dp-surface {
-  inset: 5px;
-  border-radius: calc(var(--tall) * 0.075);
-  box-shadow: 0 0 0 4px var(--rim), 0 0 0 5px var(--rim-edge), 0 1px 2px color-mix(in srgb, var(--dp-shade) 40%, transparent), 0 20px 30px -12px var(--dp-shade);
+  border-radius: calc(var(--tall) * 0.075 + 5px);
+  box-shadow: inset 0 0 0 1px var(--rim-edge), inset 0 0 0 5px var(--rim), 0 1px 2px color-mix(in srgb, var(--dp-shade) 40%, transparent), 0 20px 30px -12px var(--dp-shade);
 }
 
 .device.tablet > .dp-surface {
+  border-radius: calc(var(--tall) * 0.045 + 5px);
+}
+
+.dp-surface::after {
+  transition: inset var(--dp-move), border-radius var(--dp-move);
+}
+
+/* The light runs along the screen, inside the frame. */
+.device > .dp-surface::after {
+  inset: 5px;
+  border-radius: calc(var(--tall) * 0.075);
+}
+
+.device.tablet > .dp-surface::after {
   border-radius: calc(var(--tall) * 0.045);
 }
 
@@ -679,9 +694,11 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 .dp-who > b {
   grid-area: name;
   min-width: 0;
+  overflow: hidden;
   font-size: 13.5px;
   font-weight: 600;
   line-height: 17px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -709,7 +726,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   height: 100%;
 }
 
-.device > .dp-who {
+.device .dp-who {
   grid-template: 'mark' auto 'name' auto 'sub' auto / minmax(0, 1fr);
   align-content: center;
   justify-items: center;
@@ -720,18 +737,18 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   text-align: center;
 }
 
-.device > .dp-who > b {
+.device .dp-who > b {
   max-width: 100%;
   white-space: normal;
 }
 
-.device > .dp-who > small {
+.device .dp-who > small {
   flex-direction: column;
   gap: 0;
   max-width: 100%;
 }
 
-.device > .dp-who > .dp-who-mark {
+.device .dp-who > .dp-who-mark {
   width: 34px;
   height: 34px;
   margin-bottom: 6px;
@@ -769,7 +786,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   gap: 2px;
 }
 
-.device > .dp-said {
+.device .dp-said {
   position: absolute;
   right: 11px;
   bottom: 24px;
@@ -960,7 +977,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   transition: filter var(--dp-move), opacity var(--dp-move);
 }
 
-.dp-face > span {
+.dp-face > * {
   display: block;
 }
 
@@ -975,11 +992,10 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   color: var(--text-secondary);
 }
 
-/* The room under the last row is for its fade-in from below, which would scroll the list otherwise. */
 .dp-bots {
   max-height: 300px;
-  margin: 0 -8px -6px;
-  padding: 0 8px 6px;
+  margin: 0 -8px;
+  padding: 0 8px;
   overflow-y: auto;
 }
 
@@ -1020,7 +1036,7 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 /* ---------- The ways between them ---------- */
 .dp-mid {
   position: relative;
-  z-index: 2;
+  z-index: 0;
   display: grid;
   gap: 3px;
   align-content: center;
@@ -1049,6 +1065,10 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 
 .dp-wrap {
   position: relative;
+}
+
+.dp-mid:has(.dp-pop) {
+  z-index: 2;
 }
 
 /* All the labels are as wide as the widest, so the lines of every way end at the same place. */
@@ -1181,7 +1201,7 @@ button.dp-lane:hover .dp-lane-label {
   line-height: 16px;
 }
 
-.dp-lane-text > span:not(.dp-tx) {
+.dp-lane-text > span {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1310,7 +1330,14 @@ button.dp-lane:hover .dp-lane-label {
   box-shadow: var(--dp-lift);
   text-align: center;
   transform: translateX(-50%);
-  transform-origin: 50% -8px;
+  animation: dp-pop-in var(--dp-move);
+}
+
+@keyframes dp-pop-in {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
 }
 
 .dp-pop::before {
@@ -1344,7 +1371,7 @@ button.dp-lane:hover .dp-lane-label {
   margin: 0;
 }
 
-.dp-manage[data-box='remove'] > .dp-pop.end::before {
+.dp-manage > :where([aria-expanded='true']:nth-child(2)) ~ .dp-pop.end::before {
   right: 7px;
 }
 
@@ -1356,7 +1383,7 @@ button.dp-lane:hover .dp-lane-label {
   right: 90px;
 }
 
-.device > .dp-manage[data-box='remove'] > .dp-pop.end::before {
+.device > .dp-manage > :where([aria-expanded='true']:nth-child(2)) ~ .dp-pop.end::before {
   right: 26px;
 }
 
@@ -1509,13 +1536,10 @@ button.dp-lane:hover .dp-lane-label {
 /* ---------- What opens under the two ---------- */
 .dp-panel,
 .dp-remove {
-  position: relative;
   display: grid;
   gap: 9px;
   margin-bottom: 10px;
   padding: 10px 13px 12px;
-  border-radius: 14px;
-  background: var(--dp-face);
 }
 
 .dp-remove {
@@ -1779,15 +1803,11 @@ button.dp-lane:hover .dp-lane-label {
 .dp-remote-work {
   margin-top: 12px;
   padding: 6px 13px;
-  border-radius: 12px;
-  background: var(--dp-soft);
 }
 
 .dp-links {
   margin-top: 10px;
   padding: 8px 12px;
-  border-radius: 12px;
-  background: var(--dp-soft);
 }
 
 .dp-links .dp-line > span:first-child {
