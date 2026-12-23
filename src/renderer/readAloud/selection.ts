@@ -1,4 +1,5 @@
-import { findLocalTtsModel, providerTtsVoice, type ReadAloudSelection } from '../../shared/readAloud'
+import { findLocalTtsModel, type ReadAloudSelection } from '../../shared/readAloud'
+import { onlineVoiceAbility } from '../../shared/voiceModels'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 
 const PREFERENCE_NAME = 'readAloudModel'
@@ -15,7 +16,7 @@ export function parseReadAloudSelection(value: unknown): ReadAloudSelection | nu
   if (record.source === 'provider') {
     const { providerId, modelId, label } = record
     if (typeof providerId !== 'string' || typeof modelId !== 'string' || !providerId || !modelId) return null
-    if (!providerTtsVoice(providerId, modelId)) return null
+    if (!onlineVoiceAbility(providerId, modelId).speak) return null
     return { source: 'provider', providerId, modelId, label: typeof label === 'string' && label ? label : modelId }
   }
   return null

@@ -626,6 +626,16 @@ export const MERGED_END_REASON = 'merged'
 
 /** The `end_reason` of a running activation that waits for the internet. */
 export const BOT_OFFLINE_REASON = 'waiting_for_internet'
+const SPOKEN_WAIT_KEY = 'spoken-wait:'
+
+/** Words said while a question was open (`BotStore.holdSpoken`): the turn they get, and the device they came from. */
+export interface BotSpokenWait {
+  activationId: string
+  /** The turn's key, from the first message's request. */
+  key: string
+  owner: Pick<BotOwnerTurn, 'limit' | 'node'>
+  messages: string[]
+}
 
 /**
  * Work the owner asked for that stopped short and goes on later in the same thread is `blocked` (it does not hold the
@@ -1293,6 +1303,8 @@ type Param = string | number | null
 
 /** Why a chat Group's turn ended that a restart left without the words it was asked. */
 export const GROUP_WORDS_LOST = 'group_words_lost'
+/** How a turn ends by its owner's Stop, or as the owner took back or changed what it may do; not by a quit of Mousse. */
+const OWNER_ENDED: ReadonlySet<string> = new Set(['stopped', 'grant_replaced', 'grant_revoked'])
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
@@ -3038,7 +3050,9 @@ export class BotStore {
     if (!isGroupTurnKey(row.idempotencyKey) || !isApart(row.trigger) || this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, againPlace(row.id))) return false
     if (row.endReason === GROUP_WORDS_LOST) return true
     if (!row.endedAt) return (row.status === 'queued' || row.status === 'running') && row.wordsUnreadable?.input !== undefined
-    // What it asked its Group, however it ended and whatever else it said.
+    // Stopped by its owner, or by what the owner took back: that stands.
+    if (row.status === 'cancelled' && OWNER_ENDED.has(row.endReason ?? '')) return false
+    // What it asked its Group, however else it ended and whatever else it said.
     const asked = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `group-question:${row.id}`)
     const words = asked && (JSON.parse(String(asked.value)) as { words?: unknown }).words
     const question = isProtectedWords(words) ? this.words.open(`group-question:${row.id}`, words) : undefined
@@ -3395,6 +3409,45 @@ export class BotStore {
       (question.id !== answering.id && !(question.activationId === answering.activationId && question.dispatchN === answering.dispatchN))))
     const at = this.now()
     return open.filter((question) => this.run("UPDATE bot_questions SET status = 'moved_on', answer_message = ?, answered_at = ?, next_at = NULL WHERE id = ? AND status = 'open'", byMessage, at, question.id) > 0)
+  }
+
+  /** Whether this database holds the memory store's tables: absent where bots run without memory. */
+  private hasMemoryState(): boolean {
+    return this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_memory_state'") !== undefined
+  }
+
+  /**
+   * Words the owner said while a question of the bot's was open (`mayAnswerCard`): kept as their message, for turn
+   * `activationId`, which is queued only once the question is gone (`BotChatService.releaseSpoken`).
+   */
+  holdSpoken(botId: string, wait: BotSpokenWait): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value',
+      botId, `${SPOKEN_WAIT_KEY}${wait.activationId}`, JSON.stringify(wait))
+  }
+
+  /** What was said to `botId` and still waits (`holdSpoken`), oldest first. */
+  spokenWaits(botId: string): BotSpokenWait[] {
+    if (!this.hasMemoryState()) return []
+    return this.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= 'spoken-wait:' AND key < 'spoken-wait;' ORDER BY rowid", botId)
+      .map((row) => JSON.parse(row.value as string) as BotSpokenWait)
+  }
+
+  /** The bots something said still waits at, for the first look after a start. */
+  botsWithSpokenWaits(): string[] {
+    if (!this.hasMemoryState()) return []
+    return this.all("SELECT DISTINCT bot_id FROM bot_memory_state WHERE key >= 'spoken-wait:' AND key < 'spoken-wait;'").map((row) => row.bot_id as string)
+  }
+
+  /** Whether turn `activationId` of `botId` is one that something said still waits for. */
+  spokenWaitsFor(botId: string, activationId: string): boolean {
+    return this.hasMemoryState() && this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `${SPOKEN_WAIT_KEY}${activationId}`) !== undefined
+  }
+
+  /** It waits no more: its turn is queued, or its messages are gone. Without `activationId`: everything said to the bot. */
+  dropSpokenWaits(botId: string, activationId?: string): void {
+    if (!this.hasMemoryState()) return
+    if (activationId !== undefined) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `${SPOKEN_WAIT_KEY}${activationId}`)
+    else this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key >= 'spoken-wait:' AND key < 'spoken-wait;'", botId)
   }
 
   /** An activation's questions it never posted are withdrawn (it ended without a reply, or stopped at a wall). */
@@ -3874,6 +3927,7 @@ export class BotStore {
   }
 
   deleteMessages(botId: string): void {
+    this.dropSpokenWaits(botId)
     this.run('DELETE FROM bot_messages WHERE bot_id = ?', botId)
   }
 

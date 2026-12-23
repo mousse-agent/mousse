@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { createProfileBotMemory } from '../../../src/mms/bots/memory/profileMemory'
 import { GROUP_WORDS_LOST } from '../../../src/mms/bots/store/BotStore'
 import { GroupWordsUnreadable } from '../../../src/mms/bots/store/groupWords'
@@ -644,6 +645,81 @@ describe('a stop or a vault at a bad moment', () => {
     expect(f.store.activation(row.id)).toMatchObject({ status, endReason, endedAt: null })
     expect(f.store.dispatches(row.id)).toHaveLength(dispatches)
     expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
+  })
+
+  it('leaves a turn its owner stopped stopped, though the question it had asked is lost', async () => {
+    await open({ protects: false })
+    const { row, payload } = await begin()
+    ask(row.id)
+    const stopping = f.bots.stop(row.id)
+    await flush()
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
+    await stopping
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled', endReason: 'stopped' })
+    await f.restart()
+    expect(f.store.groupQuestion(row.id)).toBeUndefined()
+    for (const endReason of ['stopped', 'grant_replaced', 'grant_revoked']) {
+      f.store.run('UPDATE bot_activations SET end_reason = ? WHERE id = ?', endReason, row.id)
+      expect(f.store.groupTurnLost(f.store.activation(row.id)!)).toBe(false)
+    }
+    expect(await turns().mention(asking())).toEqual({})
+    await flush()
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled' })
+    expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
+    // Cancelled as Mousse quit: nobody decided that.
+    for (const endReason of ['cancelled', 'daemon_restart']) {
+      f.store.run('UPDATE bot_activations SET end_reason = ? WHERE id = ?', endReason, row.id)
+      expect(f.store.groupTurnLost(f.store.activation(row.id)!)).toBe(true)
+    }
+  })
+
+  it.each([['Mousse quit', false], ['its owner stopped it', true]] as const)('asks again for a turn that was about to go on only when nobody decided its end: %s', async (_who, stopped) => {
+    await open({ protects: false })
+    const { row, payload } = await begin()
+    ask(row.id)
+    // Its next dispatch waits to start.
+    await finish(f, payload, 'failed', { outcome: { error: '[provider_turn_cap] Reached maximum number of turns (30)' } })
+    expect(f.runs.getRun(f.store.lastMainDispatch(row.id)!.runId!)?.status).toBe('queued')
+    if (stopped) await f.bots.stop(row.id)
+    await f.restart()
+    const ended = f.store.activation(row.id)!
+    expect(ended).toMatchObject(stopped ? { status: 'cancelled', endReason: 'stopped' } : { status: 'failed', endReason: GROUP_WORDS_LOST })
+    const answered = turns().mention(asking())
+    await flush()
+    const again = f.store.laneActivations(bot, 'chat', ['queued', 'running'])
+    expect(again).toHaveLength(stopped ? 0 : 1)
+    if (stopped) return expect(await answered).toEqual({})
+    await finish(f, (await start(f, again[0]!.id)).payload, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it.each([['taken back', 'grant_revoked'], ['replaced by less', 'grant_replaced']] as const)('leaves a turn ended when what it may do was %s, though the question it had asked is lost, and answers the next mention', async (_how, endReason) => {
+    await open({ protects: false })
+    const { row, payload } = await begin()
+    ask(row.id)
+    const held = f.store.activeGrant(bot)!.manifest
+    const approve = (permissions: typeof held) => {
+      const entry = f.host.definitions.get(bot)
+      const revision = f.host.definitions.publishRevision({ ...(entry.published ?? entry.draft), permissions })
+      f.store.setPublished(bot, revision.revision!)
+      f.bots.approve(bot, botManifestDigest(revision.permissions))
+    }
+    if (endReason === 'grant_revoked') f.bots.revoke(bot)
+    else approve({ ...held, budget: { ...held.budget, maxUsd: 0.5 } })
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
+    await flush()
+    // Approved again, so nothing but how it ended keeps the turn from being asked anew.
+    if (endReason === 'grant_revoked') approve(held)
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled', endReason })
+    await f.restart()
+    expect(f.store.groupQuestion(row.id)).toBeUndefined()
+    expect(await turns().mention(asking())).toEqual({})
+    await flush()
+    expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
+    const next = turns().mention(asking('2'))
+    await flush()
+    await finish(f, (await start(f, running().id)).payload, 'completed', { text: ANSWER })
+    expect(await next).toEqual({ reply: ANSWER })
   })
 
   it('asks the bot again once at most, also when its second answer is lost too', async () => {

@@ -1,5 +1,4 @@
 import type { LocalModelManifest, LocalModelStatus } from './localModels'
-import type { LlmProviderOption } from './settings'
 
 /**
  * Dictation: the composer's microphone button records speech and types the transcript into the
@@ -527,42 +526,6 @@ export type LocalSttModelStatus = LocalModelStatus<LocalSttModelId>
 // ---------------------------------------------------------------------------------------------
 // Provider models
 // ---------------------------------------------------------------------------------------------
-
-/** Providers whose OpenAI-compatible API serves `POST {baseUrl}/audio/transcriptions`. */
-const PROVIDER_STT_PROVIDERS = new Set(['openai', 'groq'])
-
-/**
- * True when a provider catalog id names a speech-to-text model (`whisper-1`, `gpt-4o-transcribe`,
- * `whisper-large-v3-turbo`, ...). Diarizing models need extra request fields and are left out.
- */
-export function isSttModelId(modelId: string): boolean {
-  if (/diariz/i.test(modelId)) return false
-  return /(^|[/_.-])whisper/i.test(modelId) || /(^|[/_.-])transcribe($|[/_.-])/i.test(modelId)
-}
-
-export function providerSupportsStt(providerId: string): boolean {
-  return PROVIDER_STT_PROVIDERS.has(providerId)
-}
-
-export interface ProviderSttModel {
-  providerId: string
-  providerLabel: string
-  modelId: string
-  label: string
-}
-
-/** Speech-to-text models found in the configured providers' model lists that Mousse can use. */
-export function sttModelsFromProviders(providers: readonly LlmProviderOption[]): ProviderSttModel[] {
-  const out: ProviderSttModel[] = []
-  for (const provider of providers) {
-    if (!providerSupportsStt(provider.id)) continue
-    for (const model of provider.models) {
-      if (!isSttModelId(model.id)) continue
-      out.push({ providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label })
-    }
-  }
-  return out
-}
 
 /**
  * Largest recording sent to a provider. The audio travels to the daemon base64-encoded in one

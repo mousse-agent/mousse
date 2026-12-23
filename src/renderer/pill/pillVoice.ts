@@ -102,7 +102,7 @@ export function startPillVoice(): void {
         // The session ended itself: the microphone was refused or is held by another use, or capture failed.
         session = null
         stopWith(next.error ? { text: next.error } : null)
-      })
+      }, (error) => { if (!session) usePillVoiceStore.setState({ notice: { text: error } }) })
       session = created
       stopSpeakerLevels = runtime.watchSpeakerLevels((speakerLevels) => usePillVoiceStore.setState({ speakerLevels }))
       await created.start()
