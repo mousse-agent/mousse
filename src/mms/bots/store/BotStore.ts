@@ -1293,6 +1293,8 @@ type Param = string | number | null
 
 /** Why a chat Group's turn ended that a restart left without the words it was asked. */
 export const GROUP_WORDS_LOST = 'group_words_lost'
+/** How a turn ends by its owner's Stop, or as the owner took back or changed what it may do; not by a quit of Mousse. */
+const OWNER_ENDED: ReadonlySet<string> = new Set(['stopped', 'grant_replaced', 'grant_revoked'])
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
@@ -3038,7 +3040,9 @@ export class BotStore {
     if (!isGroupTurnKey(row.idempotencyKey) || !isApart(row.trigger) || this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, againPlace(row.id))) return false
     if (row.endReason === GROUP_WORDS_LOST) return true
     if (!row.endedAt) return (row.status === 'queued' || row.status === 'running') && row.wordsUnreadable?.input !== undefined
-    // What it asked its Group, however it ended and whatever else it said.
+    // Stopped by its owner, or by what the owner took back: that stands.
+    if (row.status === 'cancelled' && OWNER_ENDED.has(row.endReason ?? '')) return false
+    // What it asked its Group, however else it ended and whatever else it said.
     const asked = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `group-question:${row.id}`)
     const words = asked && (JSON.parse(String(asked.value)) as { words?: unknown }).words
     const question = isProtectedWords(words) ? this.words.open(`group-question:${row.id}`, words) : undefined

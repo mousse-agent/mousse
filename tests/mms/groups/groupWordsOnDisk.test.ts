@@ -646,6 +646,30 @@ describe('a stop or a vault at a bad moment', () => {
     expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
   })
 
+  it('leaves a turn its owner stopped stopped, though the question it had asked is lost', async () => {
+    await open({ protects: false })
+    const { row, payload } = await begin()
+    ask(row.id)
+    const stopping = f.bots.stop(row.id)
+    await flush()
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
+    await stopping
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled', endReason: 'stopped' })
+    await f.restart()
+    expect(f.store.groupQuestion(row.id)).toBeUndefined()
+    for (const endReason of ['stopped', 'grant_replaced', 'grant_revoked']) {
+      f.store.run('UPDATE bot_activations SET end_reason = ? WHERE id = ?', endReason, row.id)
+      expect(f.store.groupTurnLost(f.store.activation(row.id)!)).toBe(false)
+    }
+    expect(await turns().mention(asking())).toEqual({})
+    await flush()
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled' })
+    expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
+    // Cancelled as Mousse quit, before it could go on: nobody decided that, so it is asked again.
+    f.store.run("UPDATE bot_activations SET end_reason = 'cancelled' WHERE id = ?", row.id)
+    expect(f.store.groupTurnLost(f.store.activation(row.id)!)).toBe(true)
+  })
+
   it('asks the bot again once at most, also when its second answer is lost too', async () => {
     await open({ protects: false })
     for (const turn of [1, 2]) {
