@@ -364,6 +364,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 66,
     date: '2026-12-23',
     text: 'You can read Mousse\'s settings and change one when your owner asks: settings_read and settings_set (group settings).'
+  },
+  {
+    id: 67,
+    date: '2026-12-23',
+    text: 'browser_open now shows you the page it loads, in the tab you opened last in this turn. That tab is kept, and another one opens, when your owner used it or something is typed there; pass newTab to compare pages. You can close a tab with browser_tabs, and the tabs you leave close after a later turn that browses.',
+    gone: [/check existing tabs/i, /opens a new (?:browser )?tab/i, /tabs stay open until closed/i, /call browser_tabs first/i]
   }
 ]
 

@@ -448,6 +448,8 @@ export interface BotEngineHost {
     forgetBot(botId: string): Promise<void>
     resumeAsk?(tabId: string, askId: string): { ok: true } | { ok: false; reason: 'held_by_person' | 'stale' }
     cancelAsk?(tabId: string, askId: string): void
+    /** The owner wrote to the bot: the tabs they used in its browser on their own are free for it again. */
+    ownerWrote?(botId: string): void
     tab?(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined
   }
   /** How long stopping a bot's runs may take before a trash or delete gives up (default 15 s). */
@@ -14057,6 +14059,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   ownerWroteInTx(botId: string, joined: string | undefined): void {
     this.store.db.afterCommit(() => {
+      this.host.browser?.ownerWrote?.(botId)
       for (const row of this.store.laneActivations(botId, 'chat', ['running'])) if (chatSideOf(row) === 'owner') this.quickCalls.get(row.id)?.calls.steered(row.id === joined)
     })
   }

@@ -38,7 +38,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { addRetrySent, joinKept, keepTogether, keptAgain, readKeptMessages, sameMessage, SETUP_RETRY_FILE, takeRetrySent, writeKeptMessages, type KeptMessage, type RetrySent } from './keptMessages'
-import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../shared/setupFailure'
+import { setupFailureDetail, setupFailureFix, setupFailureReason, THREAD_SETUP_FAILED } from '../../shared/setupFailure'
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
 import type { UserAction } from '../git/gitPolicy'
 import {
@@ -12705,9 +12705,9 @@ export class OrchestratorService extends EventEmitter {
    * Setting up the thread's worktree failed before its agent ran: the thread says why in its chat and sidebar row
    * (`Thread.setupFailure`), and keeps `messages` (`SETUP_RETRY_FILE`) so Retry sends them again, once. The ones kept
    * from before stay with them: none is in the chat, so replacing them would lose them. Best effort: a failure to record
-   * it never hides the setup's own error. True when the messages were kept.
+   * it never hides the setup's own error. `reason` when the failure was recorded; `kept` when the messages were kept.
    */
-  private recordSetupFailure(threadId: string, threadDir: string, messages: readonly KeptMessage[], error: unknown, options: { runId?: string; retryable: boolean }): boolean {
+  private recordSetupFailure(threadId: string, threadDir: string, messages: readonly KeptMessage[], error: unknown, options: { runId?: string; retryable: boolean }): { reason?: string; kept: boolean } {
     try {
       const message = error instanceof Error ? error.message : String(error)
       const at = new Date().toISOString()
@@ -12726,10 +12726,10 @@ export class OrchestratorService extends EventEmitter {
       if (retryable || !this.keepsMessageForRetry(threadId, threadDir)) this.threadStore?.setThreadSetupFailure(threadId, failure)
       this.setTurnPhase(threadId, 'failed', { error: failure.reason })
       this.noteSetupOutcome(threadId, options.runId, false, failure)
-      return retryable
+      return { reason, kept: retryable }
     } catch (recordError) {
       console.warn("a thread's setup failure could not be recorded", { threadId, error: recordError instanceof Error ? recordError.message : String(recordError) })
-      return false
+      return { kept: false }
     }
   }
 
@@ -17826,12 +17826,13 @@ export class OrchestratorService extends EventEmitter {
       ...(request.mode ? { mode: request.mode } : {}),
       ...(opts?.fromComposer ? { returned: true } : {})
     }
-    const recordSetupFailure = (threadDir: string, error: unknown): void => {
+    /** The plain reason the thread now shows, when it could be recorded. */
+    const recordSetupFailure = (threadDir: string, error: unknown): string | undefined => {
       const retried = this.takeRetried(session.threadId, opts?.runId)?.messages
       const messages = retried ? keptAgain(retried, message) : [message]
       // What the queue carries besides a message (a notice, a continuation) goes back there, to go with a later turn.
       const staysQueued = Boolean(queueItemId) && (!displayUserMessage || Boolean(opts?.fromInbox || opts?.settleNotice?.length || opts?.backgroundNotice?.length))
-      const kept = this.recordSetupFailure(session.threadId, threadDir, messages, error, {
+      const { reason, kept } = this.recordSetupFailure(session.threadId, threadDir, messages, error, {
         runId: opts?.runId,
         // A scheduled occurrence keeps no copy for Retry (the job's next run is its retry), nor does a wake: its notices
         // are delivered again.
@@ -17841,6 +17842,7 @@ export class OrchestratorService extends EventEmitter {
       // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed. So
       // does a scheduled occurrence: it is reported as failed, and the job's next run is its retry.
       if (queueItemId && (kept || (opts?.schedule && !staysQueued))) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
+      return reason
     }
     // A turn nobody sent (a schedule, a wake), or of a message from the queue (Send now), that got set up leaves the
     // message kept for Retry alone.
@@ -17851,8 +17853,10 @@ export class OrchestratorService extends EventEmitter {
     }
     /** Setting up the thread's folder failed: says why on the thread, unless a Stop or a shutdown cut it off. */
     const failSetup: (threadDir: string | null | undefined, error: unknown) => never = (threadDir, error) => {
-      if (threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
-      throw error
+      const reason = threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted ? recordSetupFailure(threadDir, error) : undefined
+      // What Git printed is on the thread; the sender gets the same plain reason instead of an error nobody knows. A
+      // scheduled run has no sender: its job's history keeps the error itself.
+      throw reason && !opts?.schedule && !(error instanceof AppError || error instanceof DomainRpcError) ? new DomainRpcError(THREAD_SETUP_FAILED, reason, { threadId: session.threadId }) : error
     }
     // A turn that cannot start now runs later, in its place: a claimed item goes back where it was
     // (never a replacement at the tail); anything else is queued with its run.

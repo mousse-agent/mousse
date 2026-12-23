@@ -18,6 +18,7 @@ import * as folderMove from '../../src/mms/lifecycle/renameFolder'
 import * as verifiedDelete from '../../src/mms/lifecycle/verifiedDelete'
 import * as workspaceResolver from '../../src/mms/workspace/WorkspaceResolver'
 import { PREPARED_WORKTREE_MAX_AGE_MS, releasePreparedWorkspace, settledPreparation } from '../../src/mms/workspace/workspacePreparation'
+import { filesInTheWay } from '../../src/shared/setupFailure'
 import { crashChild } from '../support/build'
 import * as checkout from '../../src/mms/worktree/worktreeCheckout'
 import { defaultThreadWorktreePath } from '../../src/mms/worktree/worktreeLayout'
@@ -30,6 +31,9 @@ const CHECKOUT_CHILD_BUILD = {
   }
 }
 
+/** For a filter that waits for the test: `endWithTest()` ends it once this process is gone, however the run was stopped. */
+const END_WITH_TEST = `const endWithTest = () => { try { process.kill(${process.pid}, 0) } catch { process.exit(1) } }`
+
 function gate() {
   let open!: () => void
   const wait = new Promise<void>((resolve) => { open = resolve })
@@ -40,12 +44,15 @@ describe('the first turn in a new worktree', () => {
   let home: string | undefined
   let daemon: Phase6Daemon | undefined
   let unblock: (() => void) | undefined
+  let releaseStalled: (() => void) | undefined
   let pty: PtyManager | undefined
   const pending: Promise<unknown>[] = []
 
   afterEach(async () => {
     unblock?.()
     unblock = undefined
+    releaseStalled?.()
+    releaseStalled = undefined
     await Promise.allSettled(pending.splice(0))
     await pty?.shutdown()
     pty = undefined
@@ -103,17 +110,20 @@ describe('the first turn in a new worktree', () => {
   /**
    * A trusted smudge filter on every file. Git writes .gitattributes and .gitignore through it first. Its first run for
    * keep/tracked.txt starts a child and both wait until `proceed` exists, so Git holds the worktree's index.lock
-   * meanwhile. Every other run passes the file through at once.
+   * meanwhile. Every other run passes the file through at once. The end of the test lets them go, also when it failed, and
+   * they end by themselves once this process is gone.
    */
   function stallingCheckout(w: ReturnType<typeof world>) {
     const started = join(home!, 'stalled-checkout-pids')
     const proceed = join(home!, 'release-stalled-checkout')
     const filter = join(home!, 'stalled-checkout.cjs')
+    releaseStalled = () => { writeFileSync(proceed, '') }
     writeFileSync(filter, [
       'const fs = require("node:fs")',
       'const { spawn } = require("node:child_process")',
       'const [started, proceed, path, parent] = process.argv.slice(2)',
-      'const wait = (finish) => { const timer = setInterval(() => { if (fs.existsSync(proceed)) { clearInterval(timer); finish() } }, 15) }',
+      END_WITH_TEST,
+      'const wait = (finish) => { const timer = setInterval(() => { endWithTest(); if (fs.existsSync(proceed)) { clearInterval(timer); finish() } }, 15) }',
       'if (parent) {',
       '  fs.writeFileSync(started, JSON.stringify([Number(parent), process.pid]))',
       '  wait(() => {})',
@@ -743,7 +753,8 @@ describe('the first turn in a new worktree', () => {
       'const fs = require("node:fs")',
       'const bytes = fs.readFileSync(0)',
       `fs.writeFileSync(${JSON.stringify(started)}, String(process.pid))`,
-      `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(proceed)})) { clearInterval(timer); process.stdout.write(bytes) } }, 15)`
+      END_WITH_TEST,
+      `const timer = setInterval(() => { endWithTest(); if (fs.existsSync(${JSON.stringify(proceed)})) { clearInterval(timer); process.stdout.write(bytes) } }, 15)`
     ].join('\n'))
     writeFileSync(join(w.repo, '.gitattributes'), 'keep/tracked.txt filter=slow\n')
     w.git(w.repo, 'add', '.gitattributes')
@@ -813,5 +824,32 @@ describe('the first turn in a new worktree', () => {
       writeFileSync(proceed, '')
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     }
+  }, 90_000)
+
+  it('names the files in the way each time a message is sent, on the thread only', async () => {
+    const w = world()
+    const thread = w.thread()
+    const stall = stallingCheckout(w)
+    unblock = () => { writeFileSync(stall.proceed, '') }
+    await w.send(thread.id)
+    await stall.running()
+    await w.d.orch.stopThread(thread.id, 'user')
+    await waitFor(() => leaseFree(thread.directory), 'the stopped turn to let go of the thread', 30_000)
+    const cwd = thread.manager.load()!.worktreePath
+    writeFileSync(join(cwd, '.gitignore'), 'mine\n')
+
+    const seen = new Set<string>()
+    for (const clientRequestId of ['again', 'once more']) {
+      const refusal = await w.call('orchestrator.send', { threadId: thread.id, content: 'Read the tracked file', clientRequestId }).then(() => undefined, (error: Error) => error)
+      // Known to the window, which leaves the reason to the thread's own notice. The error itself names no file.
+      expect(refusal).toMatchObject({ code: 'thread_setup_failed', message: expect.not.stringContaining('.gitignore') })
+      const failure = w.d.store.getThread(thread.id)!.setupFailure!
+      expect(failure).toMatchObject({ retryable: true, reason: expect.not.stringContaining('.gitignore') })
+      expect(filesInTheWay(failure.detail)).toEqual({ names: ['.gitignore'], more: 0 })
+      seen.add(failure.at)
+    }
+    expect(seen.size).toBe(2)
+    expect(w.pi.turns).toHaveLength(0)
+    expect(readFileSync(join(cwd, '.gitignore'), 'utf8')).toBe('mine\n')
   }, 90_000)
 })

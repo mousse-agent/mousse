@@ -31,7 +31,8 @@ import {
   type BrowserHostRespondParams,
   type BrowserHostResult,
   type BrowserHostSendInputResult,
-  type BrowserHostTabControl
+  type BrowserHostTabControl,
+  type BrowserTabOpener
 } from '../../shared/browserHostTransport'
 import { browserSessionOf, browserThreadRefusal, isWebUrl, type BrowserThreadFacts } from '../../shared/nativeBrowser'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -81,6 +82,7 @@ export interface BrowserHostSendInputOptions extends BrowserHostRequestOptions {
 }
 
 export interface BrowserHostOpenTabOptions extends BrowserHostRequestOptions {
+  openedBy: BrowserTabOpener
   url?: string
 }
 
@@ -106,8 +108,12 @@ interface PendingRequest {
 
 /** Desktop surfaces one host session may hold at once (its window pages); a well-behaved host has one. */
 const MAX_DESKTOP_LEASES = 16
+/** How long after its last picture a device still watches a tab: its view asks again well within this. */
+const WATCHED_MS = 15_000
 /** Ended surfaces a host session remembers, so a takeover still in flight when its surface ended never lands. */
 const MAX_ENDED_LEASES = 256
+/** How soon a control notice the connection had no room for is told again. */
+const CONTROL_RETRY_MS = 20
 
 function asPositiveMs(value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback
@@ -126,7 +132,10 @@ function asPositiveMs(value: number | undefined, fallback: number): number {
  * across disconnects or reconnects.
  */
 export class BrowserHostTransport {
-  readonly controls = new TabControls((id, control) => this.publishControl(id, control))
+  readonly controls = new TabControls((id, control) => {
+    this.publishControl(id, control)
+    if (control.current.kind === 'human') for (const listener of this.personTookListeners) listener(id)
+  })
   readonly profileId: string
   /** The current host session's desktop surfaces (one per window page), each the connection a desktop takeover holds. */
   private readonly leases = new Map<string, AbortController>()
@@ -137,6 +146,10 @@ export class BrowserHostTransport {
   private readonly endedLeases = new Set<string>()
   /** Runs when a person explicitly closes a tab from the desktop UI. */
   private readonly personClosedListeners = new Set<(event: { threadId: string; tabId: string; runId: string | null }) => void>()
+  /** Hears of each tab a person takes or goes on using, from any device. */
+  private readonly personTookListeners = new Set<(tabId: string) => void>()
+  /** When a device was last sent a picture of each tab. */
+  private readonly watchedAt = new Map<string, number>()
   /** Last known live tabs from the host, for synchronous summary reads (e.g. `BotSummary.browser`). */
   private liveTabs: BrowserHostLiveTab[] = []
   private readonly authorizeThread: BrowserHostTransportOptions['authorizeThread']
@@ -316,6 +329,17 @@ export class BrowserHostTransport {
     return () => this.personClosedListeners.delete(listener)
   }
 
+  /** Subscribes to tabs a person takes or goes on using, on this computer or another device. */
+  onPersonTookTab(listener: (tabId: string) => void): () => void {
+    this.personTookListeners.add(listener)
+    return () => this.personTookListeners.delete(listener)
+  }
+
+  /** Whether a phone or another computer is watching the tab now. */
+  watched(tabId: string): boolean {
+    return Date.now() - (this.watchedAt.get(tabId) ?? -Infinity) < WATCHED_MS
+  }
+
   /** Marks `tabId` closed and tells listeners (e.g. `AgentBrowser`) a person closed it, from desktop or another device. */
   notifyPersonClosed(threadId: string, tabId: string, runId?: string | null): void {
     const control = this.controls.get(tabId)
@@ -375,13 +399,17 @@ export class BrowserHostTransport {
   private publishControl(id: string, control: TabControl): void {
     const session = this.active
     if (!session || session.connection.lifetime.aborted) return
-    void session.connection.emit({ kind: 'control', hostSessionId: session.hostSessionId, ...this.describeControl(id, control) }).catch(() => {})
+    void session.connection.emit({ kind: 'control', hostSessionId: session.hostSessionId, ...this.describeControl(id, control) }).catch((error: unknown) => {
+      // The connection takes only a few messages at once, and many tabs may change together: this one is told again, as it is then.
+      if (error instanceof DomainRpcError && error.code === 'resource_limit') setTimeout(() => this.publishControl(id, control), CONTROL_RETRY_MS).unref()
+    })
   }
 
   /**
    * A person at one of this host's desktop surfaces (`lease`) takes a tab of `threadId` over or hands it back, at the
-   * epoch the surface showed; or the surface went away (`end`), which leaves a run it interrupted paused until a person
-   * hands it back. Only the live host connection of this profile reaches it, and only for a live tab of that thread.
+   * epoch the surface showed; or uses a page nobody keeps them off (`used`); or the surface went away (`end`), which
+   * leaves a run it interrupted paused until a person hands it back. Only the live host connection of this profile
+   * reaches it, and only for a live tab of that thread.
    */
   async desktopControl(
     connectionId: string,
@@ -436,6 +464,14 @@ export class BrowserHostTransport {
     ended()
     const tab = tabs.find((entry) => entry.id === params.tabId && entry.threadId === params.threadId)
     if (!tab) throw new DomainRpcError('forbidden', 'Browser tab is not in this thread')
+    if (params.op === 'used') {
+      this.controls.reconcile(tabs)
+      const control = this.controls.matching(tab.id, params.documentVersion)
+      if (!control) throw new DomainRpcError('conflict', 'The page changed')
+      control.page.touched = true
+      if (control.current.kind === 'idle') control.takeOver(this.lease(params.lease), control.current.epoch)
+      return { control: this.describeControl(tab.id, control) }
+    }
     // The desktop already sees the live document. A navigation first noticed by this list advances
     // the epoch. Accept that advance only for the document clicked and the unchanged prior holder.
     const before = this.controls.get(tab.id)
@@ -447,18 +483,11 @@ export class BrowserHostTransport {
     }
     const control = before
     const epoch = control.current.epoch
-    let lease = this.leases.get(params.lease)
     try {
-      if (params.op === 'take') {
-        if (!lease) {
-          if (this.leases.size >= MAX_DESKTOP_LEASES) throw new Error('Too many browser surfaces')
-          lease = new AbortController()
-          this.leases.set(params.lease, lease)
-        }
-        control.takeOver(lease.signal, epoch)
-      } else if (control.current.kind === 'asked') {
-        control.resume(epoch)
-      } else {
+      if (params.op === 'take') control.takeOver(this.lease(params.lease), epoch)
+      else if (control.current.kind === 'asked') control.resume(epoch)
+      else {
+        const lease = this.leases.get(params.lease)
         if (!lease) throw new Error('Take over this tab first')
         control.handBack(lease.signal, epoch)
       }
@@ -466,6 +495,17 @@ export class BrowserHostTransport {
       throw new DomainRpcError('conflict', error instanceof Error ? error.message : 'The tab changed', { control: this.describeControl(tab.id, control) })
     }
     return { control: this.describeControl(tab.id, control) }
+  }
+
+  /** The connection a desktop surface holds its tabs by, begun with its first. */
+  private lease(id: string): AbortSignal {
+    let lease = this.leases.get(id)
+    if (!lease) {
+      if (this.leases.size >= MAX_DESKTOP_LEASES) throw new DomainRpcError('conflict', 'Too many browser surfaces')
+      lease = new AbortController()
+      this.leases.set(id, lease)
+    }
+    return lease.signal
   }
 
   /** Requests the host's current live tabs for this profile. */
@@ -491,6 +531,7 @@ export class BrowserHostTransport {
       { accept: (r) => 'tabs' in r }
     )
     this.liveTabs = result.tabs.map((tab) => ({ ...tab }))
+    for (const id of this.watchedAt.keys()) if (!result.tabs.some((tab) => tab.id === id)) this.watchedAt.delete(id)
     return result.tabs
   }
 
@@ -498,8 +539,8 @@ export class BrowserHostTransport {
    * Authorizes `threadId` in this profile and requests Electron main to open a hidden tab for it.
    * Never queues across disconnects or replays on reconnect.
    */
-  async openTab(threadId: string, options: BrowserHostOpenTabOptions = {}): Promise<BrowserHostLiveTab> {
-    const { url } = options
+  async openTab(threadId: string, options: BrowserHostOpenTabOptions): Promise<BrowserHostLiveTab> {
+    const { url, openedBy } = options
     if (url !== undefined && (typeof url !== 'string' || url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(url))) {
       throw new BrowserHostTransportError('invalid_request', 'Only web addresses open in the browser')
     }
@@ -515,7 +556,7 @@ export class BrowserHostTransport {
     const erasing = this.eraseWaiting(ownerThread, session)
     if (erasing) await erasing
     const downloadDir = this.downloadDirOf?.(ownerThread, session)
-    const params = { threadId: ownerThread, session, ...(url ? { url } : {}), ...(downloadDir ? { downloadDir } : {}) }
+    const params = { threadId: ownerThread, session, openedBy, ...(url ? { url } : {}), ...(downloadDir ? { downloadDir } : {}) }
     const result = await this.dispatchRequest(this.requireActiveSession(), 'openTab', params, options, {
       accept: (r) => 'tab' in r && r.tab.threadId === ownerThread
     })
@@ -536,6 +577,7 @@ export class BrowserHostTransport {
       throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
     }
     this.authorizeAccess(options.callerThreadId, threadId)
+    if (!options.observe) this.watchedAt.set(tabId, Date.now())
     const pendingSize = this.sizing.get(tabId)
     if (pendingSize) await pendingSize.catch(() => undefined)
     const result = await this.dispatchRequest(
@@ -624,26 +666,30 @@ export class BrowserHostTransport {
     return result.input
   }
 
-  /** Closes one tab of an authorized thread (an agent's tab its ended run opened). Gone already: nothing to do. */
+  /** Closes one tab of an authorized thread. Gone already: nothing to do. */
   async closeTab(threadId: string, tabId: string, options: BrowserHostRequestOptions = {}): Promise<void> {
     if (!isValidBrowserTabId(tabId)) throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
-    this.authorizeLocalThread(threadId)
+    this.authorizeAccess(options.callerThreadId, threadId)
     await this.dispatchRequest(this.requireActiveSession(), 'closeTab', { threadId, tabId }, options, {
       accept: (r) => 'closed' in r && r.closed.tabId === tabId
     })
     this.liveTabs = this.liveTabs.filter((tab) => tab.id !== tabId)
   }
 
-  /** Goes to a web address in one tab of an authorized thread, or back, forward or reloads it, on the page seen. */
-  async navigate(threadId: string, tabId: string, documentVersion: number, to: BrowserHostNavigateParams['to'], options: BrowserHostRequestOptions = {}): Promise<void> {
+  /**
+   * Goes to a web address in one tab of an authorized thread, or back, forward or reloads it, on the page seen. Answers
+   * whether the tab left that page: false when it objected (unsaved input).
+   */
+  async navigate(threadId: string, tabId: string, documentVersion: number, to: BrowserHostNavigateParams['to'], options: BrowserHostRequestOptions = {}): Promise<boolean> {
     if (!isValidBrowserTabId(tabId)) throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
     if ('url' in to && (to.url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(to.url))) throw new BrowserHostTransportError('invalid_request', 'Only web addresses open in the browser')
-    this.authorizeLocalThread(threadId)
-    await this.dispatchRequest(this.requireActiveSession(), 'navigate', { threadId, tabId, documentVersion, to }, options, {
+    this.authorizeAccess(options.callerThreadId, threadId)
+    const { navigated } = await this.dispatchRequest(this.requireActiveSession(), 'navigate', { threadId, tabId, documentVersion, to }, options, {
       accept: (r) => 'navigated' in r && r.navigated.tabId === tabId,
       exclusiveKey: `input:${tabId}`,
       busyMessage: 'Input is already in flight for this tab'
     })
+    return navigated.left
   }
 
   /**
