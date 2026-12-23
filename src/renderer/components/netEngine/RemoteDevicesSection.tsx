@@ -28,10 +28,10 @@ import { DevicePills } from './page/DevicePills'
 import { DevicesHead } from './page/DevicesHead'
 import type { DeviceView } from './page/deviceView'
 import { HereCard, type HerePage } from './page/HereCard'
-import { followMoves } from './page/moves'
+import { followCards } from './page/cardMotion'
 import { PageProvider, type PageApi, type PageCall } from './page/pageApi'
 import { Duo } from './page/PairView'
-import { Fade, IconButton, Line, Side, SideName, TextButton } from './page/parts'
+import { IconButton, Line, Side, SideName, TextButton } from './page/parts'
 import { RunningDialog, type RunningAsk } from './page/RunningDialog'
 import { platformWord, shortVersion } from './page/versions'
 import '../../styles/devices.css'
@@ -136,7 +136,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const [cut, setCut] = useState<Cut>()
   const [asking, setAsking] = useState<RunningAsk>()
   const root = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => (root.current ? followMoves(root.current) : undefined), [])
+  useLayoutEffect(() => (root.current ? followCards(root.current) : undefined), [])
   const list: RemoteDevicesView | undefined = state.kind === 'ready' || state.kind === 'stale' ? state.view : undefined
   const callerRow = list?.devices.find((row) => row.caller)
   const self = callerRow?.name ?? 'This computer'
@@ -254,35 +254,35 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
         {row && view && (
           <Duo ways={1} stale={state.kind === 'stale'}>
             <HereCard view={view} shown={shown} onShow={setShown} place={{ name, note: <>{lines(prefix)}</> }} />
-            <div className="dp-mid">
+            <div key={device} className="dp-mid">
               <div className="dp-slot" role="status">
                 <LineWords line={view.line} bare />
               </div>
               {view.line.detail && <small className="dp-muted">{view.line.detail}</small>}
             </div>
-            <Side id="there" label={row.name} shape={view.phone ? (view.tablet ? 'tablet' : 'phone') : undefined}>
+            <Side
+              id="there"
+              label={row.name}
+              node={device}
+              shape={view.phone ? (view.tablet ? 'tablet' : 'phone') : undefined}
+              manage={
+                <IconButton label={row.removing ? `Remove ${row.name} again` : `Remove ${row.name}…`} danger disabled={page.busy} onClick={remove}>
+                  <Trash2 size={14} />
+                  {view.phone && <span>Remove</span>}
+                </IconButton>
+              }
+            >
               <SideName
-                id="there"
                 name={row.name}
                 sub={
-                  <Fade
-                    text={
-                      row.caller
-                        ? 'This computer'
-                        : [view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (view.phone ? 'Phone' : 'Computer')
-                    }
-                  />
+                  row.caller
+                    ? 'This computer'
+                    : [view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (view.phone ? 'Phone' : 'Computer')
                 }
               />
               {!view.phone && (
                 <p className="dp-muted">{view.outside === 'on' ? `${name} can use it. ${row.name} decides what for.` : `${name} doesn’t use it.`}</p>
               )}
-              <div className="dp-manage">
-                <IconButton label={row.removing ? `Remove ${row.name} again` : `Remove ${row.name}…`} danger disabled={page.busy} move="there-remove" onClick={remove}>
-                  <Trash2 size={14} />
-                  {view.phone && <span>Remove</span>}
-                </IconButton>
-              </div>
             </Side>
           </Duo>
         )}
