@@ -132,7 +132,7 @@ export function workflowRunView(snapshot: WorkflowRunSnapshot, events: readonly 
     return {
       approvalId: approval.approvalId, runId: view.runId, nodeId: approval.nodeId,
       instanceKey: approval.instanceKey, attempt: approval.attempt,
-      description: displayText(approval.description)!, expiresAt: approval.expiresAt,
+      description: displayText(approval.description)!,
       childRunId: wait.childRunId
     }
   }).filter((value): value is NonNullable<typeof value> => Boolean(value))

@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
-import { Check, Globe, IconMessageCircleQuestion } from '../lib/icons'
+import { Check, Globe, IconMessageCircleQuestion, Workflow } from '../lib/icons'
 import { ALWAYS_OPTION_NOTE } from '../../shared/permissionKeys'
 import { ReadAloudButton } from '../readAloud/ReadAloudButton'
 import type {
@@ -193,7 +193,7 @@ export function approvalNotes(approval: PendingApprovalInfo): string[] {
  * the theme pauses while it shows, so it cannot relabel the choices. A plain question from the agent keeps the theme.
  */
 export function grantsAccess(pending: PendingUserQuestions): boolean {
-  return Boolean(pending.approval) || pending.questions.some((question) => question.options.some((option) => option.decision !== undefined))
+  return Boolean(pending.approval) || pending.questions.some((question) => question.workflow === 'allow' || question.options.some((option) => option.decision !== undefined))
 }
 
 /** What Read aloud says for a question: the question, then each of its choices. */
@@ -208,6 +208,9 @@ export function questionDialogLabel(total: number): string {
 
 /** The label of a request for a step in the browser. */
 export const BROWSER_STEP_LABEL = 'Your turn in the browser'
+
+/** The label of a workflow's step that waits for the person (`UserQuestion.workflow`). */
+export const WORKFLOW_STEP_LABEL = 'A workflow waits for you'
 
 /**
  * Where to go after a question is answered: the next unanswered one after `from`, else the first
@@ -230,6 +233,8 @@ function initAnswers(questions: UserQuestion[]): UserQuestionAnswers {
 /** A free-text answer offered as the last row: "Other…" until chosen, then a text field. */
 export interface QuestionOtherChoice {
   open: boolean
+  /** The only way to answer: open from the start, so it takes no focus from the composer. */
+  only?: boolean
   value: string
   onOpen: () => void
   onClose: () => void
@@ -308,7 +313,7 @@ export function QuestionOptionList({ options, value, allowMultiple, onToggle, ot
           </span>
           <input
             type="text"
-            autoFocus
+            autoFocus={!other.only}
             value={other.value}
             tabIndex={tabStop === options.length ? 0 : -1}
             className="composer-question-other-input composer-question-choice"
@@ -500,13 +505,17 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onOpenTab,
   const activeImages = imagesFor(attachments, active.id)
   // A step in the browser: done there, then said here with one press. A message answers it in the person's own words.
   const tab = active.browser
-  const label = tab ? BROWSER_STEP_LABEL : questionDialogLabel(total)
+  // A workflow's step: Allow and Refuse are its buttons, or it takes one of its choices, else typed text. A message from
+  // the composer never answers it.
+  const flow = active.workflow
+  const label = tab ? BROWSER_STEP_LABEL : flow ? WORKFLOW_STEP_LABEL : questionDialogLabel(total)
   const otherUsed = otherOpen[active.id] === true && typedFor(customs, active.id).trim().length > 0
   // A single choice moves on by itself; several choices, a typed answer or attached images need Next.
   const showNext = !isLast && answered(active) && (Boolean(active.allowMultiple) || otherUsed || activeImages.length > 0)
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
+    // A stray Escape never refuses a step or stops a workflow.
+    if (event.key !== 'Escape' || event.defaultPrevented || flow) return
     event.preventDefault()
     event.stopPropagation()
     cancelAdvance()
@@ -518,7 +527,7 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onOpenTab,
     <div ref={rootRef} className="composer-question-modal" role="dialog" aria-label={label} onKeyDown={onKeyDown} data-quote-source>
       <div className="composer-question-modal-header">
         <h3 className="composer-question-modal-title">
-          {tab ? <Globe size={15} aria-hidden="true" /> : <IconMessageCircleQuestion size={15} aria-hidden="true" />}
+          {tab ? <Globe size={15} aria-hidden="true" /> : flow ? <Workflow size={15} aria-hidden="true" /> : <IconMessageCircleQuestion size={15} aria-hidden="true" />}
           {label}
         </h3>
         {total > 1 && (
@@ -565,21 +574,22 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onOpenTab,
           aria-label={total > 1 ? `Question ${clampedStep + 1} of ${total}` : undefined}
         >
           <p className={`composer-question-prompt${pending.approval ? ' composer-question-prompt--approval' : ''}`}>{active.prompt}</p>
-          {pending.wait === false && !tab && <p className="composer-question-reason">{KEEPS_WORKING_NOTE}</p>}
+          {pending.wait === false && !tab && !flow && <p className="composer-question-reason">{KEEPS_WORKING_NOTE}</p>}
           {pending.approval && approvalNotes(pending.approval).map((note) => (
             <p key={note} className="composer-question-reason">{note}</p>
           ))}
           {pending.approval && active.options.some((option) => option.scope === 'always') && (
             <p className="composer-question-reason">{ALWAYS_OPTION_NOTE}</p>
           )}
-          {!tab && <QuestionOptionList
+          {!tab && flow !== 'allow' && <QuestionOptionList
             options={active.options}
             value={value}
             allowMultiple={active.allowMultiple}
             label={active.prompt}
             onToggle={(optionId) => toggleOption(active, optionId)}
-            other={{
-              open: otherOpen[active.id] === true,
+            other={flow && active.options.length ? undefined : {
+              open: Boolean(flow) || otherOpen[active.id] === true,
+              only: Boolean(flow),
               value: typedFor(customs, active.id),
               onOpen: () => openOther(active),
               onClose: () => closeOther(active),
@@ -609,10 +619,10 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onOpenTab,
       {error && <p className={`composer-question-error is-${error.tone}`} role={error.tone}>{error.text}</p>}
       <div className="composer-question-modal-footer" data-mousse-decision={grantsAccess(pending) ? '' : undefined}>
         <span className="composer-question-footer-start">
-          <button type="button" className="composer-question-btn is-quiet" onClick={() => { cancelAdvance(); onDismiss() }}>
-            Skip
-          </button>
-          {onSkipAndSend && (
+          {flow !== 'allow' && <button type="button" className="composer-question-btn is-quiet" onClick={() => { cancelAdvance(); onDismiss() }}>
+            {flow ? 'Stop workflow' : 'Skip'}
+          </button>}
+          {onSkipAndSend && !flow && (
             <button type="button" className="composer-question-btn is-quiet" onClick={() => { cancelAdvance(); onSkipAndSend() }}>
               {pending.wait === false ? SEND_AS_MESSAGE_LABEL : SKIP_QUESTIONS_AND_SEND_LABEL}
             </button>
@@ -635,7 +645,12 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onOpenTab,
               Open tab
             </button>
           )}
-          {tab ? (
+          {flow === 'allow' && active.options[1] && (
+            <button type="button" className="composer-question-btn" disabled={sending} onClick={() => onSubmit({ [active.id]: active.options[1]!.id }, {})}>
+              {active.options[1].label}
+            </button>
+          )}
+          {tab || flow === 'allow' ? (
             <button type="button" className="composer-question-btn is-primary" disabled={sending}
               onClick={() => onSubmit({ [active.id]: active.options[0]?.id ?? '' }, {})}>
               {sending ? 'Sending…' : active.options[0]?.label}

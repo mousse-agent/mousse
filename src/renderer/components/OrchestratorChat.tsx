@@ -1068,8 +1068,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // questions are open answers the one the card shows. The card's height animates in and out so there
   // is no layout jump. Inline quick-action approvals have no card (the decision UI lives on the card itself).
   const showQuestions = Boolean(pendingQuestions && !quickActionApproval)
-  // Agent questions (not an approval request, which only its buttons answer) take the composer's message as an answer.
-  const questionsTakeMessage = showQuestions && !pendingQuestions?.approval
+  // Agent questions (not an approval request or a workflow's step, which only the card answers) take the composer's message as an answer.
+  const questionsTakeMessage = showQuestions && !pendingQuestions?.approval && !pendingQuestions?.questions[0]?.workflow
   // The card's handle for answering its shown question, and whether that answer would be the last one (and submit).
   const questionCardRef = useRef<QuestionCardHandle | null>(null)
   const [questionAnswerSubmits, setQuestionAnswerSubmits] = useState(false)

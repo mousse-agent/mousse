@@ -3113,7 +3113,6 @@ export class MmsProfileServices {
       },
       workflowApproval: (runId) => {
         const open = this.platform.workflowRuns.approvals.listOpen(this.profileId, runId)
-          .filter((record) => Date.parse(record.expiresAt) > Date.now())
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
         return open ? { kind: 'workflow_approval', runId, approvalId: open.approvalId, nodeId: open.nodeId, instanceKey: open.instanceKey, attempt: open.attempt } : undefined
       },

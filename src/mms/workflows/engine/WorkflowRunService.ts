@@ -31,6 +31,7 @@ import { UnconfiguredSandboxAdapter, isConfiguredSandbox, isSandboxUnavailable }
 import { withSerializedWorkspace } from '../../workspace/WorkflowWorkspace'
 import { workflowJsonSchemaValidator } from '../schema/boundedJsonSchema'
 import { WorkflowRegistry } from '../registry/WorkflowRegistry'
+import { describeWorkflowStep } from '../workflowAsks'
 import { loadWorkflowDirectory, writeWorkflowDirectory } from '../bundleIo'
 import { compileWorkflow } from '../compiler/compileWorkflow'
 import { sha256Utf8 } from '../hash'
@@ -410,6 +411,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         this.store.setState(manifest, 'interrupted', this.iso())
       }
       this.store.writeManifest(manifest, lease.token)
+      this.emit(runId)
       return this.snapshot(runId)
     } finally {
       this.store.release(runId, lease.token)
@@ -453,6 +455,8 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       }
       this.store.setState(manifest, 'running', this.iso())
       this.store.writeManifest(manifest, lease.token)
+      // An answer is told before the step it let run ends: whoever shows the request takes it away now.
+      this.emit(runId)
       if (owner.deferExecution) {
         this.store.release(runId, lease.token)
         this.scheduleDrive(runId)
@@ -1046,19 +1050,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           revisionId: manifest.revisionId,
           policySnapshotId: policy.id,
           requestDigest,
-          description: `${node.type} ${node.id} (${effect})`,
-          createdAt: this.iso(),
-          expiresAt: new Date(this.nowFn().getTime() + 60 * 60 * 1000).toISOString()
+          description: describeWorkflowStep(node, inputs),
+          createdAt: this.iso()
         })
       const decided = this.approvals.get(record.approvalId, this.profileId)
       if (!decided?.consumedAt) {
-        await this.adapters.approvalHost?.notify?.({
-          approvalId: record.approvalId,
-          profileId: this.profileId,
-          runId,
-          description: record.description,
-          unattended: auth.unattended
-        })
         checkpoint.ready.unshift(inst.instanceKey)
         inst.status = 'ready'
         return {

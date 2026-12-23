@@ -1677,7 +1677,8 @@ export function registerGuiIpc(
       // automation's to announce (`scheduled.runEnded`, as its Tell me says), unless it stopped to ask.
       const scheduledTurn = (event.data as { scheduled?: unknown } | null)?.scheduled === true
       // A turn a person stopped (theirs, or the thread that launched it) is not announced to them as stopped.
-      if (!replay && isThreadActivityActive(previousActivity) && state && !isThreadActivityActive(state) && !(scheduledTurn && state !== 'awaiting_input') && !(state === 'idle' && stoppedByPerson(event.data)) && !(state === 'awaiting_input' && supervisedWait(event.data))) {
+      // A workflow's step may ask long after the turn that started it ended: news on a thread that was at rest.
+      if (!replay && (isThreadActivityActive(previousActivity) || (state === 'awaiting_input' && previousActivity !== state)) && state && !isThreadActivityActive(state) && !(scheduledTurn && state !== 'awaiting_input') && !(state === 'idle' && stoppedByPerson(event.data)) && !(state === 'awaiting_input' && supervisedWait(event.data))) {
         const kind: ThreadNotificationKind = state === 'completed'
           ? 'completed'
           : state === 'awaiting_input'

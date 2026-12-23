@@ -262,7 +262,6 @@ export interface DurableApprovalRecord {
   requestDigest: string
   description: string
   createdAt: string
-  expiresAt: string
   consumedAt?: string
   revokedAt?: string
   decision?: 'approved' | 'denied'

@@ -542,6 +542,13 @@ it('refuses pill calls from main and refuses selection calls from the pill', asy
   expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', expect.anything())
 })
 
+it('tells of a workflow step that asks on a thread at rest, once', () => {
+  const ask = () => deliver([main, pill], 'activity', { state: 'awaiting_input' }, 't2')
+  ask()
+  ask()
+  expect(electron.banners).toHaveLength(1)
+})
+
 describe('a voice chat speaks its replies instead of alerting', () => {
   const toasts = () => main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast')
   const alerts = () => electron.banners.length + toasts().length + electron.sound.mock.calls.length
