@@ -1570,6 +1570,8 @@ export interface PtyOutput {
   scrollback?: string
   /** Whether the asker's screen is the one of the terminal's screens in use; absent when none is. */
   here?: boolean
+  /** The size the terminal has now, that of the screen in use. */
+  size?: { cols: number; rows: number }
 }
 
 /**

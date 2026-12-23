@@ -18,8 +18,10 @@ import type { LiveBatch, LiveChange, LiveSubject } from '../../../../src/shared/
 import { applyLists, type ListsState } from '../../../../src/shared/bridge/liveLists'
 import { LiveReader } from '../../../../src/shared/bridge/liveReader'
 import { newId } from '../../../../src/shared/net'
+import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { fakeLink, sayHello } from '../../../netEngine/fakeLink'
-import { cleanupAll, linked } from '../routed/routerFixture'
+import { cleanupAll, cleanups, linked } from '../routed/routerFixture'
+import { fakeShells } from '../routed/terminalFixture'
 import { readSource } from './readSource'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -100,6 +102,22 @@ async function agree(fresh: () => unknown, shown: Array<() => unknown>, readers:
   const plain = (value: unknown) => JSON.parse(JSON.stringify(value))
   for (const read of shown) expect(plain(read())).toEqual(plain(fresh()))
 }
+
+it('gives a terminal back soon after a device stopped showing it, also when a size of that device arrives late', async () => {
+  await t.policy({ terminal: true })
+  const { ptyManager, threads } = t.owner
+  const shells = fakeShells(ptyManager, cleanups)
+  const thread = threads.createThread('A terminal', undefined, undefined, { started: true })
+  const ptyId = ptyManager.create(`${PROJECT_SHELL_AGENT_ID}:tab-1`, process.cwd(), { threadId: thread.id })
+  ptyManager.resize(ptyId, 120, 30)
+  const device = follow({ kind: 'terminal', threadId: thread.id, ptyId }, () => undefined)
+  await vi.waitFor(() => expect(device.fulls()).toBe(1))
+  ptyManager.resize(ptyId, 55, 40, t.callerNode, true)
+  device.reader.close()
+  await pause(50)
+  ptyManager.resize(ptyId, 55, 20, t.callerNode)
+  await vi.waitFor(() => expect(shells[0]!.pty.resizes).toEqual([[55, 40], [55, 20], [120, 30]]), 3_000)
+})
 
 describe.each([1, 2, 3])('anything happening there (seed %i)', (seed) => {
   it('leaves the lists as a fresh read says, without a private thread or one of a bot', async () => {

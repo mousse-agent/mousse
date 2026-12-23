@@ -757,8 +757,11 @@ const api = {
       ipcRenderer.on('pty:exit', handler)
       return () => ipcRenderer.removeListener('pty:exit', handler)
     },
-    /** Another screen of a terminal is used from now on. `here`: this computer's windows; absent when none is. */
-    onUsed: (cb: (payload: { ptyId: string; here?: boolean }) => void): (() => void) => {
+    /**
+     * Another screen of a terminal is used from now on, or it has another size. `here`: this computer's windows; absent
+     * when none is. Without `size` nothing is said of it.
+     */
+    onUsed: (cb: (payload: { ptyId: string } & Pick<PtyOutput, 'here' | 'size'>) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
       ipcRenderer.on('pty:used', handler)
       return () => ipcRenderer.removeListener('pty:used', handler)
