@@ -6,8 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A message one agent sends another thread now goes into the reply that thread is writing, instead of waiting for it to end. It never cuts off a running command, and an agent can still ask to wait its turn.
-- An agent's note to a subagent on another of your computers now reaches that subagent while it works. Before, a note to all subagents started a stray turn on this computer, whose words could come back as the subagent's answer.
+- A subagent that runs on another of your computers now shows its real agent, model and computer, and clicking it opens its thread.
+- Messages you send in a Group show up right away, with a small clock until they are delivered, and you can keep typing. Channels keep themselves up to date, so the refresh button is gone.
 - A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
 - What a bot is asked and says in a Group is now encrypted in its records on this computer. Records from before stay as they are, and a bot that runs on Antigravity still leaves the copy Antigravity saves itself.
 - The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
@@ -20,6 +20,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A question or approval that was answered or closed while Mousse's window had lost its connection no longer stays on screen once the window is connected again.
 - A worktree that cleanup trimmed no longer stays "Trimmed" after a thread works in it again, so it can be trimmed again and a nearly full drive gets that space back.
 - Grok's usage no longer says "Session expired" when Grok only could not be reached, for example while you are offline. It now says "Not reachable".
+- A message one agent sends another thread now goes into the reply that thread is writing, instead of waiting for it to end. It never cuts off a running command, and an agent can still ask to wait its turn.
+- An agent's note to a subagent on another of your computers now reaches that subagent while it works. Before, a note to all subagents started a stray turn on this computer, whose words could come back as the subagent's answer.
 - An agent that waits for another thread to be done now also waits while that thread watches a pull request, instead of being woken too early.
 - A turn that was stopped or failed is no longer recorded as finished when saving how it ended fails the first time, for example because the drive is full for a moment.
 - Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.

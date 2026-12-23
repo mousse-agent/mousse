@@ -8,6 +8,7 @@ import {
   type SubagentTaskOutcome,
   type SubagentTaskSummary
 } from '../../../shared/subagents'
+import type { ModelOverride } from '../../../shared/providerInstances'
 import type { Delegations } from '../Delegations'
 import type { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'
@@ -24,7 +25,7 @@ export interface SubagentViewSources {
   inbox: Inbox
   store: RunStore
   /** The child's thread, or undefined when it is gone (trashed or purged): such a child is not listed. */
-  thread: (threadId: string) => { name: string } | undefined
+  thread: (threadId: string) => { name: string; modelOverride?: ModelOverride } | undefined
   hasPendingQuestion: (threadId: string) => boolean
   /**
    * A remote subagent's computer and what its open task does there (issue #469). Its runs here are
@@ -258,7 +259,7 @@ function summarize(
   // A remote subagent's runs here are stand-ins that stay `queued`: its computer says what it does (`computer`).
   const current = remote ? undefined : pickCurrentRun(runs)
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
-  const runsOn = recordedRunsOn(sources.store, first, runs, Boolean(remote))
+  const runsOn = recordedRunsOn(sources, childThreadId, first, runs, Boolean(remote))
   return {
     childThreadId,
     title,
@@ -286,6 +287,7 @@ function summarize(
             node: remote.node,
             name: remote.computerName,
             online: remote.online,
+            ...(remote.computer ? { computer: remote.computer } : {}),
             ...(remote.ref ? { ref: remote.ref } : {}),
             ...(remote.stopRequested ? { stopRequested: true as const } : {}),
             ...(remote.lastError && (activity !== 'idle' || remote.stopRequested) ? { lastError: remote.lastError } : {})
@@ -298,14 +300,19 @@ function summarize(
 /**
  * What a subagent runs on: what its first task recorded (named, or inherited at launch). A task from before launches
  * recorded an inherited choice has none, so its own first run's binding says, never what its parent runs on now. Null
- * when neither is known (a remote subagent runs on its computer's choice, and binds there).
+ * when neither is known. A remote subagent binds on its computer: its stand-in keeps what that computer said its run
+ * runs on (`RemoteSubagents.follow`), and until then only what the task asked for is known.
  */
 function recordedRunsOn(
-  store: RunStore,
+  sources: SubagentViewSources,
+  childThreadId: string,
   first: DelegationRecord,
   runs: readonly RunRecord[],
   remote: boolean
 ): { provider: string | null; model: string | null; effort?: string } {
+  const store = sources.store
+  const there = remote ? sources.thread(childThreadId)?.modelOverride : undefined
+  if (there) return { provider: there.instanceId, model: there.model, ...(there.effort ? { effort: there.effort } : {}) }
   const recorded = { provider: first.provider, model: first.model, ...(first.effort ? { effort: first.effort } : {}) }
   if (first.provider || remote) return recorded
   // Its first task's run, then its other runs oldest first (`runs` is newest first).

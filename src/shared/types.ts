@@ -5,6 +5,7 @@ import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
 import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
+import type { ComputerId } from './ref'
 export type { PermissionMode } from './permissionMode'
 export type { GitPullRequestInfo, GitPullRequestLookup, PullRequestCheckState } from './pullRequests'
 /** `extensionPanel`: an open extension side panel; which one is the thread's `activePanelSessionByOwner` entry. */
@@ -1741,6 +1742,12 @@ export interface ThreadRunsOn {
   computerName: string
   /** The thread on that computer, qualified; absent until that computer has created it. */
   ref?: string
+  /** That computer's public id: `node` and `ref` hold this computer's own name for it, which no other computer knows. */
+  computer?: ComputerId
+  /** On a stand-in of another computer: it runs on this one, and `ref` is its thread's own id here (`computerHere`). */
+  local?: true
+  /** On a stand-in of another computer: this one is not connected to the computer it runs on, so there is no `ref`. */
+  unpaired?: true
 }
 
 /**

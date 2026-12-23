@@ -3947,6 +3947,10 @@ export class OrchestratorService extends EventEmitter {
       webhookRooted: (runId) => this.webhookRooted(runId),
       titleOf: (threadId) => this.titleOf(threadId),
       setRunsOn: (threadId, runsOn) => { this.threadStore?.updateThreadMeta(threadId, { runsOn }, { touch: false }) },
+      setModel: (threadId, model) => {
+        const thread = this.threadStore?.getThread(threadId)
+        if (thread && !isDeepStrictEqual(thread.modelOverride, model)) this.threadStore?.updateThreadMeta(threadId, { modelOverride: model }, { touch: false })
+      },
       recordMessage: (threadId, role, text) => { this.recordRemoteSubagentMessage(threadId, role, text) },
       changed: (childThreadId) => { this.emit('subagent-changed', { threadId: childThreadId }) },
       threadExists: (threadId) => Boolean(this.threadStore?.getThread(threadId)),
@@ -10149,7 +10153,7 @@ export class OrchestratorService extends EventEmitter {
         ownerThreadId: parentThread.id,
         workspaceBinding: { policy: request.workspace === 'shared' ? 'shared' : 'isolated' },
         permissionMode: request.remote.permissionMode,
-        runsOn: { node: request.remote.node, computerName: this.remoteSubagents?.computerName(request.remote.node) ?? 'the other computer' }
+        runsOn: this.remoteSubagents?.runsOn(request.remote.node) ?? { node: request.remote.node, computerName: 'the other computer' }
       })
       return { threadId: child.id }
     }
