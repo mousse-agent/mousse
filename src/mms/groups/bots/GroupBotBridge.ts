@@ -602,6 +602,9 @@ class Denied extends Error {
 /** A mention to answer: from the feed, or (without a cursor) from a channel's history. */
 type Mentioned = Omit<BotMention, 'cursor' | 'truncated'> & { cursor?: string }
 
+/** `revoked`: its Group no longer lists the bot. `unheld`: this computer has no key of it. */
+type PollResult = 'ok' | 'unsupported' | 'revoked' | 'unheld'
+
 export class GroupBotBridge {
   /** The poll running for each binding: polls of one binding never overlap. */
   private readonly running = new Map<string, Promise<unknown>>()
@@ -670,7 +673,7 @@ export class GroupBotBridge {
   }
 
   /** Read one bound bot's new mentions and answer them. */
-  poll(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
+  poll(binding: GroupBotBinding): Promise<PollResult> {
     const id = key(binding)
     const before = this.running.get(id) ?? Promise.resolve()
     const run = before.catch(() => undefined).then(() => this.pollOnce(binding))
@@ -859,15 +862,32 @@ export class GroupBotBridge {
     return found
   }
 
-  private async pollOnce(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
+  /**
+   * Whether this computer has no key of that bot, so it can never answer for it: its Group was deleted or left here, or
+   * its account signed out. The client tells that from its own records, without the server, so no passing refusal looks
+   * like it.
+   */
+  private async unheld({ groupId, botId }: GroupBotBinding): Promise<boolean> {
+    try {
+      if (!(await this.groups.capabilities()).includes('groups.bots.list')) return false
+      return !(await this.groups.call('groups.bots.list', { groupId })).bots.some((bot) => bot.botId === botId)
+    } catch (error) {
+      return codeOf(error) === 'access_denied'
+    }
+  }
+
+  private async pollOnce(binding: GroupBotBinding): Promise<PollResult> {
     try {
       return await this.pollState(binding)
+    } catch (error) {
+      if (codeOf(error) === 'access_denied' && (await this.unheld(binding))) return 'unheld'
+      throw error
     } finally {
       this.working.delete(key(binding))
     }
   }
 
-  private async pollState(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
+  private async pollState(binding: GroupBotBinding): Promise<PollResult> {
     let state = this.store.load(binding)
     /**
      * What was forgotten since this poll began. Each save takes it out of the whole state again, as words held elsewhere
@@ -905,8 +925,10 @@ export class GroupBotBridge {
     if (state.revoked) {
       // Earlier versions noted this at any `access_denied`. Only the Group's own list tells: one that can't be read is tried again.
       const { bots } = await this.groups.call('groups.info', { groupId: binding.groupId })
-      if (!bots.some((bot) => bot.botId === binding.botId)) return 'revoked'
-      const { revoked: _revoked, ...rest } = state
+      // An inactive one was switched off, or its computer was removed.
+      if (!bots.some((bot) => bot.botId === binding.botId && !bot.inactive)) return 'revoked'
+      // What it was in the middle of ended with the mark: only what comes from the feed is answered.
+      const { revoked: _revoked, asking: _asking, answered: _answered, ...rest } = state
       state = rest
       save()
     }
