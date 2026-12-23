@@ -663,8 +663,9 @@ function two(opts: { downloadMs?: Partial<Record<Side, number>>; restartMs?: num
     sides[name].rollouts.confirm({ [SELF_NODE]: 0, [OTHER[name]]: 0 })
   }
   /** What `name`'s rollout says of a computer, by its node there. */
-  const row = (name: Side, node: string) => (sides[name].store.value as Rollout | null)?.rows.find((item) => item.node === node)
-  return { ...sides, sides, run, update, row, advance: (ms: number) => void (now += ms) }
+  const saved = (name: Side) => sides[name].store.value as Rollout | null
+  const row = (name: Side, node: string) => saved(name)?.rows.find((item) => item.node === node)
+  return { ...sides, sides, run, update, row, saved, advance: (ms: number) => void (now += ms) }
 }
 
 describe('two computers that each update at about the same time', () => {
@@ -701,6 +702,26 @@ describe('two computers that each update at about the same time', () => {
     expect([w.a.installs, w.b.installs]).toEqual([[TARGET], [TARGET]])
     expect([w.a.cancelled, w.b.cancelled]).toEqual([0, 0])
     for (const name of ['a', 'b'] as const) expect([w.row(name, SELF_NODE)?.phase, w.row(name, OTHER[name])?.phase]).toEqual(['updated', 'updated'])
+  })
+
+  it('one that comes back updated just after a check is checked again once that check is old enough', async () => {
+    const w = two()
+    w.a.lists = { state: 'closed' }
+    await w.update('a')
+    w.a.lists = {}
+    for (let index = 0; index < 60 && w.a.version !== TARGET; index++) await w.run(1)
+    await w.run(3)
+    // The results are read: B is asked, and is still on the old version.
+    await w.a.rollouts.view()
+    await w.run(1)
+    expect(w.saved('a')).toMatchObject({ step: 'done' })
+    expect(w.row('a', 'b')?.phase).toBe('offline')
+    // A's window hears the new version and reads once more, sooner than a second check may run.
+    w.b.version = TARGET
+    await w.run(2)
+    expect(w.row('a', 'b')?.phase).toBe('offline')
+    await w.run(LIMITS.rolloutRecheckMs / 1_000)
+    expect(w.row('a', 'b')?.phase).toBe('updated')
   })
 
   /** B updates itself only, and A asks five seconds later. */
