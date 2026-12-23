@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Two of your computers in the same Mousse ID connect through the relay again after their old pairing by hand was removed on only one of them.
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
