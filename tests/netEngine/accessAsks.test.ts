@@ -99,6 +99,18 @@ afterEach(() => {
 })
 
 describe('one request', () => {
+  it('never has the number of an earlier one, also to a computer that was signed in or paired again under a new entry', () => {
+    const { asking } = pair
+    asking.ask(NODE, 'work')
+    const answered = asking.said(NODE)
+    asking.receive(NODE, { t: 'access.answer', run: answered.run, n: answered.n, decision: 'allow' })
+    const again = 'nod_peer_again' as NodeId
+    asking.ask(again, 'work')
+    // A window that set the first one aside shows this one.
+    expect(requestId(asking.said(again))).not.toBe(requestId(answered))
+    asking.cancel(again)
+  })
+
   it('waits, shows one prompt there, and is over with Allow', () => {
     pair.asking.ask(NODE, 'full')
     expect(pair.state).toBe('waiting full')

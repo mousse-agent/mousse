@@ -41,7 +41,7 @@ What the other device may do here (`here`): its `level`, the level `kept` while 
 
 One request to each computer at a time, over the `mousse.hello` exchange the two keep open (`access.ts`, `accessAsks.ts`). A request is a state said as a whole, not an event, so a message that is repeated, late or lost changes nothing.
 
-- `access.asks {run, n, level?}`: what the sender asks for now, or nothing. Said when an exchange opens and at each change. `run` names the sender's run and `n` grows with each change in it.
+- `access.asks {run, n, level?}`: what the sender asks for now, or nothing. Said when an exchange opens and at each change. `run` names the sender's run and `n` grows with each change in it, whoever it is said to: a computer signed in or paired again is asked under a new number, so no window takes the request for one it was already answered.
 - `access.answer {run, n, decision}`: `allow`, `not_now` or `expired`. It counts only for the request open now, and is said again when the request is said again.
 - `access.changed`: what the receiver may do may have changed, so it asks again (`bridge.access.there`).
 

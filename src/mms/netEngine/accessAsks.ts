@@ -11,7 +11,7 @@ import { engineLimits } from './limits'
  * is repeated, late or lost on the way changes nothing. Nothing said here gives a level: only the owner's Allow does.
  *
  * - `access.asks {run, n, level?}`: what the sender asks for now; nothing, without a level. `run` names the sender's
- *   run, `n` grows with each change in it.
+ *   run, `n` grows with each change in it, whoever it is said to: a computer paired again is asked under a new number.
  * - `access.answer {run, n, decision}`: the answer to that one, said again when it is said again.
  */
 export type AccessDecision = 'allow' | 'not_now' | 'expired'
@@ -47,6 +47,8 @@ interface Asked {
 /** The asking side: at most one request to each computer, until its owner answers, it is cancelled or nobody answers. */
 export class Asking {
   private readonly run = randomUUID()
+  private changes = 0
+  /** The number of the last change said to each. */
   private readonly turns = new Map<NodeId, number>()
   private readonly asks = new Map<NodeId, Asked>()
 
@@ -121,9 +123,8 @@ export class Asking {
   }
 
   private turn(node: NodeId): number {
-    const n = (this.turns.get(node) ?? 0) + 1
-    this.turns.set(node, n)
-    return n
+    this.turns.set(node, ++this.changes)
+    return this.changes
   }
 }
 
