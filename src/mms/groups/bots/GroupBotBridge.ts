@@ -927,6 +927,7 @@ export class GroupBotBridge {
       const { bots } = await this.groups.call('groups.info', { groupId: binding.groupId })
       // An inactive one was switched off, or its computer was removed.
       if (!bots.some((bot) => bot.botId === binding.botId && !bot.inactive)) return 'revoked'
+      if (await this.unheld(binding)) return 'unheld'
       // What it was in the middle of ended with the mark: only what comes from the feed is answered.
       const { revoked: _revoked, asking: _asking, answered: _answered, ...rest } = state
       state = rest
@@ -1448,7 +1449,9 @@ export class GroupBotBridge {
         // The page may be minutes old, as each turn takes its time. A failure here leaves the mention for the next read.
         const checks = offered.includes('groups.channels.info')
         const wanted = (this.current ? this.current(binding) : binding)?.allowed.includes(mention.memberId)
-        const reads = seen || !checks || !wanted || (await this.inChannel(binding, mention.channelId))
+        // Whoever was taken out of the channel or the Group since could not read the answer, and gets none.
+        const both = checks && offered.includes('groups.info')
+        const reads = seen || !checks || !wanted || ((await this.inChannel(binding, mention.channelId)) && (!both || !!(await this.reader(binding.groupId, mention.channelId, mention.memberId))))
         if (replaced()) return 'ok'
         // Marked handled before the bot is asked, and kept as `asking` until it was: a stop now neither loses it nor runs it twice.
         const { channelId, messageId, memberId, sequence } = mention

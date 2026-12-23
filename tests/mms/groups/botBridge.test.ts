@@ -591,9 +591,9 @@ describe('GroupBotBridge: mentions before the first read', () => {
       const feed = rows.filter((r) => !r.botId && r.mentions?.includes(botId) && (g.added || r.channelId !== secret))
       switch (method) {
         case 'groups.info':
-          return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }] }
+          return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }], members: [{ memberId: owner, name: 'Mina' }] }
         case 'groups.channels.info':
-          return { channelId: i.channelId, isGeneral: i.channelId === channelId, botIds: g.added && i.channelId === secret ? [botId] : [] }
+          return { channelId: i.channelId, isGeneral: i.channelId === channelId, memberIds: [owner], botIds: g.added && i.channelId === secret ? [botId] : [] }
         case 'groups.history': {
           g.read.push(i.channelId)
           if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
@@ -845,6 +845,40 @@ describe('GroupBotBridge: refused, and permissions that change', () => {
     await g.bridge(bot, store).poll(binding)
     expect(bot.mention.mock.calls.map(([m]) => m.messageId)).toEqual([messageId(3)])
     expect(store.load(binding).asking ?? []).toEqual([])
+  })
+
+  it('keeps the mark of a bot its Group lists while this computer has no key of it', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    store.save(binding, { handled: [], pending: [], revoked: true })
+    const save = vi.spyOn(store, 'save')
+    const real = g.call.getMockImplementation()!
+    g.call.mockImplementation(async (method, input) => (method === 'groups.bots.list' ? ({ groupId, bots: [] } as never) : real(method, input)))
+    await expect(g.bridge(turns(), store).poll(binding)).resolves.toBe('unheld')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is in the channel', [owner], [owner], 1],
+    ['was taken out of the channel', [], [owner], 0],
+    ['was taken out of the Group', [owner], [], 0]
+  ] as const)('answers a person only while they can read the answer: one who %s', async (_name, inChannel, inGroup, answers) => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.groups.capabilities.mockResolvedValue([...GROUP_BOT_METHODS, 'groups.info', 'groups.channels.info'])
+    g.post(mention(1))
+    const real = g.call.getMockImplementation()!
+    g.call.mockImplementation(async (method, input) => {
+      const result = (await real(method, input)) as object
+      if (method === 'groups.channels.info') return { ...result, memberIds: inChannel } as never
+      if (method === 'groups.info') return { ...result, members: inGroup.map((memberId) => ({ memberId, name: 'Mina' })) } as never
+      return result as never
+    })
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(answers)
+    expect(store.load(binding).handled).toEqual([messageId(1)])
   })
 
   // The client answers `groups.bots.list` from its own records. `lists`: what it says there.
