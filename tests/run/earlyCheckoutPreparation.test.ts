@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -58,7 +58,7 @@ describe('the first turn in a new worktree', () => {
   }, 90_000)
 
   function world() {
-    const root = home = mkdtempSync(join(tmpdir(), 'mousse-prepared-'))
+    const root = home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-prepared-')))
     vi.stubEnv('MOUSSE_HOME', root)
     vi.stubEnv('MOUSSE_CHECKOUTS_PER_DISK', '1')
     const repo = join(root, 'project')
