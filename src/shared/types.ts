@@ -646,6 +646,11 @@ export interface UserQuestion {
   prompt: string
   options: UserQuestionOption[]
   allowMultiple?: boolean
+  /**
+   * The question asks for a step in the thread's browser (`browser_request_human`): its card opens the tab, and its one
+   * option says the step is done. Only a person answers it, and it ends with the tab.
+   */
+  browser?: { tabId: string }
 }
 
 /**

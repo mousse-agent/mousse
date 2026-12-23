@@ -34,7 +34,7 @@ import { fileWorkspaceScope } from '../stores/filesStore'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
-import { openSurface } from '../lib/surfaces'
+import { openSurface, showBrowserTab } from '../lib/surfaces'
 import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
@@ -3241,6 +3241,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 onComposerSubmitsChange={setQuestionAnswerSubmits}
                 sending={questionSending?.requestId === questionsSnapshot.requestId && questionSending.sending}
                 error={questionSending?.requestId === questionsSnapshot.requestId ? questionSending.error : null}
+                onOpenTab={(tabId) => {
+                  const threadId = questionAnswerThreadId(questionsSnapshot, activeThreadId)
+                  if (threadId) void showBrowserTab(threadId, tabId)
+                }}
                 onSubmit={(answers, attachments) => {
                   const requestId = questionsSnapshot.requestId
                   const threadId = questionAnswerThreadId(questionsSnapshot, activeThreadId)

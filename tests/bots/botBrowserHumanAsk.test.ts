@@ -19,15 +19,13 @@ async function makeWork(f: BotFixture, botId: string, chatActivationId: string, 
 }
 
 describe('bot browser human handoff waiting', () => {
-  it('parks work with a chat card, refuses while held by person, resumes once, and asks for fresh observe', async () => {
+  it('parks work with a chat card, resumes once, and asks for fresh observe', async () => {
     const cancelled: Array<{ tabId: string; askId: string }> = []
-    let heldByPerson = true
     const f = botFixture({
       browser: {
         closeBot: async () => undefined,
         forgetBot: async () => undefined,
-        resumeAsk: (_tabId, _askId) => (heldByPerson ? { ok: false, reason: 'held_by_person' } : { ok: true }),
-        cancelAsk: (tabId, askId) => { cancelled.push({ tabId, askId }) }
+        endAsk: (tabId, askId, done) => { if (!done) cancelled.push({ tabId, askId }); return true }
       }
     })
     openFixtures.push(f)
@@ -75,12 +73,7 @@ describe('bot browser human handoff waiting', () => {
       expect.objectContaining({ workId, status: 'paused', waitsFor: 'answer', doing: 'waiting on you · Waiting in browser' })
     ])
 
-    // While a person actively holds the tab, Resume refuses auto handback.
-    expect(() => f.bots.resumeBrowserAsk(botId, workId, 'ask_1')).toThrow(/Hand the tab back first/)
-    expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
-
-    // Once handed back, Resume succeeds exactly once and continues with a prompt requiring browser_observe.
-    heldByPerson = false
+    // Resume succeeds exactly once and continues with a prompt requiring browser_observe.
     expect(f.bots.resumeBrowserAsk(botId, workId, 'ask_1')).toEqual({ resumed: true })
     expect(() => f.bots.resumeBrowserAsk(botId, workId, 'ask_1')).toThrow(/no longer waiting/)
     await flush()
@@ -105,8 +98,7 @@ describe('bot browser human handoff waiting', () => {
       browser: {
         closeBot: async () => undefined,
         forgetBot: async () => undefined,
-        resumeAsk: () => ({ ok: true }),
-        cancelAsk: () => undefined
+        endAsk: () => true
       }
     })
     openFixtures.push(f)
@@ -165,8 +157,7 @@ describe('bot browser human handoff waiting', () => {
       browser: {
         closeBot: async () => undefined,
         forgetBot: async () => undefined,
-        resumeAsk: () => ({ ok: true }),
-        cancelAsk: (tabId, askId) => { cancelled.push({ tabId, askId }) }
+        endAsk: (tabId, askId, done) => { if (!done) cancelled.push({ tabId, askId }); return true }
       }
     })
     openFixtures.push(f)
@@ -204,8 +195,7 @@ describe('bot browser human handoff waiting', () => {
       browser: {
         closeBot: async () => undefined,
         forgetBot: async () => undefined,
-        resumeAsk: () => ({ ok: true }),
-        cancelAsk: () => undefined
+        endAsk: () => true
       }
     })
     openFixtures.push(f)
@@ -292,8 +282,7 @@ describe('bot browser human handoff waiting', () => {
       browser: {
         closeBot: async () => undefined,
         forgetBot: async () => undefined,
-        resumeAsk: () => ({ ok: true }),
-        cancelAsk: (tabId, askId) => { cancelled.push({ tabId, askId }) }
+        endAsk: (tabId, askId, done) => { if (!done) cancelled.push({ tabId, askId }); return true }
       }
     })
     openFixtures.push(f)

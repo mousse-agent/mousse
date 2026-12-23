@@ -113,10 +113,11 @@ export interface AgentBrowserOptions {
   onPersonClosed?(event: { threadId: string; tabId: string; runId: string }): void
   /**
    * Optional hook for runs that can park on human assistance without holding the MCP call open across provider timeouts.
-   * Return true when the caller accepted the handoff and will release/cancel it via `resumeParkedAsk` / `cancelParkedAsk`.
+   * Returns the id the ask is known by from now on, when the caller accepted the handoff and will end it with
+   * `endParkedAsk`; undefined leaves the call waiting.
    */
-  parkHumanAsk?(ask: AgentBrowserParkedAsk): boolean
-  /** Fired once when a parked ask ends outside `resumeParkedAsk`/`cancelParkedAsk` (tab closed, host disconnect, remote resume). */
+  parkHumanAsk?(ask: AgentBrowserParkedAsk): string | undefined
+  /** Fired once when a parked ask ends outside `endParkedAsk` (tab closed, host disconnect, handed back at the tab). */
   onParkedAskEnded?(event: { tabId: string; askId: string; outcome: 'resumed' | 'closed' | 'cancelled' }): void
 }
 
@@ -190,7 +191,8 @@ export class AgentBrowser {
   private readonly parkHumanAsk: AgentBrowserOptions['parkHumanAsk']
   private readonly onParkedAskEnded: AgentBrowserOptions['onParkedAskEnded']
   private readonly runs = new Map<string, RunState>()
-  private readonly parkedAsks = new Map<string, { runId: string; threadId: string; tabId: string; askId: string }>()
+  /** By tab: `askId` is the tab's own (`TabControl`), `id` the one `parkHumanAsk` gave. */
+  private readonly parkedAsks = new Map<string, { runId: string; threadId: string; askId: string; id: string }>()
   private readonly ended = new Set<string>()
   private readonly targets = new Map<string, string>()
   /** How many downloads of each tab its agents were told of. */
@@ -502,7 +504,7 @@ export class AgentBrowser {
     if (actionable) run.seen.set(tab.id, { documentVersion: frame.documentVersion, epoch, width: frame.width, height: frame.height })
     const held = actionable ? undefined
       : !options.mayAct ? 'This turn only reads pages.'
-      : holderNote(this.holder(caller, tab.id)) ?? 'The page changed while it was captured. Observe it again.'
+      : this.holderNote(caller, tab.id) ?? 'The page changed while it was captured. Observe it again.'
     const tabPatch = frame.loading !== undefined || frame.url !== undefined || frame.title !== undefined
       ? {
           ...(frame.url !== undefined ? { url: frame.url } : {}),
@@ -645,14 +647,15 @@ export class AgentBrowser {
     })
 
     const askId = control.openAsk?.askId
-    if (askId && this.parkHumanAsk?.({ threadId: caller.threadId, tabThreadId: tab.threadId, runId: caller.runId, tabId: tab.id, askId, reason, title: tab.title, url: tab.url })) {
-      this.parkedAsks.set(tab.id, { runId: caller.runId, threadId: caller.threadId, tabId: tab.id, askId })
+    const id = askId && this.parkHumanAsk?.({ threadId: caller.threadId, tabThreadId: tab.threadId, runId: caller.runId, tabId: tab.id, askId, reason, title: tab.title, url: tab.url })
+    if (askId && id) {
+      this.parkedAsks.set(tab.id, { runId: caller.runId, threadId: caller.threadId, askId, id })
       this.watchParkedAsk(tab.id, askId)
       return {
         tabId: tab.id,
-        askId,
+        askId: id,
         status: 'waiting_for_human',
-        note: 'The person was asked to help in this tab. End your turn now; this work resumes after they press Resume. Do not poll or repeat this call.'
+        note: 'The person was asked to help in this tab. End your turn now; this work resumes after they say it is done. Do not poll or repeat this call.'
       }
     }
 
@@ -691,27 +694,18 @@ export class AgentBrowser {
   }
 
   /**
-   * Answers a parked human-handoff ask once (no auto handback when a person currently holds the tab) and releases the
-   * tab to `idle` so the resumed run must call `browser_observe` before acting.
+   * Ends the parked ask `id` of a tab once; false when it is over already. `done`: the person says it is finished, so
+   * the tab is free for the agent even while they still hold it. Otherwise (a Stop, a withdrawal) it stays with whoever
+   * holds it. Either way the next run must observe the tab before acting.
    */
-  resumeParkedAsk(tabId: string, askId: string): { ok: true } | { ok: false; reason: 'held_by_person' | 'stale' } {
+  endParkedAsk(tabId: string, id: string, done: boolean): boolean {
     const parked = this.parkedAsks.get(tabId)
+    if (parked?.id !== id) return false
+    this.parkedAsks.delete(tabId)
     const control = this.host.controls.get(tabId)
-    if (!parked || parked.askId !== askId || !control) return { ok: false, reason: 'stale' }
-    const state = control.current
-    if (state.kind === 'human') return { ok: false, reason: 'held_by_person' }
-    if (state.kind !== 'asked' || state.askId !== askId) return { ok: false, reason: 'stale' }
-    this.parkedAsks.delete(tabId)
-    control.endRun(parked.runId)
-    return { ok: true }
-  }
-
-  /** Cancels a parked human-handoff ask (Stop/delete) without taking a tab away from a person who currently holds it. */
-  cancelParkedAsk(tabId: string, askId: string): void {
-    const parked = this.parkedAsks.get(tabId)
-    if (!parked || parked.askId !== askId) return
-    this.parkedAsks.delete(tabId)
-    this.host.controls.get(tabId)?.endRun(parked.runId)
+    control?.endRun(parked.runId)
+    if (done) control?.handBackOwn()
+    return true
   }
 
   private watchParkedAsk(tabId: string, askId: string): void {
@@ -729,13 +723,14 @@ export class AgentBrowser {
         return
       }
       this.parkedAsks.delete(tabId)
+      const { id } = parked
       if (state.kind === 'closed') {
-        this.onParkedAskEnded?.({ tabId, askId, outcome: 'closed' })
+        this.onParkedAskEnded?.({ tabId, askId: id, outcome: 'closed' })
       } else if ((state.kind === 'agent' && state.runId === parked.runId) || (state.kind === 'paused' && state.interrupted === parked.runId)) {
         control.endRun(parked.runId)
-        this.onParkedAskEnded?.({ tabId, askId, outcome: 'resumed' })
+        this.onParkedAskEnded?.({ tabId, askId: id, outcome: 'resumed' })
       } else {
-        this.onParkedAskEnded?.({ tabId, askId, outcome: 'cancelled' })
+        this.onParkedAskEnded?.({ tabId, askId: id, outcome: 'cancelled' })
       }
     }
     control.changeSignal.addEventListener('abort', check, { once: true })
@@ -855,12 +850,25 @@ export class AgentBrowser {
     const state = this.host.controls.get(tabId)?.current
     if (!state || state.kind === 'idle' || state.kind === 'closed') return 'free'
     if (state.kind === 'agent') return state.runId === caller.runId ? 'you' : 'another_run'
-    if (state.kind === 'asked') return state.runId === caller.runId ? 'asked' : 'another_run'
+    if (state.kind === 'asked') return 'asked'
     return state.kind === 'human' ? 'person' : 'paused'
   }
 
+  /** Why the caller may not act in the tab. A thread whose own request waits there is told how to take it back. */
+  private holderNote(caller: AgentBrowserCaller, tabId: string): string | undefined {
+    const parked = this.parkedAsks.get(tabId)
+    const own = parked?.threadId === caller.threadId && !this.botThread?.(caller.threadId)
+      ? ` If they told you in a message that it is done, or it is no longer needed, take the request back with question_withdraw (questionId ${parked.id}).` : ''
+    const holder = this.holder(caller, tabId)
+    if (holder === 'asked') return `This tab is waiting for a person to finish a request. Wait until they hand it back, then observe it again.${own}`
+    if (holder === 'person') return `A person has taken over this tab. Wait until they hand it back, then observe it again.${own}`
+    if (holder === 'paused') return 'A person took over this tab and left. It stays paused until they hand it back.'
+    if (holder === 'another_run') return 'Another run is using this tab.'
+    return undefined
+  }
+
   private changed(caller: AgentBrowserCaller, tabId: string): AgentBrowserError {
-    const note = holderNote(this.holder(caller, tabId))
+    const note = this.holderNote(caller, tabId)
     return note ? new AgentBrowserError('person', note) : new AgentBrowserError('observe_first', 'The page or its control changed. Observe it again before acting.')
   }
 
@@ -913,14 +921,6 @@ function captureFailureNote(status: Exclude<BrowserHostImageStatus, 'ok' | 'unav
   if (status === 'empty') return 'The page returned an empty picture. It may still be loading or blank; observe again.'
   if (status === 'changed') return 'The page changed while it was captured. Observe it again.'
   return 'Could not capture a picture of this page. Observe again.'
-}
-
-function holderNote(holder: AgentTabHolder): string | undefined {
-  if (holder === 'asked') return 'This tab is waiting for a person to finish your request. Wait until they hand it back, then observe it again.'
-  if (holder === 'person') return 'A person has taken over this tab. Wait until they hand it back, then observe it again.'
-  if (holder === 'paused') return 'A person took over this tab and left. It stays paused until they hand it back.'
-  if (holder === 'another_run') return 'Another run is using this tab.'
-  return undefined
 }
 
 function finite(value: unknown): value is number {
