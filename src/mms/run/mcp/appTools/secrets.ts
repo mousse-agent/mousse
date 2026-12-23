@@ -17,7 +17,7 @@ export interface SecretToolHost {
   fetch?(input: SecretFetchInput): Promise<ToolOutcome>
   prepareFetch?(input: SecretFetchInput): PreparedSecretFetch
   /** Puts the private card in the thread and waits for the person, the turn's end or the profile's secret wait. */
-  request(threadId: string, input: SecretRequestInput, signal: AbortSignal, options?: { bot?: boolean }): Promise<SecretRequestOutcome>
+  request(threadId: string, input: SecretRequestInput, signal: AbortSignal, options?: { bot?: boolean; runId?: string }): Promise<SecretRequestOutcome>
   /** Ends the thread's requests (an in-process turn stopped). */
   endThread(threadId: string): void
   /** Whether the thread's agents may use the secret by name. */
@@ -173,7 +173,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       ...(typeof args.format === 'string' ? { format: args.format } : {}),
       ...(typeof args.name === 'string' ? { name: args.name } : {})
     }
-    const run = async (): Promise<ToolOutcome> => secretOutcomeText(await service.request(threadId, input, ctx.signal, { bot: Boolean(ctx.turn.bot) }))
+    const run = async (): Promise<ToolOutcome> => secretOutcomeText(await service.request(threadId, input, ctx.signal, { bot: Boolean(ctx.turn.bot), runId: ctx.turn.runId }))
     if (ctx.transport === 'mcp') return run()
     ctx.timeline?.record({ kind: 'build_tool_call', title: `Asked for a secret: ${label}`, summary: 'The assistant asked the user for a secret.', details: ['Tool: secret_request'], response: JSON.stringify({ label, reason }) }, 'start')
     ctx.markEffect?.()

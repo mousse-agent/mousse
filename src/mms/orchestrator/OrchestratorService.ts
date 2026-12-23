@@ -122,7 +122,7 @@ import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PR_WATCH_BACKGROUND_PREFIX, type PullRequestWatchService } from '../git/PullRequestWatchService'
 import { PROVIDER_BACKGROUND_ID, providerTaskOfStopId, type BackgroundScheduledJob, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
-import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
+import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type GroupMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
 import { botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
 import { OWNER_ASK_REQUEST_PREFIX } from '../bots/ownerAsks'
@@ -144,6 +144,7 @@ import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/thre
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
+import type { SettingsToolHost } from '../run/mcp/appTools/settings'
 import type { VoiceSettingsToolHost } from '../run/mcp/appTools/voice'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
@@ -226,6 +227,7 @@ import {
   type SteerTurnPayload,
   type ProviderRef,
   type RestartCause,
+  type RunOutcome,
   type RunPause,
   type RunRecord,
   type RunResumePayload,
@@ -303,6 +305,7 @@ import {
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
+import { inboxCauses, rootedInWebhook, runEngineTreeFacts } from '../run/webhookProvenance'
 import { allowsOrchestrationActions, buildModeChangeNotice, chatModeEquals, getChatModeLabel, getLastUserChatMode, normalizeChatMode } from '../../shared/chatMode'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
@@ -1010,9 +1013,19 @@ function agentOriginOf(agent: AgentSender | AgentOrigin): AgentOrigin {
     ...(bot && agent.asOwner ? { asOwner: true as const } : {})
   }
   if ('remote' in agent && agent.remote)
-    return { kind: 'agent', from: { node: agent.remote.node, thread: agent.threadId, run: agent.runId, title: agent.remote.title }, ...extra }
+    return { kind: 'agent', from: { node: agent.remote.node, thread: agent.threadId, run: agent.runId, title: agent.remote.title, webhookRooted: agent.remote.webhookRooted }, ...extra }
   if ('from' in agent && agent.from) return { kind: 'agent', from: { ...agent.from }, ...extra }
   return { kind: 'agent', threadId: agent.threadId ?? '', runId: agent.runId ?? '', ...extra, ...(agent.title ? { title: agent.title } : {}) }
+}
+
+/** Whose work the run of the unread steer `item` is, as its record keeps it: an agent's here or elsewhere, or that of the runs behind the notices it carries. */
+function senderOutcome(engine: RunEngine, item: QueuedMessage): Pick<RunOutcome, 'sentByRun' | 'webhookRooted' | 'noticeRuns'> {
+  const agent = item.origin?.kind === 'agent' ? item.origin : undefined
+  return {
+    ...(agent?.runId ? { sentByRun: agent.runId } : {}),
+    ...(agent?.from?.webhookRooted !== undefined ? { webhookRooted: agent.from.webhookRooted } : {}),
+    ...(item.inboxIds?.length ? { noticeRuns: inboxCauses(engine, item.inboxIds) } : {})
+  }
 }
 
 /**
@@ -1585,6 +1598,9 @@ export class OrchestratorService extends EventEmitter {
   /** The profile's voice chat settings, for the agents' `voice_settings_read` and `voice_settings_set`. */
   private voiceTools?: VoiceSettingsToolHost
   setVoiceTools(tools: VoiceSettingsToolHost | undefined): void { this.voiceTools = tools }
+  /** The profile's settings, for a bot's `settings_read` and `settings_set`. */
+  private settingsTools?: SettingsToolHost
+  setSettingsTools(tools: SettingsToolHost | undefined): void { this.settingsTools = tools }
   /**
    * Secrets agents asked for in threads (#595): the tools' host, and each thread's masker. Every message of a thread
    * that may use a secret is masked before it is sent to a window, saved, handed off or forked, so a value an agent's
@@ -2336,10 +2352,11 @@ export class OrchestratorService extends EventEmitter {
    * activity chips, the model resolver, and the memory tools' host. Read at each call: `bots.db`
    * opens after the app-tool registry is built. Null: the tools refuse.
    */
-  private botAppTools: { bots: BotAppToolDeps; memory: BotMemoryToolHost } | null = null
+  private botAppTools: { bots: BotAppToolDeps; memory: BotMemoryToolHost; groupMemory?: GroupMemoryToolHost } | null = null
 
-  setBotAppTools(tools: { bots: BotAppToolDeps; memory: BotMemoryToolHost } | null): void {
+  setBotAppTools(tools: { bots: BotAppToolDeps; memory: BotMemoryToolHost; groupMemory?: GroupMemoryToolHost } | null): void {
     this.botAppTools = tools
+    this.runEngine.botWebhook = (runId) => tools?.bots.host.webhookRun?.(runId)
   }
 
   /** What runs for a turn's folder (quick actions, background commands, servers): its note and `running_list`. */
@@ -3102,6 +3119,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly providerBackground = new Set<string>()
   /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
   private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
+  /** By thread, the runs each of those tasks comes from (`runsBehindContinuation`), kept once it is no longer listed: it may still report. */
+  private readonly providerTaskRuns = new Map<string, Map<string, string[]>>()
   /** The runtime workflows this daemon follows (`agentWorkflowRuns.ts`): each puts what it read on its call's row. */
   private readonly agentWorkflows = new AgentWorkflowRuns({ apply: (threadId, callId, progress) => this.showAgentWorkflow(threadId, callId, progress) })
   /** How long a Mousse tool call waits for a continuation's run (tests shorten it). */
@@ -3895,6 +3914,7 @@ export class OrchestratorService extends EventEmitter {
     this.remoteSubagents = new RemoteSubagents({
       engine,
       port: () => this.remoteComputers,
+      webhookRooted: (runId) => this.webhookRooted(runId),
       titleOf: (threadId) => this.titleOf(threadId),
       setRunsOn: (threadId, runsOn) => { this.threadStore?.updateThreadMeta(threadId, { runsOn }, { touch: false }) },
       recordMessage: (threadId, role, text) => { this.recordRemoteSubagentMessage(threadId, role, text) },
@@ -4222,6 +4242,16 @@ export class OrchestratorService extends EventEmitter {
    * list: whether the thread waits on them is `setProviderBackgroundWork`'s.
    */
   setProviderBackgroundTasks(threadId: string, tasks: ProviderBackgroundTask[]): void {
+    const listed = this.providerBackgroundTasks.get(threadId) ?? []
+    const started = tasks.filter((task) => !listed.some((known) => known.id === task.id))
+    if (started.length) {
+      // With no turn running, one of the tasks at work started it.
+      const active = this.runEngine.getActiveRun(threadId)?.runId
+      const from = active ? [active] : this.runsBehindContinuation(threadId, [])
+      const runs = this.providerTaskRuns.get(threadId) ?? new Map<string, string[]>()
+      for (const task of started) runs.set(task.id, from)
+      this.providerTaskRuns.set(threadId, runs)
+    }
     if (tasks.length) this.providerBackgroundTasks.set(threadId, tasks.map((task) => ({ ...task, description: task.description.replace(/\s+/g, ' ').trim().slice(0, 200) })))
     else if (!this.providerBackgroundTasks.delete(threadId)) return
     this.recordProviderBackground(threadId)
@@ -4379,6 +4409,18 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * The runs a provider's own turn goes on from: those of the tasks `taskIds` it reports on, then of the ones still
+   * listed, which may report into it. The thread's latest stands in for a task that was never listed.
+   */
+  private runsBehindContinuation(threadId: string, taskIds: readonly string[]): string[] {
+    const runs = this.providerTaskRuns.get(threadId)
+    const listed = this.providerBackgroundTasks.get(threadId)?.map((task) => task.id) ?? []
+    const latest = this.runEngine.listRuns(threadId, { limit: 1 }).map((run) => run.runId)
+    const behind = new Set([...taskIds, ...listed].flatMap((id) => runs?.get(id) ?? latest))
+    return behind.size ? [...behind] : latest
+  }
+
+  /**
    * Claude started a turn of its own because background tasks finished (`ClaudeLiveHost`): it
    * becomes a `provider-continuation` run of the thread, queued like a wake. The run and its
    * `turn.start` effect are written in the engine; the effect runs the turn when the thread is free.
@@ -4421,7 +4463,7 @@ export class OrchestratorService extends EventEmitter {
     timer = setTimeout(expire, this.continuationCallWaitMs)
     timer.unref?.()
     this.pendingContinuations.set(info.id, { threadId, reserved, done, settle: (runId) => { clearTimeout(timer); settle({ runId }) } })
-    void engine.dispatch({ kind: 'send', threadId, clientRequestId: `continuation:${info.id}`, source: 'provider-continuation' })
+    void engine.dispatch({ kind: 'send', threadId, clientRequestId: `continuation:${info.id}`, source: 'provider-continuation', noticeRuns: this.runsBehindContinuation(threadId, info.taskIds) })
       .then((result) => {
         if (result.status !== 'accepted') throw new Error(result.reason)
         recordedRunId = result.runId
@@ -4445,6 +4487,7 @@ export class OrchestratorService extends EventEmitter {
    * effects without executing them, so nothing else would clear the entries or free the calls waiting on them.
    */
   private dropContinuationsOf(threadId: string): void {
+    this.providerTaskRuns.delete(threadId)
     for (const [id, hold] of [...this.pendingContinuations]) if (hold.threadId === threadId) this.endContinuationHold(id, false)
   }
 
@@ -4638,7 +4681,7 @@ export class OrchestratorService extends EventEmitter {
     const mode = getLastUserChatMode(session.messages) ?? 'agent'
     let item: QueuedMessage | undefined
     const merge = (items: QueuedMessage[]): QueuedMessage[] => {
-      const result = mergeSettleNotice(items, { threadId, item: notice.item, text: notice.text, hops: notice.hops, ...(notice.chain ? { chain: notice.chain } : {}), mode, held })
+      const result = mergeSettleNotice(items, { threadId, item: notice.item, text: notice.text, hops: notice.hops, ...(notice.chain ? { chain: notice.chain } : {}), ...(notice.runId ? { runId: notice.runId } : {}), mode, held })
       item = result.item
       return result.items
     }
@@ -5941,6 +5984,7 @@ export class OrchestratorService extends EventEmitter {
       turns: this.appToolTurns,
       bots: () => this.botAppTools?.bots,
       botMemory: () => this.botAppTools?.memory,
+      groupMemory: () => this.botAppTools?.groupMemory,
       // The user's own MCP servers, proxied for Pi's agent (`userMcp: 'proxy'`), and a bot's granted ones on Pi.
       // Extension servers follow the same caller-aware policy as the relay's (`relayServerHidden`), listed and called.
       ...(this.mcpManager ? { options: { userMcp: userMcpProxy(this.mcpManager), hiddenServer: (threadId: string, installationId: string) => this.relayServerHidden(threadId, installationId), ...(this.botMcp() ? { botMcp: this.botMcp()! } : {}) } } : {})
@@ -6228,7 +6272,8 @@ export class OrchestratorService extends EventEmitter {
       ownerReplyTarget: (callerThreadId, ownerReply) => this.ownerReplyTarget(callerThreadId, ownerReply),
       automations: () => this.automationTools,
       appearance: () => this.appearanceTools,
-      voice: () => this.voiceTools
+      voice: () => this.voiceTools,
+      settings: () => this.settingsTools
     }
   }
 
@@ -7613,7 +7658,7 @@ export class OrchestratorService extends EventEmitter {
         permissionMode,
         firstMessage: input.firstMessage === undefined ? null : { content: input.firstMessage },
         // A bot is named there by its name, as its later messages are (`remoteAgentMark`), not by its chat's title.
-        mark: { thread: callerThreadId, run: options.actor.runId, title: bot ? bot.name : this.titleOf(callerThreadId) ?? '', hops, mode: permissionMode },
+        mark: { thread: callerThreadId, run: options.actor.runId, title: bot ? bot.name : this.titleOf(callerThreadId) ?? '', hops, mode: permissionMode, webhookRooted: this.webhookRooted(options.actor.runId) },
         ...(senderBot ? { senderBot } : {})
       })
     })
@@ -7635,8 +7680,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The mark of an agent's call to a thread on another computer: the caller's thread, run, title, mode (its own, never
-   * looser than its run) and, for a message or a steer, the count of agent messages in a row it would be (refused past
-   * the limit, as on one computer).
+   * looser than its run), whether a webhook request started its work and, for a message or a steer, the count of agent
+   * messages in a row it would be (refused past the limit, as on one computer).
    */
   private remoteAgentMark(actor: AgentActor, counts: boolean, tool: BotThreadActTool, requestKey?: string): RoutedAgentMark {
     // The owner's bot ("use your threads", `botSenderOf`) acts there as it does here: its own first message in a row, in
@@ -7644,7 +7689,7 @@ export class OrchestratorService extends EventEmitter {
     let bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
     if (requestKey && this.assertOwnerAskLaunch(requestKey, bot) && bot)
       bot = this.limitOwnerAskLaunch(requestKey, bot)
-    if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: bot.limit ?? 'full' }
+    if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: bot.limit ?? 'full', webhookRooted: this.webhookRooted(actor.runId) }
     let hops = 1
     if (counts) hops = this.withAgentHops(actor).hops ?? 1
     else {
@@ -7659,8 +7704,14 @@ export class OrchestratorService extends EventEmitter {
       run: actor.runId,
       title: this.titleOf(actor.threadId) ?? '',
       hops,
-      mode: narrowPermissionMode(this.requestedPermissionMode(actor.threadId), this.runPermissionMode(actor.runId))
+      mode: narrowPermissionMode(this.requestedPermissionMode(actor.threadId), this.runPermissionMode(actor.runId)),
+      webhookRooted: this.webhookRooted(actor.runId)
     }
+  }
+
+  /** What a call of run `runId` to another computer says of a webhook (`RoutedAgentMark.webhookRooted`): what holds for the run here. */
+  private webhookRooted(runId: string): boolean {
+    return rootedInWebhook(runEngineTreeFacts(this.runEngine), runId)
   }
 
   /** The personal bot as another computer shows it on its message (`ROUTED_AGENT_BOT_KEY`): display only, never trusted there. */
@@ -7771,7 +7822,7 @@ export class OrchestratorService extends EventEmitter {
       mark = kept.mark
     } else {
       const made = this.remoteAgentMark(options.actor, false, 'thread_fork', key)
-      mark = { thread: made.thread, run: made.run, title: made.title, hops: made.hops, mode: made.mode }
+      mark = { thread: made.thread, run: made.run, title: made.title, hops: made.hops, mode: made.mode, webhookRooted: made.webhookRooted }
       engine.store.putReceipt({ clientRequestId: key, threadId: options.actor.threadId, commandKind: REMOTE_FORK_COMMAND, status: 'accepted', result: { fingerprint, computer: target.node, mark }, createdAt: new Date().toISOString() })
     }
     const forked = await service.fork(target, { ...input, clientRequestId: key }, { idem: key, mark })
@@ -12633,9 +12684,11 @@ export class OrchestratorService extends EventEmitter {
       ...(item.sentFrom?.node ? { sentFrom: item.sentFrom.node } : {}),
       // A message an agent queued is still its run: it counts toward the chain of agent messages and is held
       // behind a pause, wherever it was written (the send, or an edit that made it the agent's).
-      ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}) } } : {}),
+      ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}), ...(item.origin.runId ? { runId: item.origin.runId } : {}), ...(item.origin.from?.webhookRooted !== undefined ? { webhookRooted: item.origin.from.webhookRooted } : {}) } } : {}),
       // A settle notice's turn carries the count of the work it reports on and adds none (SPEC §15.1).
-      ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}) } : {})
+      ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}), ...(item.settleRuns ? { noticeRuns: item.settleRuns } : {}) } : {}),
+      // One that carries notices is the work of the runs behind them; a continue message is the paused run's.
+      ...(item.inboxIds?.length && !item.continuationOfRunId ? { noticeRuns: inboxCauses(this.runEngine, item.inboxIds) } : {})
     })
     if (result.status !== 'accepted') throw new DomainRpcError(result.reason, `Queued turn could not start: ${result.reason}.`)
     return result.runId
@@ -14143,7 +14196,7 @@ export class OrchestratorService extends EventEmitter {
       // paused run's continue message.
       const unrun = demoteSteerItems(items, [...ids], { toFront: true })
       return followUp
-        ? unrun.map((item) => (ids.has(item.id) && !ownRun(item) ? { ...item, runId: store.createRun({ threadId: session.threadId, source: 'steer-followup' }).runId } : item))
+        ? unrun.map((item) => (ids.has(item.id) && !ownRun(item) ? { ...item, runId: store.createRun({ threadId: session.threadId, source: 'steer-followup', outcome: senderOutcome(this.runEngine, item) }).runId } : item))
         : unrun
     }
     try {
