@@ -1,9 +1,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { InstanceEnv } from '../../src/mms/harness/env'
-import { ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, wingetNotInstalled } from '../../src/mms/harness/ownerUpdate'
+import { keepsRunningCopies, ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, wingetNotInstalled } from '../../src/mms/harness/ownerUpdate'
 
 const noPath = { env: { PATH: '' }, searchPath: [] }
 const dirs: string[] = []
@@ -172,5 +172,53 @@ describe('owner update command', () => {
     const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
     const update = runOwnerUpdate({ command: `node ${script}`, binary: { path: process.execPath, version: '2.0.20' }, env, signal: new AbortController().signal, onProgress: () => {}, label: 'OpenCode' })
     await expect(update).rejects.toThrow(`node ${script} failed (exit 1): T  Upgrade\n•  Using method: curl\nx  Upgrade failed\nx  The OpenCode installer failed\n|  /bin/bash: install: No such file`)
+  })
+
+  it.skipIf(process.platform === 'win32')('a hung updater is stopped at its deadline with the processes it started, and says so', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
+    dirs.push(dir)
+    const pids = join(dir, 'pids.txt')
+    // An installer that starts a helper, then both hang.
+    const script = join(dir, 'hang.js')
+    writeFileSync(script, `const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('node:fs').writeFileSync(${JSON.stringify(pids)}, process.pid + ' ' + child.pid); setInterval(() => {}, 1000)`)
+    const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
+    const update = runOwnerUpdate({ command: `node ${script}`, binary: { path: process.execPath, version: '1.0.0' }, env, signal: new AbortController().signal, onProgress: () => {}, timeoutMs: 1_000 })
+    await expect(update).rejects.toThrow(`node ${script} did not finish in time. Run it in a terminal to see why.`)
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const started = readFileSync(pids, 'utf8').split(' ').map(Number)
+    expect(started).toHaveLength(2)
+    await vi.waitFor(() => expect(started.filter(alive)).toEqual([]), { timeout: 5_000 })
+  })
+})
+
+/**
+ * Which installs keep the copy a running chat uses when they update (no wait for chats). The policy: only a CLI's own
+ * installer that keeps each version in its own file, behind a link on PATH, on Linux or macOS.
+ */
+describe('an update that leaves running copies alone', () => {
+  const links: Record<string, string> = {
+    '/home/me/.local/bin/claude': '/home/me/.local/share/claude/versions/2.1.300',
+    '/usr/local/bin/claude': '/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js',
+    '/home/me/.opencode/bin/opencode': '/home/me/.opencode/bin/opencode'
+  }
+  const realpath = (path: string) => links[path]
+  it.each([
+    { name: "Claude Code's own installer: each version its own file", binary: { path: '/home/me/.local/bin/claude', version: '2.1.300', owner: 'standalone' as const }, platform: 'linux' as const, keeps: true },
+    { name: 'the same on macOS', binary: { path: '/home/me/.local/bin/claude', version: '2.1.300', owner: 'standalone' as const }, platform: 'darwin' as const, keeps: true },
+    { name: 'the same on Windows, where a running program cannot be replaced', binary: { path: '/home/me/.local/bin/claude', version: '2.1.300', owner: 'standalone' as const }, platform: 'win32' as const, keeps: false },
+    { name: 'a link to a file not named for the running version', binary: { path: '/home/me/.local/bin/claude', version: '2.1.301', owner: 'standalone' as const }, platform: 'linux' as const, keeps: false },
+    { name: 'an installer that replaces its one file', binary: { path: '/home/me/.opencode/bin/opencode', version: '1.0.0', owner: 'standalone' as const }, platform: 'linux' as const, keeps: false },
+    { name: "npm's folder, replaced in place", binary: { path: '/usr/local/bin/claude', version: '2.1.300', owner: 'npm' as const }, platform: 'linux' as const, keeps: false },
+    { name: 'a version Mousse could not read', binary: { path: '/home/me/.local/bin/claude', owner: 'standalone' as const }, platform: 'linux' as const, keeps: false },
+    { name: 'no executable found', binary: undefined, platform: 'linux' as const, keeps: false }
+  ])('$name: $keeps', ({ binary, platform, keeps }) => {
+    expect(keepsRunningCopies(binary, platform, realpath)).toBe(keeps)
   })
 })
