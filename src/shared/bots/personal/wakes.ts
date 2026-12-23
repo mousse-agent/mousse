@@ -31,8 +31,9 @@ export const PR_WAKE_ON = ['merged', 'checks', 'review'] as const
 export type PullRequestWakeOn = (typeof PR_WAKE_ON)[number]
 /**
  * What a wake on a thread waits for (`on`): `turn`, the end of the run that works when it is set; `settled`, the thread
- * done, nothing of it busy by the rule a subagent's result waits on (`childBusy`) and no wake-up of its own to come, or
- * archived; `archived`, the thread archived. The tools take `settled` when left out; a kept event without `on` is `turn`.
+ * done, nothing of it busy by the rule a subagent's result waits on (`childBusy`), no wake-up of its own to come and no
+ * pull request its agent watches, or archived; `archived`, the thread archived. The tools take `settled` when left out; a
+ * kept event without `on` is `turn`.
  */
 export const THREAD_WAKE_ON = ['turn', 'settled', 'archived'] as const
 export type ThreadWakeOn = (typeof THREAD_WAKE_ON)[number]
@@ -49,7 +50,7 @@ export function wakeOnFits(on: unknown, target: 'pr' | 'thread' | 'time'): boole
 export const WAKE_ON_PROBLEM = 'on goes with pr (merged, checks or review) or with thread (settled, turn or archived).'
 
 /** The `on` parameter of the wake tools, said once for the thread's and the bot's. */
-export const WAKE_ON_DESCRIPTION = 'With pr: merged (default), reported checks settled (including approval waits), or review: a new submitted review or new/edited PR comment from others beyond what was seen when this wake was set. With thread: settled (default), when it is done: no turn running or queued, and nothing it started still running (subagents, monitors, background commands, wake-ups, notices still to read), or it is archived; turn, when the turn running now ends, though it may carry on later; archived, when it is archived.'
+export const WAKE_ON_DESCRIPTION = 'With pr: merged (default), reported checks settled (including approval waits), or review: a new submitted review or new/edited PR comment from others beyond what was seen when this wake was set. With thread: settled (default), when it is done: no turn running or queued, and nothing it started still running (subagents, monitors, background commands, wake-ups, pull request watches, notices still to read), or it is archived; turn, when the turn running now ends, though it may carry on later; archived, when it is archived.'
 
 export const MAX_WATCHER_COMMAND_CHARS = 2_000
 export const WATCHER_TAIL_CHARS = 1_500
