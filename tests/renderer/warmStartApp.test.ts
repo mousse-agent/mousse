@@ -219,6 +219,48 @@ describe('the window before the service answers', () => {
     expect(callsNaming(WARM_PROFILE)).toEqual([])
   })
 
+  it('opens by itself when the service answers after the start failed, and tries once each time it does', async () => {
+    stubBridge(warmView)
+    await launch()
+    const tries = () => calls.filter((call) => call.method === 'profiles.status').length
+    const fail = async () => {
+      const [list, status] = [profilesList, profilesStatus]
+      profilesList = deferred()
+      profilesStatus = deferred()
+      status.promise.catch(() => undefined)
+      list.reject(new Error('MMS reconnect timed out after 30000ms'))
+      status.reject(new Error('MMS reconnect timed out after 30000ms'))
+      await settle()
+    }
+    const service = async (state: string) => {
+      await act(async () => listeners['app.onServiceConnectionChanged']!(state))
+      await settle()
+    }
+    await fail()
+    expect(chatText()).toContain('Could not connect to workspace')
+    // Nothing answers yet: the window does not keep asking.
+    await service('connecting')
+    expect(tries()).toBe(1)
+
+    await service('ready')
+    expect(tries()).toBe(2)
+    expect(chatText()).not.toContain('Could not connect to workspace')
+    // Fails for another reason: said, with Retry, and not tried over and over.
+    await fail()
+    expect(chatText()).toContain('Could not connect to workspace')
+    expect(tries()).toBe(2)
+
+    await service('ready')
+    expect(tries()).toBe(3)
+    await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages })
+    expect(chatText()).toContain('The cache is written and read at launch')
+    // A connection that comes back later leaves the open workspace alone.
+    const opened = calls.filter((call) => call.method === 'threads.initialize').length
+    await service('ready')
+    expect(calls.filter((call) => call.method === 'threads.initialize')).toHaveLength(opened)
+    expect(chatText()).toContain('The cache is written and read at launch')
+  })
+
   it('sends a message typed before the window connected once, when it connects', async () => {
     stubBridge(warmView)
     await launch()

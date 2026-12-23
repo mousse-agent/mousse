@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When Mousse's service is slow to start, the window now opens your workspace by itself once the service answers. Before, it kept saying "Could not connect to workspace" until you clicked Retry.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
 - Archiving or removing a profile no longer fails because another of your computers waits on one of its agents. When it is refused because work there did not end in time, the profile opens again by itself once that work ends.

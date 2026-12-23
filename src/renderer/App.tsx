@@ -222,6 +222,18 @@ export default function App() {
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
   const [gitSetup, setGitSetup] = useState<GitSetup>(null)
   const retryBootstrap = useCallback(() => setBootstrapAttempt((attempt) => attempt + 1), [])
+  // The service can answer after the start failed (slow to start, or it came back): the start is tried again by itself,
+  // once each time the service becomes ready.
+  const [serviceReadyCount, setServiceReadyCount] = useState(0)
+  const retriedAtReady = useRef(0)
+  useEffect(() => window.mousse.app.onServiceConnectionChanged?.((state) => {
+    if (state === 'ready') setServiceReadyCount((count) => count + 1)
+  }), [])
+  useEffect(() => {
+    if (!bootstrapError || retriedAtReady.current === serviceReadyCount) return
+    retriedAtReady.current = serviceReadyCount
+    retryBootstrap()
+  }, [bootstrapError, serviceReadyCount, retryBootstrap])
   const installGit = useCallback(() => {
     void window.mousse.app.installGit().then((finished) => {
       if (finished) retryBootstrap()
