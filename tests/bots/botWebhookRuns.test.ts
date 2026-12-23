@@ -151,8 +151,10 @@ const WAYS: Array<[way: string, take: (turn: Turn) => Promise<Ran>, otherwise?: 
   ['the message of a thread it set to work on another computer', async (turn) => {
     const threadId = qualifyId(LAPTOP, 'job')
     f.bots.openJob(pip, turn.payload.activationId, { threadId, title: 'Fix it', sent: 'Fix it.' })
+    // That computer knows only what the bot's message told it (`RoutedAgentMark.webhookRooted`).
+    const webhookRooted = f.bots.tools.webhookRun!(turn.payload.runId) || 'unknown'
     await finish(f, turn.payload, 'completed', { text: 'Started a thread.' })
-    await f.bots.threadMessage(pip, threadId, { message: 'Which branch?', title: 'Fix it', requestKey: 'r1', webhookRooted: 'unknown', device: { limit: 'full', node: LAPTOP } })
+    await f.bots.threadMessage(pip, threadId, { message: 'Which branch?', title: 'Fix it', requestKey: 'r1', webhookRooted, device: { limit: 'full', node: LAPTOP } })
     return ran(await chatTurn(pip, 'threadmsg:'))
   }],
   ['another bot it messaged', async (turn) => ran(await tellsRex(turn))],
@@ -218,5 +220,13 @@ describe('a bot\'s run and the owner\'s actions', () => {
     const theirs = await threadRun('job', 'far-1', { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: LAPTOP } } as unknown as AgentActor)
     expect(await setsTheme(theirs)).toBe('started_by_webhook')
     expect(await setsTheme(ran(await news(ended(theirs))))).toBe('done')
+  })
+
+  it('an agent\'s message whose computer says a webhook started it holds that thread and the bot it reports to', async () => {
+    const first = await setsToWork(await scheduled('its time'))
+    f.runs.markTerminal(first.runId, 'completed')
+    const theirs = await threadRun('job', 'far-1', { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: LAPTOP, webhookRooted: true } } as unknown as AgentActor)
+    expect(await setsTheme(theirs)).toBe('started_by_webhook')
+    expect(await setsTheme(ran(await news(ended(theirs))))).toBe('started_by_webhook')
   })
 })

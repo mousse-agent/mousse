@@ -11431,8 +11431,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The mark (`webhookMark`) for a turn that thread `threadId` brings news or a message to: by its run `ended`, or the
-   * one it is in now. A run that can't be followed back is not marked: an agent of another computer may have sent it.
-   * For a thread with no run here, one of another computer, the bot's turn that handed it `job` says.
+   * one it is in now. A run that can't be followed back is not marked: an agent of another computer that sent it says so
+   * when a webhook's (`RoutedAgentMark`). For a thread with no run here, one of another computer, the bot's turn that
+   * handed it `job` says.
    */
   private threadWebhookMark(threadId: string, job: BotJob | undefined, ended?: string): { webhookRooted?: true } {
     const runs = this.host.runs()
@@ -11453,10 +11454,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return { webhookRooted: 'unknown' }
   }
 
-  /** The mark `said` (`webhookWord`) gives here. Unknown there: as the bot's turn that handed out `job`, or marked. */
+  /**
+   * The mark `said` (`webhookWord`) gives here. Unknown there: a thread that does the bot's own work (`job`) is not marked,
+   * as whoever sent it a webhook's message says so (`RoutedAgentMark`); any other thread is.
+   */
   private toldWebhookMark(said: true | 'unknown' | undefined, job: BotJob | undefined): { webhookRooted?: true } {
-    if (said === 'unknown' && job) return this.webhookMark(job.activationId)
-    return said ? { webhookRooted: true } : {}
+    return said && !(said === 'unknown' && job) ? { webhookRooted: true } : {}
   }
 
   /**

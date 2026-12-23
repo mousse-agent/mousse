@@ -568,7 +568,7 @@ describe('PullRequestWatchService', () => {
       h.gh.conversation = [
         { id: 'IC_summary', login: 'coderabbitai', association: 'NONE', body: 'In progress', createdAt: stamp(T0 - 60_000) }
       ]
-      const started = await h.service.startAgentWatch('t1', { repo: 'acme/app', number: 7 })
+      const started = await h.service.startAgentWatch('t1', { repo: 'acme/app', number: 7 }, 'run-1')
       expect(started).toMatchObject({ watching: true, wasWatching: false, number: 7, nameWithOwner: 'acme/app', state: 'open' })
       expect(h.service.activeAgentWatch('t1')).toMatchObject({ id: `${PR_WATCH_BACKGROUND_PREFIX}t1`, pr: { number: 7 } })
       expect(h.changed).toContain('t1')
@@ -594,6 +594,8 @@ describe('PullRequestWatchService', () => {
       await h.tick()
       expect(h.wakes).toHaveLength(2)
       expect(h.wakes[1].payload.text).toContain('was merged, so Mousse stopped watching it')
+      // Each names the run that asked for the watch.
+      expect(h.wakes.map((wake) => wake.payload.setByRun)).toEqual(['run-1', 'run-1'])
       expect(h.notices).toHaveLength(0)
       expect(h.service.activeAgentWatch('t1')).toBeNull()
       expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'merged' } })
@@ -676,12 +678,14 @@ describe('PullRequestWatchService', () => {
 
       it('wakes it when the project was removed', async () => {
         h = setup()
-        await h.service.startAgentWatch('t1')
+        await h.service.startAgentWatch('t1', undefined, 'run-1')
+        // Asked for again, it is the later run's watch.
+        await h.service.startAgentWatch('t1', undefined, 'run-2')
         await h.service.tick()
         h.removeProject()
         await h.tick()
         expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'project_missing' } })
-        expect(h.wakes.map((wake) => wake.payload.text)).toEqual([expect.stringContaining(GONE)])
+        expect(h.wakes.map((wake) => wake.payload)).toEqual([expect.objectContaining({ text: expect.stringContaining(GONE), setByRun: 'run-2' })])
       })
 
       it('wakes it when there are more comments than one watch keeps', async () => {

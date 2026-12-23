@@ -1333,6 +1333,8 @@ export interface QueuedMessage {
   settleHops?: number
   /** With `settleNotice`: the chain of the messages the notices are about (issue #1442); the turn stays in it. */
   settleChain?: string
+  /** With `settleNotice`: the runs that sent those messages, each of which the turn carries on. */
+  settleRuns?: string[]
   /**
    * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, or the notice
    * says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
@@ -1468,6 +1470,8 @@ export interface AgentOriginFrom {
   thread: string
   run: string
   title: string
+  /** That computer says a webhook request started the sender's work (`RoutedAgentMark.webhookRooted`). */
+  webhookRooted?: true
 }
 
 /** The category for the unsent draft: it is not yet in the context, so it never shows that usage is known. */

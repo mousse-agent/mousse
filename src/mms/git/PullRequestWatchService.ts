@@ -122,6 +122,8 @@ interface Sidecar {
   pr: PullRequestIdentity
   /** Project folder resolved for `pr` when watching a repository outside the thread's own project. */
   folder?: string
+  /** The run that last asked for a `wake` watch: the turns it starts carry that run's work on. */
+  setByRun?: string
   watchRevision: number
   /** The thread's stop generation when the watch was turned on; a higher one means a Stop reached the thread. */
   stopGeneration: number
@@ -280,7 +282,7 @@ export class PullRequestWatchService extends EventEmitter {
    * Sets the watch of a linked thread. Turning it on (from off or from an ended watch) starts a new one: a new cutoff and
    * an empty memory, so nothing that already happened is reported. Turning on a watch that runs keeps its memory.
    */
-  setMode(threadId: string, mode: PullRequestWatchMode, options?: { folder?: string }): PullRequestWatchStatus {
+  setMode(threadId: string, mode: PullRequestWatchMode, options?: { folder?: string; setByRun?: string }): PullRequestWatchStatus {
     this.bumpStartEpoch(threadId)
     const thread = this.deps.threads.getThread(threadId)
     if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
@@ -306,12 +308,13 @@ export class PullRequestWatchService extends EventEmitter {
     const revision = (previous?.watchRevision ?? Math.floor(now / 1000)) + 1
     const folder = options?.folder ?? (running ? previous.folder : undefined)
     const next: Sidecar = running
-      ? { ...previous, mode, ...(folder ? { folder } : {}), watchRevision: revision }
+      ? { ...previous, mode, ...(folder ? { folder } : {}), setByRun: options?.setByRun, watchRevision: revision }
       : {
           version: 1,
           mode,
           pr,
           ...(folder ? { folder } : {}),
+          ...(options?.setByRun ? { setByRun: options.setByRun } : {}),
           watchRevision: revision,
           stopGeneration: this.stopGeneration(threadId),
           state: initialWatchState(now),
@@ -331,7 +334,7 @@ export class PullRequestWatchService extends EventEmitter {
    * Starts a continuous agent PR watch (`wake` mode) for `threadId`, resolving and linking the pull request if needed.
    * Returns `watching: false` when the pull request is already merged or closed.
    */
-  async startAgentWatch(threadId: string, pr?: { repo: string; number: number }): Promise<AgentPullRequestWatchResult> {
+  async startAgentWatch(threadId: string, pr?: { repo: string; number: number }, setByRun?: string): Promise<AgentPullRequestWatchResult> {
     const thread = this.deps.threads.getThread(threadId)
     if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
     const stopGen = this.stopGeneration(threadId)
@@ -388,7 +391,7 @@ export class PullRequestWatchService extends EventEmitter {
       this.deps.threads.updateThreadMeta(threadId, { pullRequest: link }, { touch: false })
     }
     const threadFolder = this.deps.folderFor(threadId)
-    this.setMode(threadId, 'wake', resolved.folder && resolved.folder !== threadFolder ? { folder: resolved.folder } : undefined)
+    this.setMode(threadId, 'wake', { ...(resolved.folder && resolved.folder !== threadFolder ? { folder: resolved.folder } : {}), ...(setByRun ? { setByRun } : {}) })
     return {
       watching: true,
       wasWatching,
@@ -744,7 +747,8 @@ export class PullRequestWatchService extends EventEmitter {
               label: delivery.label ?? 'Following up · pull request update',
               brief: `Pull request #${entry.pr.number} update`,
               text: delivery.text,
-              attention: 'needed'
+              attention: 'needed',
+              ...(entry.setByRun ? { setByRun: entry.setByRun } : {})
             },
             `pr-watch:${delivery.deliveryId}`
           )

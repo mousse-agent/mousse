@@ -304,6 +304,7 @@ import {
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
+import { rootedInWebhook, runEngineTreeFacts } from '../run/webhookProvenance'
 import { allowsOrchestrationActions, buildModeChangeNotice, chatModeEquals, getChatModeLabel, getLastUserChatMode, normalizeChatMode } from '../../shared/chatMode'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
@@ -1011,7 +1012,7 @@ function agentOriginOf(agent: AgentSender | AgentOrigin): AgentOrigin {
     ...(bot && agent.asOwner ? { asOwner: true as const } : {})
   }
   if ('remote' in agent && agent.remote)
-    return { kind: 'agent', from: { node: agent.remote.node, thread: agent.threadId, run: agent.runId, title: agent.remote.title }, ...extra }
+    return { kind: 'agent', from: { node: agent.remote.node, thread: agent.threadId, run: agent.runId, title: agent.remote.title, ...(agent.remote.webhookRooted ? { webhookRooted: true } : {}) }, ...extra }
   if ('from' in agent && agent.from) return { kind: 'agent', from: { ...agent.from }, ...extra }
   return { kind: 'agent', threadId: agent.threadId ?? '', runId: agent.runId ?? '', ...extra, ...(agent.title ? { title: agent.title } : {}) }
 }
@@ -3899,6 +3900,7 @@ export class OrchestratorService extends EventEmitter {
     this.remoteSubagents = new RemoteSubagents({
       engine,
       port: () => this.remoteComputers,
+      webhookMark: (runId) => this.webhookMark(runId),
       titleOf: (threadId) => this.titleOf(threadId),
       setRunsOn: (threadId, runsOn) => { this.threadStore?.updateThreadMeta(threadId, { runsOn }, { touch: false }) },
       recordMessage: (threadId, role, text) => { this.recordRemoteSubagentMessage(threadId, role, text) },
@@ -4642,7 +4644,7 @@ export class OrchestratorService extends EventEmitter {
     const mode = getLastUserChatMode(session.messages) ?? 'agent'
     let item: QueuedMessage | undefined
     const merge = (items: QueuedMessage[]): QueuedMessage[] => {
-      const result = mergeSettleNotice(items, { threadId, item: notice.item, text: notice.text, hops: notice.hops, ...(notice.chain ? { chain: notice.chain } : {}), mode, held })
+      const result = mergeSettleNotice(items, { threadId, item: notice.item, text: notice.text, hops: notice.hops, ...(notice.chain ? { chain: notice.chain } : {}), ...(notice.runId ? { runId: notice.runId } : {}), mode, held })
       item = result.item
       return result.items
     }
@@ -7619,7 +7621,7 @@ export class OrchestratorService extends EventEmitter {
         permissionMode,
         firstMessage: input.firstMessage === undefined ? null : { content: input.firstMessage },
         // A bot is named there by its name, as its later messages are (`remoteAgentMark`), not by its chat's title.
-        mark: { thread: callerThreadId, run: options.actor.runId, title: bot ? bot.name : this.titleOf(callerThreadId) ?? '', hops, mode: permissionMode },
+        mark: { thread: callerThreadId, run: options.actor.runId, title: bot ? bot.name : this.titleOf(callerThreadId) ?? '', hops, mode: permissionMode, ...this.webhookMark(options.actor.runId) },
         ...(senderBot ? { senderBot } : {})
       })
     })
@@ -7641,8 +7643,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The mark of an agent's call to a thread on another computer: the caller's thread, run, title, mode (its own, never
-   * looser than its run) and, for a message or a steer, the count of agent messages in a row it would be (refused past
-   * the limit, as on one computer).
+   * looser than its run), whether a webhook request started its work and, for a message or a steer, the count of agent
+   * messages in a row it would be (refused past the limit, as on one computer).
    */
   private remoteAgentMark(actor: AgentActor, counts: boolean, tool: BotThreadActTool, requestKey?: string): RoutedAgentMark {
     // The owner's bot ("use your threads", `botSenderOf`) acts there as it does here: its own first message in a row, in
@@ -7650,7 +7652,7 @@ export class OrchestratorService extends EventEmitter {
     let bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
     if (requestKey && this.assertOwnerAskLaunch(requestKey, bot) && bot)
       bot = this.limitOwnerAskLaunch(requestKey, bot)
-    if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: bot.limit ?? 'full' }
+    if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: bot.limit ?? 'full', ...this.webhookMark(actor.runId) }
     let hops = 1
     if (counts) hops = this.withAgentHops(actor).hops ?? 1
     else {
@@ -7665,8 +7667,15 @@ export class OrchestratorService extends EventEmitter {
       run: actor.runId,
       title: this.titleOf(actor.threadId) ?? '',
       hops,
-      mode: narrowPermissionMode(this.requestedPermissionMode(actor.threadId), this.runPermissionMode(actor.runId))
+      mode: narrowPermissionMode(this.requestedPermissionMode(actor.threadId), this.runPermissionMode(actor.runId)),
+      ...this.webhookMark(actor.runId)
     }
+  }
+
+  /** What a call of run `runId` to another computer says of a webhook (`RoutedAgentMark.webhookRooted`); nothing when it can't be read. */
+  private webhookMark(runId: string): Pick<RoutedAgentMark, 'webhookRooted'> {
+    const facts = runEngineTreeFacts(this.runEngine, (run) => this.botAppTools?.bots.host.webhookRun?.(run))
+    return rootedInWebhook(facts, runId, false) ? { webhookRooted: true } : {}
   }
 
   /** The personal bot as another computer shows it on its message (`ROUTED_AGENT_BOT_KEY`): display only, never trusted there. */
@@ -12626,9 +12635,9 @@ export class OrchestratorService extends EventEmitter {
       ...(item.sentFrom?.node ? { sentFrom: item.sentFrom.node } : {}),
       // A message an agent queued is still its run: it counts toward the chain of agent messages and is held
       // behind a pause, wherever it was written (the send, or an edit that made it the agent's).
-      ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}), ...(item.origin.runId ? { runId: item.origin.runId } : {}) } } : {}),
+      ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}), ...(item.origin.runId ? { runId: item.origin.runId } : {}), ...(item.origin.from?.webhookRooted ? { webhookRooted: true } : {}) } } : {}),
       // A settle notice's turn carries the count of the work it reports on and adds none (SPEC §15.1).
-      ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}) } : {})
+      ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}), ...(item.settleRuns ? { noticeRuns: item.settleRuns } : {}) } : {})
     })
     if (result.status !== 'accepted') throw new DomainRpcError(result.reason, `Queued turn could not start: ${result.reason}.`)
     return result.runId

@@ -94,6 +94,7 @@ function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
       hops: Number.isSafeInteger(value.hops) ? value.hops! : 1,
       // A mark that cannot be read narrows to the strictest mode.
       mode: isPermissionMode(value.mode) ? value.mode : 'ask',
+      ...(value.webhookRooted === true ? { webhookRooted: true as const } : {}),
       ...(value.inheritDefault === true ? { inheritDefault: true as const } : {})
     }
   } catch {

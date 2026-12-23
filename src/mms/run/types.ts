@@ -105,6 +105,10 @@ export interface RunOutcome {
   agentHops?: number
   /** The run that sent it, for a message in no chain of its sender's: a personal bot's (`botSenderHops`). */
   sentByRun?: string
+  /** An agent of another computer sent it, whose work that computer says started with a webhook request (`RoutedAgentMark`). */
+  webhookRooted?: true
+  /** The runs that sent the messages its settle notices are about: notices that waited together may be of several. */
+  noticeRuns?: string[]
   /**
    * The person sent it from another device, verified as this profile's own user in the owner's signed roster (a linked
    * phone's send through the remote bridge, source `remote`): the run holds `person` (`startedByPerson`) and roots a
@@ -533,6 +537,8 @@ export interface AgentActor {
      * chain here (`chain` stays unset), so it is never sent on as another computer's chain id.
      */
     chain?: string
+    /** That computer says the sender's work started with a webhook request (`RoutedAgentMark.webhookRooted`). */
+    webhookRooted?: true
   }
 }
 
@@ -661,6 +667,8 @@ export interface MonitorEventPayload {
   tail?: string
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn (after a Stop). */
   attention: 'needed' | 'none'
+  /** The run that started it: the turn its notice starts carries that run's work on. */
+  setByRun?: string
 }
 
 export function isMonitorEventRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {
@@ -684,6 +692,8 @@ export interface ThreadWakePayload {
   brief: string
   text: string
   attention: 'needed' | 'none'
+  /** The run that set it: the turn it starts carries that run's work on. */
+  setByRun?: string
 }
 
 export function isThreadWakeRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {

@@ -50,6 +50,8 @@ export interface RemoteSubagentsDeps {
   engine: RunEngine
   /** The Bridge side; undefined while Bridge is off. */
   port: () => RemoteComputersPort | undefined
+  /** What run `runId` tells of a webhook in the mark of its calls (`RoutedAgentMark.webhookRooted`). */
+  webhookMark?: (runId: string) => Pick<RoutedAgentMark, 'webhookRooted'>
   /** The subagent's title, the far thread's name. */
   titleOf: (threadId: string) => string | undefined
   /** Records the stand-in's link to the far thread. */
@@ -480,7 +482,7 @@ export class RemoteSubagents {
     const thread = delegation?.parentThreadId ?? record.childThreadId
     const run = delegation?.parentRunId ?? record.childRunId
     const hops = (this.deps.engine.getRun(run)?.outcome?.agentHops ?? 0) + 1
-    return { [ROUTED_AGENT_KEY]: { thread, run, title: this.deps.titleOf(thread) ?? '', hops, mode: record.permissionMode } }
+    return { [ROUTED_AGENT_KEY]: { thread, run, title: this.deps.titleOf(thread) ?? '', hops, mode: record.permissionMode, ...this.deps.webhookMark?.(run) } }
   }
 
   /** A call to the task's computer, bounded; it notes whether the computer answered. */

@@ -21,7 +21,9 @@
  *   offline or its answer lost, that computer older than the marked archive (stand-in and qualified id); a thread there
  *   by its qualified id (launched, a person's with the default reach, still working); a person's Archive of the
  *   stand-in while its task runs there, with that computer offline (sent once it answers), with it older; a parent's
- *   archive, which does not reach its subagent's thread there.
+ *   archive, which does not reach its subagent's thread there;
+ * - what that computer records of a webhook request that started the sender's work: a first message, one to an idle
+ *   thread, one that waits behind a running turn, a note its turn never read, a subagent's task.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -38,6 +40,8 @@ import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
+import { scheduledReceiptId, webhookOccurrenceKey } from '../../../../src/mms/scheduled/ScheduledJobStore'
+import { enqueueMessage } from '../../../../src/mms/queue/ThreadMessageQueue'
 import { bumpStopGenerations, currentStopGeneration } from '../../../../src/mms/run/stopGeneration'
 import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
 import { cleanups, cleanupAll, holdTurn, homeOf, linked } from './routerFixture'
@@ -96,10 +100,12 @@ function standInForTurns(): void {
 }
 
 /** A thread on the caller with a live run in `mode`, and its agent's tools. */
-async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'ask'; localOnly?: boolean } = {}) {
+async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'ask'; localOnly?: boolean; webhook?: boolean } = {}) {
   const project = t.caller.projects.openProject(repo.path)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: options.mode ?? 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `launcher-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, ...(options.webhook
+    ? { clientRequestId: scheduledReceiptId(`job-${seq}`, webhookOccurrenceKey('delivery-1')), source: 'schedule' }
+    : { clientRequestId: `launcher-send-${seq}`, source: 'gui' }) })
   if (sent.status !== 'accepted') throw new Error('launcher run not accepted')
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)
@@ -386,21 +392,44 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
   }, 120_000)
 })
 
-describe('archiving a subagent that runs on another computer, and a thread there by its qualified id', () => {
-  const service = (): RemoteSubagents => (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
-  const archivedThere = (farThreadId: string): boolean => Boolean(t.owner.threads.getThread(farThreadId)?.archivedAt)
+/** A subagent its parent started on the owner: its stand-in here, its task's run here, and its thread there. */
+async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
+  service().pause()
+  const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+  if (started.isError) throw new Error(JSON.stringify(started.body))
+  const launched = await service().launch(started.body.delegationId)
+  if (launched.ok !== true) throw new Error(JSON.stringify(launched))
+  const childThreadId = started.body.childThreadId as string
+  const task = t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId)[0]!
+  return { childThreadId, childRunId: task.childRunId, far: launched.remoteThreadId, farRunId: launched.remoteRunId }
+}
+const service = (): RemoteSubagents => (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
 
-  /** A subagent its parent started on the owner: its stand-in here, its task's run here, and its thread there. */
-  async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
-    service().pause()
-    const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
-    if (started.isError) throw new Error(JSON.stringify(started.body))
-    const launched = await service().launch(started.body.delegationId)
-    if (launched.ok !== true) throw new Error(JSON.stringify(launched))
-    const childThreadId = started.body.childThreadId as string
-    const task = t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId)[0]!
-    return { childThreadId, childRunId: task.childRunId, far: launched.remoteThreadId, farRunId: launched.remoteRunId }
-  }
+describe('what the other computer records of a webhook request that started the sender\'s work', () => {
+  it.each([['a webhook request', true], ['a person', undefined]] as const)('work of a run %s started', async (_who, webhook) => {
+    const turn = holdTurn(t.owner, 'Built.')
+    const { tool, launch } = await launcher({ webhook })
+    const said = (runId: string) => t.owner.runEngine.getRun(runId)!.outcome?.webhookRooted
+    expect(said((await launch('Start here.')).runId!), 'the first message').toBe(webhook)
+    const { far, id } = await launch()
+    const next = await tool('thread_send', { threadId: id, content: 'Go on.' })
+    expect(said(next.body.runId), 'a message to an idle thread').toBe(webhook)
+    await turn.entered
+    const queued = await tool('thread_send', { threadId: id, content: 'And then this.' })
+    expect(queued.body.delivery, JSON.stringify(queued.body)).toBe('queued')
+    expect(said(queued.body.runId), 'a message that waits').toBe(webhook)
+    // A message kept there with no run yet, such as a note its turn ended before it read, runs as its sender's.
+    const waiting = t.owner.runEngine.queue.list(far).find((item) => item.runId === queued.body.runId)!
+    const kept = enqueueMessage([], { threadId: far, content: waiting.content, source: 'steer-late', origin: waiting.origin }).items[0]!
+    const late = await (t.owner.orchestrator as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(kept)
+    expect(said(late), 'a note its turn never read').toBe(webhook)
+    expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)
+    turn.release()
+  }, 120_000)
+})
+
+describe('archiving a subagent that runs on another computer, and a thread there by its qualified id', () => {
+  const archivedThere = (farThreadId: string): boolean => Boolean(t.owner.threads.getThread(farThreadId)?.archivedAt)
 
   /** The task ends here and the passes take its Stop there, as they do once its run there is over. */
   async function finish(sub: Awaited<ReturnType<typeof farSubagent>>): Promise<void> {

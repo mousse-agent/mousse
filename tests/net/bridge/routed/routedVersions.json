@@ -410,8 +410,8 @@
     "security": "ceacd93869361a7a"
   },
   "orchestrator.abort": {
-    "version": 2,
-    "digest": "e0085c761605c360",
+    "version": 3,
+    "digest": "9e337131bac73729",
     "security": "56bf730c16aa9cd1"
   },
   "orchestrator.answerQuestions": {
@@ -455,8 +455,8 @@
     "security": "926c4af141d1208d"
   },
   "orchestrator.send": {
-    "version": 14,
-    "digest": "933ae9b29cda56a7",
+    "version": 15,
+    "digest": "63e298783c06ecad",
     "security": "3c57741c7d7e24e3"
   },
   "orchestrator.sendAccepted": {
@@ -465,8 +465,8 @@
     "security": "04f7c680ffd36337"
   },
   "orchestrator.steer": {
-    "version": 4,
-    "digest": "6c9cc9a1ac4cab72",
+    "version": 5,
+    "digest": "6147bd7618cb2719",
     "security": "da503b52b5c83a71"
   },
   "orchestrator.trustSetupFolder": {
@@ -850,8 +850,8 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 7,
-    "digest": "1317d168a42c0e6a",
+    "version": 8,
+    "digest": "36de7d8c0100bb8a",
     "security": "be5412b6059d3319"
   },
   "queue.interrupt": {
@@ -1185,8 +1185,8 @@
     "security": "926c4af141d1208d"
   },
   "threads.create": {
-    "version": 8,
-    "digest": "95cf34cdcb90767b",
+    "version": 9,
+    "digest": "e527686effbf1f0f",
     "security": "38223490f704a80a"
   },
   "threads.delete": {
@@ -1255,8 +1255,8 @@
     "security": "ceacd93869361a7a"
   },
   "threads.setModel": {
-    "version": 4,
-    "digest": "5133a625fa703d05",
+    "version": 5,
+    "digest": "77f6e3db9dbad08f",
     "security": "926c4af141d1208d"
   },
   "threads.setMute": {
@@ -1265,8 +1265,8 @@
     "security": "ceacd93869361a7a"
   },
   "threads.setPermissionMode": {
-    "version": 4,
-    "digest": "e86636c06ff0315e",
+    "version": 5,
+    "digest": "d0b8e6466145d37f",
     "security": "926c4af141d1208d"
   },
   "threads.setWorktreeEnabled": {

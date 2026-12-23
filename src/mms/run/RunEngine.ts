@@ -127,7 +127,7 @@ export type RunCommand =
        * remembered as an agent's, with the count of agent messages in a row, exactly as a send with an `actor`, but
        * writes no event and waits behind a pause like any agent's message (the queue holds such an item while a pause lasts).
        */
-      agentOrigin?: { hops: number; chain?: string; runId?: string }
+      agentOrigin?: { hops: number; chain?: string; runId?: string; webhookRooted?: true }
       /**
        * The run delivers settle notices (SPEC §15.1): it carries the count of agent messages in a row of the runs the
        * notices are about and adds none of its own. It is not an agent's message.
@@ -135,6 +135,8 @@ export type RunCommand =
       noticeHops?: number
       /** With `noticeHops`: the chain of the messages the notices are about; the turn stays in it (issue #1442). */
       noticeChain?: string
+      /** With `noticeHops`: the runs that sent those messages (`RunOutcome.noticeRuns`). */
+      noticeRuns?: string[]
       /**
        * A message held at its chain's budget that the person's Continue sends (issue #1443): its hold is settled and the
        * message counted with the run, in one transaction, so it stays held until its run exists and is never sent twice.
@@ -2872,6 +2874,8 @@ un_time_limits). */
         ...(command.actor ? { sentByAgent: true as const, agentHops: command.actor.hops ?? 1 } : command.agentOrigin ? { sentByAgent: true as const, agentHops: command.agentOrigin.hops } : {}),
         ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
         ...(chain ? { agentChain: chain } : senderRun ? { sentByRun: senderRun } : {}),
+        ...(command.actor?.remote?.webhookRooted || command.agentOrigin?.webhookRooted ? { webhookRooted: true as const } : {}),
+        ...(command.noticeRuns?.length ? { noticeRuns: command.noticeRuns } : {}),
         ...(command.sentByOwner && !command.actor && !command.agentOrigin ? { sentByOwner: true as const } : {})
       }
       const run = store.createRun({
