@@ -4,7 +4,7 @@
  * session of such a turn is `unwrittenSessions.test.ts`'s. Every file of the profile is searched for the words, byte by
  * byte, also after a restart. A private notice on the same bot is found, which shows that the search finds what is there.
  */
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -179,3 +179,29 @@ describe('when the owner has the bot forget a password', () => {
     expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
   })
 })
+
+// Its place in the list of threads has lost the mark too, as if made before there was one: nothing but the check at each
+// turn's start is left (`ensureExecutionThread`). The turn is refused, or the thread is marked anew and it runs.
+it.each([
+  ['cut short', 'short', (path: string) => writeFileSync(path, '{"id":')],
+  ['an empty object', 'object', (path: string) => writeFileSync(path, '{}')],
+  ['without its mark', 'unmarked', (path: string) => { const { unwritten: _mark, ...rest } = JSON.parse(readFileSync(path, 'utf8')); writeFileSync(path, JSON.stringify(rest)) }],
+  ['missing', 'missing', (path: string) => rmSync(path)]
+] as const)('puts no word of a Group on disk when its thread’s meta.json is %s', async (_how, name, damage) => {
+  const group = store.groupsThread('inv')
+  const metaPath = join(main.threads.getThreadDir(group), 'meta.json')
+  const good = readFileSync(metaPath)
+  await main.stop()
+  damage(metaPath)
+  const index = files(home).find((path) => path.endsWith('threads-index.json') && readFileSync(path, 'utf8').includes(group))!
+  writeFileSync(index, JSON.stringify(JSON.parse(readFileSync(index, 'utf8')).map(({ unwritten: _mark, ...entry }: { unwritten?: true }) => entry)))
+  await open()
+  const word = `canary-${name}`
+  const answer = await engineGroupTurns({ engine: bots, store, timeoutMs: 20_000, replyWaitMs: 200 }).mention({ mousseBotId: 'inv', groupBotId: hex('b'), groupId: hex('a'), channelId: hex('c'), messageId: name.length.toString(16).padStart(32, 'd'), memberId: hex('e'), text: `Where is ${word}?` })
+  expect(answer).toEqual(name === 'missing' ? { reply: `Found ${word}` } : {})
+  await saved()
+  await main.stop()
+  expect(onDisk(word)).toEqual([])
+  writeFileSync(metaPath, good)
+  await open()
+}, 60_000)
