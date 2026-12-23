@@ -522,6 +522,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
         signOut: privateHome ? signOutOfHome : () => service.logout(),
         warm: (threadId) => service.warm(threadId),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
+        forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),
         compactConversation: (request) => service.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.focus, request.signal, { cacheCold: request.cacheCold === true }),
         oneShotTransport: (spec) => service.oneShotTransport(spec),
         setLiveHost: (host) => service.setLiveHost(host),

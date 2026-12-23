@@ -35,7 +35,7 @@ export function SettingsSearch({
     else if (inputRef) (inputRef as { current: HTMLInputElement | null }).current = node
   }
   return (
-    <div className={`settings-search${className ? ` ${className}` : ''}`}>
+    <div className={`settings-search${className ? ` ${className}` : ''}`} data-filled={value ? '' : undefined}>
       <Search size={14} aria-hidden="true" className="settings-search-icon" />
       <input
         {...inputAria}

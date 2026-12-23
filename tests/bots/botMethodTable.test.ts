@@ -130,6 +130,7 @@ describe('the bot method table', () => {
       'bots.model.setCustom': 'full',
       'bots.schedules.add': 'full',
       'bots.reminders.cancel': 'full',
+      'bots.reminders.restore': 'full',
       'bots.schedules.remove': 'full',
       'bots.permissions.set': 'full',
       'bots.permissions.revoke': 'full',

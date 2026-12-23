@@ -120,6 +120,7 @@ import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { removeCodexRollouts, SESSION_ID } from '../../sessionFiles'
 
 export const CODEX_PROVIDER_ID = 'codex'
 /** How long a live `account/read` result stands before it is checked again. */
@@ -536,6 +537,22 @@ function isDeviceCodeLogin(started: LoginAccountResponse): started is Extract<Lo
 export const CODEX_STOP_KILL_AFTER_MS = 3_000
 /** `stopAll`: after the tree kill, how long the exit may take before the stop fails. */
 export const CODEX_STOP_EXIT_DEADLINE_MS = 5_000
+
+/** How long deleting a thread's sessions waits for Codex to start before their files go without it. */
+const CODEX_DELETE_CONNECT_MS = 15_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Codex did not start within ${ms / 1000} s`)), ms)
+    timer.unref?.()
+    promise.then((value) => { clearTimeout(timer); resolve(value) }, (error: unknown) => { clearTimeout(timer); reject(error) })
+  })
+}
+
+/** `thread/delete` of an ephemeral thread the app-server still holds: it was never written, so nothing is on disk. */
+function notPersistedCodexThread(error: unknown): boolean {
+  return error instanceof CodexRpcError && error.code === -32600 && /\bnot persisted\b/i.test(error.message)
+}
 
 function missingCodexThread(error: unknown): boolean {
   return error instanceof CodexRpcError && error.code === -32600 && /^(?:no rollout found for thread id\b|thread not found:)/i.test(error.message)
@@ -2533,6 +2550,48 @@ export class CodexProviderService {
     const { [threadId]: _dropped, ...rest } = this.settings.threads
     this.settings.threads = rest
     this.save()
+  }
+
+  /**
+   * The thread was deleted for good (`DriverRuntime.forgetThread`): the Codex threads it ran on (`codexThreadIds`, with
+   * the one saved here) are deleted, and Mousse forgets its own. Codex deletes each itself (`thread/delete`: its session
+   * file and its own records of it). A Codex that cannot be started here, or one too old for that, leaves only its
+   * session files to go, from this service's Codex home (`removeCodexRollouts`); its own records of them stay. A failure
+   * that can clear (a file in use) throws, so the delete tries again.
+   */
+  async forgetThread(threadId: string, codexThreadIds: readonly string[]): Promise<void> {
+    const ids = new Set(codexThreadIds.filter((id) => SESSION_ID.test(id)))
+    const saved = this.settings.threads?.[threadId]
+    if (saved && SESSION_ID.test(saved.codexThreadId)) ids.add(saved.codexThreadId)
+    let conn: CodexConnection | undefined
+    if (ids.size) {
+      try {
+        conn = await withTimeout(this.connection(), CODEX_DELETE_CONNECT_MS)
+      } catch (error) {
+        console.warn('[codex] Codex could not be started to delete a deleted thread\'s sessions; their files go without it', { error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    const byPath: string[] = []
+    for (const id of ids) {
+      if (!conn) {
+        byPath.push(id)
+        continue
+      }
+      try {
+        if (this.loaded.has(id)) await this.unloadThread(conn, id).catch(() => undefined)
+        await conn.request('thread/delete', { threadId: id })
+      } catch (error) {
+        // Gone already, or never written (an ephemeral thread): nothing of it is on disk.
+        if (missingCodexThread(error) || notPersistedCodexThread(error)) continue
+        // Codex answered and refused (one too old for `thread/delete`, say), which trying again does not clear. Its
+        // session files still go; what Codex records of the thread stays. A connection that failed throws instead.
+        if (!(error instanceof CodexRpcError)) throw error
+        console.warn('[codex] Codex did not delete a deleted thread\'s Codex thread; its session files go without it', { error: error.message })
+        byPath.push(id)
+      }
+    }
+    await removeCodexRollouts(this.codexHome(), byPath)
+    this.forgetConversation(threadId)
   }
 
   /**

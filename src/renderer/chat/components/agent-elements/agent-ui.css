@@ -794,13 +794,12 @@ html[data-theme='light'] .chat-user-bubble {
   background-position: center;
   background-size: 10px 10px;
 }
-.an-markdown .an-md-li.task-list-item:has(> input[type="checkbox"]:checked),
-.an-markdown .an-md-li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked) {
+/* The list item says it is ticked (markdown.tsx). A :has() here made every change on the page restyle every list. */
+.an-markdown .an-md-li.task-list-item[data-checked] {
   color: var(--an-foreground-muted);
 }
 /* Do not dim unchecked children nested under a checked parent task. */
-.an-markdown .an-md-li.task-list-item:has(> input[type="checkbox"]:checked) > .an-md-ul,
-.an-markdown .an-md-li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked) > .an-md-ul {
+.an-markdown .an-md-li.task-list-item[data-checked] > .an-md-ul {
   color: var(--an-md-text);
 }
 
