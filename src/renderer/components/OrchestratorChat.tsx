@@ -3064,7 +3064,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // The thread in view's sends that wait for the window to reconnect: one notice, whose Cancel takes them all back.
   const shownReconnectingSends = reconnectingSends.filter((entry) => entry.threadId === (activeThreadId ?? null))
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
-  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
+  // Neither is one with a message waiting in its queue (held by a Stop before the first reply, or sent by an agent): the
+  // queue shows in the transcript. A started thread may have one until its queue is read; a new chat never does.
+  const messageWaits = queue.items.length > 0 || queue.opening !== null || (!newChat && !queue.read)
+  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !messageWaits && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
   const newThreadSettings = newChat && !turnBusy && !firstSendShown
   // The first message shows in the transcript while its thread is made: the locked composer that still holds it (to
