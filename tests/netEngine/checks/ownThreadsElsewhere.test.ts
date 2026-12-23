@@ -2,13 +2,15 @@
  * A thread started from this computer on another one is this computer's own when it is read back: over two real daemons
  * paired through the engine, where the other computer keeps this one under a private id this one never learns. Its work
  * tells this computer's windows, `thread_list` names it as the caller's, and the project it was started from stays this
- * computer's. A thread somebody there started tells them nothing, until it is written in from here.
+ * computer's, and a message an agent here sent there names its thread. A thread somebody there started tells them nothing,
+ * until it is written in from here.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AppToolHost } from '../../../src/mms/run/mcp/appTools'
 import { qualifyRoutedResult } from '../../../src/shared/bridge/routedIds'
 import { parseQualifiedId } from '../../../src/shared/threadRef'
 import { appToolRegistry, appTurn } from '../../run/appToolsFixture'
+import { holdTurn } from '../../net/bridge/routed/routerFixture'
 import { eventually, pairProfiles, type Pair } from './harness'
 
 type Loose = Record<string, any>
@@ -16,6 +18,8 @@ type Loose = Record<string, any>
 describe('a thread started from here on another computer', () => {
   let pair: Pair
   let tool: (name: string, args: Loose) => Promise<Loose>
+  /** The thread here that agent works in. */
+  let launcher: string
 
   /** The tools of an agent whose turn runs in a thread of this computer. */
   async function agent(folder: string): Promise<typeof tool> {
@@ -24,6 +28,7 @@ describe('a thread started from here on another computer', () => {
     const thread = threads.createThread('Launcher', project.id, project.path, { permissionMode: 'auto' })
     const sent = await runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'launcher', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('the launcher has no run')
+    launcher = thread.id
     runEngine.markStarting(sent.runId)
     runEngine.markRunning(sent.runId)
     vi.spyOn(orchestrator, 'runPermissionMode').mockReturnValue('auto')
@@ -84,15 +89,33 @@ describe('a thread started from here on another computer', () => {
     expect(await told(pair.q(thread.id), 'awaiting_input')).toEqual(['awaiting_input'])
   }, 60_000)
 
-  // What the other computer sends, by which computer started the thread as this one is placed to it.
+  it('a message an agent here sent there names this computer\'s own thread as its sender, also one that waited there', async () => {
+    await pair.owner.start()
+    const turns = holdTurn(pair.owner, 'Done.')
+    const id = await started('Asked')
+    await tool('thread_send', { threadId: id, content: 'First.', clientRequestId: 'first' })
+    await turns.entered
+    await tool('thread_send', { threadId: id, content: 'Second.', clientRequestId: 'second' })
+    turns.release()
+    const sent = async (): Promise<Loose[]> => (await pair.dispatch('thread.snapshot', { threadId: id })).messages.filter((message: Loose) => message.role === 'user')
+    await vi.waitFor(async () => expect(await sent()).toHaveLength(2), { timeout: 20_000 })
+    const me = { node: pair.caller.net.runtime().identity.self()!.node, thread: launcher }
+    expect((await sent()).map((message) => message.origin.from)).toMatchObject([me, me])
+  }, 90_000)
+
+  // What the other computer sends, by which computer started the thread, and sent the message, as this one is placed to it.
   it.each([
     ['this computer', 'here', { node: 'nod_me', projectId: 'p1' }],
     ['a third one this computer is paired with', 'nod_third', { node: 'nod_third', projectId: 'nod_third:p1' }],
     ['a third one it is not paired with', null, { node: 'nod_private', projectId: 'nod_private:p1' }]
   ])('started from %s, it names that computer as this one does', (_who, place, expected) => {
-    const startedFrom = { node: 'nod_private', computer: 'cmp_starter', projectId: 'p1' }
-    const read = qualifyRoutedResult('threads.get', { thread: { id: 't1', startedFrom, sentFrom: { node: 'nod_private', computer: 'cmp_starter' } } }, { node: 'nod_owner', self: 'nod_me', placeOf: () => place }) as Loose
+    const context = { node: 'nod_owner', self: 'nod_me', placeOf: () => place }
+    const from = { node: 'nod_private', computer: 'cmp_starter' }
+    const read = qualifyRoutedResult('threads.get', { thread: { id: 't1', startedFrom: { ...from, projectId: 'p1' }, sentFrom: from } }, context) as Loose
     expect(read.thread.startedFrom).toMatchObject(expected)
     expect(read.thread.sentFrom.node).toBe(expected.node)
+    const origin = { kind: 'agent', from: { ...from, thread: 't2', title: 'Sender', webhookRooted: false } }
+    const { messages } = qualifyRoutedResult('thread.snapshot', { threadId: 't1', messages: [{ id: 'm1', role: 'user', origin }] }, context) as Loose
+    expect(messages[0].origin.from).toMatchObject({ node: expected.node, thread: 't2' })
   })
 })

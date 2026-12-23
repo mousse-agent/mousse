@@ -1408,8 +1408,8 @@ export interface AgentOrigin {
   runId?: string
   /**
    * A sender on another of the user's computers: that computer (`node`), the thread and run there by their ids on it,
-   * and the sender's title then. The fields are not named `…Id`, so the routed id rewriting leaves them alone
-   * (`routedIds.ts`, `isRemoteAgentFrom`); on the computer named by `node` they are its own plain ids.
+   * and the sender's title then. The fields are not named `…Id`, so the routed id rewriting leaves them alone but for
+   * `node` (`routedIds.ts`, `qualifyFrom`); on the computer named by `node` they are its own plain ids.
    */
   from?: AgentOriginFrom
   /**
@@ -1462,6 +1462,8 @@ export interface AgentMessageBody {
 /** Who sent an agent message from another computer (`AgentOrigin.from`). */
 export interface AgentOriginFrom {
   node: string
+  /** Its public id, as in `ThreadStartedFrom`. */
+  computer?: ComputerId
   thread: string
   run: string
   title: string
