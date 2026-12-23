@@ -127,7 +127,7 @@ export type RunCommand =
        * remembered as an agent's, with the count of agent messages in a row, exactly as a send with an `actor`, but
        * writes no event and waits behind a pause like any agent's message (the queue holds such an item while a pause lasts).
        */
-      agentOrigin?: { hops: number; chain?: string }
+      agentOrigin?: { hops: number; chain?: string; runId?: string }
       /**
        * The run delivers settle notices (SPEC §15.1): it carries the count of agent messages in a row of the runs the
        * notices are about and adds none of its own. It is not an agent's message.
@@ -2864,13 +2864,14 @@ un_time_limits). */
           : command.noticeHops !== undefined
             ? command.noticeChain ?? (latest && chainIdOf(store, latest.runId))
             : inheritedAgentChain(store, command.threadId, command.source, continuationOf)
+      const senderRun = command.actor ? (command.actor.remote ? undefined : command.actor.runId) : command.agentOrigin?.runId
       if (!command.actor && !command.agentOrigin && latest && isFollowUpSource(command.source)) this.chains.renew(chainIdOf(store, latest.runId))
       const outcome: RunOutcome = {
         ...(continuationOf ? { continuationOf, ...(resuming ? { resumedFromPause: command.source === 'resume' ? 'auto' as const : 'user' as const } : {}) } : {}),
         // Remembered with the run, so a message an agent sent is still known as one when it starts later.
         ...(command.actor ? { sentByAgent: true as const, agentHops: command.actor.hops ?? 1 } : command.agentOrigin ? { sentByAgent: true as const, agentHops: command.agentOrigin.hops } : {}),
         ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
-        ...(chain ? { agentChain: chain } : {}),
+        ...(chain ? { agentChain: chain } : senderRun ? { sentByRun: senderRun } : {}),
         ...(command.sentByOwner && !command.actor && !command.agentOrigin ? { sentByOwner: true as const } : {})
       }
       const run = store.createRun({

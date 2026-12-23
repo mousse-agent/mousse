@@ -109,7 +109,7 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
  * this computer, use the browser, or change Mousse's look or settings. Every other tool stays as open to it as to any run.
  */
 export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
-  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'voice_chat_end', 'settings_set', 'create_quick_action',
+  'schedule_create', 'schedule_update', 'schedule_run', 'bot_schedule_add', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'voice_chat_end', 'settings_set', 'create_quick_action',
   // The browser holds the owner's sign-ins: work an outside payload started never drives it.
   'browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human'
 ])
@@ -274,7 +274,8 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       const scope = botThreads ? botThreadScope(tool, needs, args, actor, targets) : centralScope(tool, needs, args, actor, inputs, targets)
       return tool.authorize?.(actor, args, targets) ?? scope
     },
-    lacks: () => (lacks ??= { outcome: turnLacks(tool, needs, turn) ?? webhookLacks(tool, inputs) }).outcome,
+    // A webhook's work first: nothing the owner allows the turn would lift that refusal.
+    lacks: () => (lacks ??= { outcome: webhookLacks(tool, inputs) ?? turnLacks(tool, needs, turn) }).outcome,
     grantRefusal: (args) => {
       if (!turn.bot) return undefined
       const refusal = botAppToolRefusal(turn.bot, tool.name, args)
