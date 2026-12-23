@@ -18,34 +18,48 @@ export interface UncertainSendDeps {
   dropOptimistic: () => void
   /**
    * Called when nothing could be learned (the computer could not be read): resolves true once it is worth asking again
-   * (`attempt` counts the tries so far), false to stop with nothing known. Without it, one try.
+   * (`attempt` counts the tries so far), false when the message is no longer this send's to settle.
    */
-  again?: (attempt: number) => Promise<boolean>
+  again: (attempt: number) => Promise<boolean>
 }
 
-/** The waits between tries to learn whether a message reached another computer: about nine minutes in all. */
-export const UNCERTAIN_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000]
+/** How long a queued message waits for its computer's answer before the queue says so and lets the person take it away. */
+export const SEND_UNANSWERED_MS = 10_000
+
+/** The waits between tries to learn whether a message arrived. The last one repeats: only an answer settles it. */
+const UNCERTAIN_RETRY_DELAYS_MS = [5_000, 15_000, 30_000]
 
 /**
- * Resolves true once the computer `node` is worth asking again: when it comes back online, or after the wait for
- * `attempt` (`UNCERTAIN_RETRY_DELAYS_MS`), whichever comes first. False once the tries have run out.
+ * Resolves once the computer that runs the thread (`node`; undefined for this one) is worth asking again: when it comes
+ * back online, or after the wait for `attempt`, whichever comes first.
  */
-export function nextChanceOn(node: string, attempt: number): Promise<boolean> {
-  const wait = UNCERTAIN_RETRY_DELAYS_MS[attempt]
-  if (wait === undefined) return Promise.resolve(false)
+export function nextChanceOn(node: string | undefined, attempt: number): Promise<void> {
   return new Promise((resolve) => {
     let off = () => {}
     const timer = setTimeout(() => {
       off()
-      resolve(true)
-    }, wait)
+      resolve()
+    }, UNCERTAIN_RETRY_DELAYS_MS[Math.min(attempt, UNCERTAIN_RETRY_DELAYS_MS.length - 1)])
+    if (node === undefined) return
     off = useComputersStore.subscribe((state, before) => {
       if (state.statuses[node]?.kind !== 'online' || before.statuses[node]?.kind === 'online') return
       clearTimeout(timer)
       off()
-      resolve(true)
+      resolve()
     })
   })
+}
+
+/**
+ * Whether the computer that runs the thread took the send `clientRequestId`. Throws while it cannot say: it could not be
+ * read, or it is still taking the message in, which may yet run.
+ */
+export async function sendAccepted(threadId: string, clientRequestId: string): Promise<boolean> {
+  const { accepted, pending } = await window.mousse.platformRequest.request<{ accepted: boolean; pending?: boolean }>(
+    'orchestrator.sendAccepted', { threadId, clientRequestId }
+  )
+  if (!accepted && pending) throw new Error('The message is still being taken in.')
+  return accepted
 }
 
 /**
@@ -56,7 +70,7 @@ export function nextChanceOn(node: string, attempt: number): Promise<boolean> {
 export async function settleUncertainSend(deps: UncertainSendDeps): Promise<'arrived' | 'missing' | 'unknown'> {
   for (let attempt = 0; ; attempt += 1) {
     const outcome = await settleOnce(deps)
-    if (outcome !== 'unknown' || !deps.again || !(await deps.again(attempt))) return outcome
+    if (outcome !== 'unknown' || !(await deps.again(attempt))) return outcome
   }
 }
 
