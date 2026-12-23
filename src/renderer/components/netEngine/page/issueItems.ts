@@ -38,10 +38,8 @@ export interface IssueContext {
   asks: readonly DeviceAsk[]
   editorAsks: readonly EditorAskView[]
   now: number
-  /** The page's own reminders (`useSeenDevices`). */
+  /** The page's own reminders (`useKeptDevices`). */
   seen: {
-    isKnown: (view: DeviceView) => boolean
-    know: (view: DeviceView) => void
     isKept: (view: DeviceView) => boolean
     keep: (view: DeviceView) => void
   }
@@ -81,7 +79,7 @@ export function issueItems(context: IssueContext): IssueItem[] {
   ]
   const copies = oldCopies(views, now)
   for (const view of views)
-    for (const issue of deviceIssues(view, { isNew: view.fromAccount && !seen.isKnown(view), kept: seen.isKept(view), oldCopy: copies.has(view.node) }))
+    for (const issue of deviceIssues(view, { kept: seen.isKept(view), oldCopy: copies.has(view.node) }))
       items.push(deviceItem(context, view, issue))
   return items.sort((a, b) => a.order - b.order)
 }
@@ -89,13 +87,12 @@ export function issueItems(context: IssueContext): IssueItem[] {
 function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, issue: DeviceIssue): IssueItem {
   const { name, node } = view
   const remove: IssueButton = { label: 'Remove…', quiet: true, run: () => page.remove(node) }
-  const row = (title: string, text: string | undefined, buttons: IssueButton[], detail?: string): IssueItem => ({
+  const row = (title: string, text: string, buttons: IssueButton[]): IssueItem => ({
     id: `${issue.kind}-${node}`,
     order: ISSUE_ORDER[issue.kind],
     node,
     title,
-    ...(text ? { text } : {}),
-    ...(detail ? { detail } : {}),
+    text,
     buttons
   })
   switch (issue.kind) {
@@ -106,13 +103,6 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
       ])
     case 'no_way':
       return row(`${name} has no way to connect`, 'Every way is off.', [{ label: 'Turn one on', run: () => open(node) }])
-    case 'broken':
-      return row(
-        view.line.text,
-        undefined,
-        view.line.again ? [{ label: 'Try again', run: () => void page.act('netEngine.retry', { node }) }] : [],
-        view.line.detail
-      )
     case 'less': {
       const had = view.engine!.hadAccess!
       return row(`${name} can do less here than before`, lessWords(had, view.policy), [
@@ -123,15 +113,6 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
         }
       ])
     }
-    case 'way':
-      return {
-        ...row(`${issue.way} to ${name} isn’t working`, `${issue.why}. It connects another way.`, [
-          { label: 'Try again', run: () => void page.act('netEngine.retry', { node }) }
-        ]),
-        id: `way-${node}-${issue.way}`
-      }
-    case 'new':
-      return row(`${name} is new`, 'Your Mousse ID linked it by itself.', [remove, { label: 'That’s mine', run: () => seen.know(view) }])
     case 'old_copy':
       return row(`There are two ${name}`, 'This one hasn’t been here since the other came. It’s probably the old one.', [
         { label: 'Keep both', quiet: true, run: () => seen.keep(view) },

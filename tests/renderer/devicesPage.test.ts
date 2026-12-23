@@ -8,15 +8,18 @@ import { act, createElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
+import { buildBugReportDraft } from '../../src/shared/bugReports'
+import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import { button, choose, click, daemon, device, flush, LINK, mount, part, soon, text, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AccountAllowHost } = await import('../../src/renderer/components/netEngine/AccountAllowHost')
+const { BugReportDialogHost } = await import('../../src/renderer/components/bugReports/BugReportDialog')
 
 afterEach(unmount)
 
 const page = () => mount(createElement(EngineDevicesSection))
-const pill = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button[data-device-node]')].find((item) => text(item) === name)
+const pill = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button[data-device-node]')].find((item) => text(item.querySelector('span')) === name)
 /** What a yes gives: the preset's fields. Its bots are picked later. */
 const given = (preset: 'view' | 'work' | 'full') => ({ ...accessPreset(preset).fields })
 
@@ -24,9 +27,9 @@ const invite: NetEngineInvite = { invitation: 'inv-link', kind: 'link', way: 'la
 const asking = (request: string, name: string, id: string, extra: Partial<NetEngineApproval> = {}): NetEngineApproval =>
   ({ request, invitation: 'inv-link', name, device: id, identity: 'ff', state: 'connected', ...extra }) as NetEngineApproval
 
-describe('You can use it', () => {
+describe('asking for access', () => {
   const card = () => document.querySelector('[aria-label="What you can do on Studio"]')!
-  const toggle = () => part('You can use Studio') as HTMLButtonElement
+  const ask = () => button('Ask Studio for access')!
 
   it.each<[string, Record<string, unknown>, boolean, string]>([
     ['a computer of the Mousse ID', { fromAccount: true, other: { offer: 'ask' } }, true, 'Someone may have to say yes on Studio.'],
@@ -36,13 +39,13 @@ describe('You can use it', () => {
     ['one that wasn’t reached', { fromAccount: true, other: { offer: 'ask', asked: 'away' } }, true, 'Couldn’t reach Studio. Open Mousse on it and try again.'],
     ['one nobody answered on', { fromAccount: true, other: { offer: 'ask', asked: 'expired' } }, true, 'No one said yes on Studio.'],
     ['one that stopped letting this one in', { fromAccount: true, outEnded: 'there', other: { offer: 'ask' } }, true, 'Studio doesn’t let this computer in right now.']
-  ])('off, says what holds for %s, and asks only where it can', async (_, extra, can, line) => {
+  ])('says what holds for %s, and asks only where it can', async (_, extra, can, line) => {
     const seen = { node: 'n1', name: 'Studio', self: false, revoked: false, caps: [], kind: 'computer', platform: 'linux', state: 'open', source: 'engine', routes: [] }
     const d = daemon({ devices: [device({ node: 'n1', direction: 'in', ...extra })] }, { 'bridge.nodes': () => ({ nodes: [seen] }) })
     await page()
     expect(text(card())).toContain(line)
-    expect(toggle().disabled).toBe(!can)
-    await click(toggle())
+    expect(ask().disabled).toBe(!can)
+    await click(ask())
     expect(d.called('netEngine.access.ask')).toEqual(can ? [{ node: 'n1' }] : [])
   })
 })
@@ -60,7 +63,7 @@ describe('a device asks to be let in', () => {
     await choose('Access', 'Full control')
     await click(pill('Desktop'))
     expect(text()).toContain('1111 2222 3333 4444')
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r-desk', yes: true, access: given('work') }])
   })
 
@@ -80,7 +83,7 @@ describe('a device asks to be let in', () => {
     await page()
     await click(pill('Laptop'))
     expect(button('Allow')).toBeUndefined()
-    await click(button('Cancel', document.querySelector('.dp-pair')))
+    await click(button('Cancel', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-link' }])
   })
 
@@ -107,7 +110,7 @@ describe('a device asks to be let in', () => {
     })
     await page()
     await choose('Access', 'View and chat')
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: given('view') }])
   })
 })
@@ -124,8 +127,8 @@ describe('a device that was here before', () => {
     await page()
     expect(text()).toContain(`It keeps “${label}”.`)
     await click(pill('Laptop'))
-    expect(text(document.querySelector('.dp-pair'))).toContain(label)
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    expect(text(document.querySelector('.dp-duo'))).toContain(label)
+    await click(button('Allow', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true }])
   })
 
@@ -135,7 +138,7 @@ describe('a device that was here before', () => {
     await page()
     await click(pill('Laptop'))
     await choose('Access', 'View and chat')
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true, access: given('view') }])
   })
 
@@ -145,7 +148,7 @@ describe('a device that was here before', () => {
       accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', access: custom }]
     })
     await page()
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: custom }])
   })
 
@@ -173,7 +176,7 @@ describe('before the first device', () => {
     expect(d.called('netEngine.account.unblock')).toEqual([{ id: 'p1' }])
     await click(button('Keep'))
     expect(d.called('netEngine.removeEverywhere.answer')).toEqual([{ identity: 'x1', host: 'h3', grant: 12, yes: false }])
-    expect(button('Sign out')).toBeTruthy()
+    expect(button('Manage Mousse ID')).toBeTruthy()
   })
 })
 
@@ -221,19 +224,6 @@ describe('Remove', () => {
     await click(button('Remove', part('Remove Pixel')))
     expect(e.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
   })
-
-  it('turning off one of two directions ends that one alone; turning off the only one is a Remove', async () => {
-    const d = daemon({ devices: [device({ node: 'n1' })] })
-    await page()
-    await click(part('You can use Studio'))
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', direction: 'out' }])
-    unmount()
-    const e = daemon({ devices: [device({ node: 'n1', direction: 'out' })] })
-    await page()
-    await click(part('You can use Studio'))
-    expect(e.called('netEngine.remove')).toEqual([])
-    expect(part('Remove Studio')).toBeTruthy()
-  })
 })
 
 describe('the ways to a device', () => {
@@ -267,12 +257,11 @@ describe('the ways to a device', () => {
     ]
     const d = daemon({ devices })
     await page()
-    await click([...document.querySelectorAll<HTMLElement>('button')].find((item) => /more way/.test(item.textContent ?? '')))
     await click(document.querySelector<HTMLElement>('[data-way="tailnet"] button'))
     expect(button('Change address')).toBeUndefined()
     await click(document.querySelector<HTMLElement>('[data-way="public"] button'))
     await click(button('Change address'))
-    const input = document.querySelector<HTMLInputElement>('.dp-box input')!
+    const input = document.querySelector<HTMLInputElement>('.dp-pop input')!
     expect(input.value).toBe('203.0.113.7:47100')
     await type(input, '203.0.113.8')
     await click(button('Save'))
@@ -285,7 +274,6 @@ describe('the ways to a device', () => {
     ]
     const d = daemon({ devices: devices() })
     await page()
-    await click([...document.querySelectorAll<HTMLElement>('button')].find((item) => /more way/.test(item.textContent ?? '')))
     await click(document.querySelector<HTMLElement>('[data-way="relay"] button'))
     await click(button('Turn off'))
     expect(d.called('netEngine.way.set')).toEqual([{ node: 'n1', way: 'relay', on: false }])
@@ -334,7 +322,7 @@ describe('Add a device', () => {
     await add()
     await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071')] })
     expect(text()).toContain('Let Laptop use this computer?')
-    await click(button('Allow', document.querySelector('.dp-pair')))
+    await click(button('Allow', document.querySelector('.dp-duo')))
     await d.change({ approvals: [], devices: [device({ node: 'n1' }), device({ node: 'n9', name: 'Laptop' })] })
     expect(pill('Laptop')?.getAttribute('aria-pressed')).toBe('true')
   })
@@ -344,24 +332,48 @@ describe('Add a device', () => {
     await page()
     const there = () => text(document.querySelector('[aria-label="What you can do on Pixel"], section[aria-label="Pixel"]'))
     expect(there()).toContain('Not connected yet')
-    expect(there()).not.toMatch(/Computer|You can use it|asked first/)
+    expect(there()).not.toMatch(/Computer|access|asked first/)
     await d.change({ devices: [device({ node: 'n9', name: 'Pixel', direction: 'in', deviceKind: 'phone' })] })
-    expect(there()).toContain('Nothing to use on a phone.')
+    expect(there()).toMatch(/^PixelPhone/)
   })
 
-  it('ends the codes it only showed once a device is in, and keeps one that was copied', async () => {
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => undefined } })
+  describe('what it made only to show it', () => {
     const code: NetEngineInvite = { invitation: 'inv-code', kind: 'ip', way: 'lan', expiresAt: soon() }
-    // The first device: the page shows a code by itself, before anything was asked for.
-    const d = daemon({ devices: [] })
-    await page()
-    await click(button('Copy link'))
-    await click(button('Computer'))
-    await d.change({ invites: [invite, code] })
-    await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { invitation: 'inv-other' })] })
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
-    await d.change({ approvals: [], devices: [device({ node: 'n9', name: 'Laptop' })] })
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-code' }])
+    const cancelled = (d: ReturnType<typeof daemon>) => d.called('netEngine.invite.cancel').map((params) => params?.invitation)
+
+    it('ends when the page goes, but not what was copied, and is no open link of the list meanwhile', async () => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => undefined } })
+      const d = daemon({ devices: [device({ node: 'n1' })], invites: [] })
+      await add()
+      await click(button('Copy link'))
+      await click(button('Type it instead'))
+      await d.change({ invites: [invite, code] })
+      expect(button('1 open link')).toBeTruthy()
+      expect(cancelled(d)).toEqual([])
+      await click(button('Back'))
+      expect(cancelled(d)).toEqual(['inv-code'])
+    })
+
+    // Nothing is paired yet, so the page goes in the very moment someone asks: the link they came on must live on.
+    it('stays when the first device asks on it', async () => {
+      const d = daemon({ devices: [], invites: [] })
+      await page()
+      await d.change({ invites: [invite] })
+      await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071')] })
+      expect(text()).toContain('Let Laptop use this computer?')
+      expect(cancelled(d)).toEqual([])
+    })
+
+    it('ends even when it was only made after the page went', async () => {
+      let made: (value: unknown) => void = () => undefined
+      const d = daemon({ devices: [device({ node: 'n1' })], invites: [] }, { 'netEngine.invite': () => new Promise((resolve) => (made = resolve)) })
+      await add()
+      await click(button('Back'))
+      expect(cancelled(d)).toEqual([])
+      await act(async () => made({ invitation: 'inv-late', uri: LINK, expiresAt: soon() }))
+      await flush()
+      expect(cancelled(d)).toEqual(['inv-late'])
+    })
   })
 
   it('a pasted link pairs only with the id shown for it, once that id is known', async () => {
@@ -605,6 +617,47 @@ describe('what the other computer lets this one do', () => {
     fields = accessPreset('full').fields
     await d.change({ devices: [device({ node: 'n1', direction: 'both', accessSaid: 1 })] })
     expect(there()).toContain('Full control')
+  })
+})
+
+describe('Report a bug in Diagnostics, which files a public issue', () => {
+  afterEach(() => useBugReportStore.setState({ open: null }))
+
+  // Each name reaches the report another way: in the line of its own, in what is wrong, and in why a way fails.
+  it.each([
+    ['Maya’s Laptop (work)', { unreachable: 'out' as const, online: false, state: 'offline' as const }],
+    ['Maya-PC', {}]
+  ])('names neither the device nor an address of it, even while the page shows them: %s', async (name, extra) => {
+    const LAN6 = 'tcp://[fd12:3456:789a::42]:47100'
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          name,
+          realName: 'MAYA-HOME-7',
+          direction: 'both',
+          route: 'tunnel',
+          routeAddress: 'wss://maya.example/a/mousse-net/1',
+          addresses: [LAN6, 'wss://maya.example/a/mousse-net/1'],
+          routeChoice: { checks: [{ key: LAN6, failed: true, refused: true }] },
+          directMisses: [{ kind: 'quic', why: 'timeout', at: 1_000, routeAddress: '[2001:db8::7]:9', reason: 'dial [2001:db8::7]:9: no answer' }],
+          ...extra
+        } as never)
+      ]
+    }, { 'bugReports.draft': ({ source }) => ({ draft: buildBugReportDraft({ ...source, kind: 'error' }), diagnostics: { logs: [] } }) })
+    // The app behind Settings is inert, and so is all that it shows itself.
+    await mount(createElement('div', null, createElement('div', { inert: true }, createElement(BugReportDialogHost)), createElement(EngineDevicesSection)))
+    await click(button('Diagnostics'))
+    await click(part('Include IP addresses'))
+    const shown = text(document.querySelector('.dp-report'))
+    expect(shown).toContain(name)
+    expect(shown).toMatch(/fd12:3456[^]*maya\.example[^]*2001:db8/)
+    await click(button('Report a bug'))
+    const dialog = document.querySelector('.bug-report-overlay')
+    expect(dialog?.closest('[inert]')).toBeNull()
+    const sent = [...dialog!.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([type=checkbox]), textarea')].map((field) => field.value).join('\n')
+    expect(sent).toMatch(/Device: the other device[^]*QUIC: failed \(timeout\)/)
+    expect(sent).not.toMatch(/maya|fd12|2001:db8|\.example/i)
   })
 })
 

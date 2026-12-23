@@ -2,6 +2,7 @@ import { inSide, linkState, outSide, type DeviceLink, type InSide, type LinkStat
 import { groupedId, type NetEngineDevice, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
+import { needsLook } from './diagnostics'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone } from './pairState'
 import { pairWays, type PairWay } from './pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'
@@ -15,6 +16,8 @@ export interface DeviceView {
   /** Its own name, when a nickname given here shows as `name`. */
   realName?: string
   phone: boolean
+  /** A tablet: a phone's app on a wider screen, as its system or its name says. */
+  tablet?: true
   /** "Linux", "iOS"; undefined when it never said. */
   platform?: string
   /** Its version as the page writes it ("370"). */
@@ -60,6 +63,9 @@ function versionOf(device: Device | undefined, name: string, current: string | u
   }
 }
 
+const TABLET = /\b(ipad|ipados|tablet|galaxy tab)\b/i
+const isTablet = (phone: boolean, ...names: Array<string | undefined>): boolean => phone && names.some((name) => !!name && TABLET.test(name))
+
 /** A device paired on the new networking. `row` is its entry among the computers, where it has one. */
 export function engineView(
   { device, others }: DeviceLink<NetEngineDevice>,
@@ -80,6 +86,7 @@ export function engineView(
     name: device.name,
     ...(device.realName ? { realName: device.realName } : {}),
     phone,
+    ...(isTablet(phone, row?.platform, device.name, device.realName) ? { tablet: true as const } : {}),
     ...(platform ? { platform } : {}),
     ...version,
     ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
@@ -115,10 +122,10 @@ export function legacyView(
     : !connected
       ? { tone: 'off', text: 'Not connected here' }
       : online
-        ? { tone: 'ok', text: 'Connected', ...(detail ? { detail } : {}) }
+        ? { tone: 'ok', text: 'Connected', quiet: true, ...(detail ? { detail } : {}) }
         : device.state === 'connecting'
           ? { tone: 'off', text: 'Connecting…', ...(detail ? { detail } : {}) }
-          : { tone: 'off', text: seen ? `Offline, ${seen}` : 'Offline', detail: `Open Mousse on ${device.name}.` }
+          : { tone: 'off', text: seen ? `Offline, ${seen}` : 'Offline', detail: `Open Mousse on ${device.name}.`, quiet: true, ...(seen ? { seen } : {}) }
   const step = connectStep(device)
   const fix: PairFix | undefined =
     step && 'connect' in step
@@ -133,6 +140,7 @@ export function legacyView(
     name: device.name,
     ...(device.realName ? { realName: device.realName } : {}),
     phone,
+    ...(isTablet(phone, device.platform, device.name, device.realName) ? { tablet: true as const } : {}),
     ...(platform ? { platform } : {}),
     ...versionOf(device, device.name, current),
     fromAccount: false,
@@ -151,8 +159,8 @@ export function legacyView(
   }
 }
 
-/** The pill's colour: what waits on this owner first, then whether it's here. */
-export const viewTone = (view: DeviceView, asking: boolean): Tone => (asking ? 'ask' : view.line.tone)
+/** The pill's colour: what waits on this owner first, then what needs a look, then whether it's here. */
+export const viewTone = (view: DeviceView, asking: boolean): Tone => (asking ? 'ask' : needsLook(view) ? 'warn' : view.line.tone)
 
 /** Devices in the order the page lists them: the ones that are here first, each group in the order they came. */
 export const orderViews = (views: readonly DeviceView[]): DeviceView[] =>

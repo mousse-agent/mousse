@@ -33,6 +33,9 @@
 
 /* ----- The dialog ----- */
 
+/* Over Settings (1100) and the dialogs that open over it: a report can start on any of them. */
+.modal-overlay.bug-report-overlay { z-index: 1170; }
+
 .bug-report-overlay .modal { width: min(560px, calc(100vw - 48px)); }
 
 .bug-report-lede { margin: 0 0 12px; color: var(--text-secondary); font-size: 13px; }

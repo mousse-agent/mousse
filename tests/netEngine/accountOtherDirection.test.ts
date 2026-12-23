@@ -1,6 +1,6 @@
 /**
- * "You can use it" for a computer of the owner's own Mousse ID that this one only lets in, with automatic computers off
- * here: the owner turning it on is all it takes when that computer lets this one in already, and otherwise the account's
+ * Asking for access to a computer of the owner's own Mousse ID that this one only lets in, with automatic computers off
+ * here: asking is all it takes when that computer lets this one in already, and otherwise the account's
  * one question shows there. Two engines, each with what its own account lets in.
  */
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'

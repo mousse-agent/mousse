@@ -5,6 +5,7 @@ import {
   type NetEnginePlus,
   type NetEnginePlusPicture,
   type NetEnginePlusProfile,
+  type NetEnginePlusUsernameCheck,
   type NetEngineRelayClass,
   type NetEngineRemoval,
   type NetEngineRemovalAsk,
@@ -17,7 +18,14 @@ import { EngineAccount } from './account'
 import { engineLimits } from './limits'
 import { DEFAULT_PLUS_URL, DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
 import { PLUS_CODE_REJECTED } from '../../shared/netEngine/plusLink'
-import { PICTURE_NOT_OFFERED } from '../../shared/netEngine/local'
+import {
+  PICTURE_NOT_OFFERED,
+  PLUS_PHOTO_MAX_TEXT,
+  PLUS_USERNAME,
+  PLUS_USERNAME_INVALID,
+  PLUS_USERNAME_RESERVED,
+  PLUS_USERNAME_TAKEN
+} from '../../shared/netEngine/local'
 
 type Json = Record<string, unknown>
 
@@ -53,10 +61,34 @@ const PICTURE_TEXT: Record<string, string> = {
   invalid: PICTURE_NOT_OFFERED
 }
 
+/** What a refused photo (`plus.profile.avatar`) reads as. */
+const PHOTO_TEXT: Record<string, string> = {
+  ...PICTURE_TEXT,
+  rate_limited: 'Too many new pictures. Try again in an hour.',
+  invalid: "That file isn't a picture Mousse ID can use. Pick a PNG, JPEG or WebP.",
+  too_large: 'That picture is too large.'
+}
+
+/** What a refused username (`plus.profile.check`, `plus.profile.set`) reads as. */
+const USERNAME_TEXT: Record<string, string> = {
+  ...PICTURE_TEXT,
+  rate_limited: "The username can't change again so soon. Try later.",
+  forbidden: "This Mousse ID is closing, so its username can't change.",
+  invalid: PLUS_USERNAME_INVALID,
+  reserved: PLUS_USERNAME_RESERVED,
+  taken: PLUS_USERNAME_TAKEN
+}
+
+/** How much base64 goes to the helper in one line (its line limit is 64 KiB); a whole number of base64 groups. */
+const PHOTO_PART = 60_000
+
 /** What a helper failure on this computer (`error: "local"`) reads as, by its `local` reason code. */
 const PLUS_LOCAL_TEXT: Record<string, string> = {
   plus_key_create: "Couldn't save the Mousse ID key in the system keyring. Try again.",
-  plus_key_load: "Couldn't read the Mousse ID key from the system keyring. Try again."
+  plus_key_load: "Couldn't read the Mousse ID key from the system keyring. Try again.",
+  username_invalid: PLUS_USERNAME_INVALID,
+  avatar_too_large: 'That picture is too large.',
+  avatar_type: "That file isn't a picture Mousse ID can use. Pick a PNG, JPEG or WebP."
 }
 
 /** What a Plus failure with no words here reads as: the helper's own reason never shows. */
@@ -146,6 +178,16 @@ export function safeAvatarUrl(value: unknown, origins: ReadonlySet<string>): str
 /** A default picture's id as Plus names them (`lilac`, `sorbet`, ...): what the window may send back. */
 export function isPlusPictureId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(value)
+}
+
+/** A photo as the window sends it: whole base64 text, of a size the helper's parts can carry. */
+export function isPlusPhoto(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= PLUS_PHOTO_MAX_TEXT &&
+    value.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  )
 }
 
 /**
@@ -651,11 +693,57 @@ export class EnginePlus {
    */
   async setPicture(id: string): Promise<void> {
     if (!this.offered.has(id)) throw new NetError('bad_request', PICTURE_NOT_OFFERED)
+    await this.setProfile({ avatar: id }, PICTURE_TEXT)
+  }
+
+  /**
+   * Use `data` (base64) as the picture. The helper takes it in parts, and Plus answers with the last one; the new
+   * picture then arrives as a `plus.profile` event. A photo never finishes under another account than it began with.
+   */
+  async setPhoto(data: string): Promise<void> {
+    const same = this.sameAccount()
+    let upload: string | undefined
+    for (let at = 0; at < data.length; at += PHOTO_PART) {
+      if (!same()) throw new NetError('internal', PLUS_FAILED)
+      const more = at + PHOTO_PART < data.length
+      const reply = await this.call(
+        'plus.profile.avatar',
+        { data: data.slice(at, at + PHOTO_PART), ...(upload ? { upload } : {}), ...(more ? { more } : {}) },
+        PHOTO_TEXT
+      )
+      upload = str(reply.upload) ?? upload
+      if (more && !upload) throw new NetError('internal', PLUS_FAILED)
+    }
+  }
+
+  /** Whether `username` is free on Mousse ID, and when it is not, why and a free one near it. */
+  async checkUsername(username: string): Promise<NetEnginePlusUsernameCheck> {
+    const reply = await this.call('plus.profile.check', { username }, USERNAME_TEXT)
+    const reason = (['invalid', 'reserved', 'taken'] as const).find((word) => word === reply.reason)
+    const suggestion = str(reply.suggestion)
+    return {
+      available: reply.available === true,
+      ...(reason ? { reason } : {}),
+      ...(suggestion && PLUS_USERNAME.test(suggestion) ? { suggestion } : {})
+    }
+  }
+
+  async setUsername(username: string): Promise<void> {
+    await this.setProfile({ username }, USERNAME_TEXT)
+  }
+
+  /** Change the profile. An answer that comes after signing out, or into another account, changes nothing. */
+  private async setProfile(fields: Json, texts: Record<string, string>): Promise<void> {
+    const same = this.sameAccount()
+    const reply = await this.call('plus.profile.set', fields, texts)
+    if (same()) this.showProfile(reply.profile)
+  }
+
+  /** Answers whether this is still the same helper, signed in to the same account as now. */
+  private sameAccount(): () => boolean {
     const helper = this.helper
     const account = this.plus?.linkedAccount
-    const reply = await this.call('plus.profile.set', { avatar: id }, PICTURE_TEXT)
-    if (this.helper !== helper || !plusLinked(this.plus) || this.plus?.linkedAccount !== account) return
-    this.showProfile(reply.profile)
+    return () => this.helper === helper && plusLinked(this.plus) && this.plus?.linkedAccount === account
   }
 
   async signOut(): Promise<void> {
