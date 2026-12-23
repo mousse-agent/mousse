@@ -135,7 +135,7 @@ export function Side({
 }) {
   return (
     <section className={`dp-side ${id}${shape ? ` device ${shape}` : ''}${dim ? ' dim' : ''}`} aria-label={label} data-device-node={node}>
-      <span className="dp-surface" data-move={`side-${id}`} data-move-as="size" aria-hidden="true">
+      <span className="dp-surface" data-move={`side-${id}`} data-move-as="card" aria-hidden="true">
         <i className="dp-camera" />
         <i className="dp-home" />
         <i className="dp-key" />

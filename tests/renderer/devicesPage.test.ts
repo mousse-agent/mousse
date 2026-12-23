@@ -329,7 +329,7 @@ describe('Add a device', () => {
     await page()
     const there = () => text(document.querySelector('[aria-label="What you can do on Pixel"], section[aria-label="Pixel"]'))
     expect(there()).toContain('Not connected yet')
-    expect(there()).not.toMatch(/Computer|You can use it|asked first/)
+    expect(there()).not.toMatch(/Computer|access|asked first/)
     await d.change({ devices: [device({ node: 'n9', name: 'Pixel', direction: 'in', deviceKind: 'phone' })] })
     expect(there()).toMatch(/^PixelPhone/)
   })

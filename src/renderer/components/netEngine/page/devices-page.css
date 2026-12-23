@@ -420,19 +420,6 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
 }
 
 .dp-id-form,
-.dp-id-ask {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 0 14px 10px 44px;
-}
-
-.dp-id-ask p {
-  flex: 1;
-  min-width: 200px;
-}
-
 .dp-id-form .settings-input {
   width: 160px;
 }
@@ -988,10 +975,11 @@ html[data-theme='high-contrast'] :is(.dp-group-fill, .dp-issues-list, .dp-id, .d
   color: var(--text-secondary);
 }
 
+/* The room under the last row is for its fade-in from below, which would scroll the list otherwise. */
 .dp-bots {
   max-height: 300px;
-  margin: 0 -8px;
-  padding: 0 8px;
+  margin: 0 -8px -6px;
+  padding: 0 8px 6px;
   overflow-y: auto;
 }
 
@@ -1622,7 +1610,7 @@ button.dp-lane:hover .dp-lane-label {
   flex: none;
 }
 
-.dp :is(.engine-ssh, .engine-check, .engine-link) :is(.settings-btn) {
+.dp :is(.engine-ssh, .engine-check) .settings-btn {
   align-self: end;
 }
 

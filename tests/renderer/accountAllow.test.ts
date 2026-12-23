@@ -2,7 +2,7 @@
 /**
  * Allow for phones on the Mousse ID account, in the window (account trust §15): the existing approval card, app-wide,
  * for an approval of kind `account` ("Let <name> (<platform>) use this computer?", its short device id, the level
- * picker starting at Work on threads, Allow, Not now, Block), and the switches in Mousse ID settings that let devices of
+ * picker starting at Work on threads, Allow, Not now, Block), and the switches in the Mousse ID window that let devices of
  * the account in without asking. The daemon is stubbed at `platformRequest`, answering a fake `netEngine.status`.
  */
 import { act, createElement } from 'react'
