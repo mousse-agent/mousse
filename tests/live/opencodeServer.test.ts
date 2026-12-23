@@ -27,7 +27,8 @@
  * has the steer at once; while they run they all end first (OpenCode starts them together, once the message is whole).
  */
 import { createServer, type Server } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -56,7 +57,7 @@ const TIMEOUT = 180_000
 
 /** What the stub model answers to a request that offers tools: one tool call, or text. */
 type Step = { tool: string; args: Record<string, unknown> } | { text: string } | { status: number } | { commands: string[]; everyMs: number }
-interface StubRequest { tools: string[]; body: Record<string, unknown> }
+interface StubRequest { tools: string[]; body: Record<string, unknown>; authorization?: string }
 
 let stub: Server
 let stubPort = 0
@@ -72,7 +73,7 @@ function startStub(): Promise<void> {
       let body: Record<string, unknown> = {}
       try { body = JSON.parse(text) as Record<string, unknown> } catch { /* not JSON */ }
       const tools = Array.isArray(body.tools) ? body.tools.map((tool: any) => String(tool?.function?.name ?? '')) : []
-      requests.push({ tools, body })
+      requests.push({ tools, body, ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) })
       const step = tools.length ? (script.shift() ?? { text: 'done' }) : noToolsReply
       if ('status' in step) {
         res.writeHead(step.status, { 'content-type': 'application/json' })
@@ -129,13 +130,13 @@ function binary(): string {
 }
 
 /** A throwaway OpenCode setup: its own folders and database, the stub as its one provider, `extra` config on top. */
-function setup(extra: Record<string, unknown> = {}) {
+function setup(extra: Record<string, unknown> = {}, { signIn = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'mousse-opencode-live-'))
   roots.push(root)
   for (const dir of ['home', 'appdata', 'localappdata', 'tmp', 'data', 'config', 'state', 'cache', 'project', 'mousse']) mkdirSync(join(root, dir), { recursive: true })
   const config = {
     providers: {
-      stub: { name: 'Stub', package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: `http://127.0.0.1:${stubPort}/v1`, apiKey: 'dummy' }, models: { 'stub-model': { name: 'Stub model' } } }
+      stub: { name: 'Stub', package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: `http://127.0.0.1:${stubPort}/v1`, ...(signIn ? {} : { apiKey: 'dummy' }) }, models: { 'stub-model': { name: 'Stub model' } } }
     },
     // What a user's config could say, which a session's rules must outrank.
     permissions: [{ action: '*', resource: '*', effect: 'allow' }],
@@ -278,7 +279,7 @@ async function seedAlwaysEdit(setupResult: ReturnType<typeof setup>): Promise<vo
 }
 
 /** One bot turn: the real bot authority on the host, granted files in `project` only, and a person who is never asked. */
-async function botTurn(runtime: DriverRuntime, project: string, prompt: string, history: string, asked: string[]) {
+async function botTurn(runtime: DriverRuntime, project: string, prompt: string, history: string, asked: string[], unwritten = false) {
   const bot: BotAuthority = createBotAuthority({
     files: NO_FILE_SCOPE,
     activationId: 'live-activation',
@@ -293,6 +294,7 @@ async function botTurn(runtime: DriverRuntime, project: string, prompt: string, 
     {
       runId: 'r', attemptId: 'a', threadId: 'thread:bot:live', instanceId: 'opencode:opencode', llmProvider: '',
       model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: 'ask',
+      ...(unwritten ? { unwritten: true } : {}),
       prompt, messages: [], cwd: project, headEntryId: history || null, priorHistory: history, signal: new AbortController().signal
     } as never,
     { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
@@ -367,6 +369,29 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     // The same session: the model sees the first turn's messages, not a fresh conversation.
     expect(JSON.stringify(requests.find((request) => request.tools.length)!.body.messages)).toContain('hello from the notes')
     expect(asked).toEqual([])
+  }, TIMEOUT)
+
+  it('a bot’s turn in a chat Group runs on the user’s sign-in and leaves none of it on disk; another turn of the bot is kept', async () => {
+    const { project, runtime, root, opencodeEnv } = setup({}, { signIn: true })
+    // The user's sign-in, where OpenCode keeps it.
+    await turn(runtime, project, 'ask')
+    const db = new DatabaseSync(opencodeEnv.OPENCODE_DB)
+    db.prepare('INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated) VALUES (?, ?, ?, ?, 1, 1, 1)').run('cred_user', 'stub', 'default', JSON.stringify({ type: 'key', key: 'the-users-key' }))
+    db.close()
+    const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => { const path = join(dir, name); return statSync(path).isDirectory() ? files(path) : [path] })
+    const holding = (word: string) => files(root).filter((path) => readFileSync(path).includes(word))
+    for (const [word, unwritten] of [['canary-group', true], ['canary-kept', false]] as const) {
+      requests.length = 0
+      script = [{ tool: 'read', args: { path: join(project, `${word}.txt`) } }, { text: `It is ${word}` }]
+      expect((await botTurn(runtime, project, `Where is ${word}?`, '', [], unwritten)).text).toBe(`It is ${word}`)
+      if (unwritten) {
+        expect(requests.every((request) => request.authorization === 'Bearer the-users-key')).toBe(true)
+        expect(holding(word)).toEqual([])
+      }
+    }
+    await runtime.stop()
+    expect(holding('canary-group')).toEqual([])
+    expect(holding('canary-kept').some((path) => path.includes('opencode.db'))).toBe(true)
   }, TIMEOUT)
 
   it('a bot’s write runs no formatter, neither the owner’s nor one in a config the bot wrote into its folder; the owner’s own turn still does', async () => {

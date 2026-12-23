@@ -717,6 +717,23 @@ describe('CodexProviderService options (managed Codex)', () => {
       return [params.modelProvider, params.config.model_provider]
     })
 
+  it('runs a turn of a chat Group on a thread Codex writes nothing of, and lets go of it', async () => {
+    const server = turnServer()
+    const service = create(server)
+    const settings = () => readFileSync(join(home, 'providers', 'codex', 'settings.json'), 'utf8')
+    for (let n = 1; n <= 2; n += 1) {
+      await chat(service, { threadId: 'groups', unwritten: true, headEntryId: null })
+      service.commitConversation('groups', `h${n}`)
+      await vi.waitFor(() => expect(server.requests('thread/unsubscribe').map((request) => request.params)).toContainEqual({ threadId: `thr-${n}` }))
+    }
+    expect(server.requests('thread/start').map((request) => (request.params as { ephemeral?: boolean }).ephemeral)).toEqual([true, true])
+    expect(server.requests('thread/resume')).toHaveLength(0)
+    await chat(service)
+    expect((server.requests('thread/start').at(-1)!.params as { ephemeral?: boolean }).ephemeral).toBeUndefined()
+    expect(settings()).toContain('"t"')
+    expect(settings()).not.toContain('"groups"')
+  })
+
   it('rejects a terminal logout even when the open server still reports the old sign-in', async () => {
     const server = turnServer({ account: (launch) => launch === 0 ? chatgpt : { result: { account: null, requiresOpenaiAuth: true } } })
     const service = create(server)
