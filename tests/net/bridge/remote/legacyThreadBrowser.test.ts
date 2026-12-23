@@ -55,7 +55,6 @@ function device(views: LegacyThreadBrowsers) {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Desk',
-    store: {},
     rpc: { dispatch: async () => ({}), result: async () => null, cancel: async () => undefined },
     threadview: (engineCaller: { node: string }, channel: Channel) => views.attach({ node: engineCaller.node, caller: engineCaller }, channel)
   } as never)

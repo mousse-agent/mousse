@@ -42,7 +42,7 @@ vi.mock('electron', () => ({
 }))
 
 import { daemonStopCauseOf } from '../src/cli/daemonDiagnostics'
-import { publishOwnRuntimeRecord, readStopRequest } from '../src/cli/mmsRuntime'
+import { readStopRequest } from '../src/cli/mmsRuntime'
 import { attachServiceHandover, createAppRestart, type AppRestart } from '../src/main/appRestart'
 import { currentDaemonIdentity } from '../src/cli/daemonShutdown'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
@@ -79,7 +79,6 @@ async function startService(home: string) {
   const server = new MmsProtocolServer({ mms, ownerToken: token, version: 'test' })
   const endpoint = await server.start()
   mms.getOwnerLease()?.setEndpoint(endpoint)
-  publishOwnRuntimeRecord(home, { ownerToken: token, version: 'test', ownerKind: 'daemon' })
   let stopped = false
   // As `mousse-cli service run` does (`pollStop`): a stop request for this service ends it.
   const watch = setInterval(() => { if (readStopRequest(home, token)) void stop() }, 20)

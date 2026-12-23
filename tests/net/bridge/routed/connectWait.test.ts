@@ -105,8 +105,7 @@ describe('a call to a computer whose status is not callable', () => {
     for (const attempt of [
       c.routed.call(node, 'pullRequests.list', { projectId: 'p1' }),
       c.routed.callBot(node, 'bots.list', {}, { write: false }),
-      c.routed.versions(node),
-      c.routed.openStream(node, { kind: 'thread', threadId: 't1' })
+      c.routed.versions(node)
     ]) {
       const error = await failure(attempt)
       expect(error).toMatchObject({ code, message })

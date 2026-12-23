@@ -370,6 +370,8 @@ interface BotsState {
    * it. `null` removes it. It never starts a turn.
    */
   react(botId: string, messageId: string, emoji: string | null): Promise<void>
+  /** Undo on Mousse's line about settings the bot changed. */
+  undoSettings(botId: string, messageId: string): Promise<void>
   exportMemory(botId: string, askId: string): Promise<void>
   /**
    * A bot of another computer's memory export, into `dir`, a folder on that computer picked by browsing it; then Allow.
@@ -1607,6 +1609,17 @@ export const useBotsStore = create<BotsState>((set, get) => {
         reactions.delete(key)
         shown(entry.confirmed)
         fail(owner, cause, botId)
+      }
+    },
+
+    async undoSettings(botId, messageId) {
+      const owner = epoch
+      set({ error: null })
+      try {
+        const message = await bots().undoSettings(botId, messageId)
+        if (owner === epoch) putMessages(botId, [message])
+      } catch (cause) {
+        if (owner === epoch) fail(owner, cause, botId)
       }
     },
 

@@ -50,7 +50,7 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
     {
       name: 'wake',
       description: [
-        'Carry on later, here in this thread, without the person writing: at a time (inMinutes or at), on another thread (thread: its id): by default when it is done (on: settled: no turn running or queued and nothing it started still running or waiting, such as subagents, monitors, background commands or its own wake-ups; or archived), with on: turn when its running turn ends though it may carry on later, or with on: archived when it is archived (working or idle), or on a pull request (pr, with on: merged, checks or review; merged by default).',
+        'Carry on later, here in this thread, without the person writing: at a time (inMinutes or at), on another thread (thread: its id): by default when it is done (on: settled: no turn running or queued and nothing it started still running or waiting, such as subagents, monitors, background commands, pull request watches or its own wake-ups; or archived), with on: turn when its running turn ends though it may carry on later, or with on: archived when it is archived (working or idle), or on a pull request (pr, with on: merged, checks or review; merged by default).',
         'Use it whenever you wait on something that outlasts this turn (a pull request\'s checks or review, a nightly build, a thread you started) instead of a polling script, a monitor that would time out, or a promise to look later. It is kept across restarts of Mousse and the computer sleeping.',
         'brief is what you will do then, standing on its own: you see it with what happened, in a notice (<mousse_notice kind="thread_wake">). An idle thread starts a turn with it, a running turn reads it as a note, and it waits while the thread waits on the person\'s answer. It grants nothing: that turn runs in the thread\'s permission mode, as no person started it.',
         'Checks settle when none are queued or running; checks waiting for approval are reported too. Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push: read the framed head commit before acting. Review wakes fire on new submitted reviews (by anyone, including the person\'s own account: do not post a review to trigger your own wake) and on new or edited PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies).',
@@ -92,7 +92,7 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
           input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as PullRequestWakeOn } : {}) }, ...hours }
         }
         try {
-          const added = await wakes.add(threadId, input)
+          const added = await wakes.add(threadId, { ...input, setByRun: ctx.turn.runId })
           const when = reminderLabel(new Date(added.dueAt))
           return json({ wakeId: added.wakeId, ...(added.label ? { waitsFor: added.label, givesUpAt: when } : { when }) })
         } catch (failure) {

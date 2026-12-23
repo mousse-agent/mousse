@@ -45,7 +45,7 @@ it('E2E04 executes script, condition, isolated mutating Agents, deterministic jo
   writeFileSync(join(repo, 'sentinel.txt'), sentinel)
   git('add', 'sentinel.txt'); git('commit', '-m', 'Fixture baseline')
   const originalHead = git('rev-parse', 'HEAD'), originalBranch = git('branch', '--show-current')
-  const main = await MousseMainService.create({ homeDir, repoRoot: repo, requireOwnership: false, headless: true })
+  const main = await MousseMainService.create({ homeDir, repoRoot: repo, headless: true })
   const server = new MmsProtocolServer({ mms: main, ownerToken: 'cross-feature-owner' })
   let rpc: LocalMmsClient | undefined
   let harness: Harness | undefined

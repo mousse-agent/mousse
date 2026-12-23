@@ -228,7 +228,7 @@ describe("Cursor's one host shared by threads", () => {
     })
     const turnB = orch.send('work in B', false, { threadId: b.id })
     await waitFor(() => orch.getMessages(b.id).some((message) => message.activity?.callId === 'cmd-b'), "B's command running")
-    expect(orch.steerThreadOrEnqueueExternal(b.id, 'use pnpm')).toMatchObject({ steered: true })
+    expect(orch.steerThreadOrEnqueue(b.id, 'use pnpm')).toMatchObject({ steered: true })
     await waitFor(() => orch.getTurnState(b.id).steerWait !== undefined, "B's steer waiting")
     expect(orch.getTurnState(b.id).steerWait?.reason).toMatchObject({ kind: 'tool', calls: [{ callId: expect.stringContaining('cmd-b') }] })
     expect(orch.getTurnState(a.id).steerWait).toBeUndefined()

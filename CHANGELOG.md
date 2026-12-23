@@ -7,6 +7,38 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
+- Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
+- The messages waiting in the queue now run after every turn that ends, also one sent from your phone, one whose phone lost its connection, and a workflow that failed to start.
+- After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
+- A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
+- A message you stop before its turn has started no longer runs when Mousse restarts right after.
+- A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
+- A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
+- A message another agent sends to a thread now shows as one small line you can click to read, not as a big message in your chat. While it waits it stays apart from your own queued messages.
+- Commands that Claude's subagents run in the background no longer fill the chat with "finished" rows and the line that Claude did not respond. The thread still shows Waiting while the subagents work.
+- Threads, pictures and files on another of your computers open and send again when the two connect through Mousse's relay. Before, that computer answered "refused this request" a minute after connecting, whatever you had allowed. Update both computers.
+- A subagent that runs on another of your computers now shows its real agent, model and computer, and clicking it opens its thread.
+- Messages you send in a Group show up right away, with a small clock until they are delivered, and you can keep typing. Channels keep themselves up to date, so the refresh button is gone.
+- A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
+- What a bot is asked and says in a Group is now encrypted in its records on this computer. Records from before stay as they are, and a bot that runs on Antigravity still leaves the copy Antigravity saves itself.
+- The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
+- A thread linked to a pull request of another repository shows that pull request, with its repository's name, instead of an error or this repository's pull request with the same number.
+- Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
+- A message to a thread whose folder is on a disk that stopped answering now fails within half a minute instead of hanging. It says which folder on which computer, and keeps your message for Retry. Fork says the same.
+- What you type while a window still says Connecting is now kept when the window reloads or closes.
+- Threads, lists and terminals of your other computers now update sooner and catch up by themselves after a lost connection, and Mousse writes far less to your disk while they are connected.
+- Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
+- Archiving or removing a profile no longer fails because another of your computers waits on one of its agents. When it is refused because work there did not end in time, the profile opens again by itself once that work ends.
+- Updating all your computers: a computer you retried no longer shows Downloading forever when Mousse restarts meanwhile, and a computer whose update never started takes the next one again.
+- A question or approval that was answered or closed while Mousse's window had lost its connection no longer stays on screen once the window is connected again.
+- A message you queue for a thread on another computer no longer stays stuck when that computer doesn't answer. The queue says so after 10 seconds, you can remove the message or put it back in the composer, and it clears by itself once the computer answers.
+- A worktree that cleanup trimmed no longer stays "Trimmed" after a thread works in it again, so it can be trimmed again and a nearly full drive gets that space back.
+- Grok's usage no longer says "Session expired" when Grok only could not be reached, for example while you are offline. It now says "Not reachable".
+- An agent that waits for another thread to be done now also waits while that thread watches a pull request, instead of being woken too early.
+- A turn that was stopped or failed is no longer recorded as finished when saving how it ended fails the first time, for example because the drive is full for a moment.
+- Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.
+- For agents and bots to work with threads or schedules on another of your computers, both computers now need this version.
+- Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.
@@ -19,12 +51,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots can now make pictures without you picking an image model first, with an account you already have such as Codex or OpenRouter. The limit of 20 a day is gone, and the chat shows which account made each picture.
 - Bots can now lay out a card their own way, with pictures, tables and charts.
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
+- A message you queued on another computer's thread no longer stays "Queued" after it was sent or removed there, and messages now show in the order you sent them.
+- A reply running on another computer now shows live, without falling behind and starting over.
 - A bot's cards and any applet can now show pictures from the web.
 - Messages you send in a row now sit close together, and the end of a chat no longer slides under the "Working" pill above the message box.
 - Applets in a side chat now load and work there, and asking for a fix writes in that side chat.
 - Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
+- Full access no longer stops to ask about a command Claude Code itself finds risky or is not sure it understands: it runs. You are still asked when your own or your organization's Claude Code settings say so.
 - Changing the pause that ends your turn now works at once in a voice chat that is already open.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
@@ -37,6 +72,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Files you edit before you send a message now always stay as you left them when you undo that message.
 - Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
 - The file list, open files, Changes, the branch name and file search now follow every change right away, also one made in a terminal or another editor.
+- A message you send reaches the agent sooner, most of all right after a push, a fetch or a new branch. Each open Claude thread sends its history once more on its next message.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
@@ -47,6 +83,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
 - The older Spaces chat and the local agent group chats are gone from the Chats tab, with their commands. Groups and your bots stay as they are. Chats you made there stay on disk but no longer show.
 - Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
+- `mousse-cli update` now picks the newest version made for your computer, instead of failing when the latest one is not out for it.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
 - Bots follow fewer rules: a bot can now tell you which model it runs on and what stopped it, and sign in to a site in its browser.
@@ -229,6 +266,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - A bot you add to a Group now answers when people mention it, also right after you add it. In Group info, choose which tools it may use there: none until you do.
+- You can let your bot use its memory in a Group, in Group info. It then reads what it saved from your private chats, which can show in its answers, and keeps notes for that Group alone, encrypted on your computer. It is off until you switch it on.
 - Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.

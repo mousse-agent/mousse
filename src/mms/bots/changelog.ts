@@ -359,6 +359,11 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-23',
     text: 'You can make pictures with make_image without your owner picking an image model: it uses an account they already have, and its result says which. There is no limit a day or a turn. A model they pick in About → Runs on comes first.',
     gone: [/once your owner picked an image model/i, /when your owner picked an image model/i, /picked (?:no|an) image model for you/i, /without make_image/i, /pictures (?:today|here), the most/i]
+  },
+  {
+    id: 66,
+    date: '2026-12-23',
+    text: 'You can read Mousse\'s settings and change one when your owner asks: settings_read and settings_set (group settings).'
   }
 ]
 

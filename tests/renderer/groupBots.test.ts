@@ -64,7 +64,7 @@ function server() {
   const request = vi.fn(async (method: string, input: Record<string, unknown>): Promise<unknown> => {
     switch (method) {
       case 'groups.bots.bindings.list':
-        return { bindings }
+        return { bindings, memory: 'memory:mine' }
       case 'groups.bots.register':
         if (registerFails) {
           committed = true
@@ -89,10 +89,14 @@ function server() {
       case 'groups.bots.bindings.tools':
         return { tools: [{ id: 'web', kind: 'web', name: 'Web' }, { id: 'app:mail', kind: 'app', name: 'Mail' }] }
       case 'groups.bots.bindings.tools.set': {
-        const tools = [...(bindings[0].tools ?? []), ...(input.on as string[])].filter((id) => !(input.off as string[]).includes(id))
+        // The service saves memory under a mark of its own for each time it is switched on.
+        const on = (input.on as string[]).map((id) => (id.startsWith('memory:') ? `${id}:first` : id))
+        const tools = [...(bindings[0].tools ?? []), ...on].filter((id) => !(input.off as string[]).some((off) => off === id || (off === 'memory:' && id.startsWith(off) && !on.includes(id))))
         bindings[0] = { ...bindings[0], tools }
         return { binding: bindings[0] }
       }
+      case 'groups.bots.bindings.memory':
+        return { id: 'memory:mine', notes: 2 }
       case 'groups.bots.own.remove':
         runs.splice(0)
         return { revision: '6' }
@@ -351,7 +355,6 @@ it('shows the bot face and name for bot replies and mention chips from message h
   }
   const chatStore = createStore(() => ({
     drafts: new Map<string, string>(),
-    pending: new Map(),
     liveMentions: new Map(),
     // The messages the chat read, by channel.
     history: new Map([
@@ -380,7 +383,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
     forgetDrafts: vi.fn(),
     edit: vi.fn(),
     send: vi.fn(),
-    discard: vi.fn()
+    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn() }
   }
   await act(async () => {
     root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
@@ -423,7 +426,6 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   }
   const chatStore = createStore(() => ({
     drafts: new Map<string, string>(),
-    pending: new Map(),
     liveMentions: new Map(),
     // The messages the chat read, by channel.
     history: new Map([
@@ -482,7 +484,7 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     forgetDrafts: vi.fn(),
     edit,
     send: vi.fn(),
-    discard: vi.fn()
+    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn() }
   }
   await act(async () => {
     root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
@@ -543,20 +545,6 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   expect(host.querySelector('button[aria-label="Attach files"]')).toBeNull()
   expect(host.querySelector('input[type="file"]')).toBeNull()
   expect(host.querySelector('button[aria-label="Voice chat"]')).toBeNull()
-
-  // Pending unconfirmed send freezes the textarea read-only and hides Emoji/Dictation while offering Dismiss + Retry send.
-  await act(async () => {
-    chatStore.setState({
-      pending: new Map([['k', { input: { groupId, channelId: 'c'.repeat(32), clientMessageId: '9'.repeat(32), text: 'Held text', mentions: [] }, busy: false }]])
-    })
-  })
-  const ta = host.querySelector<HTMLTextAreaElement>('textarea')!
-  expect(ta.readOnly).toBe(true)
-  expect(ta.value).toBe('Held text')
-  expect(host.querySelector('button[aria-label="Emoji"]')).toBeNull()
-  expect(host.querySelector('button[aria-label="Dictate"]')).toBeNull()
-  expect(button('Retry send')).toBeTruthy()
-  expect(button('Dismiss')).toBeTruthy()
 })
 
 it('syncs multiple bot looks sequentially per profile, retries stale revisions, and cancels on unmount', async () => {
@@ -694,4 +682,82 @@ it('shares no tool until its owner switches it on, and sends only what was switc
   await click('Tools for Helper')
   await flush()
   expect(['Web', 'Mail'].map((name) => toggle(name).getAttribute('aria-checked'))).toEqual(['false', 'true'])
+})
+
+it('shares no memory until its owner switches it on and saves, and Cancel shares nothing', async () => {
+  const s = server()
+  view.group.bots.push({ botId, name: 'Helper', ownerMemberId: me, online: true })
+  // On for another account only: off for this one, and counted as no tool.
+  s.bindings.push({ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me], tools: ['memory:theirs'] })
+  act(() => root.render(createElement(GroupBots, { view, localBots, onChanged: () => {}, request: s.request } as never)))
+  await flush()
+  expect(button('Tools for Helper').textContent).toBe('Tools')
+  expect(button('Memory for Helper').textContent).toBe('Memory')
+  const memory = () => document.body.querySelector<HTMLButtonElement>('[role="dialog"] button[role="switch"]')!
+  const open = async () => {
+    await click('Memory for Helper')
+    await flush()
+  }
+  await open()
+  expect(memory().getAttribute('aria-checked')).toBe('false')
+  await act(async () => memory().click())
+  await click('Cancel')
+  expect(s.bindings[0].tools).toEqual(['memory:theirs'])
+  await open()
+  expect(memory().getAttribute('aria-checked')).toBe('false')
+  await act(async () => memory().click())
+  await click('Save')
+  await flush()
+  expect(s.bindings[0].tools).toEqual(['memory:mine:first'])
+  expect(button('Memory for Helper').textContent).toBe('Memory · On')
+  // Saved again as it is: nothing is sent, so memory switched off in another window meanwhile stays off.
+  const changes = () => s.request.mock.calls.filter(([method]) => method === 'groups.bots.bindings.tools.set')
+  const before = changes().length
+  await open()
+  s.bindings[0] = { ...s.bindings[0], tools: [] }
+  await click('Save')
+  await flush()
+  expect(changes()).toHaveLength(before)
+  expect(s.bindings[0].tools).toEqual([])
+  expect(button('Memory for Helper').textContent).toBe('Memory')
+  s.bindings[0] = { ...s.bindings[0], tools: ['memory:mine:first'] }
+  act(() => root.render(null))
+  act(() => root.render(createElement(GroupBots, { view, localBots, onChanged: () => {}, request: s.request } as never)))
+  await flush()
+  await open()
+  expect(memory().getAttribute('aria-checked')).toBe('true')
+  await act(async () => memory().click())
+  // Switched on again elsewhere, under a mark this window never saw: off is off all the same.
+  s.bindings[0] = { ...s.bindings[0], tools: ['memory:mine:second', 'app:mail'] }
+  await click('Save')
+  await flush()
+  expect(changes().at(-1)![1]).toMatchObject({ on: [], off: ['memory:'] })
+  expect(s.bindings[0].tools).toEqual(['app:mail'])
+})
+
+it('deletes the notes of the account it showed them for, and says so when that changed', async () => {
+  const s = server()
+  view.group.bots.push({ botId, name: 'Helper', ownerMemberId: me, online: true })
+  s.bindings.push({ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me], tools: ['memory:mine:first'] })
+  const cleared: unknown[] = []
+  let refuses = true
+  const request = async (method: string, input: Record<string, unknown>) => {
+    if (method !== 'groups.bots.bindings.memory.clear') return s.request(method, input)
+    cleared.push(input)
+    if (refuses) throw Object.assign(new Error('changed'), { code: 'stale_revision' })
+    return {}
+  }
+  act(() => root.render(createElement(GroupBots, { view, localBots, onChanged: () => {}, request } as never)))
+  await flush()
+  await click('Memory for Helper')
+  await flush()
+  await click('Delete')
+  await click('Delete 2 notes')
+  await flush()
+  expect(cleared).toEqual([{ groupId, botId, mousseBotId: 'mousse-bot-1', id: 'memory:mine' }])
+  expect(document.body.querySelector('[role="dialog"] [role="alert"]')!.textContent).toContain('nothing was deleted')
+  refuses = false
+  await click('Delete 2 notes')
+  await flush()
+  expect(document.body.querySelector('[role="dialog"]')!.textContent).not.toContain('Group notes')
 })

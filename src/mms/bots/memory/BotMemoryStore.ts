@@ -142,6 +142,8 @@ export interface BotMemoryStoreOptions {
    * same transaction. Default: an `UPDATE bot_messages`, when that table exists.
    */
   redactMessage?: (tx: BotStoreTx, botId: string, messageId: string, text: string) => void
+  /** Runs a cut of forgotten passwords over the words of chat Groups, which are encrypted (`BotStore.cutGroupWords`). In the caller's transaction. */
+  cutGroupWords?: (botId: string, cut: (text: string) => string) => void
   /** Checks both FTS indexes at open and rebuilds a broken one (default true). */
   checkIndexes?: boolean
   log?: (message: string, error?: unknown) => void
@@ -295,7 +297,8 @@ const SECRET_MARKS = /\s*(?:\[(?:hidden: [^\]\n]*|held back(?:: looks like a sec
 const KEPT_WORDS: ReadonlyArray<{ table: string; columns: readonly string[]; turn?: true; where?: string }> = [
   { table: 'bot_memories', columns: ['text'] },
   { table: 'bot_messages', columns: ['text', 'cards_json', 'chips_json'] },
-  { table: 'bot_memory_state', columns: ['value'] },
+  // What is encrypted there is cut once opened (`cutGroupWords`).
+  { table: 'bot_memory_state', columns: ['value'], where: `value NOT LIKE '{"words":"mousse:%'` },
   { table: 'bot_activations', columns: ['trigger_json', 'result'] },
   { table: 'bot_dispatches', columns: ['prompt_json'], turn: true },
   { table: 'bot_subagent_runs', columns: ['spec_json'], turn: true },
@@ -312,7 +315,7 @@ const KEPT_WORDS: ReadonlyArray<{ table: string; columns: readonly string[]; tur
 const JSON_NAMES = /^(?:type|kind|op|by|who|author|role|lane|mode|state|status|outcome|workTold|tool|icon|id|ref|key|[a-z]+(?:Id|Key|Digest))$/
 
 /** `raw` JSON with `cut` run over the words in it. A state kept as plain text (a mark, a time, an id) holds none. */
-function cutJson(raw: string, cut: (text: string) => string): string {
+export function cutJson(raw: string, cut: (text: string) => string): string {
   let kept: unknown
   try { kept = JSON.parse(raw) } catch { return raw }
   return JSON.stringify(kept, (key, value) => typeof value === 'string' && !JSON_NAMES.test(key) ? cut(value) : value)
@@ -355,7 +358,10 @@ export class BotMemoryStore {
   /** Cuts what the searched bot's memory keeps apart: a word only found there matches nothing. */
   private searchCut: (text: string) => string = (text) => text
 
+  private readonly cutGroupWords: BotMemoryStoreOptions['cutGroupWords']
+
   constructor(options: BotMemoryStoreOptions) {
+    this.cutGroupWords = options.cutGroupWords
     this.db = options.db
     // Connection-local only: no persistent schema, data or database-version change.
     let lastQuery = ''
@@ -1258,6 +1264,7 @@ export class BotMemoryStore {
           if (words !== row.words) this.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, words, num(row.row)!)
         }
     }
+    this.cutGroupWords?.(botId, cut)
     return seqs
   }
 

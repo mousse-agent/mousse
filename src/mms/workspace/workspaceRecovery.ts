@@ -14,10 +14,8 @@ const CHECKPOINT_IN_FLIGHT_STATES = ['prepared', 'git_applied']
 /**
  * For status reads only: true for a checkpoint record (`prepared`, `git_applied`) that a live writer is still finishing.
  * Every checkpoint is written under the thread's execution lease (`withGitMutationLocks`) and completes before the lease
- * is released, so while a live holder has the lease (this daemon, or another live process such as the CLI) the
- * checkpoint is in progress, not left over. After a crash or restart the lease's owner is dead or another process
- * instance, the lease reads as free, and the record is reported again. `recovery_required` is never skipped. The lease
- * is read (one small file) only for a record that could be skipped, and again on each read, never cached.
+ * is released, so while something holds the lease the checkpoint is in progress, not left over. After a crash or restart
+ * nothing holds it, and the record is reported again. `recovery_required` is never skipped.
  */
 export function liveCheckpointTest(threadDirectory: string): InFlightTest {
   return (entry) => entry.operationType === 'action-checkpoint' && CHECKPOINT_IN_FLIGHT_STATES.includes(entry.state) && isExecutionLeaseHeld(threadDirectory)

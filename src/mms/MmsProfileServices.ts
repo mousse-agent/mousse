@@ -7,6 +7,8 @@ import { UpdateRollouts } from './updates/rollout'
 import { ROLLOUT_NOTIFY_KIND } from '../shared/updateRollout'
 import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
+import { entryLabel, settingsToolHost } from './settings/saveSettings'
+import { putSettingsBack } from './run/mcp/appTools/settings'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { vaultSignInSecrets } from './secrets/signInSecrets'
@@ -175,6 +177,7 @@ import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
+import { GroupNotes } from './bots/memory/GroupNotes'
 import { engineGroupTurns } from './groups/bots/engineTurns'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
@@ -456,6 +459,8 @@ export class MmsProfileServices {
   readonly groups: GroupService
   /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
   readonly groupBotBindings: BotBindings
+  /** Replies of Group bots that are not posted yet (`GroupBotBridge`). */
+  private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private managedHosted?: ManagedHosted
@@ -1039,14 +1044,14 @@ export class MmsProfileServices {
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
-        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
+        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true, ...(ownership?.unwritten ? { unwritten: true } : {}) }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
         // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
         restoreArchived: (key) => {
           const id = executionThreadId(key)
           if (!this.threads.getThread(id)?.archivedAt) return false
-          this.threads.setThreadArchived(id, false)
+          this.threads.setThreadArchived(id, false, true)
           return true
         },
         threadState: (threadId) => {
@@ -1191,8 +1196,11 @@ export class MmsProfileServices {
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       // Read at every call of a turn that answers in a chat Group (the bindings are made below, like the book).
       groupTools: (turn) => this.groupBotBindings?.toolsFor(turn) ?? [],
+      groupMayAsk: ({ groupId, groupBotId, mousseBotId }) => this.groupBotBridge?.mayAsk({ groupId, botId: groupBotId, mousseBotId, allowed: [] }) !== false,
+      groupNotes: { account: () => this.managedHosted?.groupsOwner(), purge: (botId) => this.groupNotes.purge(botId) },
       instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
+      entryLabel: (instanceId) => entryLabel(this, instanceId),
       // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
       // send and, only when nothing got through, a DNS lookup and a connection (never a model call).
       internet: this.botInternet = createBotInternet({
@@ -1285,6 +1293,7 @@ export class MmsProfileServices {
         context: {
           asksFirstEnabled: () => botAsksFirst(this.settings.get()),
           filesFolder: (botId) => botFilesFolder(homeDir, botId),
+          groupMemory: (activationId) => this.personalBots?.groupMemoryOn(activationId) === true,
           situation: (botId, activationId) => this.botSituation(botId, activationId),
           // The one chat ask (docs/plans/what-bots-call-you.md): only a greeting or a reply to the owner can hold it.
           ownerInvitation: botInvitationClaim(store, this.ownerAddress),
@@ -1337,6 +1346,8 @@ export class MmsProfileServices {
       return { journal, context, progress: memory, ownerAskMemory: memory, memory: admin, supervision: botProcesses }
     })
     this.botStore = opened?.store ?? null
+    // Before any turn goes on: what is said there reaches no file, whatever the thread's own files say.
+    for (const threadId of opened?.store.groupsThreads() ?? []) this.threads.keepNoWords(threadId)
     // Whether the chat turn that holds the one ask can still post its name question.
     if (opened) this.ownerAddress.bind(botInvitationLedger(opened.store, (activationId) => opened.engine.replyPending(activationId)))
     let pillBotsEnsured = false
@@ -1490,7 +1501,8 @@ export class MmsProfileServices {
           ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
-        }
+        },
+        groupMemory: { turn: (threadId) => personalBots.groupMemoryTurn(threadId), notes: this.groupNotes, memory }
       })
     }
     // Every bot run that ends is settled, whatever path its turn took (no activation stays running).
@@ -1714,6 +1726,10 @@ export class MmsProfileServices {
       importWallpaper: (path) => this.wallpapers.importFile(path, { network: false }),
       restorePoint: this.themeRestore
     })
+    // A bot's settings tools: a change is saved as Settings saves it and reaches every window of the profile.
+    const botSettings = settingsToolHost(this, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }))
+    this.orchestrator.setSettingsTools(botSettings)
+    this.personalBots?.service.setSettingsUndo((undo) => putSettingsBack(undo, botSettings))
     // The agents' voice tools: settings save like Settings, and ending voice chat reaches every window of the profile.
     this.orchestrator.setVoiceTools(settingsVoiceHost(
       this.settings,
@@ -1961,6 +1977,13 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
+    // Also without a bound bot: what an earlier version wrote must not stay readable.
+    this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
+    try {
+      this.groupBotReplies.convert()
+    } catch (error) {
+      console.warn('[groups] waiting bot replies are not encrypted yet', { code: (error as NodeJS.ErrnoException)?.code })
+    }
     groupMessages.onForgotten = (what) =>
       this.events.emit({
         channel: 'protocol:event',
@@ -1970,6 +1993,11 @@ export class MmsProfileServices {
     sweep.unref()
     this.platform.onDispose(() => clearInterval(sweep))
     this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
+    try {
+      this.groupNotes.convert()
+    } catch (error) {
+      console.warn('[groups] some bot notes are not encrypted yet', { code: (error as NodeJS.ErrnoException)?.code })
+    }
     this.startGroupBotBridge()
     this.managedHosted = new ManagedHosted(
       join(this.homeDir, 'groups', 'managed.json'),
@@ -2303,11 +2331,11 @@ export class MmsProfileServices {
         const run = this.runEngine.store.getRun(runId)
         return run && run.threadId === id ? { status: run.status, endedAt: run.completedAt, ended: TERMINAL_RUN_STATUSES.has(run.status) } : undefined
       },
-      // The rule a subagent's result waits on, and the thread's own wake-ups still to come. One that can't be read keeps
-      // the wake waiting: the next look reads it again.
+      // The rule a subagent's result waits on, the thread's own wake-ups still to come, and the pull request its agent
+      // watches. One that can't be read keeps the wake waiting: the next look reads it again.
       busy: (id, from) => {
         try {
-          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true
+          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true || Boolean(this.pullRequestWatch?.activeAgentWatch(id))
         } catch {
           return true
         }
@@ -4060,7 +4088,7 @@ export class MmsProfileServices {
     if (!this.deferStartupWork) void this.checkWorktreeList(() => this.startupWorkStopped)
 
     // Headless-safe: reclaim abandoned claims and drain pending normal work without the GUI.
-    // Non-blocking; live peer ownership is never stolen.
+    // Non-blocking.
     // The daemon does this after ready, once the lifecycle pass is done (`startAfterReadyWork`).
     if (!this.deferStartupWork) startupPhase('start.queueRecovery', () => this.orchestrator.scheduleStartupQueueRecovery())
 
@@ -4195,6 +4223,22 @@ export class MmsProfileServices {
     }
   }
 
+  /** What the bots keep from each chat Group, apart from their private memory. */
+  private get groupNotes(): GroupNotes {
+    return new GroupNotes(this.homeDir)
+  }
+  /** The Group notes of the account signed in now, for its owner's window. */
+  groupMemory(): { account: string; keeps: boolean; count: (botId: string, groupId: string) => number; clear: (botId: string, groupId: string) => void } | undefined {
+    const account = this.managedHosted?.groupsOwner()
+    if (account === undefined) return undefined
+    return {
+      account,
+      keeps: this.groupNotes.protects(),
+      count: (botId, groupId) => this.groupNotes.list({ botId, account, groupId }).length,
+      clear: (botId, groupId) => this.groupNotes.clear({ botId, account, groupId })
+    }
+  }
+
   private groupBotBridge?: GroupBotBridge
   /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
   async noteGroupBot(binding: GroupBotBinding): Promise<void> {
@@ -4216,11 +4260,19 @@ export class MmsProfileServices {
     const bridge = new GroupBotBridge(
       this.groups,
       engineGroupTurns({ engine, store }),
-      fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge')),
+      this.groupBotReplies,
       // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
-      (binding) => bindings().find((b) => b.groupId === binding.groupId && b.botId === binding.botId)
+      (binding) => {
+        try {
+          return this.groupBotBindings.current(binding.groupId, binding.botId, this.managedHosted?.groupsOwner())
+        } catch {
+          // Unreadable: as if unbound (`bindings` says so in the log).
+          return undefined
+        }
+      }
     )
     this.groupBotBridge = bridge
+    store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
       void runner.start()

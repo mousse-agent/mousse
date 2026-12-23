@@ -14,6 +14,7 @@ import { chainAllowsContinuation, continuationPrompt, RESTART_CONTINUATION_CAP, 
 import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
+import { runEngineTreeFacts, webhookRootToKeep } from './webhookProvenance'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
 import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, putTakeaway, TAKEAWAY_KIND } from './delegation/forkedSubagent'
@@ -127,7 +128,7 @@ export type RunCommand =
        * remembered as an agent's, with the count of agent messages in a row, exactly as a send with an `actor`, but
        * writes no event and waits behind a pause like any agent's message (the queue holds such an item while a pause lasts).
        */
-      agentOrigin?: { hops: number; chain?: string }
+      agentOrigin?: { hops: number; chain?: string; runId?: string; webhookRooted?: boolean }
       /**
        * The run delivers settle notices (SPEC §15.1): it carries the count of agent messages in a row of the runs the
        * notices are about and adds none of its own. It is not an agent's message.
@@ -135,6 +136,11 @@ export type RunCommand =
       noticeHops?: number
       /** With `noticeHops`: the chain of the messages the notices are about; the turn stays in it (issue #1442). */
       noticeChain?: string
+      /**
+       * With `noticeHops`: the runs that sent those messages. For a provider's continuation: the runs that started the
+       * tasks it reports on, whose first it carries on (`RunOutcome.noticeRuns`).
+       */
+      noticeRuns?: string[]
       /**
        * A message held at its chain's budget that the person's Continue sends (issue #1443): its hold is settled and the
        * message counted with the run, in one transaction, so it stays held until its run exists and is never sent twice.
@@ -507,6 +513,8 @@ export interface DelegationHost {
   deleteThread(threadId: string): void
   /** The `turn.start` payload that runs `prompt` as the child run's turn (inside the transaction). */
   buildChildTurnPayload(input: { childThreadId: string; childRunId: string; prompt: string; request: DelegationRequest }): unknown
+  /** Waits for the folder a fork of the thread reads, or rejects saying it does not answer. Never under the thread's lock. */
+  waitForForkFolder?(sourceThreadId: string): Promise<void>
   /** Pins a selected code checkpoint before the transfer is published. */
   pinForkCheckpoint?(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean>
   publishFork?(threadId: string): void
@@ -579,6 +587,8 @@ export class RunEngine extends EventEmitter {
   /** A cause noted before the boot opened this daemon's epoch, recorded once it does. */
   private pendingEndingCause: DaemonEndCause | null = null
   readonly inbox: Inbox
+  /** The bots' word on whether a webhook request started a bot's run (`BotToolHost.webhookRun`); set once the bots are open. */
+  botWebhook?: (runId: string) => boolean | undefined
   /** Every thread's queued and steered messages (`queue_messages`). */
   readonly queue: MessageQueue
   readonly delegations: Delegations
@@ -710,11 +720,12 @@ un_time_limits). */
         this.store.db
           .statement('UPDATE runs SET stop_generation = ? WHERE run_id = ?')
           .run(currentStopGeneration(this.store, run.threadId), run.runId)
+      const webhookRooted = webhookRootToKeep(runEngineTreeFacts(this), run.runId)
       return this.store.casRunStatus({
         runId: run.runId,
         expectedEpoch,
         status: 'starting',
-        patch: { startedAt: this.now(), activeAttemptId: attemptId }
+        patch: { startedAt: this.now(), activeAttemptId: attemptId, ...(webhookRooted !== undefined ? { outcome: { ...run.outcome, webhookRooted } } : {}) }
       })
     })
   }
@@ -2282,9 +2293,12 @@ un_time_limits). */
    * transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
    * create its `fork` lineage and a `pending` fork transfer. A failed transaction deletes the new
    * thread and retires its pin. The checkpoint is pinned before the transfer becomes visible to the fork's first turn.
+   * Pinning reads the source's folder, so a new fork first waits for the folder outside the mutex: one that never
+   * answers fails the fork and leaves the source thread's sends free.
    */
-  forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
-    return this.mutex.withLock(input.sourceThreadId, async () => {
+  async forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
+    if (!input.sideChat && !this.replayFork(input)) await this.delegationHost?.waitForForkFolder?.(input.sourceThreadId)
+    return await this.mutex.withLock(input.sourceThreadId, async () => {
       const replayed = this.replayFork(input)
       if (replayed) {
         this.delegationHost?.publishFork?.(replayed.threadId)
@@ -2851,7 +2865,7 @@ un_time_limits). */
         ? undefined
         : command.noticeHops !== undefined
           ? (command.noticeHops > 0 ? command.noticeHops : undefined)
-          : inheritedAgentHops(store, command.threadId, command.source, continuationOf)
+          : inheritedAgentHops(store, command.threadId, command.source, continuationOf ?? command.noticeRuns?.[0])
       // The chain (issue #1442): an agent's message joins its sender's, and a follow-up on a subagent its parent run's; a
       // settle notice stays in the chain of the messages it reports on, and a run that carries on work (a continuation, a
       // resume) in the chain of the run it carries on. A person's message starts its own and gives the chain the thread
@@ -2863,7 +2877,9 @@ un_time_limits). */
           ? chainIdOf(store, command.delegation.parentRunId)
           : command.noticeHops !== undefined
             ? command.noticeChain ?? (latest && chainIdOf(store, latest.runId))
-            : inheritedAgentChain(store, command.threadId, command.source, continuationOf)
+            : inheritedAgentChain(store, command.threadId, command.source, continuationOf ?? command.noticeRuns?.[0])
+      const senderRun = command.actor ? (command.actor.remote ? undefined : command.actor.runId) : command.agentOrigin?.runId
+      const toldRooted = command.actor?.remote?.webhookRooted ?? command.agentOrigin?.webhookRooted
       if (!command.actor && !command.agentOrigin && latest && isFollowUpSource(command.source)) this.chains.renew(chainIdOf(store, latest.runId))
       const outcome: RunOutcome = {
         ...(continuationOf ? { continuationOf, ...(resuming ? { resumedFromPause: command.source === 'resume' ? 'auto' as const : 'user' as const } : {}) } : {}),
@@ -2871,6 +2887,9 @@ un_time_limits). */
         ...(command.actor ? { sentByAgent: true as const, agentHops: command.actor.hops ?? 1 } : command.agentOrigin ? { sentByAgent: true as const, agentHops: command.agentOrigin.hops } : {}),
         ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
         ...(chain ? { agentChain: chain } : {}),
+        ...(senderRun ? { sentByRun: senderRun } : {}),
+        ...(toldRooted !== undefined ? { webhookRooted: toldRooted } : {}),
+        ...(command.noticeRuns?.length ? { noticeRuns: command.noticeRuns } : {}),
         ...(command.sentByOwner && !command.actor && !command.agentOrigin ? { sentByOwner: true as const } : {})
       }
       const run = store.createRun({

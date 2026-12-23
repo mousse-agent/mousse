@@ -659,7 +659,16 @@ export interface SignInResponse {
 
 /** Progress and completion of one provider operation (`providers.operation`). */
 export type ProviderOperationEvent = ProviderOperationStarted & (
-  | { phase: 'progress'; message: string; /** 0..1 when known. */ fraction?: number; receivedBytes?: number; totalBytes?: number }
+  | {
+      phase: 'progress'
+      message: string
+      /** 0..1 when known. */
+      fraction?: number
+      receivedBytes?: number
+      totalBytes?: number
+      /** It waits for something (running chats) before changing anything: cancelling it now is safe. */
+      waiting?: true
+    }
   | { phase: 'prompt'; prompt: SignInPrompt }
   | { phase: 'completed'; /** Done, with something the user should know (a sign-in saved while its old one waits). */ warning?: string }
   | { phase: 'failed'; error: HarnessError }

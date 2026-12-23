@@ -74,8 +74,8 @@ export function delegationFixture(
   })
 
   /** A parent run in `running` on `threadId`. */
-  const runningRun = async (threadId = 'parent', clientRequestId = `send:${threadId}:${Date.now()}:${Math.random()}`) => {
-    const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId, source: 'gui' })
+  const runningRun = async (threadId = 'parent', clientRequestId = `send:${threadId}:${Date.now()}:${Math.random()}`, source = 'gui') => {
+    const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId, source })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     engine.markStarting(sent.runId)
     return engine.markRunning(sent.runId)

@@ -1,5 +1,3 @@
-import type { PrivateStreamKind } from '../bridge/routed'
-import type { StreamKind } from './streams'
 import { botMethodAccess } from '../bots/personal/methodTable'
 
 /**
@@ -117,25 +115,17 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.speak': 'speech',
   'speech.warm': 'speech',
 
-  // ---------------------------------------------------------------- Bridge: streams, lists, hub
-  'bridge.thread.open': 'view',
-  'bridge.lists.open': 'view',
+  // ---------------------------------------------------------------- Bridge: artifacts, hub
   // The method an artifact is for is checked again, with its own class, whenever the artifact is opened or read.
   'bridge.artifacts.open': 'view',
   'bridge.dispatch': 'work',
 
   // ---------------------------------------------------------------- personal bots: `BOT_METHODS`' remote rows
   ...botMethodAccess(),
-  // The bots feed and one bot's chat stream, opened by each device for itself (`remoteBotMethods`' one gate).
-  'bridge.bots.open': 'bots_use',
-  'bridge.bot.open': 'bots_use',
 
   // ---------------------------------------------------------------- routed: the transport
   ...routed({
     page: 'view',
-    // A terminal's stream is held to the terminal switch where it opens and on every record.
-    'stream.open': 'view',
-    'stream.close': 'view',
     // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
     'stage.open': 'work',
     'stage.part': 'work',
@@ -440,31 +430,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'devices.remove': 'devices_full',
     'devices.workOnThreads': 'devices_full'
   })
-})
-
-/**
- * Every stream kind. A Space's streams follow its membership; an artifact's stream is checked again against the
- * method it is for, with that method's class.
- */
-export const STREAM_ACCESS: Readonly<Record<StreamKind, AccessClass>> = Object.freeze({
-  'node.thread': 'view',
-  'node.artifact': 'view',
-  'space.meta': 'view',
-  'space.channel': 'view',
-  'space.thread': 'view',
-  'space.private': 'view'
-})
-
-/** Every kind of private stream one device opens on another (`routed.stream.open`, and the bot streams). */
-export const ROUTED_STREAM_ACCESS: Readonly<Record<PrivateStreamKind, AccessClass>> = Object.freeze({
-  thread: 'view',
-  lists: 'view',
-  // A Git action's progress, for the computer that started it.
-  channel: 'view',
-  terminal: 'terminal',
-  // The bots feed and a bot's chat: held to the bot level and each bot's Devices, never to thread sharing.
-  bots: 'bots_use',
-  bot: 'bots_use'
 })
 
 /** A method with no class counts as work: a device that may only view threads never reaches it. */

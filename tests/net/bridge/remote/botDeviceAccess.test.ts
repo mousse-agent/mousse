@@ -19,7 +19,7 @@ import {
 } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { createBotReach, keepMakerInReach } from '../../../../src/mms/bridge/remote/botReach'
 import { BotStaging } from '../../../../src/mms/bridge/remote/botStaging'
-import { MmsListsSource, type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import type { ListsServices } from '../../../../src/mms/bridge/live/lists'
 import { BotDeviceAccessStore, BOT_DEVICE_ACCESS_FILE } from '../../../../src/mms/bots/definitions/BotDeviceAccessStore'
 import { registerBotDeviceMethods, type BotDevicesSource, type BotsForDeviceSource } from '../../../../src/mms/bots/deviceMethods'
 import { NOT_DELIVERED_TEXT } from '../../../../src/mms/bots/chat/BotChatService'
@@ -30,6 +30,7 @@ import { NET_LOCAL_METHODS } from '../../../../src/shared/net/local'
 import { BOTS_FOR_DEVICE_METHODS, BOT_DEVICE_METHODS, type BotDeviceAccess } from '../../../../src/shared/bots/personal/deviceAccess'
 import { BOT_METHODS } from '../../../../src/shared/bots/personal/methodTable'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
+import { readLists } from '../live/readSource'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
 
 /** The disk under the store: while `full`, no new file can be written, as on a full disk; `plain`, it has no second names. */
@@ -101,6 +102,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
     'bots.chat.react': { botId, messageId: 'm1', emoji: '👍' },
+    'bots.settings.undo': { botId, messageId: 'm1', window: 'person' },
     'bots.chat.webPicture': { botId, messageId: 'm1', src: 'https://example.com/a.png' },
     'bots.reminders.cancel': { botId, reminderId: REM },
     'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
@@ -177,7 +179,10 @@ function reachOver(store: BotDeviceAccessStore, devices = [PHONE, LAPTOP]) {
   })
   return {
     reach: { ...reach, devices: async () => [] } as BotReachPort,
-    switchOff: (node: string) => { off.add(node); for (const listener of changes) listener() }
+    switchOff: (node: string) => { off.add(node); for (const listener of changes) listener() },
+    /** A device connected or went: nothing of who reaches what. */
+    connectionMoved: () => { for (const listener of changes) listener() },
+    devices
   }
 }
 
@@ -259,21 +264,35 @@ describe('a bot the device may not reach answers as a bot that is not there', ()
   })
 })
 
+it('says who reaches what changed when it did, and not each time a device connects or goes', () => {
+  const { reach, switchOff, connectionMoved, devices } = reachOver(store, [PHONE])
+  const told = vi.fn()
+  reach.onChange(told)
+  connectionMoved()
+  told.mockClear()
+  for (let n = 0; n < 5; n++) connectionMoved()
+  expect(told).not.toHaveBeenCalled()
+  store.set('b1', { mode: 'chosen', nodes: [PHONE] })
+  expect(told).toHaveBeenCalledTimes(1)
+  switchOff(PHONE)
+  expect(told).toHaveBeenCalledTimes(2)
+  devices.push(LAPTOP)
+  connectionMoved()
+  expect(told).toHaveBeenCalledTimes(3)
+})
+
 describe('lists', () => {
-  it('each device\'s lists carry the bots it reaches; the shared lists only those every device reaches', async () => {
+  it('each device\'s lists carry the bots it reaches, and no others', async () => {
     const everyone = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
     const laptopOnly = (await createBot(f, { name: 'Server keeper', reply: 'Ready.' })).botId
-    const here = (await createBot(f, { name: 'Diary', reply: 'Hi.' })).botId
+    await createBot(f, { name: 'Diary', reply: 'Hi.' })
     onBoth(everyone)
     store.set(laptopOnly, { mode: 'chosen', nodes: [LAPTOP] })
     const { reach } = reachOver(store)
     // Bots made in the same instant list in either order.
-    const ids = (reader?: string) => new MmsListsSource(listsServices(f, reach), undefined, reader ? { reader } : {}).snapshot().bots.map((bot) => bot.id).sort()
+    const ids = (reader: string) => readLists(listsServices(f, reach), reader).bots.map((bot) => bot.id).sort()
     expect(ids(PHONE)).toEqual([everyone])
     expect(ids(LAPTOP)).toEqual([everyone, laptopOnly].sort())
-    expect(ids()).toEqual([everyone])
-    // Another computer's private lists are filtered for it the same way.
-    expect(new MmsListsSource(listsServices(f, reach), undefined, { private: true, reader: PHONE }).snapshot().bots.map((bot) => bot.id)).toEqual([everyone])
   })
 })
 
@@ -410,20 +429,19 @@ describe('who changes it', () => {
 describe('a choice made when the bot is made', () => {
   const LOOK = { colour: 'teal', accessory: 'cap' }
   /** Every bot a device's lists carried at any moment something about bots changed: a bot announced, or a choice saved. */
-  function watchLists(reach: BotReachPort, reader?: string) {
+  function watchLists(reach: BotReachPort, reader: string) {
     const seen = new Set<string>()
-    const look = () => { for (const bot of new MmsListsSource(listsServices(f, reach), undefined, reader ? { reader } : {}).snapshot().bots) seen.add(bot.id) }
+    const look = () => { for (const bot of readLists(listsServices(f, reach), reader).bots) seen.add(bot.id) }
     for (const event of ['changed', 'message', 'activity']) f.bots.events.on(event, look)
     store.onChange(look)
     return seen
   }
-  const ids = (reach: BotReachPort, reader: string) => new MmsListsSource(listsServices(f, reach), undefined, { reader }).snapshot().bots.map((bot) => bot.id)
+  const ids = (reach: BotReachPort, reader: string) => readLists(listsServices(f, reach), reader).bots.map((bot) => bot.id)
   const stored = () => (JSON.parse(readFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), 'utf8')) as { bots: Record<string, BotDeviceAccess> }).bots
 
   it('a new bot reaches only its own computer: a device watching its lists never sees it, whatever New bot or an older app sent', async () => {
     const { reach } = reachOver(store)
     const phone = watchLists(reach, PHONE)
-    const everyone = watchLists(reach)
     const asked: Array<[string, Parameters<typeof createBot>[1]]> = [
       ['nothing', { name: 'Diary', reply: 'Hi.' }],
       ['this computer', { name: 'Notes', reply: 'Hi.', access: { mode: 'this_computer' } }],
@@ -433,7 +451,6 @@ describe('a choice made when the bot is made', () => {
     for (const [name, input] of asked) {
       const botId = (await createBot(f, input)).botId
       expect(phone.has(botId), name).toBe(false)
-      expect(everyone.has(botId), name).toBe(false)
       expect(reach.canReach(botId, LAPTOP), name).toBe(false)
       // This computer's window lists it, and its menu has nothing to make private.
       expect(f.bots.service.list().bots.find((bot) => bot.id === botId)?.reach, name).toBe('this_computer')
@@ -648,8 +665,8 @@ function listsServices(fixture: BotFixture, botReach: BotReachPort): ListsServic
   return {
     threads: Object.assign(new EventEmitter(), { listAllThreads: () => [] }),
     projects: { listProjects: () => [] },
-    orchestrator: Object.assign(new EventEmitter(), { getTurnSnapshot: () => ({}) }),
-    threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => ({}) }),
+    orchestrator: Object.assign(new EventEmitter(), { getTurnState: () => undefined }),
+    threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: () => undefined }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
     personalBots: fixture.bots,

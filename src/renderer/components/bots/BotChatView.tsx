@@ -29,6 +29,7 @@ import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BubbleTime, clampBotTools, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
+import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
@@ -1810,7 +1811,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
               {row.expiredReviews.map(message => <BotMessage key={message.id} bot={bot} message={message} onAction={act} quote={false} starts={true} time={false} onReply={reply} onApplet={openApplet} />)}
             </details>
             : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedOverrides.get(row.id) ?? false} onToggleExpand={setMessageExpanded} />
-            : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} /> : <SystemLine row={row} />}</Fragment>
+            : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} />
+            : row.settings ? <BotSettingsLine botId={bot.id} id={row.id} card={row.settings} away={Boolean(bot.lives?.offline)} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
           const key = replyKeys.keys.get(message.id) ?? work.keys.get(message.id) ?? message.id
           // Another bot's message, in its run's fold: the line sits on the first row of the run that is drawn, the

@@ -62,7 +62,7 @@ export class MousseMainService extends MmsProfileServices {
   private constructor(
     config: MousseConfigStore,
     options: MmsOptions | undefined,
-    owner: MmsOwnerHandle | null,
+    owner: MmsOwnerHandle,
     profileHome: string,
     providers: ProviderAuthService,
     domains: DomainHandlerRegistry,
@@ -86,7 +86,7 @@ export class MousseMainService extends MmsProfileServices {
     const home = canonicalizeHome(options?.homeDir ?? process.env.MOUSSE_HOME ?? join(homedir(), '.mousse'))
     // Installation identity only. Profile bind/switch never changes this.
     process.env.MOUSSE_HOME = home
-    const owner = options?.requireOwnership === false ? null : startupPhase('create.ownerLease', () => acquireMmsOwnerLease(home, {
+    const owner = await startupPhase('create.ownerLease', () => acquireMmsOwnerLease(home, {
       kind: options?.ownerKind ?? (options?.headless ? 'cli' : 'gui'),
       version: options?.version ?? process.env.npm_package_version,
       build: options?.build,
@@ -140,7 +140,7 @@ export class MousseMainService extends MmsProfileServices {
       return service
     } catch (error) {
       if (service) await service.stop()
-      else { providers?.stop(); owner?.release() }
+      else { providers?.stop(); owner.release() }
       throw error
     }
   }
@@ -317,7 +317,7 @@ export class MousseMainService extends MmsProfileServices {
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
     registerGroupBotBindings(this.domains, async (profileId) => {
       const services = await profile(profileId)
-      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
+      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), memory: () => services.groupMemory(), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
     })
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.

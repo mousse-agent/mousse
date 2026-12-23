@@ -5,7 +5,6 @@ import type {
   BridgeHubCreateOptions,
   BridgeHubRequestOptions,
   BridgeRemoteParams,
-  BridgeDisplayEvent,
   BridgeEntityRef
 } from '../../../shared/bridge'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../../shared/bridge'
@@ -88,8 +87,6 @@ export function validateBridgeHubLocal<M extends BridgeHubLocalMethod>(
     'bridge.hub.steer': [['ref', 'run', 'text'], ['options']],
     'bridge.hub.abort': [['ref', 'run'], ['options']],
     'bridge.hub.questions': [['ref'], []],
-    'bridge.hub.attach': [['ref'], []],
-    'bridge.hub.detach': [['ref'], []],
     'bridge.hub.dispatch': [['target', 'input'], ['options']],
     'bridge.hub.result': [['id'], []],
     'bridge.hub.cancel': [['id'], []],
@@ -159,18 +156,11 @@ export function validateBridgeHubLocal<M extends BridgeHubLocalMethod>(
   if (method === 'bridge.hub.dispatch') validateHubParams('bridge.dispatch', row.input)
   return structuredClone(row) as BridgeHubLocalParams[M]
 }
-export interface BridgeHubLocalEvents {
-  /** Trusted local connection identifier, not a renderer supplied field. */
-  owner: string
-  thread(event: BridgeDisplayEvent): void | Promise<void>
-  error?(ref: BridgeEntityRef, code: string): void
-}
-/** Root routes this only after trusted profile/capability binding; events are profile scoped. */
+/** Root routes this only after trusted profile/capability binding. */
 export async function executeBridgeHubLocal(
   hub: BridgeHub,
   method: BridgeHubLocalMethod,
-  value: unknown,
-  events?: BridgeHubLocalEvents
+  value: unknown
 ): Promise<unknown> {
   const row = validateBridgeHubLocal(method, value) as unknown as Record<string, any>
   switch (method) {
@@ -222,19 +212,5 @@ export async function executeBridgeHubLocal(
       return hub.usageHistory(row.target, { range: row.range, ...(row.timeZone ? { timeZone: row.timeZone } : {}), ...(row.agent ? { agent: row.agent } : {}) })
     case 'bridge.hub.usageLimits':
       return hub.usageLimits(row.target)
-    case 'bridge.hub.detach':
-      if (!events) throw new NetError('forbidden')
-      hub.detachFor(events.owner, row.ref)
-      return { detached: true }
-    case 'bridge.hub.attach': {
-      if (!events) throw new NetError('forbidden')
-      const attached = await hub.attachFor(
-        events.owner,
-        row.ref,
-        (update, position) => events.thread({ ref: row.ref, ...position, update }),
-        (code) => events.error?.(row.ref, code)
-      )
-      return { ref: row.ref, descriptor: attached.descriptor }
-    }
   }
 }

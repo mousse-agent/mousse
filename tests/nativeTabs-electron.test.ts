@@ -43,7 +43,7 @@ it('opens a live native page through MMS before there is any desktop window', as
   const { default: sharp } = await import('sharp')
   const root = mkdtempSync(join(tmpdir(), 'native-host-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   const site = createServer((_req, res) => {
@@ -118,7 +118,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
   const { randomUUID } = await import('node:crypto')
   const root = mkdtempSync(join(tmpdir(), 'native-input-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   const site = createServer((req, res) => {
@@ -308,7 +308,7 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
   const { createInterface } = await import('node:readline')
   const root = mkdtempSync(join(tmpdir(), 'native-takeover-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   const site = createServer((_req, res) => {
@@ -457,7 +457,7 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
   const { BROWSER_HOST_MAX_PAGE_TEXT_CHARS, BROWSER_HOST_MAX_TITLE_LENGTH } = await import('../src/shared/browserHostTransport')
   const root = mkdtempSync(join(tmpdir(), 'native-observe-'))
   const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const ownerToken = randomUUID()
   const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
   let slowRes: import('node:http').ServerResponse | undefined

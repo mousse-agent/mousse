@@ -1,10 +1,10 @@
 import { NET_LOCAL_CAPABILITY } from '../shared/net/local'
 /**
  * CLI connection to the authoritative MMS daemon via LocalMmsClient.
- * Starts the daemon when absent; never acquires a competing owner lease.
+ * Starts the daemon when none answers; never takes the home itself.
  */
 
-import { spawn } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
 import { fileURLToPath } from 'url'
 import { existsSync } from 'fs'
 import { join } from 'path'
@@ -15,14 +15,12 @@ import { WORKFLOW_RUN_CAPABILITY } from '../shared/workflowRunPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../shared/workflowPlatform'
 import { resolveDaemonHostInvocation } from './daemonHost'
 import {
-  canonicalizeHome,
-  pollUntilRuntimeReady,
-  resolveRuntimeStatus,
+  OWNER_BUSY_EXIT_CODE,
+  pollUntilServiceReady,
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_START_TIMEOUT_MS
 } from './mmsRuntime'
-import { readOwnerRecord, resolveOwnerStatus } from '../mms/ownership/MmsOwnerLease'
-import { resolveLocalEndpoint } from '../mms/protocol/endpoint'
+import { canonicalizeHome, formatOwnerBusyMessage, readyService } from '../mms/ownership/MmsOwnerLease'
 import { resolveMousseHome } from './paths'
 
 export interface DaemonClientOptions {
@@ -59,7 +57,7 @@ export async function connectCliClient(client: LocalMmsClient, homeDir: string):
 
 /**
  * Ensure daemon is ready and return an authenticated LocalMmsClient.
- * Fails clearly if a live foreign owner blocks start, or readiness times out.
+ * Fails clearly when none is ready in time.
  */
 export async function connectDaemonClient(
   opts: DaemonClientOptions = {}
@@ -67,48 +65,23 @@ export async function connectDaemonClient(
   const homeDir = canonicalizeHome(resolveMousseHome(opts.homeDir))
   process.env.MOUSSE_HOME = homeDir
 
-  let runtime = resolveRuntimeStatus(homeDir)
-  if (!runtime.running || !runtime.record) {
-    const owner = resolveOwnerStatus(homeDir)
-    if (owner.owned && owner.record && owner.record.pid !== process.pid) {
-      // Live owner without runtime — wait briefly for readiness.
-      const waited = await pollUntilRuntimeReady(homeDir, {
-        timeoutMs: Math.min(SERVICE_START_TIMEOUT_MS, 15_000),
-        intervalMs: SERVICE_POLL_INTERVAL_MS
-      })
-      if (!waited) {
-        throw new Error(
-          `MMS home is owned by live ${owner.record.kind} process (pid ${owner.record.pid}) but runtime is not ready.`
-        )
-      }
-      runtime = resolveRuntimeStatus(homeDir)
-    } else if (!opts.disableAutoStart) {
-      await spawnDaemon(homeDir)
-      const ready = await pollUntilRuntimeReady(homeDir, {
-        timeoutMs: SERVICE_START_TIMEOUT_MS,
-        intervalMs: SERVICE_POLL_INTERVAL_MS
-      })
-      if (!ready) {
-        throw new Error(
-          `MMS daemon failed to become ready within ${SERVICE_START_TIMEOUT_MS}ms`
-        )
-      }
-      runtime = resolveRuntimeStatus(homeDir)
-    } else {
-      throw new Error('MMS daemon is not running')
-    }
+  let service = await readyService(homeDir)
+  if (!service) {
+    if (opts.disableAutoStart) throw new Error('MMS daemon is not running')
+    // Should another one hold the home, still starting, this one leaves and that one is waited for.
+    const started = spawnDaemon(homeDir)
+    service = await pollUntilServiceReady(homeDir, {
+      timeoutMs: SERVICE_START_TIMEOUT_MS,
+      intervalMs: SERVICE_POLL_INTERVAL_MS
+    })
+    if (!service && started.exitCode === OWNER_BUSY_EXIT_CODE) throw new Error(formatOwnerBusyMessage(homeDir))
+    if (!service) throw new Error(`MMS daemon failed to become ready within ${SERVICE_START_TIMEOUT_MS}ms`)
   }
-
-  const owner = readOwnerRecord(homeDir)
-  if (!owner?.token) {
-    throw new Error('MMS owner token unavailable after readiness')
-  }
-  const endpoint = owner.endpoint ?? resolveLocalEndpoint(homeDir).path
 
   const client = new LocalMmsClient({
     homeDir,
-    ownerToken: owner.token,
-    endpoint,
+    ownerToken: service.token,
+    endpoint: service.endpoint,
     clientType: 'cli',
     requestedCapabilities: [
       NET_LOCAL_CAPABILITY,
@@ -128,7 +101,7 @@ export async function connectDaemonClient(
   }
 }
 
-async function spawnDaemon(homeDir: string): Promise<void> {
+function spawnDaemon(homeDir: string): ChildProcess {
   const candidates = [
     join(process.cwd(), 'out/cli/index.js'),
     join(__dirname, 'index.js'),
@@ -157,4 +130,5 @@ async function spawnDaemon(homeDir: string): Promise<void> {
     }
   )
   child.unref()
+  return child
 }

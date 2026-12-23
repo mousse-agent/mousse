@@ -7,6 +7,7 @@ import { useAppStore } from '../stores/appStore'
 import { gitScopeFor } from '../lib/activeProject'
 import { useGitStatus } from '../stores/gitStatusStore'
 import { useActiveProjectLocation } from './useActiveProjectPath'
+import { isQualifiedId } from '../../shared/threadRef'
 
 export interface ActiveThreadPullRequest extends ThreadPullRequestView {
   location: ReturnType<typeof useActiveProjectLocation>
@@ -54,7 +55,8 @@ export function useActiveThreadPullRequest(threadId: string | null): ActiveThrea
     projectId,
     threadId: folderThreadId,
     tracked: git.status?.tracking === 'tracked',
-    link
+    link,
+    remoteThreadId: ownThreadId && isQualifiedId(ownThreadId) ? ownThreadId : null
   })
   return { ...view, location, git, path, projectId, ownThreadId, folderThreadId, link, branch }
 }

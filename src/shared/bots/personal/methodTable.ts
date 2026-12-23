@@ -213,6 +213,13 @@ export const BOT_METHODS = {
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']), refs: BY_BOT },
   // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
   'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']), refs: BY_BOT },
+  // The owner's Undo on Mousse's line about settings the bot changed: a person's at a Mousse window, here or on another
+  // device, as for `bots.chainHold.answer`.
+  'bots.settings.undo': {
+    level: 'use',
+    local: chat(['botId', 'messageId'], { callers: 'window', refusal: 'Undo this in a Mousse window.' }),
+    remote: chats(['botId', 'messageId', BOT_PERSON_KEY]), refs: BY_BOT
+  },
   // A picture from the web a message of the bot shows, fetched and kept by the bot's computer, in pieces. Only an address
   // the named message shows as a picture is fetched: another device asks the bot's computer, which fetches it, never
   // the web itself.
@@ -338,8 +345,9 @@ export const BOT_METHODS = {
   // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
   // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
   // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
-  // here as the calling computer is.
-  'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from']), fromBot: true }, refs: FROM_A_THREAD },
+  // here as the calling computer is; `webhookRooted`: a webhook request started that turn's chain,
+  // or that computer can't follow it back.
+  'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from', 'webhookRooted']), fromBot: true }, refs: FROM_A_THREAD },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
@@ -411,12 +419,10 @@ export function botMethodAccess(): Record<RemoteBotMethod, AccessClass> {
   ) as Record<RemoteBotMethod, AccessClass>
 }
 
-/** The calls that open a bot stream on the bot's computer: the bots feed and one bot's chat. */
-export const BOT_STREAM_OPEN_METHODS = ['bridge.bots.open', 'bridge.bot.open'] as const
-const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>([...REMOTE_BOT_METHOD_NAMES, ...BOT_STREAM_OPEN_METHODS])
+const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>(REMOTE_BOT_METHOD_NAMES)
 
 /**
- * Whether a Net call is a bot's: one of the remote rows, or a bot stream's open. Bot calls ride on the engine's bot label
+ * Whether a Net call is a bot's (one of the remote rows). Bot calls ride on the engine's bot label
  * (`mousse.botrpc`) and no other call does, so a bot call never waits for a thread's place and threads can't take bot places.
  */
 export function isBotNetMethod(method: string): boolean {
