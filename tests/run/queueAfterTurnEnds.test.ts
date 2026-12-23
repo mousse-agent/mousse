@@ -408,6 +408,20 @@ describe('the queue once a turn has ended', () => {
     })
   })
 
+  it('a held message sent with Send now runs next when the turn it was to join cannot be set up', async () => {
+    const running = await runningWithQueue('a turn from a window', ['typed', 'added'])
+    await orch.stopThread(threadId, 'user')
+    await ended(running)
+    let fail = (_error: Error) => {}
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    orch.promoteQueueItem(threadId, orch.listQueue(threadId).find((item) => item.content === 'added')!.id)
+    fail(new Error('it broke'))
+    await sent
+    await drained(['added', 'typed'])
+  })
+
   it('messages sent or added after a Stop run in that order after a restart, then what the Stop held', async () => {
     slowToEnd = true
     const running = await runningWithQueue('a turn from a window', ['typed'])

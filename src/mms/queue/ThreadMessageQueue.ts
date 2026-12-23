@@ -606,6 +606,7 @@ export function editQueuedMessage(
 /**
  * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
  * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
+ * A Stop holds it no more, also when that run hands it back.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
@@ -624,8 +625,9 @@ export function promoteQueuedMessageToSteer(
   if (current.state !== 'pending' && current.state !== 'steering') {
     throw new QueueValidationError(`Queue item ${id} is not pending.`)
   }
+  const { heldAfterStop: _held, ...sent } = current
   const item: QueuedMessage = {
-    ...current,
+    ...sent,
     intent: 'steer',
     state: 'steering',
     claim: undefined,
