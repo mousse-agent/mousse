@@ -48,18 +48,18 @@ type Tab = {
   owner: BrowserOwner
   openerId?: string
   /** A window its opener opened to talk to (a sign-in pop-up): it closes with its opener. A link's tab stays. */
-  tied: boolean
+  tied?: true
   /** The site's icon (a `data:` address) and the origin it is of. */
   icon?: { origin: string; data: string }
   documentVersion: number
   /** Counts the pages the tab went to (`pageVersion`). */
   pageVersion: number
+  /** Counts the pages the tab has shown (`pageCount`). */
+  pageCount: number
   /** Someone else controls the tab: a person's own input here is blocked (`setLocked`). */
   locked: boolean
   /** The transparent view laid over the tab where it is shown while locked. */
   shield?: { view: WebContentsView; parent: BrowserWindow }
-  /** When it was last opened, shown, navigated, captured or given input (ms since the epoch). */
-  usedAt: number
   /** Folder where downloads from this tab save automatically (no Save dialog). Absent: downloads are cancelled. */
   downloadDir?: string
   /** Downloads its page started (saved, cancelled or failed). */
@@ -88,14 +88,16 @@ export interface NativeTabEvents {
   pageRefused?(openerId: string): void
   /** The person pressed or typed on a tab while someone else controls it. */
   blocked?(id: string): void
+  /** The person pressed or typed on a tab nobody else controls; scrolling is only reading. */
+  used?(id: string): void
   /** The person asked for the page's menu (a right click), at a point of the tab's view. */
   contextMenu?(id: string, params: ContextMenuParams): void
   /** The tab's address, title, loading or history changed. */
   changed?(id: string): void
   /** A download of the tab ended, saved or not. */
   downloaded?(id: string, record: BrowserHostDownloadRecord): void
-  /** The tab ended: closed here, or its page closed itself. `nextId`: its neighbour in the thread's order. */
-  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string; nextId?: string }): void
+  /** The tab ended: closed here, or its page closed itself (`itself`). `nextId`: its neighbour in the thread's order. */
+  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string; nextId?: string; itself?: true }): void
 }
 
 /** The most tabs one profile holds, of every kind: the service lists them all in one answer, which holds no more. */
@@ -282,6 +284,12 @@ const WHEEL_SETTLE_MS = 1500
 const AFTER_TWO_FRAMES = 'new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'
 /** How long one input through the DevTools protocol may take before it is given up and the protocol let go. */
 const DEVTOOLS_INPUT_MS = 1500
+/** How long a page may take to let the tab leave it; Chrome itself stops waiting for its answer after a second. */
+const LEAVE_MS = 2000
+/** Chrome's code for a load that was given up (stopped, replaced, or it became a download). */
+const ERR_ABORTED = -3
+/** Keys that change nothing in a page: they scroll it, or only go with another key. */
+const READING_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'Meta', ' ', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'])
 /** Focus changes counted within one document; the document version counts above them, so generations only rise. */
 const FOCUS_PER_DOCUMENT = 2 ** 20
 /**
@@ -581,7 +589,7 @@ export class NativeTabs {
     if (!this.pageMayOpen(openerId, opener.owner)) return undefined
     const view = new WebContentsView({ webPreferences: { ...guestPreferences, session: opener.view.webContents.session } })
     const id = this.register(view, opener.owner, { openerId, tied: false }, opener.downloadDir)
-    this.navigate(id, url)
+    void this.navigate(id, url)
     return id
   }
 
@@ -710,6 +718,7 @@ export class NativeTabs {
       if (tab) {
         tab.pendingUrl = undefined
         tab.pageVersion += 1
+        tab.pageCount += 1
         if (tab.icon && tab.icon.origin !== originOf(page.getURL())) tab.icon = undefined
       }
       bumpDocument()
@@ -727,8 +736,18 @@ export class NativeTabs {
     page.on('context-menu', (_event, params) => {
       if (this.tabs.has(id)) this.events.contextMenu?.(id, params)
     })
-    page.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
+    page.on('did-fail-load', (_event, code, _desc, _url, isMainFrame) => {
       if (!isMainFrame) return
+      const tab = this.tabs.get(id)
+      if (tab) {
+        tab.pendingUrl = undefined
+        // An error page took the page's place; a load that was only given up left it.
+        if (code !== ERR_ABORTED) tab.pageCount += 1
+      }
+      changed()
+    })
+    // The page asked to stay (unsaved input): Electron shows no dialog and leaves it where it was.
+    page.on('will-prevent-unload', () => {
       const tab = this.tabs.get(id)
       if (tab) tab.pendingUrl = undefined
       changed()
@@ -756,7 +775,14 @@ export class NativeTabs {
         if (tab.locked && tab.shield && !tab.shield.view.webContents.isDestroyed()) tab.shield.view.webContents.focus()
       })
     })
-    page.on('before-input-event', (event) => {
+    const used = () => {
+      const tab = this.tabs.get(id)
+      // Mousse's own input arrives here too, while it is on its way.
+      if (tab && !tab.locked && tab.mount.kind !== 'hidden' && !this.inputs.has(tab)) this.events.used?.(id)
+    }
+    page.on('before-mouse-event', (_event, mouse) => { if (mouse.type === 'mouseDown') used() })
+    page.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && !READING_KEYS.has(input.key)) used()
       const tab = this.tabs.get(id)
       if (!tab?.locked || !page.isFocused()) return
       event.preventDefault()
@@ -787,7 +813,7 @@ export class NativeTabs {
         }
       }
     })
-    page.once('destroyed', () => this.forget(id))
+    page.once('destroyed', () => this.forget(id, true))
     this.host.contentView.addChildView(view)
     view.setBounds({ ...this.host.getContentBounds(), x: 0, y: 0 })
     this.tabs.set(id, {
@@ -796,17 +822,17 @@ export class NativeTabs {
       owner,
       documentVersion: 1,
       pageVersion: 1,
+      pageCount: 1,
       locked: false,
       readyForEmulation: false,
-      usedAt: Date.now(),
-      tied: opened?.tied === true,
+      ...(opened?.tied ? { tied: true as const } : {}),
       ...(openerId ? { openerId } : {}),
       ...(downloadDir ? { downloadDir } : {})
     })
     return id
   }
 
-  private forget(id: string): void {
+  private forget(id: string, itself = false): void {
     const tab = this.tabs.get(id)
     if (!tab) return
     const siblings = [...this.tabs].filter(([, other]) => inScope(other.owner, tab.owner)).map(([other]) => other)
@@ -821,7 +847,7 @@ export class NativeTabs {
       if (child.openerId === id && child.tied) this.close(childId)
     }
     const nextId = [...siblings.slice(at + 1), ...siblings.slice(0, at).reverse()].find((other) => this.tabs.has(other))
-    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}), ...(nextId ? { nextId } : {}) })
+    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}), ...(nextId ? { nextId } : {}), ...(itself ? { itself } : {}) })
   }
 
   private tab(id: string): Tab {
@@ -842,6 +868,11 @@ export class NativeTabs {
   /** Rises when the tab goes to another page; unlike `documentVersion`, not when a page only changes its own address. */
   pageVersion(id: string): number {
     return this.tab(id).pageVersion
+  }
+
+  /** Counts the pages the tab has shown; unlike `pageVersion`, not a load that was refused or became a download. */
+  pageCount(id: string): number {
+    return this.tab(id).pageCount
   }
 
   /** The document that has the page's keyboard now, the page's own or a frame's: another one reads differently. */
@@ -1127,11 +1158,6 @@ export class NativeTabs {
     return this.tabs.get(id)?.pressed !== undefined
   }
 
-  /** When the tab was last opened, shown, navigated, captured or given input; undefined once it closed. */
-  usedAt(id: string): number | undefined {
-    return this.tabs.get(id)?.usedAt
-  }
-
   /** The downloads the tab's page started (saved, cancelled or failed); undefined while it started none. */
   downloads(id: string): BrowserHostDownloads | undefined {
     const downloads = this.tabs.get(id)?.downloads
@@ -1176,7 +1202,7 @@ export class NativeTabs {
   }
 
   info(id: string): NativeBrowserTab {
-    const { view, openerId } = this.tab(id)
+    const { view, openerId, tied } = this.tab(id)
     const page = view.webContents
     const url = page.getURL()
     return {
@@ -1186,7 +1212,8 @@ export class NativeTabs {
       loading: page.isLoading(),
       canGoBack: page.navigationHistory.canGoBack(),
       canGoForward: page.navigationHistory.canGoForward(),
-      ...(openerId ? { openerId } : {})
+      ...(openerId ? { openerId } : {}),
+      ...(tied ? { tied } : {})
     }
   }
 
@@ -1253,28 +1280,53 @@ export class NativeTabs {
     return image.isEmpty() ? undefined : image.toPNG()
   }
 
-  /** Loads a web page as the tab's document. Anything but http(s) is refused. */
-  navigate(id: string, url: string): void {
+  /**
+   * Loads a web page as the tab's document. Anything but http(s) is refused. Answers whether the tab left its page:
+   * false when that page asked to stay (`leaves`).
+   */
+  navigate(id: string, url: string): Promise<boolean> {
     if (!isWebUrl(url)) throw new Error('Only web addresses open in the browser')
     // A failed or replaced load shows on the page and in `changed`; it is not the caller's error.
     const tab = this.tab(id)
-    tab.usedAt = Date.now()
     tab.pendingUrl = url
-    tab.view.webContents.loadURL(url).catch(() => {
-      if (this.tabs.get(id) === tab && tab.pendingUrl === url) tab.pendingUrl = undefined
+    const page = tab.view.webContents
+    return this.leaves(page, () => {
+      page.loadURL(url).catch(() => {
+        if (this.tabs.get(id) === tab && tab.pendingUrl === url) tab.pendingUrl = undefined
+      })
     })
   }
 
-  go(id: string, action: NativeBrowserHistoryAction): void {
+  /** Back, forward or reload; false when the page asked to stay (`leaves`). With nowhere to go, nothing asked. */
+  go(id: string, action: NativeBrowserHistoryAction): Promise<boolean> {
     const page = this.tab(id).view.webContents
-    if (action === 'reload') page.reload()
-    else if (action === 'back' && page.navigationHistory.canGoBack()) page.navigationHistory.goBack()
-    else if (action === 'forward' && page.navigationHistory.canGoForward()) page.navigationHistory.goForward()
+    const history = page.navigationHistory
+    if (action === 'back' ? !history.canGoBack() : action === 'forward' && !history.canGoForward()) return Promise.resolve(true)
+    return this.leaves(page, () => (action === 'reload' ? page.reload() : action === 'back' ? history.goBack() : history.goForward()))
+  }
+
+  /** Sends the tab elsewhere and answers whether it left: false when its page asked to stay (`beforeunload`: unsaved input). */
+  private leaves(page: WebContents, go: () => void): Promise<boolean> {
+    return new Promise((resolve) => {
+      const settle = (left: boolean) => {
+        clearTimeout(timer)
+        page.off('will-prevent-unload', stays)
+        page.off('did-start-navigation', starts)
+        page.off('destroyed', stays)
+        resolve(left)
+      }
+      const stays = () => settle(false)
+      const starts = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) settle(true) }
+      const timer = setTimeout(stays, LEAVE_MS)
+      page.on('will-prevent-unload', stays)
+      page.on('did-start-navigation', starts)
+      page.on('destroyed', stays)
+      go()
+    })
   }
 
   mount(id: string, next: TabMount): void {
     const tab = this.tab(id)
-    if (next.kind !== 'hidden') tab.usedAt = Date.now()
     const destination = next.kind === 'hidden' ? this.host : next.window
     if (destination.isDestroyed()) throw new Error('Browser surface closed')
     if (next.kind !== 'hidden') {
@@ -1382,7 +1434,6 @@ export class NativeTabs {
     }
     const controller = new AbortController()
     this.captures.set(tab, controller)
-    tab.usedAt = Date.now()
     try {
       return await this.captureFrame(tab, controller, caller)
     } finally {
@@ -1408,7 +1459,6 @@ export class NativeTabs {
 
     const controller = new AbortController()
     this.inputs.set(tab, controller)
-    tab.usedAt = Date.now()
     const page = tab.view.webContents
     const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
     const cancel = () => controller.abort()

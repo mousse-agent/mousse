@@ -98,8 +98,8 @@ describe('a call to a computer whose status is not callable', () => {
     ['offline', 'computer_offline', 'ANIMATRIX is offline.'],
     ['update', 'computer_needs_update', 'Update Mousse here to use ANIMATRIX.'],
     ['denied', 'computer_forbidden', 'ANIMATRIX refused this device.'],
-    // Paired one way (it uses this computer, which never calls it): not offline, and never retried as if it were.
-    ['not_used', 'computer_not_used', expect.stringContaining('"Use ANIMATRIX from here…" on its row in Settings → Devices')]
+    // It uses this computer, which has no access to it: not offline, and never retried as if it were.
+    ['not_used', 'computer_not_used', expect.stringContaining("Ask for it on ANIMATRIX's card in Settings → Devices")]
   ] as const)('fails at once when %s, with its kind, and sends nothing', async (kind, code, message) => {
     const c = client(kind)
     for (const attempt of [
@@ -136,5 +136,58 @@ describe('the versions a caller reads before its calls', () => {
     expect((await mine)?.code).toBe('cancelled')
     c.becomes('online')
     await expect(other).resolves.toMatchObject({ 'pullRequests.list': expect.any(Number) })
+  })
+})
+
+describe('a call on its way to a pairing that is gone', () => {
+  it.each([
+    ['a read, paired again', 'paired_again', 'pullRequests.list', 'computer_offline', 'ANIMATRIX was paired again before it answered. Try again.'],
+    ['a write, paired again', 'paired_again', 'pullRequests.create', 'outcome_uncertain', 'ANIMATRIX was paired again before it confirmed this. It may have happened; check it there.'],
+    ['a read, ended', 'ended', 'pullRequests.list', 'computer_offline', 'The pairing with ANIMATRIX ended before it answered.'],
+    ['a write, ended', 'ended', 'pullRequests.create', 'outcome_uncertain', 'The pairing with ANIMATRIX ended before it confirmed this. It may have happened; check it there.']
+  ] as const)('ends at once and never waits for its link: %s', async (_what, why, method, code, message) => {
+    let gone = false
+    const changed = vi.fn(() => new Promise<void>(() => undefined))
+    const routed = new RoutedClient({
+      session: () => {
+        if (gone) throw new NetError('peer_offline')
+        return {
+          state: () => (gone ? 'closed' : 'open'),
+          rpc: async (net: string) => {
+            if (net === 'net.info') return { routed: versions }
+            gone = true
+            throw new NetError('peer_offline')
+          }
+        } as never
+      },
+      gone: () => (gone ? why : undefined),
+      changed,
+      computer: () => ({ node, name: 'ANIMATRIX' }),
+      signal: new AbortController().signal
+    })
+    expect(await failure(routed.call(node, method, { projectId: 'p1' }))).toMatchObject({ code, message })
+    expect(changed).not.toHaveBeenCalled()
+  })
+
+  it('says so too when it had sent nothing yet', async () => {
+    let gone = false
+    const routed = new RoutedClient({
+      session: () =>
+        ({
+          state: () => 'closed',
+          rpc: async () => {
+            gone = true
+            throw new NetError('peer_offline')
+          }
+        }) as never,
+      gone: () => (gone ? 'paired_again' : undefined),
+      changed: () => new Promise<void>(() => undefined),
+      computer: () => ({ node, name: 'ANIMATRIX' }),
+      signal: new AbortController().signal
+    })
+    expect(await failure(routed.versionsOrRefusal(node))).toMatchObject({
+      code: 'computer_offline',
+      message: 'ANIMATRIX was paired again before it answered. Try again.'
+    })
   })
 })

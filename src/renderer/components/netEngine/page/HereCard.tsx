@@ -6,7 +6,7 @@ import { ChevronRight, Settings } from '../../../lib/icons'
 import { Switch } from '../../settings/SettingsRow'
 import { Select } from '../../ui/Select'
 import { useShownInvitation } from '../inviteAsks'
-import { accessChange, accessChoice, accessName, accessOptions, before, type AccessChoice } from './accessWords'
+import { accessChange, accessChoice, accessName, accessOptions, asksForWords, before, levelName, type AccessChoice } from './accessWords'
 import { accessPresetOf, type AccessPresetFields } from '../../../../shared/net/accessPresets'
 import { answerCall, answerFields, firstAnswer, type AskAnswer, type DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
@@ -26,6 +26,26 @@ const letAccess = (policy: DeviceView['policy']): AccessPresetFields => {
   const fields = answerFields('work')
   return policy ? { ...fields, ...before(policy, fields) } : fields
 }
+
+/** Why a device that was never let in can't be let in now (`AccessHere.change`). */
+const cannotWords = {
+  now: (name: string) => name,
+  offline: (name: string) => `${name} needs to be connected first.`,
+  link: (name: string) => `${name} needs pairing first.`,
+  one_way: (name: string) => `You added ${name} over SSH. That lets you use it, not the other way round.`
+}
+
+/** Under the switch while it is off: what turning it on gives, as far as that is chosen already. */
+function offWords({ engine, inside }: DeviceView): string {
+  const here = engine?.access.here
+  if (here?.kept && here.kept !== 'none') return `It can’t do anything here. Turned on, it has “${levelName(here.kept)}”.`
+  if (here?.change === 'one_way') return 'It can’t do anything here: only you use it.'
+  return inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'
+}
+
+/** Its access is on and it isn't using it. One let in starts by itself, unless its Mousse is too old for that. */
+const unusedWords = ({ name, behind }: DeviceView): string =>
+  behind ? `${name} doesn’t use this computer yet. It needs an update first.` : `${name} doesn’t use this computer yet. If it stays like this, update Mousse on ${name}.`
 
 /** What a device's agents may change here, in the order shown. */
 const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
@@ -129,9 +149,9 @@ function HomePage({
   const page = usePage()
   const { name, phone, policy, node } = view
   const on = view.inside === 'on'
-  const other = view.engine?.other
   const here = place?.name ?? 'this computer'
-  const cannotLet = view.inside === 'never' && (other?.offer !== 'let' || !!other.blocked)
+  const change = view.engine?.access.here.change
+  const cannotLet = view.inside === 'never' && change !== undefined && change !== 'now'
   const flip = (next: boolean) => {
     if (view.inside === 'never') {
       void page.change(`${name} can use ${here}`, { method: 'netEngine.access.let', params: { node, access: letAccess(policy) } })
@@ -164,10 +184,9 @@ function HomePage({
       )}
       {/* What another device may do is new content; this computer's head stays. */}
       <Fragment key={node}>
-        <Line big label={`${name} can use it`} title={cannotLet ? (other?.blocked ?? `${name} needs to be connected first.`) : `${name} can use ${here}`}>
+        <Line big label={`${name} can use it`} title={cannotLet ? cannotWords[change!](name) : `${name} can use ${here}`}>
           <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
         </Line>
-        {on && view.engine?.inUnused && <p className="dp-muted">{`${name} doesn’t use ${here} now.`}</p>}
         {on && policy ? (
           <>
             {onWorksOnThreads && (
@@ -192,6 +211,7 @@ function HomePage({
                 onChange={pick}
               />
             </Line>
+            {view.engine?.access.here.unused && <p className="dp-muted">{unusedWords(view)}</p>}
             {(botsComing || !!bots?.length) && (
               <Line label="Bots">
                 {!!bots?.length && (
@@ -232,7 +252,7 @@ function HomePage({
             )}
           </>
         ) : (
-          <p className="dp-muted">{view.inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}</p>
+          <p className="dp-muted">{offWords(view)}</p>
         )}
       </Fragment>
     </>
@@ -348,6 +368,7 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
   const [answer, setAnswer] = useState<AskAnswer>(firstAnswer(ask))
   const kept: AccessChoice = (ask.access && accessPresetOf(ask.access)) ?? 'custom'
   const shown = answer === 'keep' ? kept : answer
+  const words = ask.wants && asksForWords(ask.wants, ask.has ?? 'none')
   const [waiting, setWaiting] = useState(false)
   const send = async (yes: boolean) => {
     setWaiting(true)
@@ -359,7 +380,8 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
     <Side id="here" label="This computer">
       <div className="dp-page asking" data-mousse-decision="">
         <ThisHead />
-        <p className="dp-ask">Let {ask.name} use this computer?</p>
+        <p className="dp-ask">{words?.question(ask.name) ?? `Let ${ask.name} use this computer?`}</p>
+        {words && <p className="dp-muted">{words.line}</p>}
         <Line label="Access">
           <Select<AccessChoice>
             size="small"

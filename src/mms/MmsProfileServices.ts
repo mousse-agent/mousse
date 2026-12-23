@@ -154,7 +154,7 @@ import type { MousseExtensionToolResult } from '../shared/extensions/sdk'
 import { permissionModeAllows } from '../shared/permissionMode'
 import type { ExtensionPanelDomainServices } from './extensions/registerPanelMethods'
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
-import { bindExtensionToolHost, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
+import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
 import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
 import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
@@ -225,6 +225,7 @@ import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { removeThreadAttachments } from './bridge/routed/threadFiles'
 import { forgetThreadText } from './run/forgetThreadText'
+import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
@@ -238,6 +239,7 @@ import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
 import { BrowserHostTransport } from './browser/BrowserHostTransport'
 import { AgentBrowser } from './browser/AgentBrowser'
+import { threadBrowserAsks } from './browser/threadBrowserAsks'
 import { systemClock } from './net/clock'
 import { CLAUDE_USAGE_ID, usageStore } from './usage/UsageStore'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
@@ -504,6 +506,13 @@ export class MmsProfileServices {
   /** Shared native browser for a live bot's own threads; independent threads stay isolated. */
   get agentBrowser(): AgentBrowser {
     if (!this.agentBrowserInstance) {
+      const asks = threadBrowserAsks({
+        questions: this.questions,
+        browser: () => this.agentBrowserInstance,
+        hostAttached: () => this.browserHost.attached,
+        answer: (record) => this.orchestrator.answerBrowserStep(record),
+        close: (threadId, reason, only) => this.orchestrator.closeOpenQuestions(threadId, reason, only)
+      })
       this.agentBrowserInstance = new AgentBrowser({
         host: this.browserHost,
         // A bot's saved sign-in passwords, typed only in its own browser and only on their own site.
@@ -523,8 +532,13 @@ export class MmsProfileServices {
             // A thread without a run store still sees the closed tab via AgentBrowser.
           }
         },
-        parkHumanAsk: (ask) => this.personalBots?.parkBrowserAsk(ask) ?? false,
-        onParkedAskEnded: ({ tabId, askId, outcome }) => this.personalBots?.browserAskEnded(tabId, askId, outcome)
+        // A bot's work has a card of its own in its chat, and a turn of its chat waits in the call.
+        parkHumanAsk: (ask) => this.personalBots?.parkBrowserAsk(ask) ? ask.askId
+          : this.personalBots?.liveBotOfThread(ask.threadId) ? undefined : asks.park(ask),
+        onParkedAskEnded: (event) => {
+          this.personalBots?.browserAskEnded(event.tabId, event.askId, event.outcome)
+          asks.ended(event)
+        }
       })
       this.agentBrowserInstance.onTargetChanged((threadId, tabId) => {
         const localOnly = this.threads.getThread(threadId)?.localOnly === true
@@ -1094,7 +1108,7 @@ export class MmsProfileServices {
         const local = launchedThreadsIn({
           threads: this.threads,
           engine: this.runEngine,
-          asks: (id) => this.questions.listPendingForThread(id).length > 0,
+          asks: (id) => this.questions.waitsForPerson(id),
           projectName
         }, creators, { doneSince, ...(botId !== undefined ? { botId } : {}) })
         // A thread on another computer carries what every computer knows that computer by (its helper identity), so a
@@ -1109,7 +1123,7 @@ export class MmsProfileServices {
       jobThread: (threadId) => jobThreadIn({
         threads: this.threads,
         engine: this.runEngine,
-        asks: (id) => this.questions.listPendingForThread(id).length > 0,
+        asks: (id) => this.questions.waitsForPerson(id),
         trashed: (id) => {
           const record = this.threads.lifecycleStore.get(id)
           return Boolean(record && record.state !== 'active')
@@ -1258,8 +1272,8 @@ export class MmsProfileServices {
       browser: {
         closeBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: false }),
         forgetBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: true }),
-        resumeAsk: (tabId, askId) => this.agentBrowser.resumeParkedAsk(tabId, askId),
-        cancelAsk: (tabId, askId) => this.agentBrowser.cancelParkedAsk(tabId, askId),
+        endAsk: (tabId, askId, done) => this.agentBrowser.endParkedAsk(tabId, askId, done),
+        ownerWrote: (botId) => this.agentBrowser.personWrote((threadId) => this.personalBots?.liveBotOfThread(threadId) === botId),
         tab: (botId) => {
           const host = this.browserHostInstance
           if (!host) return undefined
@@ -1570,6 +1584,10 @@ export class MmsProfileServices {
       if (typeof payload?.threadId !== 'string' || !payload.message || !isStepMessage(payload.message)) return
       const threadId = payload.threadId
       try { personalBots.stepStarted(threadId, () => this.orchestrator.liveMessagesForSave(threadId), payload.message.activity?.kind) } catch { /* a status never fails the call */ }
+    })
+    // A bot's owner writes in its chat instead (`ownerWrote`).
+    this.orchestrator.on('thread-message', ({ threadId, message }: { threadId: string; message: ChatMessage }) => {
+      if (isPersonMessage(message) && !personalBots?.liveBotOfThread(threadId)) this.agentBrowser.personWrote((id) => id === threadId)
     })
     this.orchestrator.setBotDispatcher(personalBots)
     // The bots' side of a work's subagents: without it none starts, runs or is delivered.
@@ -2504,8 +2522,9 @@ export class MmsProfileServices {
   /**
    * Removes the copies of a thread deleted for good that live outside its folder (issue #3164): the folder each agent
    * worked in while it had no project (`Harness.releaseStandaloneWorkspaces`), the copies of files attached to it
-   * (`removeThreadAttachments`), and the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
-   * its subagents' results, notices and fork records (`forgetThreadText`).
+   * (`removeThreadAttachments`), the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
+   * its subagents' results, notices and fork records (`forgetThreadText`), and its agents' own session files
+   * (`Harness.forgetDeletedThread`).
    * Returns what could not be removed; each part is tried whatever the others did.
    */
   private async releaseDeletedThreadCopies(taskId: string): Promise<LeftBehind[]> {
@@ -2524,7 +2543,11 @@ export class MmsProfileServices {
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
-    // What each agent kept of the sessions it ran the thread in, in its own folders, goes here too (issue #683).
+    // What each agent kept of the sessions it ran the thread in, in its own folders (issue #683).
+    await remove('agent sessions', () => {
+      if (!this.harnessImpl) throw new Error('Providers are not ready yet')
+      return this.harnessImpl.forgetDeletedThread(taskId, threadSessionRefs(this.runEngine.store, taskId))
+    })
     return left
   }
 

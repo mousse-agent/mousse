@@ -34,7 +34,7 @@ import { fileWorkspaceScope } from '../stores/filesStore'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
-import { openSurface } from '../lib/surfaces'
+import { openSurface, showBrowserTab } from '../lib/surfaces'
 import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
@@ -153,6 +153,7 @@ import { ReconnectingSendNotice, ServiceLostNotice } from './ServiceLostNotice'
 import { PausedRunNotice } from '../chat/components/PausedRunNotice'
 import { ChainHoldNotice } from '../chat/components/ChainHoldNotice'
 import { SetupFailureNotice } from '../chat/components/SetupFailureNotice'
+import { THREAD_SETUP_FAILED } from '../../shared/setupFailure'
 import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
@@ -1722,7 +1723,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const refusal = boundSendRefusal(error, Boolean(expect)) ?? (targetThreadId ? unconfirmedLine(error) : undefined) ?? sendErrorLine(error)
         if (reportUnsent && !uncertain) reportUnsent(cancelled ? '' : refusal)
         // Said already: the thread's own notice has the reason and Retry (`SetupFailureNotice`).
-        const known = errorCodeOf(error) === 'folder_not_answering'
+        const known = ['folder_not_answering', THREAD_SETUP_FAILED].includes(errorCodeOf(error) ?? '')
         if (!stillVisible() && uncertain && !targetThreadId) return 'uncertain' as const
         if (!stillVisible() && !uncertain) {
           // Refused while another thread was open: it comes back in its own thread, and that is said here.
@@ -3240,6 +3241,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 onComposerSubmitsChange={setQuestionAnswerSubmits}
                 sending={questionSending?.requestId === questionsSnapshot.requestId && questionSending.sending}
                 error={questionSending?.requestId === questionsSnapshot.requestId ? questionSending.error : null}
+                onOpenTab={(tabId) => {
+                  const threadId = questionAnswerThreadId(questionsSnapshot, activeThreadId)
+                  if (threadId) void showBrowserTab(threadId, tabId)
+                }}
                 onSubmit={(answers, attachments) => {
                   const requestId = questionsSnapshot.requestId
                   const threadId = questionAnswerThreadId(questionsSnapshot, activeThreadId)

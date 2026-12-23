@@ -1,3 +1,4 @@
+import type { BotScheduleWhen } from '../../scheduleLabel'
 import type { PictureInfo } from '../../pictureInfo'
 import type { AppletReference } from '../../applets'
 import type { BotLook } from './look'
@@ -586,6 +587,12 @@ export interface BotRunItem {
   /** When it last ran and how that run ended. Absent before its first run. */
   lastAt?: string
   lastOutcome?: 'ok' | 'failed' | 'stopped'
+  /** Its repeating time, for a reminder row's "Daily 9:00 AM". Absent for one that runs once or when started. */
+  when?: BotScheduleWhen
+  /** The fixed line it says (`say`), in full. Absent for one that runs a prompt. */
+  say?: string
+  /** Who made it: the bot (its own, which its reply's row may pause or cancel), or the owner in Automations. */
+  createdBy?: 'owner' | 'bot'
 }
 
 /** One of a bot's waiting reminders (one-off, not yet said), in About → Runs. */
@@ -601,6 +608,8 @@ export interface BotReminderItem {
    * for a time alone), and `dueAt` is then when it gives up. Absent from older services.
    */
   wake?: string
+  /** The owner snoozed it from its message: theirs, which no row of the bot's cancels. */
+  snoozed?: true
 }
 
 /** About this bot. */

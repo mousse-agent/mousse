@@ -33,9 +33,8 @@ const NOTICES_KEPT = 20
 /** The request id of an account phone's approval (`account-<identity>-<endpoint>`). */
 export const ACCOUNT_REQUEST_PREFIX = 'account-'
 
-/** What Remove on an account phone reads as (the helper answers `managed_by_account`). */
-export const MANAGED_BY_ACCOUNT_TEXT =
-  'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
+/** What Remove on a device of the Mousse ID reads as (the helper answers `managed_by_account`). */
+export const MANAGED_BY_ACCOUNT_TEXT = 'This device is on your Mousse ID. Unlink it from there on the website.'
 
 /** What `account.unblock` fails with, in plain words. */
 const UNBLOCK_TEXT: Record<string, string> = {
@@ -198,8 +197,6 @@ export class EngineAccount {
   private unblocking = new Set<string>()
   /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
   private ended = new Map<string, string>()
-  /** When each request last put its card up. */
-  private raised = new Map<string, number>()
   /** A start's cards of waiting phones are still owed: shown by the first `account.pending` read that succeeds. */
   private restoreOwed = false
   /** Reads of `account.pending` that failed in a row (their cached answer stands meanwhile). */
@@ -257,7 +254,6 @@ export class EngineAccount {
     this.sharedRefused = false
     this.sharedAllow = undefined
     this.ended = new Map()
-    this.raised = new Map()
     this.restoreOwed = true
     this.failedReads = 0
     clearTimeout(this.retryTimer)
@@ -533,7 +529,6 @@ export class EngineAccount {
       const card = this.card(event)
       if (!card) return
       this.ended.delete(card.request)
-      this.raised.set(card.request, Date.now())
       this.cards.set(card.request, card)
       this.changed()
       void this.reread()
@@ -541,14 +536,8 @@ export class EngineAccount {
       const request = event.request
       const ended = this.ended.get(request)
       if (ended && ended !== 'not_now') return
-      // A phone repeats its request when its owner asks again. A computer repeats it by itself for as long as one
-      // request of its owner waits (`EngineAccess.call`), and one request is one question here.
-      const identity = identityOfRequest(request)
-      if (this.computers.some((computer) => computer.identity === identity)) {
-        const { accessAskMs, pairingRetryMs } = engineLimits()
-        if (Date.now() - (this.raised.get(request) ?? -Infinity) < accessAskMs + pairingRetryMs) return
-        this.raised.set(request, Date.now())
-      }
+      // A phone repeats its request when its owner asks again; a computer dials again by itself, which asks nothing.
+      if (this.computers.some((computer) => computer.identity === identityOfRequest(request))) return
       const card = this.cards.get(request) ?? this.waiting.find((item) => item.request === request)
       if (card) {
         this.cards.set(request, { ...card, opened: Math.max(Date.now(), (card.opened ?? 0) + 1) })

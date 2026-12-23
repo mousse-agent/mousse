@@ -144,6 +144,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
   }
   const put = (bot: BotSummary) => { fake.bots = fake.bots.map((entry) => (entry.id === bot.id ? bot : entry)); return bot }
   const detail = (botId: string): BotDetail => fake.details[botId] ?? { summary: find(botId), permissions: [], runs: [] }
+  /** Reminders cancelled here, which Undo (`restoreReminder`) brings back. */
+  const cancelledReminders = new Map<string, NonNullable<BotDetail['reminders']>[number]>()
   const record = <T>(name: string, args: unknown[], result: () => T) => { fake.calls.push([name, ...args]); return Promise.resolve().then(result) }
   let seq = 1000
   const shared: SecretShareView[] = []
@@ -300,7 +302,18 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return next
     })),
     cancelReminder: vi.fn((botId, reminderId) => record('cancelReminder', [botId, reminderId], () => {
+      const gone = (detail(botId).reminders ?? []).find((item) => item.id === reminderId)
+      if (gone) cancelledReminders.set(`${botId}\n${reminderId}`, gone)
       const next = { ...detail(botId), reminders: (detail(botId).reminders ?? []).filter((item) => item.id !== reminderId) }
+      fake.details[botId] = next
+      return next
+    })),
+    // Undo on a reminder's row: the one cancelled here waits again.
+    restoreReminder: vi.fn((botId, reminderId) => record('restoreReminder', [botId, reminderId], () => {
+      const back = cancelledReminders.get(`${botId}\n${reminderId}`)
+      if (!back) throw Object.assign(new Error('This reminder can no longer be brought back.'), { code: 'reminder_not_restored' })
+      cancelledReminders.delete(`${botId}\n${reminderId}`)
+      const next = { ...detail(botId), reminders: [...(detail(botId).reminders ?? []), back] }
       fake.details[botId] = next
       return next
     })),

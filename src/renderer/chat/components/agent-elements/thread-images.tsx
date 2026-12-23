@@ -145,21 +145,26 @@ function replyPictureFailureLine(reason: PictureFailure, computer: string): stri
   return pictureFailureLine(reason, computer);
 }
 
-/** An image file of another computer's thread a reply shows: read from there once near the view. */
+/**
+ * An image file of another computer's thread a reply shows: read from there once near the view. Its box is watched in
+ * every state, so a shown picture is checked again each time it comes back into view (`useReplyImage`).
+ */
 function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const near = useNearViewport(box);
+  // In view itself, no margin, leaving and coming back: a picture scrolled just out of view and back is checked again.
+  const inView = useNearViewport(box, 0, true);
   const frame = usePictureFrame(`${threadId}\n${messageId}\n${src}`);
-  const image = useReplyImage(threadId, messageId, src, near);
+  const image = useReplyImage(threadId, messageId, src, near, inView);
   const computer = useComputer(parseQualifiedId(threadId)?.node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const label = alt?.trim() || fileNameOf(path);
   const [brokenUrl, setBrokenUrl] = useState<string>();
   if (image.step === "ready" && brokenUrl !== image.url) {
-    return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
+    return <PictureFrame state="shown" style={frame.style} label={label} boxRef={setBox}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
   }
   if (image.step === "ready" || image.step === "failed") {
     const why = image.step === "failed" ? replyPictureFailureLine(image.reason, computer) : undefined;
-    return <PictureFrame state="failed" style={frame.style} label={label}><PictureNotShown label={label} title={path} why={why} /></PictureFrame>;
+    return <PictureFrame state="failed" style={frame.style} label={label} boxRef={setBox}><PictureNotShown label={label} title={path} why={why} /></PictureFrame>;
   }
   return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }

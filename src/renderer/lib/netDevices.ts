@@ -2,6 +2,7 @@ import type { NetStatus, NodeCapability, NodeId } from '../../shared/net'
 import type { AgentReach, BotLevel, BridgeAccessMine,BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, SshRecordView } from '../../shared/net/local'
 import type { PlatformRequestMethod } from '../../shared/platform'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
+import type { AccessThere } from '../../shared/netEngine/deviceAccess'
 import type { TransportManifest } from '../../mms/net/contracts'
 import { formatAgo } from './formatAgo'
 import { serviceFailureLine } from './errorText'
@@ -54,6 +55,8 @@ export interface Device {
    * it has (row or push) and derives `state` and `lastSeenAt` from it.
    */
   computerStatus?: ComputerStatus
+  /** A computer of the new networking: what this computer may do there (`netEngine.status`). */
+  there?: AccessThere
   /** True for a device on an older version, including one too old to report its version. */
   olderThanThis?: boolean
   /** True for a device on a newer version than this computer. */

@@ -1,12 +1,15 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getMousseHomeDir } from '../src/mms/data/paths'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
+import { withCheckoutSlot } from '../src/mms/worktree/checkoutSlots'
 import { createIsolatedMousseHome } from './setup/isolatedMousseHome'
 
 describe('Vitest default Mousse home', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
   it('routes a default provider store to disposable test data', async () => {
     const home = getMousseHomeDir()
     expect(home).not.toBe(join(homedir(), '.mousse'))
@@ -18,6 +21,19 @@ describe('Vitest default Mousse home', () => {
     } finally {
       service.stop()
     }
+  })
+
+  it("keeps a test's checkout lock out of the temporary folder, where the installed Mousse has its own", async () => {
+    const home = getMousseHomeDir()
+    const temporary = join(home, 'shared-temporary-folder')
+    mkdirSync(temporary)
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, temporary)
+    await withCheckoutSlot(home, async () => undefined)
+    expect(readdirSync(temporary)).toEqual([])
+    // As the app runs, without the test home's setting.
+    vi.stubEnv('MOUSSE_CHECKOUT_SLOTS_DIR', undefined)
+    await withCheckoutSlot(home, async () => undefined)
+    expect(readdirSync(temporary)).toEqual([expect.stringMatching(/^mousse-checkout-slots-[0-9a-f]{16}$/)])
   })
 
   it('replaces inherited app data, preserves explicit fixtures and cleans up only its owned directory', () => {

@@ -50,6 +50,8 @@ import { routedNetMethod } from '../../shared/bridge/routed'
 import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
 import type { Channel } from '../netEngine/session/transport'
 import { LiveViews } from './live/LiveViews'
+import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
+import type { PtyUse } from '../terminals/PtyManager'
 import { liveSources } from './live/sources'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
 import { DeviceRegistry } from '../netEngine/store'
@@ -295,10 +297,10 @@ export class BridgeProfileService {
         services.browserHost.sendInput(threadId, tabId, version, input, { signal, ...(focus !== undefined ? { focus } : {}) }),
       capture: (threadId, tabId, signal) => services.browserHost.captureFrame(threadId, tabId, { signal }),
       // A person's tab operations and address bar from another device, under their hold's rules (`LegacyBrowsers`).
-      open: (threadId, url, signal) => services.browserHost.openTab(threadId, { signal, ...(url ? { url } : {}) }),
+      open: (threadId, url, signal) => services.browserHost.openTab(threadId, { openedBy: 'person', signal, ...(url ? { url } : {}) }),
       close: (threadId, tabId, signal) => services.browserHost.closeTab(threadId, tabId, { signal }),
       personClosed: (threadId, tabId, runId) => services.browserHost.notifyPersonClosed(threadId, tabId, runId),
-      navigate: (threadId, tabId, version, to, signal) => services.browserHost.navigate(threadId, tabId, version, to, { signal }),
+      navigate: async (threadId, tabId, version, to, signal) => { await services.browserHost.navigate(threadId, tabId, version, to, { signal }) },
       setPageSize: (threadId, tabId, page, signal) => services.browserHost.setPageSize(threadId, tabId, page, { signal })
     }
     // Its threads' browsers, watched and used from the user's other computers and its phones under the routed checks.
@@ -509,9 +511,18 @@ export class BridgeProfileService {
       source: liveSources(services, rt.policy),
       admit: async (subject, reader) => {
         if (subject.kind === 'terminal') await routes.admitTerminalView(reader, subject)
+      },
+      left: (subject, reader) => {
+        if (subject.kind === 'terminal') services.ptyManager.left(subject.ptyId!, reader)
       }
     })
     this.views = views
+    // A device's call may arrive after it let go of the terminal: it has the terminal only as long as it reads it.
+    const terminalUsed = ({ ptyId, threadId, used, moved }: PtyUse): void => {
+      const botId = terminalOwnerBot(threadId)
+      if (used && moved) views.leaves({ kind: 'terminal', ...(botId === undefined ? { threadId } : { botId }), ptyId }, used as NodeId)
+    }
+    services.ptyManager.on('used', terminalUsed)
     this.admitLiveView = (caller, subject) => {
       if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(caller, subject)
       const { node } = caller
@@ -537,6 +548,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       for (const off of offViews) off()
       services.personalBots?.events.off('changed', recheckViews)
+      services.ptyManager.off('used', terminalUsed)
       views.close()
     })
     this.hub = new BridgeHub({

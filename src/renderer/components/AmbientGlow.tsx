@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { useAppStore } from '../stores/appStore'
+import { watchOffscreen } from '../lib/offscreenMotion'
 
 /**
  * The empty thread's glow (ambient-glow.css): a box pinned to the composer that holds the two wave layers.
- * While the window is hidden, minimised or not focused, or the search palette covers the chat, it marks the
- * chat data-ambient-rest, which holds the glow, the composer's rim and the logo's swirl and liquid where they are and
- * drops the waves' will-change, so their layers can be let go. An unfocused window then draws nothing, and
- * the palette's full-window blur is not drawn again on every frame of the glow. It also rests after
+ * While no one can see it (lib/offscreenMotion.ts: the window hidden or not focused, or a dialog, the search palette or
+ * first-run setup over the chat), it marks the chat data-ambient-rest, which holds the glow, the composer's rim and the
+ * logo's swirl and liquid where they are and drops the waves' will-change, so their layers can be let go. An unfocused
+ * window then draws nothing, and a dialog's full-window blur is not drawn again on every frame of the glow. It also rests after
  * IDLE_REST_MS without pointer or keyboard input, so a focused window left on an empty thread stops drawing;
  * the next input starts it again.
  */
@@ -26,12 +26,13 @@ export function AmbientGlow({ since }: { since?: number } = {}) {
   }, [since])
 
   useEffect(() => {
-    const chat = ref.current?.closest('.chat--empty')
-    if (!chat) return
+    const glow = ref.current
+    const chat = glow?.closest('.chat--empty')
+    if (!glow || !chat) return
     let idle = false
+    let unseen = false
     let idleTimer: ReturnType<typeof setTimeout> | undefined
-    const update = () =>
-      chat.toggleAttribute('data-ambient-rest', idle || document.hidden || !document.hasFocus() || useAppStore.getState().paletteOpen)
+    const update = () => chat.toggleAttribute('data-ambient-rest', idle || unseen)
     const startIdleTimer = () => {
       clearTimeout(idleTimer)
       idleTimer = setTimeout(() => { idle = true; update() }, IDLE_REST_MS)
@@ -43,19 +44,11 @@ export function AmbientGlow({ since }: { since?: number } = {}) {
     update()
     startIdleTimer()
     for (const name of ACTIVITY_EVENTS) window.addEventListener(name, onActivity, { capture: true, passive: true })
-    window.addEventListener('focus', update)
-    window.addEventListener('blur', update)
-    document.addEventListener('visibilitychange', update)
-    const unsubscribe = useAppStore.subscribe((state, previous) => {
-      if (state.paletteOpen !== previous.paletteOpen) update()
-    })
+    const unwatch = watchOffscreen(glow, (offscreen) => { unseen = offscreen; update() })
     return () => {
       clearTimeout(idleTimer)
       for (const name of ACTIVITY_EVENTS) window.removeEventListener(name, onActivity, { capture: true })
-      unsubscribe()
-      window.removeEventListener('focus', update)
-      window.removeEventListener('blur', update)
-      document.removeEventListener('visibilitychange', update)
+      unwatch()
       chat.removeAttribute('data-ambient-rest')
     }
   }, [])

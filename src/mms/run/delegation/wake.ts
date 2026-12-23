@@ -403,8 +403,8 @@ export function wakeThreads(
 
 /**
  * The rows that join a live run now. Only native steer joins it without cancelling in-flight work, so notices steer
- * only then, all together or not at all. A person's answer to an open question is the person's own words: it joins the
- * run as their steer would, also on a provider that steers by restarting its reply (the restart waits for a running
+ * only then, all together or not at all. A person's answer to an open question (or the end of the tab it asked about) is
+ * the person's own doing: it joins the run as their steer would, also on a provider that steers by restarting its reply (the restart waits for a running
  * tool), and it does not wait for notices that cannot steer.
  */
 function steeredRows(rows: InboxRecord[], strategy: ReturnType<typeof steerStrategy>, delegations: Delegations): InboxRecord[] {

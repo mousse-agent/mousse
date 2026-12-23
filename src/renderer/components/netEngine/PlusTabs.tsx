@@ -70,7 +70,6 @@ export function UsagePage({ plus }: PlusApi) {
 export function DevicesPage({ status, plus, busy, call }: PlusApi) {
   const [advanced, setAdvanced] = useState(false)
   const devices = plusDevices(status)
-  const { automaticComputers } = status
   const acceptShared = status.account?.acceptShared
   return (
     <>
@@ -86,23 +85,13 @@ export function DevicesPage({ status, plus, busy, call }: PlusApi) {
         ))}
       </div>
       <div className="plus-row plus-row-foot">
-        {(automaticComputers !== undefined || acceptShared !== undefined) && (
+        {acceptShared !== undefined && (
           <button type="button" className="dp-text plus-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
             <ChevronRight size={13} aria-hidden="true" /> Advanced
           </button>
         )}
         <OnWebsite onClick={() => openPlusDevices(plus)}>Unlink a device</OnWebsite>
       </div>
-      {advanced && automaticComputers !== undefined && (
-        <Row title="My computers connect by themselves" text={automaticComputers ? 'New ones can work on threads here' : 'Only threads of computers you paired or turned on show here'}>
-          <Switch
-            checked={automaticComputers}
-            label="My computers connect by themselves"
-            disabled={busy}
-            onChange={(on) => void call('netEngine.account.automaticComputers', { on })}
-          />
-        </Row>
-      )}
       {advanced && acceptShared !== undefined && (
         <Row title="One yes for a phone counts everywhere" text="Say yes on one computer, the rest accept it too">
           <Switch

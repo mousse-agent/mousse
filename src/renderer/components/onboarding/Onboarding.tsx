@@ -10,6 +10,7 @@ import welcomeArt from '../../assets/onboarding/welcome.webp'
 import { isThreadStarted } from '../../../shared/threadTitle'
 import { runWithToast } from '../../lib/actionToast'
 import { Check, ChevronLeft, FolderOpen, GitFork, KeyRound, Smartphone } from '../../lib/icons'
+import { coverMotion } from '../../lib/offscreenMotion'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { DEVICE_SCOPE, sortInstances, useProviderSnapshots, watchPendingSignIn, type ProviderSnapshotsView } from '../../lib/providerSnapshots'
 import { ProviderIcon } from '../../lib/providerIcons'
@@ -171,7 +172,7 @@ function Onboarding() {
     body.current?.querySelector<HTMLElement>('.onb-title')?.focus({ preventScroll: true })
   }, [step])
   return (
-    <section className="onb-page settings-scope overlay-page" aria-label="Set up Mousse">
+    <section ref={coverMotion} className="onb-page settings-scope overlay-page" aria-label="Set up Mousse">
       <header className="overlay-titlebar overlay-page-drag-header onb-titlebar">
         <MousseLogoOutline className="onb-titlebar-logo" />
         <h1>Set up Mousse</h1>

@@ -75,7 +75,7 @@ export function RunInterruptedNotice({ onContinue, uncertain, onContinueUncertai
   const tools = uncertain?.tools.length ? uncertain.tools.join(', ') : 'unknown tools'
   const detail = `May have run without a result: ${tools}. Check before continuing.`
   return <div className="chat-run-interrupted" role="status">
-    <span className="chat-run-interrupted-label">
+    <span className="chat-run-interrupted-label" data-failed={failed ? '' : undefined}>
       <X size={12} strokeWidth={1.8} aria-hidden="true" />
       {failed ? <span className="chat-run-interrupted-failed">Couldn't continue: {failed}</span> : <span>Run interrupted</span>}
       {uncertain && <span title={detail}>May have run: {tools}</span>}

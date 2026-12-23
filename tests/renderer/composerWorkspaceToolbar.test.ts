@@ -9,6 +9,7 @@ import type { ComposerWorkspace } from '../../src/renderer/lib/newThread'
 import type { NodeId } from '../../src/shared/net'
 import type { Project } from '../../src/shared/types'
 import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
+import { takePendingDevice } from '../../src/renderer/lib/settingsNavigation'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -381,6 +382,21 @@ describe('new thread settings row', () => {
     expect(computerButton()!.textContent).toBe('Studio Mac')
     expect(computerButton()!.getAttribute('aria-haspopup')).toBe('menu')
     expect(host.querySelector('[aria-label="Runs on this computer"]')).toBeNull()
+  })
+
+  it('names a computer that gives this one no access, and a press opens its card, where it can be asked', () => {
+    const onSelect = vi.fn()
+    const there = { kind: 'level', level: 'none', lower: [], raise: ['work'], ask: { state: 'none' } } as const
+    const mini: Device = { ...computer('n-mini', 'Mac mini'), there: { ...there, lower: [], raise: ['work'] } }
+    renderSettings({ worktreeEnabled: false }, { ...deviceProps([mini]), onSelect })
+    act(() => computerButton()!.click())
+    const row = document.querySelector<HTMLButtonElement>('[role="menu"][aria-label="Run on"] [data-node="n-mini"]')!
+    expect(row.textContent).toBe('Mac miniNo access')
+    expect(row.disabled).toBe(false)
+    act(() => row.click())
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="menu"][aria-label="Run on"]')).toBeNull()
+    expect(takePendingDevice()).toBe('n-mini')
   })
 
   it('with a project, lists only the computers that have it, then Add to machine', () => {
