@@ -5,6 +5,9 @@ import type { MovedCommandEvent } from '../../driver'
 /** A command that started in the foreground and went on in the background. */
 interface Moved {
   callId: string
+  command: string
+  /** When the agent asked for it (ms). */
+  startedAt: number
   /** Its end was reported; `runId` names that end in the result of the turn Claude Code starts for it. */
   end?: { status: string; runId?: string }
   /** The run whose next request holds the end (`carry`). */
@@ -12,6 +15,12 @@ interface Moved {
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+
+/** The end a turn Claude Code started itself was for, as its result names it. */
+const endRunOf = (result: SDKResultMessage): string | undefined => {
+  const origin = (result as { origin?: unknown }).origin
+  return isRecord(origin) && origin.kind === 'task-notification' && typeof origin.runId === 'string' ? origin.runId : undefined
+}
 
 /**
  * The commands of one Claude process that were moved to the background while the agent waited for them, whoever moved
@@ -26,12 +35,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 export class MovedCommands {
   private readonly commands = new Map<string, Moved>()
   /** The main turn's foreground commands without a result yet, by call id. Never cut short: a lost one is never told. */
-  private readonly calls = new Map<string, string>()
+  private readonly calls = new Map<string, { command: string; startedAt: number }>()
   private timer: ReturnType<typeof setTimeout> | undefined
 
   constructor(
-    private readonly report: (event: MovedCommandEvent) => void,
-    /** A turn runs on the process now: it may still tell the agent. */
+    /** `taskId`: Claude Code's own name for the command's task. */
+    private readonly report: (event: MovedCommandEvent, taskId: string) => void,
+    /** Claude Code runs a turn now: it may still tell the agent. */
     private readonly busy: () => boolean,
     /** How long Claude Code may take to start its own turn for an end. */
     private readonly deadlineMs: number
@@ -44,19 +54,19 @@ export class MovedCommands {
     if (message.type === 'assistant') {
       for (const block of message.message.content) {
         if (block.type !== 'tool_use' || !isRecord(block.input) || typeof block.input.command !== 'string') continue
-        if (block.input.run_in_background !== true) this.calls.set(block.id, providerTaskCommand(block.input.command) ?? '')
+        if (block.input.run_in_background !== true) this.calls.set(block.id, { command: providerTaskCommand(block.input.command) ?? '', startedAt: Date.now() })
       }
       return
     }
     const calls = message.message.content.flatMap((block) => (block.type === 'tool_result' ? [block.tool_use_id] : []))
-    const command = calls.length === 1 ? this.calls.get(calls[0]!) : undefined
+    const call = calls.length === 1 ? this.calls.get(calls[0]!) : undefined
     for (const callId of calls) this.calls.delete(callId)
     const result = (message as { tool_use_result?: unknown }).tool_use_result
     if (!isRecord(result) || typeof result.backgroundTaskId !== 'string' || typeof result.backgroundOutputPath !== 'string') return
     // `tool_use_result` belongs to one call: with several results in the message nothing says which.
-    if (command === undefined || this.commands.has(result.backgroundTaskId)) return
-    this.commands.set(result.backgroundTaskId, { callId: calls[0]! })
-    this.report({ kind: 'moved', taskId: result.backgroundTaskId, callId: calls[0]!, command, outputFile: result.backgroundOutputPath })
+    if (!call || this.commands.has(result.backgroundTaskId)) return
+    this.commands.set(result.backgroundTaskId, { callId: calls[0]!, ...call })
+    this.report({ kind: 'moved', taskId: result.backgroundTaskId, callId: calls[0]!, command: call.command, outputFile: result.backgroundOutputPath }, result.backgroundTaskId)
   }
 
   ended(taskId: string, status: string, runId?: string): void {
@@ -64,6 +74,19 @@ export class MovedCommands {
     if (!moved || moved.end) return
     moved.end = { status, ...(runId ? { runId } : {}) }
     if (status !== 'stopped') this.arm()
+  }
+
+  /**
+   * What a reply still waits for: a command that runs and started less than `holdMs` ago, or one whose end Claude Code
+   * is about to tell the agent. A stopped one gets no turn, so nothing waits for it. `until`: when a running one is
+   * waited for no longer; the wait for an end that nobody tells is over when it is handed to Mousse (`left`).
+   */
+  awaited(holdMs: number): { command: string; until?: number } | undefined {
+    const now = Date.now()
+    const running = [...this.commands.values()].filter((moved) => !moved.end && moved.startedAt + holdMs > now)
+    if (running.length) return { command: running[0]!.command, until: Math.max(...running.map((moved) => moved.startedAt + holdMs)) }
+    const ended = [...this.commands.values()].find((moved) => moved.end && moved.end.status !== 'stopped')
+    return ended && { command: ended.command }
   }
 
   /** `run`'s next request holds every end that came so far; `only: 'stopped'` for a prompt, which brings just those. */
@@ -87,9 +110,14 @@ export class MovedCommands {
     // A turn is over only once its calls have their results: one left here never gets any.
     this.calls.clear()
     if (result.subtype !== 'success' || result.is_error || !(result.num_turns > 0)) return
-    const origin = (result as { origin?: unknown }).origin
-    const runId = isRecord(origin) && origin.kind === 'task-notification' ? origin.runId : undefined
-    if (typeof runId === 'string') this.told((moved) => moved.end?.runId === runId)
+    const runId = endRunOf(result)
+    if (runId) this.told((moved) => moved.end?.runId === runId)
+  }
+
+  /** A message cut the turn that told an end: the end stays in the conversation, so `run`'s next request holds it. */
+  cut(result: SDKResultMessage, run: object): void {
+    const runId = endRunOf(result)
+    if (runId) for (const moved of this.commands.values()) if (moved.end?.runId === runId) moved.carrier = run
   }
 
   /** A cancel dropped every notice Claude Code still had queued. */
@@ -108,7 +136,7 @@ export class MovedCommands {
     for (const [taskId, moved] of this.commands)
       if (which(moved)) {
         this.commands.delete(taskId)
-        this.report({ kind: 'told', callId: moved.callId })
+        this.report({ kind: 'told', callId: moved.callId }, taskId)
       }
   }
 
@@ -116,7 +144,7 @@ export class MovedCommands {
     for (const [taskId, moved] of this.commands)
       if (which(moved)) {
         this.commands.delete(taskId)
-        this.report({ kind: 'left', callId: moved.callId, ...(stopped && !moved.end ? { stopped: true as const } : {}) })
+        this.report({ kind: 'left', callId: moved.callId, ...(stopped && !moved.end ? { stopped: true as const } : {}) }, taskId)
       }
   }
 

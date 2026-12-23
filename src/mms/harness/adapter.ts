@@ -176,6 +176,9 @@ export interface TurnInput {
   signal: AbortSignal
 }
 
+/** See `TurnSink.status`. */
+export type TurnStatus = 'waiting' | 'reasoning' | { command: string }
+
 /**
  * Where an adapter reports what happened during a turn. The orchestrator forwards these into its
  * transcript and stream emitters; adapters never touch transcript state directly.
@@ -201,9 +204,10 @@ export interface TurnSink {
   sessionKept?(): void
   /**
    * What the provider is doing while it shows nothing: `waiting`, it has the request; `reasoning`, the model reasons
-   * and has shown none of it yet. Output (`progress`) ends either.
+   * and has shown none of it yet; `command`, the agent is done until that command, which went on in the background, ends
+   * (`waiting` then says something goes on). Output (`progress`) ends each.
    */
-  status?(status: 'waiting' | 'reasoning'): void
+  status?(status: TurnStatus): void
   /**
    * A person is asked about the call `callId` (an approval or a question), and it waits for them; `false` once they
    * answered or the ask ended. While one waits, nothing is delivered into the turn (`DeliveryController`).

@@ -18993,8 +18993,11 @@ export class OrchestratorService extends EventEmitter {
           endRetries('recovered')
         },
         status: (status) => {
-          // A runtime may name its session again once it writes; waiting is only before output.
-          if (status === 'waiting' && this.turnStates.get(session.threadId)?.phase !== 'thinking') return
+          if (typeof status === 'object') return this.setTurnStep(session.threadId, { kind: 'command', command: status.command })
+          // A runtime may name its session again once it writes; waiting is only before output, or once a command the
+          // reply waited for is over.
+          const state = this.turnStates.get(session.threadId)
+          if (status === 'waiting' && state?.phase !== 'thinking' && state?.step?.kind !== 'command') return
           this.setTurnStep(session.threadId, { kind: status })
         },
         // Usage statistics, as each runtime reports them; an automation run's turn adds it to the run in the inbox.

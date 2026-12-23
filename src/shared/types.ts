@@ -2181,6 +2181,8 @@ export type TurnStep =
   | { kind: 'waiting' }
   /** The model reasons and has shown none of it yet. */
   | { kind: 'reasoning' }
+  /** The agent has nothing more to do until `command`, which went on in the background, has ended. */
+  | { kind: 'command'; command: string }
   /**
    * A failed provider request is tried again: attempt `attempt` (of `maxAttempts`), `delayMs` after the step was sent.
    * A wait, not a time: a window on another computer counts it down on its own clock. `noResponse`: the provider sent

@@ -1,7 +1,7 @@
 /**
  * A command that went on in the background while the agent waited for it, as Claude Code does itself at a command's time
- * limit (SPEC §12.9): its row gets the real exit code and output, and the agent is told how it ended also when Claude Code
- * cannot (a Stop, a crash, a restart). A real orchestrator, run engine, run database and Claude adapter; only the Claude
+ * limit (SPEC §12.9): the reply stays open for it and says so, its row gets the real exit code and output, and the agent is
+ * told how it ended also when Claude Code cannot (a Stop, a crash, a restart). A real orchestrator, run engine, run database and Claude adapter; only the Claude
  * Code process is replaced (`FakeClaudeCli`), writing what the real one writes.
  */
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -28,7 +28,7 @@ describe('a command that went on in the background', () => {
     home = undefined
   })
 
-  /** A daemon whose Claude answers every prompt but the first: that one runs `npm test`, which moves, and the reply ends. */
+  /** A daemon whose Claude answers every prompt but the first: that one runs `npm test`, which moves, and the reply waits for it. */
   const daemon = (dir: string, pid: number, reap: () => Promise<'ended' | 'killed' | 'survived'> = async () => 'ended') => {
     const binary = join(dir, 'claude')
     const cli = new FakeClaudeCli()
@@ -37,7 +37,7 @@ describe('a command that went on in the background', () => {
     const output = join(dir, 'task.output')
     cli.reply = (message, claude) => {
       const uuid = String(message.uuid)
-      if (!claude.text(claude.inputs.length - 1).includes('run the tests')) return claude.emit(messageStart(uuid), textDelta('Answered.'), resultFrame({ uuids: [uuid] }))
+      if (!/\brun the tests\W*$/.test(claude.text(claude.inputs.length - 1))) return claude.emit(messageStart(uuid), textDelta('Answered.'), resultFrame({ uuids: [uuid] }))
       claude.emit(
         messageStart(uuid),
         toolStart('c1', 'Bash'),
@@ -79,8 +79,21 @@ describe('a command that went on in the background', () => {
     const d = daemon(home, 1, reap)
     const thread = d.store.createThread('Tests')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    await d.orch.send('run the tests', false, { threadId: thread.id, clientRequestId: 'turn-1' })
-    return { d, id: thread.id, output, write: (text: string) => appendFileSync(output, text) }
+    const done = d.orch.send('run the tests', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    done.catch(() => undefined)
+    const waits = () => d.orch.getTurnState(thread.id).step?.kind === 'command'
+    await waitFor(waits, 'the reply to wait for the command')
+    /** Claude Code reports the end and starts its own turn for it. */
+    const end = () => d.cli.last.emit(
+      roster(),
+      { ...notification('t1', 'failed'), summary: 'Background command "npm test" failed with exit code 1', tool_use_id: 'c1', run_id: 'r1', output_file: output },
+      messageStart(),
+      { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, parent_tool_use_id: null },
+      textDelta('One test failed.'),
+      { ...resultFrame(), origin: { kind: 'task-notification', runId: 'r1' } }
+    )
+    const replies = () => d.orch.getMessages(thread.id).filter((message) => message.role === 'assistant').map((message) => message.content)
+    return { d, id: thread.id, output, done, waits, end, replies, write: (text: string) => appendFileSync(output, text) }
   }
   type Daemon = ReturnType<typeof daemon>
   const row = (d: Daemon, id: string) => {
@@ -96,19 +109,13 @@ describe('a command that went on in the background', () => {
   }
   const line = (how: string, output: string) => `- npm test: ${how}. Output: ${output}`
 
-  it('ends after the reply: the row shows its exit code and output without secrets, and once Claude Code told the agent, Mousse does not', async () => {
+  it('ends while the reply waits: the row shows its exit code and output without secrets, and once Claude Code told the agent, Mousse does not', async () => {
     const w = await start()
     w.d.orch.setSecrets({ tools: {} as never, masker: () => (text) => text.replaceAll('hunter2', '[secret]') })
     expect(row(w.d, w.id)).toMatchObject({ status: 'done', summary: 'Running in the background', exitCode: undefined })
     w.write('password hunter2 refused\n\n[exited with code 1]\n')
-    w.d.cli.last.emit(
-      roster(),
-      { ...notification('t1', 'failed'), summary: 'Background command "npm test" failed with exit code 1', tool_use_id: 'c1', run_id: 'r1', output_file: w.output },
-      messageStart(),
-      textDelta('One test failed.'),
-      { ...resultFrame(), origin: { kind: 'task-notification', runId: 'r1' } }
-    )
-    await waitFor(() => w.d.orch.getMessages(w.id).some((message) => message.content === 'One test failed.') && !w.d.orch.isActiveTurnRunning(w.id), 'the reply to the end')
+    w.end()
+    await w.done
     expect(row(w.d, w.id)).toEqual({ status: 'failed', summary: 'Background command "npm test" failed with exit code 1', exitCode: 1, output: 'test 1 ok\npassword [secret] refused\n', interruptedBy: undefined })
     expect(await next(w.d, w.id)).toBe('next')
   })
@@ -129,6 +136,26 @@ describe('a command that went on in the background', () => {
     expect(row(w.d, w.id)).toMatchObject({ status: 'failed', exitCode: 1, output: 'test 1 ok\ntest 2 failed\n' })
   })
 
+  it('the reply says what it waits for, takes a message at once, and answers both in one reply', async () => {
+    const w = await start()
+    expect(w.d.orch.getTurnState(w.id)).toMatchObject({ step: { kind: 'command', command: 'npm test' } })
+    const answer = w.d.cli.reply!
+    w.d.cli.reply = undefined
+    expect(w.d.orch.steerThreadOrEnqueue(w.id, 'also the README', { source: 'gui-steer' })).toMatchObject({ steered: true })
+    await waitFor(() => w.d.cli.last.inputs.length === 2, 'the message to reach the agent')
+    expect(w.d.orch.getTurnState(w.id).step).toEqual({ kind: 'waiting' })
+    answer(w.d.cli.last.inputs[1]!, w.d.cli.last)
+    await waitFor(() => w.d.orch.getMessages(w.id).some((message) => message.content === 'Answered.') && w.waits(), 'the reply to wait again')
+    expect(w.d.orch.getMessages(w.id).filter((message) => message.role === 'user').map((message) => message.content)).toEqual(['run the tests', 'also the README'])
+    w.write('\n[exited with code 1]\n')
+    w.end()
+    await w.done
+    expect(w.replies()).toEqual(['The tests still run.', 'Answered.\n\nOne test failed.'])
+    expect(w.d.orch.getTurnState(w.id).step).toBeUndefined()
+    const turns = new Set(w.d.orch.getMessages(w.id).map((message) => message.turnId))
+    expect(turns.size).toBe(1)
+  })
+
   it.each([
     ['still ran', '', 'was stopped before it finished', { status: 'interrupted', summary: 'Stopped', interruptedBy: 'stop' }],
     // Seen on the real Claude Code: resumed, it told its model that this command "didn't finish".
@@ -137,6 +164,7 @@ describe('a command that went on in the background', () => {
     const w = await start()
     w.write(written)
     await w.d.orch.stopThread(w.id, 'user')
+    await w.done.catch(() => undefined)
     await waitFor(() => w.d.cli.last.closed, 'Claude Code to close')
     expect(row(w.d, w.id)).toMatchObject(shown)
     const prompt = await next(w.d, w.id)
@@ -165,6 +193,7 @@ describe('a command that went on in the background', () => {
   it('a prompt the model never answered does not count: the next one tells it again', async () => {
     const w = await start()
     await w.d.orch.stopThread(w.id, 'user')
+    await w.done.catch(() => undefined)
     const reply = w.d.cli.reply
     w.d.cli.reply = (message, claude) => claude.emit(resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
     await w.d.orch.send('next', false, { threadId: w.id, clientRequestId: 'refused' }).catch(() => undefined)
@@ -188,6 +217,7 @@ describe('a command that went on in the background', () => {
   it('Stop cannot end Claude Code: the next prompt does not claim that the command was stopped', async () => {
     const w = await start(async () => 'survived')
     await w.d.orch.stopThread(w.id, 'user').catch(() => undefined)
+    await w.done.catch(() => undefined)
     await waitFor(() => w.d.cli.last.closed, 'Claude Code to close')
     expect(await next(w.d, w.id)).toContain(line('no end was recorded, so it may have been cut off or still run', w.output))
   })
@@ -223,6 +253,7 @@ describe('a command that went on in the background', () => {
   it('commands of an agent that uses a task id again and writes no output file are each told', async () => {
     const w = await start()
     await w.d.orch.stopThread(w.id, 'user')
+    await w.done.catch(() => undefined)
     await next(w.d, w.id)
     const commands = w.d.engine.movedCommands
     commands.record(w.id, { callId: 'a', taskId: '1', command: 'make lint' })
@@ -239,6 +270,7 @@ describe('a command that went on in the background', () => {
   it("the prompt hides the thread's secrets in the command it names", async () => {
     const w = await start()
     await w.d.orch.stopThread(w.id, 'user')
+    await w.done.catch(() => undefined)
     w.d.orch.setSecrets({ tools: {} as never, masker: () => (text) => text.replaceAll('npm test', '[secret]') })
     const prompt = await next(w.d, w.id)
     expect(prompt).toContain('- [secret]: was stopped before it finished')

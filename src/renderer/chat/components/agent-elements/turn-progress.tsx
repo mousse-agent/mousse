@@ -59,6 +59,7 @@ export type TurnProgressKind =
   | "starting"
   | "preparing"
   | "waiting"
+  | "command"
   | "thinking"
   | "writing"
   | "preparing-tool"
@@ -144,13 +145,15 @@ function isNestedCall(part: Part): boolean {
 const FILE_TYPES = new Set(["tool-Read", "tool-Edit", "tool-MultiEdit", "tool-Write", "tool-NotebookEdit"]);
 const EDIT_TYPES = new Set(["tool-Edit", "tool-MultiEdit", "tool-Write", "tool-NotebookEdit"]);
 
+function shortCommand(command: string): string {
+  const line = commandLabel(command);
+  return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+}
+
 /** What a call works on, in a few words: a command as run (no shell wrapper), a file's name, a query. */
 function callDetail(part: Part & { type: string }): string | undefined {
   const input = part.input && typeof part.input === "object" ? (part.input as Record<string, unknown>) : undefined;
-  if (part.type === "tool-Bash" && typeof input?.command === "string" && input.command.trim()) {
-    const line = commandLabel(input.command);
-    return line.length > 120 ? `${line.slice(0, 117)}…` : line;
-  }
+  if (part.type === "tool-Bash" && typeof input?.command === "string" && input.command.trim()) return shortCommand(input.command);
   if (FILE_TYPES.has(part.type)) {
     const path = input?.file_path ?? input?.path ?? input?.notebook_path;
     if (typeof path === "string" && path.trim()) return path.trim().split(/[\\/]/).pop();
@@ -333,6 +336,12 @@ function describeProgress({ state, messages, stepSince, awaitingSubagents, spawn
     return seconds > 0
       ? { kind: "retrying", label: `Retrying in ${seconds}s…`, title, until }
       : { kind: "retrying", label: "Retrying…", title };
+  }
+
+  // The agent is done for now, and the reply stays open for a command that went on in the background.
+  if (step?.kind === "command") {
+    const command = shortCommand(step.command);
+    return { kind: "command", label: "Waiting for", detail: command || "a command", title: "The reply goes on when it ends. A message goes in at once." };
   }
 
   // Subagents still starting have no card yet: the line stands for them until each has a name and a task.
