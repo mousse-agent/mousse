@@ -54,6 +54,13 @@ describe('bot method params', () => {
   const bad = (method: RemoteBotMethod, params: unknown) =>
     expect(() => validateRemoteBotParams(method, params)).toThrow(NetError)
 
+  it('a thread\'s message says only that its turn is held as a webhook\'s, or nothing', () => {
+    const message = { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' }
+    expect(validateRemoteBotParams('bots.threadMessage.send', message)).toBeTruthy()
+    expect(validateRemoteBotParams('bots.threadMessage.send', { ...message, webhookRooted: true })).toBeTruthy()
+    for (const webhookRooted of [false, 'unknown']) bad('bots.threadMessage.send', { ...message, webhookRooted })
+  })
+
   it('names a picture a message shows anywhere on the bot’s computer as one plain place, read back as that message and path alone', () => {
     // Each row: the path as a message shows it, and whether it can be named.
     const paths: Array<[string, boolean]> = [
@@ -301,6 +308,7 @@ describe('the bot level of the calling device', () => {
       'bots.update': { botId: BOT, name: 'Pip' },
       'bots.reminders.snooze': { botId: BOT, messageId: 'm1', choice: '10m' },
       'bots.chat.react': { botId: BOT, messageId: 'm1', emoji: '👍' },
+      'bots.settings.undo': { botId: BOT, messageId: 'm1', window: 'person' },
       'bots.chat.webPicture': { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png' },
       'bots.reminders.cancel': { botId: BOT, reminderId: 'rem_00000000-0000-0000-0000-000000000000' },
       'bots.schedules.remove': { botId: BOT, scheduleId: 'daily' },
@@ -344,7 +352,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.chat.typing', 'bots.questions.answer', 'bots.questions.skip', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.view', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.chat.typing', 'bots.questions.answer', 'bots.questions.skip', 'bots.reminders.snooze', 'bots.chat.react', 'bots.settings.undo', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.view', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
@@ -581,7 +589,6 @@ function listsServices(bots: unknown): ListsServices {
     threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => ({}) }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
-    platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },
     personalBots: bots
   } as unknown as ListsServices
 }

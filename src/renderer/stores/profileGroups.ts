@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
+import { groupAnswerText, type GroupAnswer } from '../../shared/groupQuestions'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
 import { GROUP_CACHED, GROUP_SEND_MENTIONS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
@@ -70,6 +71,8 @@ function conversation(
     // `full`: the client already watches as many Groups as it can.
     live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
+  /** Answers on their way or whose delivery is unknown: the same answer again reuses its message ID, so it posts once. */
+  const answering = new Map<string, string>()
   function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>) {
     const next = new Map(store.getState().history)
     next.delete(id)
@@ -392,6 +395,28 @@ function conversation(
         text,
         mentions: [...new Set(mentions)].sort().slice(0, 32)
       })
+    },
+    /** Answer a bot's question in this channel, apart from what is being written there. Its message ID once it is known to be sent. */
+    async answer(view: GroupView, botId: string, answer: GroupAnswer): Promise<string | undefined> {
+      const { group, channel } = view
+      const text = groupAnswerText(answer)
+      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return undefined
+      const attempt = JSON.stringify([key(view), botId, text])
+      const clientMessageId = answering.get(attempt) ?? crypto.randomUUID().replaceAll('-', '')
+      answering.delete(attempt)
+      answering.set(attempt, clientMessageId)
+      // Only the latest may still be tried again.
+      if (answering.size > 16) answering.delete(answering.keys().next().value!)
+      try {
+        const { messageId } = await call('groups.send', { groupId: group.groupId, channelId: channel.channelId, clientMessageId, text, mentions: [botId] })
+        answering.delete(attempt)
+        return messageId
+      } catch {
+        return undefined
+      } finally {
+        // Also after no clear word: the channel says whether it arrived.
+        invalidate()
+      }
     }
   }
 }

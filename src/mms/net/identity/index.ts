@@ -8,5 +8,3 @@ export type {
   AuthorityTransferExport,
   AuthorityTransferState
 } from './NetIdentityService'
-export { SqlPrivateStreamKeys } from './privateStreamKeys'
-export type { PrivateStreamKeysOptions } from './privateStreamKeys'

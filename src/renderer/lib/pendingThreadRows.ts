@@ -136,13 +136,12 @@ function samePlace(thread: Thread, row: Thread): boolean {
 /**
  * Whether `thread`, brought by a list before the create answered, is the one this row's send made: new since the
  * click (not listed then, and made no earlier than the click allowing for clocks), in the same place, started, and
- * none of what makes threads on its own (a subagent, an automation's manager, a bot's chat in `exclude`).
+ * none of what makes threads on its own (a subagent, an automation's manager).
  */
-function madeForRow(thread: Thread, row: PendingThreadRow, exclude: ReadonlySet<string | undefined>): boolean {
+function madeForRow(thread: Thread, row: PendingThreadRow): boolean {
   const created = Date.parse(thread.createdAt)
   return (
     !row.listedAtSend.has(thread.id) &&
-    !exclude.has(thread.id) &&
     Boolean(thread.startedAt) &&
     !thread.archivedAt &&
     !thread.lineage &&
@@ -186,8 +185,7 @@ export function withPendingRows(
   rows: readonly PendingThreadRow[],
   activity: ThreadActivitySnapshot,
   activeThreadId: string | null,
-  rowKeys: ReadonlyMap<string, RowKey> = NO_ROW_KEYS,
-  exclude: ReadonlySet<string | undefined> = NONE
+  rowKeys: ReadonlyMap<string, RowKey> = NO_ROW_KEYS
 ): ShownThreads {
   const keys = new Map([...rowKeys].map(([id, entry]) => [id, entry.key]))
   if (rows.length === 0) return { threads, activity, rowKeys: keys, openRowId: activeThreadId, unmade: NONE }
@@ -203,7 +201,7 @@ export function withPendingRows(
       // Its thread is known: the row is that thread's, and shows nothing while it is not listed.
       if (index === -1) continue
     } else {
-      index = out.findIndex((thread) => !claimed.has(thread.id) && madeForRow(thread, row, exclude))
+      index = out.findIndex((thread) => !claimed.has(thread.id) && madeForRow(thread, row))
       if (index !== -1) claimed.add(out[index]!.id)
     }
     // The send is still on the composer it came from: its row is the open one.

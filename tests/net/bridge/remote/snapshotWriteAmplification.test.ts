@@ -17,7 +17,6 @@ import {
 import type { ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import type { StreamId } from '../../../../src/shared/net'
 import { fixture as netFixture } from '../../store/helpers'
-import type { ChatSummary } from '../../../../src/shared/chats'
 import type { Project, Thread, ThreadActivityState, TurnState } from '../../../../src/shared/types'
 
 const cleanups: Array<() => void> = []
@@ -71,19 +70,13 @@ function fakeListsServices() {
     activity: {} as Record<string, ThreadActivityState>,
     getActivitySnapshot: () => runtimes.activity
   })
-  const chats = {
-    list: [] as ChatSummary[],
-    snapshot: () => ({ chats: chats.list }),
-    onChange: () => () => undefined
-  }
   const services = {
     threads,
     projects,
     orchestrator,
     threadRuntimes: runtimes,
     questions: new EventEmitter(),
-    events: new EventEmitter(),
-    platform: { chats }
+    events: new EventEmitter()
   } as unknown as ListsServices
   return { services, threads, projects, orchestrator, runtimes }
 }

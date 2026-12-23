@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import type { FilesChangedEvent } from '../../../shared/types'
+import { FOLDER_WATCH } from '../../files/folderWatch'
 import { withoutStandingRules } from '../../orchestrator/UserQuestionService'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegation/subagentEvents'
@@ -73,7 +76,8 @@ export class MmsThreadSource implements ThreadSourcePort {
   onThread(
     threadId: string,
     listener: (event: ThreadSourceEvent) => void,
-    onError?: (error: unknown) => void
+    onError?: (error: unknown) => void,
+    isRead: () => boolean = () => true
   ): () => void {
     const deliver = (
       type: (ThreadDisplayEvent | ThreadDeltaEvent)['type'],
@@ -171,7 +175,7 @@ export class MmsThreadSource implements ThreadSourcePort {
       const thread = this.services.threads.getThread(threadId)
       if (thread?.answeredAs) metadata(thread)
     }))
-    if (this.options.private) disposers.push(...this.privateNotes(threadId, deliver))
+    if (this.options.private) disposers.push(...this.privateNotes(threadId, deliver, isRead))
     return () => {
       for (const dispose of disposers) dispose()
     }
@@ -184,7 +188,8 @@ export class MmsThreadSource implements ThreadSourcePort {
    */
   private privateNotes(
     threadId: string,
-    deliver: (type: (ThreadDisplayEvent | ThreadDeltaEvent)['type'], data: unknown, ephemeral?: boolean) => void
+    deliver: (type: (ThreadDisplayEvent | ThreadDeltaEvent)['type'], data: unknown, ephemeral?: boolean) => void,
+    isRead: () => boolean
   ): Array<() => void> {
     const s = this.services
     const disposers: Array<() => void> = []
@@ -235,8 +240,25 @@ export class MmsThreadSource implements ThreadSourcePort {
     // Saves, Undo and workspace changes raise these through the protocol server, whichever window or computer asked.
     on(s.events, 'thread:event', (event: { type?: string; data?: unknown; threadId?: string }) => {
       if (event?.threadId !== threadId) return
-      if (event.type === 'actions.updated' || event.type === 'workspace.updated' || event.type === 'git.selectionChanged')
+      if (event.type === 'actions.updated' || event.type === 'workspace.updated')
         deliver(event.type, event.data, true)
+    })
+    // The thread's folder is watched while another computer reads this stream. A reader that comes back is told that
+    // everything changed.
+    const follower = `stream:${randomUUID()}`
+    let reading = false
+    const look = (reads = isRead()): void => {
+      if (reads === reading) return
+      reading = reads
+      void s.followedFolders.follow(follower, reads ? [{ threadId, files: true }] : []).then(() => {
+        if (reads && reading) deliver('files.changed', { threadId, changed: ['files', 'git'] }, true)
+      })
+    }
+    look()
+    const looking = setInterval(look, FOLDER_WATCH.pollMs).unref()
+    disposers.push(() => { clearInterval(looking); look(false) })
+    on(s.followedFolders, 'changed', (event: FilesChangedEvent) => {
+      if (event.threadId === threadId) deliver('files.changed', event, true)
     })
     return disposers
   }

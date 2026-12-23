@@ -3,9 +3,10 @@ import { AgentDefinitionError, type AgentDefinitionIssue } from '../../shared/ag
 import { resolveEffectiveGrants } from '../../shared/agents/grants'
 import { isAgentDefinitionId, isAgentRuntimeKind } from '../../shared/agents/schema'
 import type { PendingUserQuestions, UserQuestionAnswers } from '../../shared/types'
-import type { AgentDefinitionRecord, AgentExportBundle, AgentIntegrationLookup, CreateAgentDefinitionInput, ResolvedAgentDefinition, SaveAgentDraftInput } from '../../shared/agents/types'
+import type { AgentDefinitionRecord, AgentDefinitionSummary, AgentExportBundle, AgentIntegrationLookup, CreateAgentDefinitionInput, ResolvedAgentDefinition, SaveAgentDraftInput } from '../../shared/agents/types'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
+import type { AgentDefinitionRegistry } from './AgentDefinitionRegistry'
 import type { AgentDefinitionServices } from './index'
 import { KEYS } from '../../shared/bridge/refDeclarations'
 
@@ -137,6 +138,16 @@ export function registerAgentDefinitionMethods(
   }
 }
 
+/** The name a published agent was published under. A revision that cannot be read gives none, so one damaged agent never fails the list. */
+function publishedName(registry: AgentDefinitionRegistry, entry: AgentDefinitionSummary): string | undefined {
+  if (!entry.publishedRevision) return undefined
+  try {
+    return registry.getRevision(entry.id, entry.publishedRevision).settings.identity.name
+  } catch {
+    return undefined
+  }
+}
+
 async function handle(method: AgentDefinitionMethod, p: Params, service: AgentDefinitionDomainServices, context: HandlerContext): Promise<unknown> {
   const { registry, resolver } = service
   const id = p.id as string
@@ -145,7 +156,7 @@ async function handle(method: AgentDefinitionMethod, p: Params, service: AgentDe
   switch (method) {
     case 'agentDefinitions.list': return registry.list({ archived: p.archived as boolean | undefined }).map((entry) => {
       const record = registry.get(entry.id)
-      return { ...entry, model: record.settings.primaryModel.ref, visual: record.visual }
+      return { ...entry, publishedName: publishedName(registry, entry), model: record.settings.primaryModel.ref, visual: record.visual }
     })
     case 'agentDefinitions.get': return registry.get(id)
     case 'agentDefinitions.create': return registry.createDraft(p as unknown as CreateAgentDefinitionInput)

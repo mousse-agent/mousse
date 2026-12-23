@@ -79,6 +79,11 @@
     "digest": "0e698fe2a6c79b61",
     "security": "04f7c680ffd36337"
   },
+  "applets.picture": {
+    "version": 1,
+    "digest": "1b98c31320134f8d",
+    "security": "04f7c680ffd36337"
+  },
   "applets.state.get": {
     "version": 1,
     "digest": "0e698fe2a6c79b61",
@@ -170,13 +175,13 @@
     "security": "4f2aa5f92e3a87e6"
   },
   "devices.block": {
-    "version": 1,
-    "digest": "a782debd8982502d",
+    "version": 2,
+    "digest": "57c3c437c5eec96b",
     "security": "6f4539c345ae2836"
   },
   "devices.policy": {
-    "version": 1,
-    "digest": "305522d474a4b492",
+    "version": 2,
+    "digest": "b1c3e2b1549be00f",
     "security": "6f4539c345ae2836"
   },
   "devices.read": {
@@ -185,8 +190,8 @@
     "security": "2455464eaace895f"
   },
   "devices.remove": {
-    "version": 1,
-    "digest": "1acfc7def474cbe8",
+    "version": 2,
+    "digest": "0447f4a8764c12c5",
     "security": "6f4539c345ae2836"
   },
   "devices.workOnThreads": {
@@ -215,8 +220,8 @@
     "security": "23c8269058d1b9db"
   },
   "files.read": {
-    "version": 1,
-    "digest": "1ccca53cbbe58375",
+    "version": 2,
+    "digest": "8bd11b0aae9ab814",
     "security": "23c8269058d1b9db"
   },
   "files.readAsset": {
@@ -225,24 +230,14 @@
     "security": "23c8269058d1b9db"
   },
   "files.save": {
-    "version": 2,
-    "digest": "deeb1b534049ea69",
+    "version": 3,
+    "digest": "fbc61ce1872d513b",
     "security": "4ad9001de2441ed0"
   },
   "files.search": {
     "version": 1,
     "digest": "1b098c3cb6018928",
     "security": "23c8269058d1b9db"
-  },
-  "files.stat": {
-    "version": 1,
-    "digest": "1ccca53cbbe58375",
-    "security": "23c8269058d1b9db"
-  },
-  "files.write": {
-    "version": 2,
-    "digest": "deeb1b534049ea69",
-    "security": "4ad9001de2441ed0"
   },
   "folders.browse": {
     "version": 1,
@@ -269,15 +264,15 @@
     "digest": "a2dd348075261274",
     "security": "23c8269058d1b9db"
   },
-  "git.checkUpstream": {
-    "version": 1,
-    "digest": "be5c180f1cc0b52d",
-    "security": "23c8269058d1b9db"
-  },
   "git.checkout": {
     "version": 1,
     "digest": "f53d0aa6063bfdc2",
     "security": "6f012c3ca58ce7c5"
+  },
+  "git.checkUpstream": {
+    "version": 1,
+    "digest": "be5c180f1cc0b52d",
+    "security": "23c8269058d1b9db"
   },
   "git.commit": {
     "version": 2,
@@ -415,8 +410,8 @@
     "security": "ceacd93869361a7a"
   },
   "orchestrator.abort": {
-    "version": 2,
-    "digest": "e0085c761605c360",
+    "version": 3,
+    "digest": "9e337131bac73729",
     "security": "56bf730c16aa9cd1"
   },
   "orchestrator.answerQuestions": {
@@ -435,8 +430,8 @@
     "security": "074bdce0c6e26440"
   },
   "orchestrator.heldSend": {
-    "version": 1,
-    "digest": "728f36e2cb7584ac",
+    "version": 2,
+    "digest": "4eee83a55c04e261",
     "security": "04f7c680ffd36337"
   },
   "orchestrator.isTurnActive": {
@@ -460,8 +455,8 @@
     "security": "926c4af141d1208d"
   },
   "orchestrator.send": {
-    "version": 14,
-    "digest": "933ae9b29cda56a7",
+    "version": 15,
+    "digest": "63e298783c06ecad",
     "security": "3c57741c7d7e24e3"
   },
   "orchestrator.sendAccepted": {
@@ -470,8 +465,8 @@
     "security": "04f7c680ffd36337"
   },
   "orchestrator.steer": {
-    "version": 4,
-    "digest": "6c9cc9a1ac4cab72",
+    "version": 5,
+    "digest": "6147bd7618cb2719",
     "security": "da503b52b5c83a71"
   },
   "orchestrator.trustSetupFolder": {
@@ -685,8 +680,8 @@
     "security": "93fe361153e38aaa"
   },
   "pty.bot.create": {
-    "version": 1,
-    "digest": "4a26906803c54cef",
+    "version": 2,
+    "digest": "805366efc3cc95b8",
     "security": "143fc049335346bd"
   },
   "pty.bot.isAlive": {
@@ -715,8 +710,8 @@
     "security": "dc475c20d8902270"
   },
   "pty.create": {
-    "version": 3,
-    "digest": "9f94ef2e8884c0a8",
+    "version": 4,
+    "digest": "27e8de01717d0ee5",
     "security": "a45a3a455870a3f6"
   },
   "pty.isAlive": {
@@ -748,11 +743,6 @@
     "version": 1,
     "digest": "a6c60ee2107860ec",
     "security": "617419c11aa4eab0"
-  },
-  "pty.scrollback": {
-    "version": 1,
-    "digest": "aceac561b42d6004",
-    "security": "bc60125b4460c3cf"
   },
   "pty.write": {
     "version": 1,
@@ -860,8 +850,8 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 7,
-    "digest": "1317d168a42c0e6a",
+    "version": 8,
+    "digest": "36de7d8c0100bb8a",
     "security": "be5412b6059d3319"
   },
   "queue.interrupt": {
@@ -975,23 +965,23 @@
     "security": "ade27276cc757950"
   },
   "scheduled.create": {
-    "version": 2,
-    "digest": "2880088c3d311839",
+    "version": 3,
+    "digest": "db9a42cc412fbe59",
     "security": "72e89bafebed915a"
   },
   "scheduled.delete": {
-    "version": 2,
-    "digest": "c3739f6a5427e219",
+    "version": 3,
+    "digest": "ea0bb983a6452942",
     "security": "6f4539c345ae2836"
   },
   "scheduled.list": {
-    "version": 1,
-    "digest": "1f88e5b0b1117b1d",
+    "version": 2,
+    "digest": "5ec812406a5e3782",
     "security": "2455464eaace895f"
   },
   "scheduled.pause": {
-    "version": 2,
-    "digest": "050fbf5b216c8c2a",
+    "version": 3,
+    "digest": "a44d5481933d07a0",
     "security": "6f4539c345ae2836"
   },
   "scheduled.resume": {
@@ -1000,13 +990,13 @@
     "security": "6f4539c345ae2836"
   },
   "scheduled.run": {
-    "version": 2,
-    "digest": "c3739f6a5427e219",
+    "version": 3,
+    "digest": "ea0bb983a6452942",
     "security": "72e89bafebed915a"
   },
   "scheduled.update": {
-    "version": 2,
-    "digest": "d0c80e301dd9220b",
+    "version": 3,
+    "digest": "c7a591e2c1822e2d",
     "security": "72e89bafebed915a"
   },
   "secrets.requests.answer": {
@@ -1115,8 +1105,8 @@
     "security": "f1257d2ae9d126db"
   },
   "thread.fork": {
-    "version": 4,
-    "digest": "a4f574ba6283ecf3",
+    "version": 5,
+    "digest": "6ae0cda4e4539ab2",
     "security": "1752fa5bd745efcc"
   },
   "thread.handedFile": {
@@ -1165,8 +1155,8 @@
     "security": "04f7c680ffd36337"
   },
   "threads.archive": {
-    "version": 3,
-    "digest": "17364e750895a960",
+    "version": 4,
+    "digest": "3310ebce9ff62cc0",
     "security": "ceacd93869361a7a"
   },
   "threads.backgroundWork": {
@@ -1195,8 +1185,8 @@
     "security": "926c4af141d1208d"
   },
   "threads.create": {
-    "version": 8,
-    "digest": "95cf34cdcb90767b",
+    "version": 9,
+    "digest": "e527686effbf1f0f",
     "security": "38223490f704a80a"
   },
   "threads.delete": {
@@ -1265,8 +1255,8 @@
     "security": "ceacd93869361a7a"
   },
   "threads.setModel": {
-    "version": 4,
-    "digest": "5133a625fa703d05",
+    "version": 5,
+    "digest": "77f6e3db9dbad08f",
     "security": "926c4af141d1208d"
   },
   "threads.setMute": {
@@ -1275,8 +1265,8 @@
     "security": "ceacd93869361a7a"
   },
   "threads.setPermissionMode": {
-    "version": 4,
-    "digest": "e86636c06ff0315e",
+    "version": 5,
+    "digest": "d0b8e6466145d37f",
     "security": "926c4af141d1208d"
   },
   "threads.setWorktreeEnabled": {

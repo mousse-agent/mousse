@@ -1,5 +1,7 @@
 # Profile-local opt-in and rollback
 
+> Spaces and the bots in them were removed from the desktop app. What this document says about them describes how they worked, not code that exists.
+
 I bind `netBridge` and `netSpaces` to profile-local `net_service_config` in the Net database, following the non-GUI mechanism from rollback commit `ffd39d18`. Their typed defaults live in `src/shared/featureFlags.ts`. They remain separate from installation-wide `MousseConfigStore.features`. Missing flags on older configurations require fresh explicit opt-in.
 
 `net init` and `bridge join` opt the selected profile into both domains. Each flag independently gates its domain: Bridge RPC and local methods use `netBridge`; Spaces, archives and bots use `netSpaces`. Status uses only an already-started runtime. Before start it reports disabled/unavailable for an existing ledger without opening SQLite. No runtime is constructed by status or rejected domain calls, so they do not create its Net directory, database, keys, timers, listeners or sessions. Domain recovery waits for explicit activation.

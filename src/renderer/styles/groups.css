@@ -7,9 +7,6 @@
   padding: 4px 20px;
   color: var(--text-secondary);
 }
-.group-workspace .agent-chat-composer-controls {
-  flex-wrap: wrap;
-}
 .groups-tree,
 .group-details,
 .group-dialog,
@@ -445,6 +442,18 @@
   font-size: var(--settings-fs-small, 12.5px);
   color: var(--text-secondary);
 }
+/* What switching a bot's memory on here means, under its switch. */
+.group-bot-memory-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 4px);
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--settings-fs-small, 12.5px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  list-style: disc;
+}
 /* Group channel messages reuse bot chat bubble and action bar styling (bots.css). */
 .group-transcript {
   --bot-text: 1rem;
@@ -490,6 +499,13 @@
   user-select: text;
   -webkit-user-select: text;
 }
+/* A bot's question, in its message: its words and answers under what the bot said first. */
+.group-message-text:empty { display: none; }
+.group-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
+.group-question > .group-message-text { font-weight: 600; }
+.group-question > .bot-question-settled { padding: 0; }
+.group-question-own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
+.group-question-own .bot-card-input { flex: 1; min-width: 0; }
 .group-transcript .bot-from-face {
   display: inline-flex;
 }

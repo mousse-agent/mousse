@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../src/shared/dictation'
+import type { MousseSettings } from '../src/shared/settings'
 import { VoiceSession } from '../src/renderer/voice/VoiceSession'
 import type { SpeechAttachments } from '../src/renderer/readAloud/speechText'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
@@ -110,6 +111,11 @@ const captureBuffer: Float32Array[] = []
 const releaseMicrophone = vi.fn(async () => {})
 const claimMicrophone = vi.fn(async () => ({ token: 7 }))
 const voiceConversation = vi.fn(async () => {})
+/** Windows hear a changed setting here (`settings.onChanged`). */
+let settingsListeners = new Set<(settings: MousseSettings) => void>()
+const changePause = (endOfTurnMs: number) => {
+  for (const listener of settingsListeners) listener({ pill: { voice: { endOfTurnMs } } } as MousseSettings)
+}
 let voiceEndListeners = new Set<(conversation: { threadId: string } | { botId: string }) => void>()
 const onVoiceEnd = vi.fn((cb: (conversation: { threadId: string } | { botId: string }) => void) => {
   voiceEndListeners.add(cb)
@@ -136,7 +142,13 @@ beforeEach(() => {
   mocks.readAloudActiveKey = null
   claimMicrophone.mockResolvedValue({ token: 7 })
   voiceEndListeners = new Set()
-  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation, onVoiceEnd }, readAloud: { synthesizeWithProvider: mocks.synthesizeWithProvider } } })
+  settingsListeners = new Set()
+  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation, onVoiceEnd }, readAloud: { synthesizeWithProvider: mocks.synthesizeWithProvider }, settings: {
+    onChanged: (listener: (settings: MousseSettings) => void) => {
+      settingsListeners.add(listener)
+      return () => { settingsListeners.delete(listener) }
+    }
+  } } })
   vi.stubGlobal('Worker', VadWorker)
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.capturePcm.mockImplementation(async (_stream, _rate, onSamples) => {
@@ -242,6 +254,43 @@ it('mutes the track, discards buffered speech and ignores VAD results already on
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
 })
 
+// A frame is 32 ms, so the default pause (800 ms) is 25 quiet frames, 500 ms is 16 and 1500 ms is 47.
+it.each([
+  { change: 'a longer pause before the person speaks', before: () => changePause(1500), during: () => {}, quiet: 46 },
+  { change: 'a longer pause during the silence itself', before: () => {}, during: () => changePause(1500), quiet: 46 },
+  { change: 'a shorter pause before the person speaks', before: () => changePause(500), during: () => {}, quiet: 15 },
+  { change: 'a shorter pause during the silence itself', before: () => {}, during: () => changePause(500), quiet: 15 }
+])('ends the turn after the pause chosen while voice chat is open: $change', async ({ before, during, quiet }) => {
+  const session = await start()
+  before()
+  frames(6, 0.9)
+  frames(10, 0)
+  during()
+  frames(quiet - 10, 0)
+  // Still the person's turn one frame before the chosen pause is over.
+  expect(session.snapshot.state).toBe('hearing')
+  frames(1, 0)
+  expect(session.snapshot.state).toBe('thinking')
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+})
+
+it('uses a pause changed while voice chat was still opening, and stops following it once voice chat ends', async () => {
+  session = new VoiceSession({ target: chat.target, settings: { endOfTurnMs: 800 }, onChange: vi.fn() })
+  const opened = Promise.withResolvers<typeof mic>()
+  mocks.openMicrophone.mockReturnValueOnce(opened.promise)
+  const started = session.start()
+  changePause(1500)
+  opened.resolve(mic)
+  await expect(started).resolves.toBe(true)
+  frames(6, 0.9)
+  frames(46, 0)
+  expect(session.snapshot.state).toBe('hearing')
+  frames(1, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+  session.end()
+  expect(settingsListeners.size).toBe(0)
+})
+
 it('drops a pending transcription even if the microphone is unmuted before it resolves', async () => {
   mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
   const session = await start()
@@ -344,7 +393,7 @@ it('closes after the closing reply finishes playing when voice.end targets this 
   for (const listener of voiceEndListeners) listener({ botId: 'other-bot' })
   expect(session.snapshot.state).toBe('listening')
 
-  // Simulate confirmed turn in progress, then voice.end arrives before the closing reply finishes.
+  // Simulate a turn in progress, then voice.end arrives before the closing reply finishes.
   frames(6, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())

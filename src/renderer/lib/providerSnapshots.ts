@@ -1,8 +1,7 @@
 import { useCallback, useEffect } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
-import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
-import type { PermissionLimits } from '../../shared/permissionMode'
+import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationKind, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
 import { legacyProviderForInstance, listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import { useAppStore } from '../stores/appStore'
@@ -407,15 +406,23 @@ export function operationOutcome(started: ProviderOperationStarted): Promise<Fin
  * Ends every running or awaited operation as failed: the service that ran them restarted (its
  * operations are gone), or the window moved to another profile. Their dialogs stop waiting.
  */
-export function failRunningOperations(message: string): void {
+export function failRunningOperations(message: (kind: ProviderOperationKind) => string): void {
   const { operations } = useProviderSnapshotsStore.getState()
   const running = new Map<string, ProviderOperationStarted>(awaited)
   for (const event of Object.values(operations)) {
     if (event.phase === 'progress' || event.phase === 'prompt') running.set(event.operationId, event)
   }
   for (const { operationId, instanceId, kind } of running.values()) {
-    applyOperationEvent({ operationId, instanceId, kind, phase: 'failed', error: { code: 'protocol', message, instanceId } })
+    applyOperationEvent({ operationId, instanceId, kind, phase: 'failed', error: { code: 'protocol', message: message(kind), instanceId } })
   }
+}
+
+/** What an operation's caller is told when the service connection came back and it may be gone. */
+const LOST: Record<ProviderOperationKind, string> = {
+  sign_in: 'The connection to the Mousse service was lost. Start the sign-in again.',
+  install: 'The connection to the Mousse service was lost during the install. Try again.',
+  update: 'The connection to the Mousse service was lost during the update. Try again.',
+  rollback: 'The connection to the Mousse service was lost while rolling back. Try again.'
 }
 
 function ensureListening(): void {
@@ -424,7 +431,7 @@ function ensureListening(): void {
   window.mousse.providers.onSnapshots(applySnapshotsEvent)
   window.mousse.providers.onOperation((event) => applyOperationEvent(event))
   window.mousse.providers.onServiceRestarted?.(() => {
-    failRunningOperations('The connection to the Mousse service was lost. Start the sign-in again.')
+    failRunningOperations((kind) => LOST[kind])
     // Changes pushed while the window was not connected never arrived: read every scope on screen again.
     void reloadLoadedScopes()
   })
@@ -591,7 +598,7 @@ export function stopPendingSignIns(node?: string): void {
 function ensureProfile(profileId: string): void {
   if (useProviderSnapshotsStore.getState().profileId === profileId) return
   // Operations of the other profile are not reported here any more: whoever waits on one stops.
-  failRunningOperations('The profile changed before the sign-in finished.')
+  failRunningOperations((kind) => (kind === 'sign_in' ? 'The profile changed before the sign-in finished.' : 'The profile changed before this finished.'))
   scopesByKey.clear()
   latestLoads.clear()
   earlyRemote.clear()
@@ -667,16 +674,18 @@ export function useRunningOperation(instanceId: string, node?: string): Provider
 // ---------------------------------------------------------------------------------------------
 // Model pickers
 
+/** What an entry says the agent can do: all of it from a snapshot, only its permission modes from a listing (`LlmProviderOption.caps`). */
+type PickerCaps = NonNullable<LlmProviderOption['caps']> & Partial<HarnessCaps>
+
 /** A catalog entry with what the instance's snapshot reports, when there is one. */
-export type ProviderWithStatus = LlmProviderOption & { caps?: HarnessCaps; permissionLimits?: PermissionLimits; status?: StatusDescription }
+export type ProviderWithStatus = LlmProviderOption & { caps?: PickerCaps; status?: StatusDescription }
 
 /** A picker entry: one provider instance and its visible models, with what the daemon reports. */
 export interface PickerProvider extends LlmProviderOption {
   instanceId: string
   /** The `llmProvider` name a selection on this instance stores. */
   llmProvider: string
-  caps?: HarnessCaps
-  permissionLimits?: PermissionLimits
+  caps?: PickerCaps
   status?: StatusDescription
 }
 
@@ -853,6 +862,15 @@ export function pickerOffers(selection: { instanceId?: string; llmProvider: stri
 export function pickerListsModel(selection: { instanceId?: string; llmProvider: string; model: string }, providers: readonly PickerProvider[]): boolean {
   if (!selection.model) return false
   return providers.some((provider) => provider.instanceId === selection.instanceId && provider.models.some((model) => model.id === selection.model))
+}
+
+/**
+ * Whether what an instance offers is still to come: it is on and no check of it has finished. The service sends every
+ * instance each time one check ends, so in its first seconds a list can be there without this one's models.
+ */
+export function awaitsFirstCheck(instanceId: string | undefined, snapshots: readonly InstanceSnapshot[] | undefined): boolean {
+  const snapshot = snapshots?.find((entry) => entry.instanceId === instanceId)
+  return Boolean(snapshot?.enabled.effective && !snapshot.lastGoodAt && (!snapshot.checkedAt || snapshot.stale))
 }
 
 /**

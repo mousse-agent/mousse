@@ -12,6 +12,11 @@
       "run": ["tests/windowsNoConsoleWindow.test.ts"]
     },
     {
+      "name": "the picture code runs bundled inside Electron",
+      "when": ["tests/fixtures/pictureInElectron.ts", "src/mms/pictures/pictureCodec.ts"],
+      "run": ["tests/pictureInElectron.test.ts"]
+    },
+    {
       "name": "cli, main, preload and build inputs reach every spawned process",
       "when": ["src/cli/**", "src/main/**", "src/preload/**", "scripts/build*", "scripts/after-pack*", "scripts/prepare-package*", "scripts/ensure-*", "scripts/cached-build*", "scripts/start.mjs", "electron-builder*.yml", "build/**", "resources/**"],
       "projects": ["process", "heavy"]
@@ -42,8 +47,8 @@
       "run": ["tests/run/earlyCheckoutPreparation.test.ts"]
     },
     {
-      "name": "network, bridge, bots, spaces and chats reach the bundled net daemons and crash children",
-      "when": ["src/mms/net/**", "src/mms/bridge/**", "src/mms/bots/space/**", "src/mms/spaces/**", "src/mms/chats/**", "src/shared/net/**", "src/shared/bridge/**", "src/shared/bots/space/**", "src/shared/spaces/**", "scripts/net/**"],
+      "name": "network and bridge reach the bundled net daemons and crash children",
+      "when": ["src/mms/net/**", "src/mms/bridge/**", "src/shared/net/**", "src/shared/bridge/**"],
       "run": ["tests/net/**/*.test.ts"]
     },
     {
@@ -56,7 +61,6 @@
       "when": ["src/renderer/**", "src/shared/**/*.css"],
       "run": [
         "tests/renderer/**/*.test.ts",
-        "tests/net/chats/gui-*.test.ts",
         "tests/platformMainBundleImports.test.ts",
         "tests/*Css*.test.ts",
         "tests/*css*.test.ts",
@@ -102,7 +106,7 @@
     {
       "name": "protocol test vectors are read from disk",
       "when": ["test-vectors/**"],
-      "run": ["tests/net/identity/privateStreamKeys.test.ts", "tests/net/protocol/codec.test.ts", "tests/net/spaces/private/service.test.ts", "tests/net/spaces/host/invites.test.ts", "tests/net/spaces/host/meta.test.ts"]
+      "run": ["tests/net/protocol/codec.test.ts"]
     },
     {
       "name": "development launchers start processes, so tests cover their helpers",

@@ -209,7 +209,7 @@ describe('voice chat started in a new chat', () => {
     await answer('Here is a plan.')
     expect(heard()).toEqual({ spoken: ['Here is a plan.'], state: 'listening', main: { threadId } })
 
-    // The agent's confirmed "end voice chat" for another thread is not for this one.
+    // The agent's "end voice chat" for another thread is not for this one.
     await act(async () => { endVoice({ threadId: 'other' }) })
     expect(voiceState()).toBe('listening')
     await act(async () => { endVoice({ threadId }) })

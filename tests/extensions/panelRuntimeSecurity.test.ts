@@ -9,6 +9,7 @@ vi.mock('electron', () => ({
 }))
 
 const {
+  buildExtensionPanelConnections,
   buildExtensionPanelCsp,
   extensionPanelToEvict,
   isExtensionPanelWebviewSource,
@@ -59,6 +60,12 @@ describe('buildExtensionPanelCsp', () => {
       expect(() => buildExtensionPanelCsp(caps({ connectHosts: [host] }))).toThrow(/connect host/)
     }
   )
+})
+
+it('lets a page connect to its declared hosts and nowhere else', () => {
+  expect(buildExtensionPanelConnections([])).toBe('(); redirects=allow')
+  expect(buildExtensionPanelConnections(['api.acme.dev', 'cdn.acme.dev', 'api.acme.dev'])).toBe('("https://api.acme.dev/*" "https://cdn.acme.dev/*"); redirects=allow')
+  expect(() => buildExtensionPanelConnections(['acme.dev/*" "https://evil.dev'])).toThrow(/connect host/)
 })
 
 describe('isExtensionRequestAllowed', () => {
@@ -308,6 +315,7 @@ describe('ExtensionPanelRuntimeManager guest policy', () => {
     const response = await serve(new Request(src))
     expect(response.status).toBe(200)
     expect(response.headers.get('content-security-policy')).toBe(buildExtensionPanelCsp(caps({ media: true })))
+    expect(response.headers.get('connection-allowlist')).toBe('(); redirects=allow')
     expect(await response.text()).toContain('<p>hi</p>')
     expect(reads).toEqual([{ leaseId: 'lease-a', path: 'panel/index.html' }])
     expect((await serve(new Request('mousse-ext://ffffffffffffffffffffffffffffffff/panel/index.html'))).status).toBe(404)

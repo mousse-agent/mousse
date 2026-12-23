@@ -757,8 +757,9 @@ export interface DocumentTab {
   id: string
   title: string
   markdown: string
+  /** The thread whose panel holds the tab. */
   ownerThreadId?: string | null
-  /** Set when the tab shows an applet from a thread rather than Markdown. */
+  /** Set when the tab shows an applet rather than Markdown; its thread may be one shown beside the panel's own. */
   applet?: { threadId: string; profileId: string | null; reference: AppletReference }
   /**
    * Set when the tab shows, read-only, the uncommitted change of a file a thread's agent wrote outside what the
@@ -1332,6 +1333,8 @@ export interface QueuedMessage {
   settleHops?: number
   /** With `settleNotice`: the chain of the messages the notices are about (issue #1442); the turn stays in it. */
   settleChain?: string
+  /** With `settleNotice`: the runs that sent those messages, each of which the turn carries on. */
+  settleRuns?: string[]
   /**
    * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, or the notice
    * says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
@@ -1467,6 +1470,8 @@ export interface AgentOriginFrom {
   thread: string
   run: string
   title: string
+  /** Whether a webhook request started the sender's work, as that computer said (`RoutedAgentMark.webhookRooted`). */
+  webhookRooted?: boolean
 }
 
 /** The category for the unsent draft: it is not yet in the context, so it never shows that usage is known. */
@@ -1534,15 +1539,26 @@ export interface PtyCreateRequest {
    * The thread the terminal belongs to; null for a terminal of no thread. Absent: the thread the window shows.
    */
   threadId?: string | null
-  command?: string
-  env?: Record<string, string>
-  shellArgs?: string[]
   /** The quick action that opened the terminal: agents are told it runs, by this name. */
   label?: string
+  /** The size of the view that shows it, so a program's first screen fits. */
+  cols: number
+  rows: number
 }
 
 export interface PtyCreateResult {
   ptyId: string
+}
+
+/**
+ * What a terminal printed after a chunk, in order (`pty.outputSince`). With `gap`, some of it is no longer held and
+ * `scrollback`, the most recent output, takes its place. `sequence` is the newest chunk either one includes.
+ */
+export interface PtyOutput {
+  sequence: number
+  gap: boolean
+  chunks: Array<{ sequence: number; data: string }>
+  scrollback?: string
 }
 
 /**
@@ -1876,6 +1892,12 @@ export interface Thread {
    * every other thread, including private threads made before it existed, which these rules never delete.
    */
   incognito?: true
+  /**
+   * Set on the thread a personal bot answers chat Groups on: what is said there is in memory only. Its saved rows say
+   * that a message was, never what it was (`withoutWords`), and its runtime keeps no session. Written with the first
+   * `meta.json`.
+   */
+  unwritten?: true
   /**
    * Set on a personal bot's home, run and context threads: the bot's chat in the Agents tab is how the
    * owner sees them, so no client lists or searches them as threads.
@@ -2335,15 +2357,13 @@ export interface FileGrepResponse {
   elapsedMs: number
 }
 
-export interface FileStat {
-  path: string
-  kind: 'file' | 'directory'
-  size: number
-  modifiedAt: string
-}
-
 export interface FileText {
   content: string
+  /** The folder the file was read in and what it held. A save sends both back, and is refused when either changed. */
+  folder: string
+  revision: string
+  /** The file is not valid UTF-8, so `content` does not hold all of it: it can be shown, not edited. */
+  notUtf8?: true
   /** Native file spelling, when available from the daemon. */
   canonicalPath?: string
 }
@@ -2407,6 +2427,8 @@ export interface GitStatusSnapshot {
   hasRemote?: boolean
   /** The folder itself does not exist, for example a removed worktree. */
   missing?: boolean
+  /** An agent works in this folder now, so Mousse refuses every Git change there but Push and Fetch (`thread_busy`). */
+  agentWorking?: true
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
   /**
@@ -2448,9 +2470,34 @@ export interface GitHeadsResult {
   threads: Record<string, GitThreadHead>
 }
 
-/** Mousse changed these threads' branches (made a worktree, renamed its branch): their cards read them again. */
-export interface GitHeadsChangedEvent {
-  threadIds: string[]
+/**
+ * What changed in a folder. `files`: its files. `git`: its branch, commits, index or refs, or what the next commit
+ * takes. `folder`: the thread works in another folder now (its worktree was made, rebuilt or renamed). `search`: a
+ * newer file index is there to search.
+ */
+export type FileChangeKind = 'files' | 'git' | 'folder' | 'search'
+
+/**
+ * `files.changed`: something changed in a folder, whoever changed it; whoever shows it reads it again. `threadId` alone
+ * names the thread's own worktree, `projectId` a project's folder (with the thread that works there, when there is one),
+ * `root` a folder the Files panel browses.
+ */
+export interface FilesChangedEvent {
+  threadId?: string
+  projectId?: string
+  root?: string
+  changed: FileChangeKind[]
+}
+
+/** A folder a window shows (`files.follow`): one of a thread's own worktree, a project's folder, a browsed one. */
+export interface FollowedFolder {
+  threadId?: string
+  projectId?: string
+  root?: string
+  /** Its files are on screen too; otherwise only its branch is. */
+  files?: boolean
+  /** Open files and folders in it, relative to it (`.` is the folder itself): followed even where Git ignores them. */
+  paths?: string[]
 }
 
 export interface GitCommit {
@@ -2621,7 +2668,7 @@ export interface GitCommitSuggestion {
 }
 
 export interface GitPushOptions {
-  /** Refuse with `git_branch_changed` when HEAD is on another branch by now. */
+  /** The branch to send, also when HEAD is on another one by now; `git_branch_changed` when it is gone. Unset: the one checked out. */
   expectedBranch?: string
   /** Names the action so its live output reaches the caller and Cancel can find it. */
   operationId?: string
@@ -2655,6 +2702,9 @@ export interface GitScope {
   /** A Retry's own number, on a read: a new one is never answered by a read already in flight, here or in the service. */
   attempt?: number
 }
+
+/** Why a Git change is refused (`thread_busy`), and its button's hint, while an agent works in the folder. */
+export const AGENT_WORKING_MESSAGE = 'Wait until the agent finishes working in this folder.'
 
 /** What the service says (`workspace_changed`) to a read whose thread worktree was rebuilt since the window looked it up. */
 export const WORKSPACE_CHANGED_MESSAGE = "This thread's worktree was rebuilt since it was looked up. Look it up again."

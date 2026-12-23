@@ -2,13 +2,21 @@
  * Each computer that works on this computer's threads reads through streams of its own: a thread
  * stream, a lists stream, a channel stream and a stream per terminal. No one else reads them.
  */
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
 import { MmsThreadSource } from '../../../../src/mms/bridge/remote/MmsThreadSource'
 import { type ThreadSourceEvent } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
+import { liveFileWatchers } from '../../../../src/mms/diagnostics/liveCounts'
+import { FOLDER_WATCH } from '../../../../src/mms/files/folderWatch'
+import { ownedTemp } from '../../../support/tmp'
 import type { RoutedStreamOpened } from '../../../../src/shared/bridge/routed'
 import { cleanup } from '../hub/fixture'
 import { readStream, routedOwner } from './routedFixture'
+
+// The service asks the internet for model lists; idle connections of Node 26 then end in errors nothing catches (#3201).
+vi.stubGlobal('fetch', async () => { throw new Error('Offline') })
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -121,6 +129,57 @@ describe('what a private stream carries', () => {
     expect(
       pending(new MmsThreadSource(f.mms, undefined, { private: { limit: () => 'accept_edits' } }))
     ).toEqual({ 'r-1': withoutAlways, 'r-reserved': withoutAlways })
+  }, 60_000)
+})
+
+describe("what changed in a thread's folder", () => {
+  it('reaches the computer that reads the thread, every kind of it, and is watched for only while it reads', async () => {
+    const project = ownedTemp('mousse-stream-files-')
+    execFileSync('git', ['init', '-q'], { cwd: project.path })
+    const { pollMs } = FOLDER_WATCH
+    FOLDER_WATCH.pollMs = 100
+    let read = true
+    const heard: string[] = []
+    const kinds = () => [...new Set(heard)].sort()
+    try {
+      const { ok, f } = await routedOwner({
+        streams: {
+          isRead: () => read,
+          onDelta: (_stream, note) => {
+            const { type, data } = note as { type: string; data: { changed: string[] } }
+            if (type === 'files.changed') heard.push(...data.changed)
+          }
+        }
+      })
+      const { id } = f.mms.projects.openProject(project.path)
+      const thread = f.mms.threads.createThread('Followed', id, project.path, { worktreeEnabled: false })
+      const unwatched = liveFileWatchers()
+      await ok('stream.open', { kind: 'thread', threadId: thread.id })
+      // Once its folder is watched, it is told to read everything again.
+      await vi.waitFor(() => expect(kinds()).toEqual(['files', 'git']))
+      heard.length = 0
+      writeFileSync(project.child('made.txt'), 'by a terminal there')
+      await vi.waitFor(() => expect(kinds()).toEqual(['files']))
+
+      // Two changes close together: the later one does not take the place of the first.
+      heard.length = 0
+      f.mms.followedFolders.announce({ threadId: thread.id, changed: ['folder'] })
+      f.mms.followedFolders.announce({ threadId: thread.id, changed: ['git'] })
+      await vi.waitFor(() => expect(kinds()).toEqual(expect.arrayContaining(['folder', 'git'])))
+
+      // Its reader left; the stream is kept for when it comes back.
+      read = false
+      await vi.waitFor(() => expect(liveFileWatchers()).toBe(unwatched), { timeout: 10_000 })
+      heard.length = 0
+      writeFileSync(project.child('meanwhile.txt'), 'nobody reads')
+      read = true
+      await vi.waitFor(() => expect(kinds()).toEqual(['files', 'git']))
+      expect(liveFileWatchers()).toBeGreaterThan(unwatched)
+    } finally {
+      FOLDER_WATCH.pollMs = pollMs
+      await cleanup()
+      await project.close()
+    }
   }, 60_000)
 })
 

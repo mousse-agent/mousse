@@ -347,6 +347,23 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-22',
     text: 'Work no longer has a level: light, medium and hard are gone, and so is set_depth. You run on the model your owner picked, and your work on the one they picked for work, if any. When they ask for more or less thinking on a job, start it with that effort (thread_create\'s model, from model_list); from now on, they change it in About → Runs on.',
     gone: [/set_depth/i, /light, medium or hard/i, /your usual level/i, /level hard/i]
+  },
+  {
+    id: 64,
+    date: '2026-12-22',
+    text: 'You can archive a thread you started once its work is merged or dropped, without being asked. voice_chat_end closes voice chat on its first call, with nothing to confirm.',
+    gone: [/asks you to tidy/i, /ask them out loud to confirm/i, /closes voice chat after confirmation/i]
+  },
+  {
+    id: 65,
+    date: '2026-12-23',
+    text: 'You can make pictures with make_image without your owner picking an image model: it uses an account they already have, and its result says which. There is no limit a day or a turn. A model they pick in About → Runs on comes first.',
+    gone: [/once your owner picked an image model/i, /when your owner picked an image model/i, /picked (?:no|an) image model for you/i, /without make_image/i, /pictures (?:today|here), the most/i]
+  },
+  {
+    id: 66,
+    date: '2026-12-23',
+    text: 'You can read Mousse\'s settings and change one when your owner asks: settings_read and settings_set (group settings).'
   }
 ]
 

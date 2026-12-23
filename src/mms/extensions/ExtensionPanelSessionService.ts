@@ -19,8 +19,11 @@ import {
   EXTENSION_PANEL_SUMMON_PAYLOAD_MAX_BYTES,
   type EffectiveAuthorityPanelCapabilities,
   type ExtensionPanelAttachmentLease,
+  type ExtensionPanelCloseResponse,
   type ExtensionPanelCommand,
   type ExtensionPanelEvent,
+  type ExtensionPanelOpenRequest,
+  type ExtensionPanelOpenResponse,
   type ExtensionPanelOwnerKind,
   type ExtensionPanelScope,
   type ExtensionPanelSessionKey,
@@ -188,20 +191,6 @@ export interface ExtensionPanelAttachRequest extends ExtensionPanelOwner {
   profileId: string
   /** The highest event seq the view already holds; later ones come back in `replay`. */
   sinceSeq?: number
-}
-
-export interface ExtensionPanelOpenRequest {
-  extensionId: string
-  panelId: string
-  payload?: unknown
-  /** Bring it to the front (default true); false attaches quietly. */
-  focus?: boolean
-}
-
-export interface ExtensionPanelOpenResult {
-  sessionKey: string
-  shown: boolean
-  pending: boolean
 }
 
 /** Bytes of a value as JSON, or Infinity when it is not plain JSON. */
@@ -544,7 +533,7 @@ export class ExtensionPanelSessionService {
    * otherwise `pending`, and the first window to bind finds it in `listSessions`. `focus: false` attaches quietly,
    * without switching the person's conversation.
    */
-  async openPanel(owner: ExtensionPanelOwner, request: ExtensionPanelOpenRequest): Promise<ExtensionPanelOpenResult> {
+  async openPanel(owner: ExtensionPanelOwner, request: Omit<ExtensionPanelOpenRequest, keyof ExtensionPanelOwner>): Promise<ExtensionPanelOpenResponse> {
     const record = this.activeRecord(request.extensionId)
     const { panel } = this.panelOf(record, request.panelId)
     await this.assertEligible(record.extensionId, owner)
@@ -575,7 +564,7 @@ export class ExtensionPanelSessionService {
   }
 
   /** Marks a session closed, ends its views (and their media) and tells the windows. */
-  async closePanel(sessionKey: string): Promise<{ sessionKey: string; closed: boolean }> {
+  async closePanel(sessionKey: string): Promise<ExtensionPanelCloseResponse> {
     const parsed = parsePanelSessionKey(sessionKey)
     if (!parsed) throw new ExtensionPanelError('session_unknown', 'No such panel session.')
     const live = await this.session({ profileId: this.options.profileId, ...parsed }, false)

@@ -212,7 +212,7 @@ export function slotModels(info: ModelInfo | undefined): Record<string, string> 
   const rows = info.slots
   shown.talk = pickLabel(rows.talk, info.providers) ?? info.named?.talk ?? 'Chosen by Mousse'
   shown.work = pickLabel(rows.work, info.providers) ?? info.named?.work ?? 'Same as talk'
-  if (info.image !== undefined) shown.images = pickLabel(info.image, info.imageProviders) ?? 'None'
+  if (info.image !== undefined) shown.images = pickLabel(info.image, info.imageProviders) ?? 'Automatic'
   for (const slot of info.custom ?? []) shown[slot.name] = pickLabel(slot.pick, info.providers) ?? slot.pick.model
   return shown
 }

@@ -29,6 +29,7 @@ import type { AnsweredBy } from '../../ThreadApprovals'
 import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
 import type { AppearanceToolHost } from './appearance'
+import type { SettingsToolHost } from './settings'
 import type { VoiceSettingsToolHost } from './voice'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
@@ -722,12 +723,16 @@ export interface AppToolHost extends DelegationToolsHost {
   computerUse?(): import('./computer').ComputerUseToolHost | undefined
   /** Renders applet previews (`preview_applet`); absent: the tool says previews are unavailable here. */
   appletPreview?(): import('./applets').AppletPreviewer | undefined
+  /** The profile's pictures from the web, which a preview draws with; absent: a preview shows none. */
+  webPictures?(): import('../../../webPictures/WebPictures').WebPictures | undefined
   /** The profiler's tools (Settings → Labs), read at every call; absent: they are never listed. */
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
   appearance?(): AppearanceToolHost | undefined
   /** The profile's voice chat settings (`voice_settings_read`, `voice_settings_set`), read at every call; absent: unavailable. */
   voice?(): VoiceSettingsToolHost | undefined
+  /** The profile's settings, for a bot's `settings_read` and `settings_set`; absent: they are never listed. */
+  settings?(): SettingsToolHost | undefined
   /** The request `requestId` in any state, or undefined when nobody asked it. */
   approvalRequest?(requestId: string): ApprovalRequestInfo | undefined
   /**

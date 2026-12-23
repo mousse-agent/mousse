@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import type { HostedGroupsState, GroupCachedPage, GroupForgotten, GroupSend, GroupCalls, GroupMethod, GroupWatchEvent } from '../../src/shared/groups'
 import { GROUP_CHAT_METHODS } from '../../src/shared/groups'
-import { atlas, creationChoices } from '../fixtures/groups/atlas'
+import { atlas, savedAgents } from '../fixtures/groups/atlas'
 import { enableJoin, exampleInvite } from '../fixtures/groups/join'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -67,14 +67,15 @@ async function mount(enabled: boolean | 'profile' = true, id = 'profile-' + ++pr
     )
   })
 }
-// The older Mousse Net Spaces are off, as on a new profile: the Groups list offers no "Open a Space".
-const OLDER_SPACES_OFF = { enabled: false }
+/** The saved agents Create a new Group offers. */
+let agents: typeof savedAgents
 beforeEach(() => {
+  agents = []
   const bots = fakeBots()
   installPreload(bots, {
     platformRequest: {
       request: async (method: string) => {
-        if (method === 'net.status') return OLDER_SPACES_OFF
+        if (method === 'agentDefinitions.list') return agents
         throw new Error('offline')
       }
     }
@@ -166,7 +167,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
     if (live === 'groups.history' && options.history) return options.history(input as never)
     if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
-    if (live === 'net.status') return OLDER_SPACES_OFF
+    if (live === 'agentDefinitions.list') return agents
     switch (method) {
       case 'groups.list': {
         const { groups: all } = await api['groups.list']({})
@@ -755,13 +756,11 @@ it('uses signed Group text rules without trimming valid messages', async () => {
   expect(send).toHaveBeenCalledTimes(3)
 })
 
-it('keeps local Chats when profile discovery is unavailable', async () => {
+it('keeps Chats when profile discovery is unavailable', async () => {
   const { request } = profileClient()
   request.mockRejectedValueOnce({ code: 'unsupported' })
   await mount('profile')
   expect(request).toHaveBeenCalledWith('groups.list', {})
-  // The older Mousse Net Spaces are off here: no entry into them.
-  expect(find('Open a Space')).toBeUndefined()
   expect(find('Refresh Groups')).toBeUndefined()
   expect(document.body.querySelector('[role="alert"]')).toBeNull()
 })
@@ -1190,9 +1189,8 @@ it('does not offer a member a composer when only admins can post', async () => {
   expect(send).not.toHaveBeenCalled()
 })
 
-it('keeps the legacy Groups section without a session', async () => {
+it('keeps the Groups section without a session', async () => {
   await mount(false)
-  expect(find('Open a Space')).toBeUndefined()
   expect(find('Add channel')).toBeUndefined()
   expect(document.body.textContent).toContain('No groups')
 })
@@ -1240,7 +1238,7 @@ it('opens a keyboard-selected channel, creates a subset and confirms scoped remo
   expect(panel()).toContain('Offline')
 })
 
-it('can grant an offline bot access without its owner, and leaves local chats reachable', async () => {
+it('can grant an offline bot access without its owner', async () => {
   await mount()
   await click('Expand Atlas')
   await click('Add channel')
@@ -1253,37 +1251,9 @@ it('can grant an offline bot access without its owner, and leaves local chats re
   const panel = document.body.querySelector('aside')!
   expect(panel.textContent).toContain('Build')
   expect(panel.textContent).not.toContain('Jo')
-  const local = {
-    id: 'local',
-    kind: 'direct' as const,
-    name: 'Local chat',
-    threadId: 't',
-    participants: [],
-    createdAt: '',
-    updatedAt: '',
-    messages: []
-  }
-  Object.assign(window.mousse, {
-    platformRequest: {
-      request: async (method: string) => {
-        if (method !== 'chats.get') throw new Error('Unexpected chat method')
-        return local
-      }
-    }
-  })
-  await act(async () => {
-    useChatsStore.setState({ snapshot: { agents: [], devices: [], chats: [local] } })
-  })
-  const row = [...document.body.querySelectorAll('button')].find((b) =>
-    b.textContent?.includes('Local chat')
-  )!
-  await act(async () => row.click())
-  expect(document.body.querySelector('main h1')?.textContent).toContain('Local chat')
-  expect(document.body.querySelector('aside')).toBeNull()
-  expect(button('Open #Ops').hasAttribute('aria-current')).toBe(false)
 })
 
-it('keeps a direct chat chosen during a disconnect when Groups reconnect', async () => {
+it('keeps a bot chat chosen during a disconnect when Groups reconnect', async () => {
   await mount()
   await click('Expand Atlas')
   await click('Open #design')
@@ -1292,22 +1262,11 @@ it('keeps a direct chat chosen during a disconnect when Groups reconnect', async
   await act(async () => api.changed())
   expect(document.body.textContent).not.toContain('#design')
 
-  Object.assign(window.mousse, {
-    platformRequest: {
-      request: async () => ({
-        id: 'direct',
-        name: 'Local chat',
-        kind: 'direct',
-        participants: [],
-        messages: []
-      })
-    }
-  })
-  await act(async () => useChatsStore.getState().openChat('direct'))
+  await act(async () => useChatsStore.getState().openBot('review-bot'))
   api.online = () => true
   await act(async () => api.changed())
   expect(button('Open #design').hasAttribute('aria-current')).toBe(false)
-  expect(document.body.querySelector('main h1')?.textContent).toContain('Local chat')
+  expect(useChatsStore.getState().activeBotId).toBe('review-bot')
 })
 
 it('separates Group policy, channel posting and private mute, and protects general', async () => {
@@ -1695,8 +1654,8 @@ it.each(['Back', 'Close', 'profile', 'session'])(
 )
 
 it('resumes the prepared draft after sign-in and asks separately before adding local agents', async () => {
+  agents = savedAgents
   const port = await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   const local = { id: 'project', name: 'Workspace', path: '', createdAt: '', order: 0 }
   act(() => useAppStore.setState({ projects: [{ ...local, id: 'remote', node: 'remote' }, local] }))
   await act(async () => {
@@ -1890,11 +1849,9 @@ it.each(['no agents', 'Not now', 'Add agents'])(
   'invites once after verified creation and the agent decision (%s)',
   async (choice) => {
     const invite = enableInvites()
+    if (choice !== 'no agents') agents = savedAgents
     await startCreation()
-    if (choice !== 'no agents') {
-      act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
-      await click('Pip')
-    }
+    if (choice !== 'no agents') await click('Pip')
     await click('Create Group')
     if (choice !== 'no agents') {
       expect(invite).not.toHaveBeenCalled()
@@ -2418,8 +2375,8 @@ it('opens Join Group from the Create a new Group dialog and joins with a pasted 
 
 it('does not invite into another Group selected during agent consent', async () => {
   const invite = enableInvites()
+  agents = savedAgents
   await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   await click('Pip')
   await click('Create Group')
   await act(async () => useChatsStore.getState().openGroup('second', 'general'))
@@ -3142,11 +3099,7 @@ it.each([
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
     expect(document.body.querySelector('.group-join')).toBeNull()
   }
-  // Join is gone with the capability; the older Spaces are off here, so nothing takes its place.
-  if (mode === 'capability') {
-    expect(find('Join Group')).toBeUndefined()
-    expect(find('Open a Space')).toBeUndefined()
-  }
+  if (mode === 'capability') expect(find('Join Group')).toBeUndefined()
 })
 
 it('bounds receipt verification and ignores a late general detail until a fresh check', async () => {
@@ -3570,8 +3523,8 @@ it('hides your own server when the client does not offer pairing', async () => {
 })
 
 it('offers no agents on your own server, so no consent step follows a private create', async () => {
+  agents = savedAgents
   const port = await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   expect(find('Pip')).toBeTruthy()
   const create = vi.spyOn(port, 'groups.create')
   await click('selfhost your spaces')
@@ -3586,8 +3539,8 @@ it('offers no agents on your own server, so no consent step follows a private cr
 })
 
 it('an agent picked before choosing your own server does not block creating there', async () => {
+  agents = savedAgents
   const port = await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   await click('Pip')
   await click('selfhost your spaces')
   await type('Setup link', crypto.randomUUID())

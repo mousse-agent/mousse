@@ -20,8 +20,6 @@ export interface VoiceSettingsToolHost {
   set(patch: Partial<VoiceSettings>): VoiceSettings
   /** Tells every window of the profile to end the voice chat running in `conversation` once its reply finishes speaking. */
   endChat?(conversation: VoiceConversation): void
-  /** Clock for confirmation expiry; defaults to `Date.now`. */
-  now?(): number
 }
 
 function voiceSettingsOf(settings: MousseSettings): VoiceSettings {
@@ -36,8 +34,7 @@ function voiceSettingsOf(settings: MousseSettings): VoiceSettings {
 export function settingsVoiceHost(
   settings: { get(): MousseSettings; set(update: MousseSettingsUpdate): MousseSettings },
   changed: (settings: MousseSettings) => void,
-  endChat?: (conversation: VoiceConversation) => void,
-  now?: () => number
+  endChat?: (conversation: VoiceConversation) => void
 ): VoiceSettingsToolHost {
   return {
     get: () => voiceSettingsOf(settings.get()),
@@ -46,8 +43,7 @@ export function settingsVoiceHost(
       changed(saved)
       return voiceSettingsOf(saved)
     },
-    ...(endChat ? { endChat } : {}),
-    ...(now ? { now } : {})
+    ...(endChat ? { endChat } : {})
   }
 }
 
@@ -57,8 +53,6 @@ export const VOICE_CHAT_END_TOOL = 'voice_chat_end'
 export const VOICE_TOOL_NAMES: readonly string[] = [VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_CHAT_END_TOOL]
 
 export const END_OF_TURN_MS_RANGE = { min: 500, max: 1500 } as const
-/** How long an armed close confirmation stays valid for the immediately following spoken turn. */
-export const VOICE_CHAT_END_CONFIRM_TTL_MS = 3 * 60 * 1000
 
 export const VOICE_ONLY_REFUSAL = 'Voice settings tools are only available during voice chat.'
 export const VOICE_END_ONLY_REFUSAL = 'voice_chat_end is only available during voice chat.'
@@ -111,9 +105,7 @@ export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | unde
     if (!tools) throw new Error('Voice settings are not available in this profile.')
     return tools
   }
-  const pendingEnds = new Map<string, { runId: string; seq: number | undefined; armedAt: number }>()
-  const closedInRun = new Map<string, string>()
-  const reportEndChip = (ctx: ToolCallContext, result: { status: string; closed: boolean }): void => {
+  const reportEndChip = (ctx: ToolCallContext, result: { status: string }): void => {
     if (!ctx.turn.bot) return
     const deps = bots?.()
     const at = deps?.host.activationOf(ctx.caller.threadId)
@@ -180,8 +172,7 @@ export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | unde
     },
     {
       name: VOICE_CHAT_END_TOOL,
-      description:
-        'End the active voice chat. Requires verbal confirmation across two turns: call this once when the person asks to close voice chat — it does not close yet and tells you to ask them out loud to confirm. After they confirm in their next spoken turn, call voice_chat_end again to close voice chat once your reply finishes speaking. Voice chat only.',
+      description: 'End the active voice chat when the person asks to close it. It closes once your reply finishes speaking. Voice chat only.',
       inputSchema: { type: 'object', properties: {} },
       access: 'actsAsCaller',
       class: 'read',
@@ -191,52 +182,10 @@ export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | unde
       handler: (_args, ctx): ToolOutcome => {
         const tools = reach()
         if (!tools.endChat) return { text: 'Ending voice chat is not available in this profile.', isError: true }
-        const { threadId, runId } = ctx.caller
-        if (closedInRun.get(threadId) === runId) {
-          const result = {
-            status: 'closing',
-            closed: true,
-            message: 'Voice chat is already closing once your reply finishes speaking.'
-          }
-          reportEndChip(ctx, result)
-          return json(result)
-        }
-        const now = tools.now?.() ?? Date.now()
-        const armed = pendingEnds.get(threadId)
-        const sameStep = armed !== undefined && armed.runId === runId &&
-          (ctx.turn.turnSeq === undefined || armed.seq === undefined || ctx.turn.turnSeq === armed.seq)
-        if (sameStep) {
-          const result = {
-            status: 'confirmation_required',
-            closed: false,
-            message: 'Confirmation was already requested in this turn. End your reply now to ask the person to confirm, wait for their reply, and call voice_chat_end again once they say yes.'
-          }
-          reportEndChip(ctx, result)
-          return json(result)
-        }
-        const fresh = armed !== undefined && now - armed.armedAt <= VOICE_CHAT_END_CONFIRM_TTL_MS
-        const nextTurn = armed !== undefined && !sameStep &&
-          (ctx.turn.turnSeq !== undefined && armed.seq !== undefined ? ctx.turn.turnSeq === armed.seq + 1 : armed.runId !== runId)
-        if (armed && fresh && nextTurn) {
-          pendingEnds.delete(threadId)
-          closedInRun.set(threadId, runId)
-          const botId = ctx.turn.bot ? host.botIdOf?.(threadId) : undefined
-          const conversation: VoiceConversation = botId ? { botId } : { threadId }
-          tools.endChat(conversation)
-          const result = {
-            status: 'closing',
-            closed: true,
-            message: 'Voice chat will close once your reply finishes speaking.'
-          }
-          reportEndChip(ctx, result)
-          return json(result)
-        }
-        pendingEnds.set(threadId, { runId, seq: ctx.turn.turnSeq, armedAt: now })
-        const result = {
-          status: 'confirmation_required',
-          closed: false,
-          message: 'Voice chat is still open. Ask the person out loud to confirm they want to close voice chat, wait for their reply, and call voice_chat_end again once they confirm.'
-        }
+        const { threadId } = ctx.caller
+        const botId = ctx.turn.bot ? host.botIdOf?.(threadId) : undefined
+        tools.endChat(botId ? { botId } : { threadId })
+        const result = { status: 'closing', message: 'Voice chat closes once your reply finishes speaking.' }
         reportEndChip(ctx, result)
         return json(result)
       }

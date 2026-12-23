@@ -129,6 +129,7 @@ beforeEach(() => {
       on: bus.on.bind(bus),
       request,
       activityForSender: async () => ({ activity: { t1: 'completed' }, revision: sequence + 1 }),
+      snapshotThreadForSender: async () => ({ messages: [], queue: [], activeTurn: { active: false, running: false }, turnState: null, revision: sequence + 1 }),
       runWithSender: (sender: { id: number }, run: () => unknown) => senderContext.run(sender.id, run),
       getCurrentSenderId: () => senderContext.getStore() ?? null,
       getWindowBindingForSender: () => ({ profileId: 'profile' })
@@ -422,10 +423,6 @@ it.each(['pill first', 'main first'])('only the main window announces a completi
   expect(pill.webContents.send).not.toHaveBeenCalledWith('notifications:threadToast', expect.anything())
   expect(pill.webContents.send).not.toHaveBeenCalledWith('threads:activity', expect.anything())
 
-  deliver(recipients, 'ui.focus-intent', {})
-  expect(main.focus).toHaveBeenCalledOnce()
-  expect(pill.focus).not.toHaveBeenCalled()
-
   electron.banners[0]()
   expect(main.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
   expect(pill.webContents.send).not.toHaveBeenCalledWith('app:openThread', 't1')
@@ -439,6 +436,12 @@ it('announces the completion in main after the pill catches up with the finished
   deliver([main], 'activity', { state: 'completed' })
   expect(electron.banners).toHaveLength(1)
   expect(main.webContents.send).toHaveBeenCalledWith('notifications:threadToast', expect.objectContaining({ threadId: 't1' }))
+})
+
+it('has the pill read its open questions again after it reconnects: one closed meanwhile was never told', async () => {
+  await invoke('pill:setCurrentThread', pill, 't1')
+  bus.emit('window-session-reopened', { senderId: pill.webContents.id })
+  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('orchestrator:openQuestionsChanged', {}))
 })
 
 it('keeps the main window’s newer thread list in the warm-start cache when the pill reconnects', async () => {

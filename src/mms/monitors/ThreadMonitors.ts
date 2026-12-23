@@ -16,6 +16,8 @@ export { MONITOR_BATCH_MS, MONITOR_KILL_GRACE_MS } from '../background/Backgroun
  *   end of its output;
  * - a `keep_working` hold: nothing runs, the thread only shows as Working until it ends.
  *
+ * The agent is told shortly before a monitor's or a command's time runs out, and can give it more (`extend`).
+ *
  * Each one keeps its thread Working while it runs, and its end always reaches the agent as a notice: the script exited
  * or the socket closed (with the code), it could not start, its time ran out, the agent stopped
  * it, its thread was stopped, or the daemon restarted (told on the next start, from a small record kept per profile).
@@ -110,6 +112,7 @@ interface RecordRow {
   threadId: string
   kind: MonitorKind
   description: string
+  setByRun?: string
 }
 
 /**
@@ -126,6 +129,12 @@ export function withShellPath(env: NodeJS.ProcessEnv, entries: readonly string[]
 }
 
 const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
+/** The latest time a `Date` holds: a limit has no most, so the end it gives may lie past it. */
+const LATEST_DATE_MS = 8.64e15
+
+/** Time left as a notice says it: whole minutes, never 0 for something still running. */
+const wholeMinutes = (ms: number): number => Math.max(1, Math.round(ms / 60_000))
 
 /** A number of minutes, at least 1 and at most `max` when one is given; anything that is not a number is the default. */
 export function monitorMinutes(value: unknown, fallback: number, max = Number.POSITIVE_INFINITY): number {
@@ -183,7 +192,7 @@ export class ThreadMonitors {
   // ---------------------------------------------------------------- starting
 
   /** Starts a monitor: a script (`command`) or a WebSocket (`url`). Throws `MonitorInputError` for bad input. */
-  startMonitor(input: { threadId: string; description: string; command?: string; url?: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
+  startMonitor(input: { threadId: string; setByRun?: string; description: string; command?: string; url?: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
     const replay = this.replayed(input.requestKey)
     if (replay) return replay
     const description = this.description(input.description)
@@ -194,15 +203,15 @@ export class ThreadMonitors {
     if (command) {
       if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
       if (!input.cwd) throw new MonitorInputError('A command monitor needs a project folder, and this thread has none.')
-      return this.start({ threadId: input.threadId, kind: 'command', description, command, cwd: input.cwd, minutes }, input.requestKey)
+      return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'command', description, command, cwd: input.cwd, minutes }, input.requestKey)
     }
     const problem = monitorUrlProblem(url!)
     if (problem) throw new MonitorInputError(problem)
-    return this.start({ threadId: input.threadId, kind: 'url', description, url: url!, minutes }, input.requestKey)
+    return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'url', description, url: url!, minutes }, input.requestKey)
   }
 
   /** Runs a command in the background; the agent is told once, when it ends. */
-  startBackground(input: { threadId: string; description: string; command: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
+  startBackground(input: { threadId: string; setByRun?: string; description: string; command: string; cwd?: string; timeoutMinutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
     const replay = this.replayed(input.requestKey)
     if (replay) return replay
     const description = this.description(input.description)
@@ -210,17 +219,44 @@ export class ThreadMonitors {
     if (!command) throw new MonitorInputError('A command is required.')
     if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
     if (!input.cwd) throw new MonitorInputError('background_run needs a project folder, and this thread has none.')
-    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, this.deps.backgroundMaxMinutes?.() ?? BACKGROUND_MAX_MINUTES)
-    return this.start({ threadId: input.threadId, kind: 'background', description, command, cwd: input.cwd, minutes }, input.requestKey)
+    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, this.maxMinutes('background'))
+    return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'background', description, command, cwd: input.cwd, minutes }, input.requestKey)
   }
 
   /** Keeps the thread showing as Working for `minutes`, for `reason`. */
-  keepWorking(input: { threadId: string; reason: string; minutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
+  keepWorking(input: { threadId: string; setByRun?: string; reason: string; minutes?: unknown; requestKey?: string }): MonitorView & { replayed?: true } {
     const replay = this.replayed(input.requestKey)
     if (replay) return replay
     const description = this.description(input.reason, 'reason')
     const minutes = monitorMinutes(input.minutes, KEEP_WORKING_DEFAULT_MINUTES)
-    return this.start({ threadId: input.threadId, kind: 'keep_working', description, minutes }, input.requestKey)
+    return this.start({ threadId: input.threadId, setByRun: input.setByRun, kind: 'keep_working', description, minutes }, input.requestKey)
+  }
+
+  /**
+   * Gives one of the thread's own more time (`background_extend`): `minutes` on top of what it has left. Undefined when it
+   * is not running.
+   */
+  extend(threadId: string, id: string, minutes: unknown): MonitorView | undefined {
+    const job = this.own(threadId).find((running) => running.id === id)
+    if (!job) return undefined
+    if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0) throw new MonitorInputError('minutes is required: how much more time it needs.')
+    const max = this.maxMinutes(job.kind as MonitorKind)
+    if (job.limitMs >= max * 60_000) throw new MonitorInputError(`It already has all the time a background command may run: ${max} minutes. The user sets that limit in Settings → Agents → Guardrails.`)
+    const extended = this.jobs.extend({ kind: 'thread', threadId }, id, minutes * 60_000, max * 60_000)
+    if (!extended) return undefined
+    this.changed(threadId)
+    return this.view(extended)
+  }
+
+  /** About how many minutes a running monitor or command has left; undefined once it ended. */
+  minutesLeft(id: string): number | undefined {
+    const left = this.jobs.leftMs(id)
+    return left === undefined ? undefined : wholeMinutes(left)
+  }
+
+  /** The longest one of `kind` may run, in minutes: only a background command has a limit. */
+  private maxMinutes(kind: MonitorKind): number {
+    return kind === 'background' ? this.deps.backgroundMaxMinutes?.() ?? BACKGROUND_MAX_MINUTES : Number.POSITIVE_INFINITY
   }
 
   private description(value: string, name = 'description'): string {
@@ -236,14 +272,14 @@ export class ThreadMonitors {
     return { ...(running ? this.view(running) : known), replayed: true }
   }
 
-  private start(input: { threadId: string; kind: MonitorKind; description: string; command?: string; url?: string; cwd?: string; minutes: number }, requestKey: string | undefined): MonitorView {
+  private start(input: { threadId: string; setByRun?: string; kind: MonitorKind; description: string; command?: string; url?: string; cwd?: string; minutes: number }, requestKey: string | undefined): MonitorView {
     if (this.closed) throw new MonitorInputError('Mousse is shutting down.')
     let job: JobInfo
     let ended = false
     try {
       job = this.jobs.start({
         idPrefix: input.kind === 'background' ? 'bg' : input.kind === 'keep_working' ? 'kw' : 'mon',
-        owner: { kind: 'thread', threadId: input.threadId },
+        owner: { kind: 'thread', threadId: input.threadId, ...(input.setByRun ? { setByRun: input.setByRun } : {}) },
         kind: input.kind,
         label: input.description,
         // The thread's environment, as its caller chose it; the service never falls back to this process's.
@@ -253,8 +289,14 @@ export class ThreadMonitors {
         limitMs: input.minutes * 60_000,
         holdsOwner: true,
         sink: {
-          events: (info, batch) => this.post(info, batch.events, batch.dropped, batch.notice, 'needed'),
+          events: (info, batch) => this.post(info, { ...batch, attention: 'needed' }),
           latest: () => this.changedLater(input.threadId),
+          // A hold's end stops nothing and says itself how to go on; one that can get no more time has nothing to be asked.
+          ...(input.kind === 'keep_working' ? {} : {
+            nearLimit: (info, { leftMs, notice }) => {
+              if (info.limitMs < this.maxMinutes(input.kind) * 60_000) this.post(info, { notice, attention: 'needed', leftMs, ...(input.kind === 'background' ? { tail: info.tail } : {}) })
+            }
+          }),
           end: (info, end, final, tag) => {
             ended = true
             this.ended(info, end, final, (tag as Attention | undefined) ?? 'needed')
@@ -280,21 +322,23 @@ export class ThreadMonitors {
 
   // ---------------------------------------------------------------- notices
 
-  private post(job: JobInfo, events: string[], dropped: number, notice: number, attention: MonitorEventPayload['attention'], end?: MonitorEnd, tail?: string): void {
+  private post(job: JobInfo, sent: { notice: number; attention: MonitorEventPayload['attention']; events?: string[]; dropped?: number; leftMs?: number; end?: MonitorEnd; tail?: string }): void {
     const threadId = threadOf(job)
     const payload: MonitorEventPayload = {
       kind: 'monitor_event',
       monitorId: job.id,
       monitorKind: job.kind as MonitorKind,
       description: job.label,
-      events,
-      ...(dropped ? { droppedEvents: dropped } : {}),
-      ...(end ? { end } : {}),
-      ...(end && job.kind === 'background' ? { tail: tail ?? '' } : {}),
-      attention
+      events: sent.events ?? [],
+      ...(sent.dropped ? { droppedEvents: sent.dropped } : {}),
+      ...(sent.leftMs !== undefined ? { minutesLeft: wholeMinutes(sent.leftMs) } : {}),
+      ...(sent.end ? { end: sent.end } : {}),
+      ...(sent.tail !== undefined ? { tail: sent.tail } : {}),
+      attention: sent.attention,
+      ...setByRunOf(job)
     }
     try {
-      this.deps.post(threadId, payload, `monitor:${job.id}:${notice}`)
+      this.deps.post(threadId, payload, `monitor:${job.id}:${sent.notice}`)
     } catch (error) {
       console.warn('a monitor notice could not be posted', { monitorId: job.id, threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -309,7 +353,7 @@ export class ThreadMonitors {
     const wasRunning = this.entries.delete(job.id)
     // A thread's monitors carry no match, so their ends are a monitor's.
     const told = attention !== 'silent' && (job.kind !== 'keep_working' || end.reason === 'timeout')
-    if (told) this.post(job, final.events, final.dropped, final.notice, attention, end as MonitorEnd, final.tail)
+    if (told) this.post(job, { notice: final.notice, attention, events: final.events, dropped: final.dropped, end: end as MonitorEnd, ...(job.kind === 'background' ? { tail: final.tail } : {}) })
     if (!wasRunning) return
     this.deps.working?.(threadId, this.has(threadId))
     this.changed(threadId)
@@ -400,7 +444,7 @@ export class ThreadMonitors {
     let told = 0
     for (const row of leftovers) {
       if (this.deps.threadExists && !this.deps.threadExists(row.threadId)) continue
-      const payload: MonitorEventPayload = { kind: 'monitor_event', monitorId: row.id, monitorKind: row.kind, description: row.description, events: [], end: { reason: 'restart' }, attention: 'needed' }
+      const payload: MonitorEventPayload = { kind: 'monitor_event', monitorId: row.id, monitorKind: row.kind, description: row.description, events: [], end: { reason: 'restart' }, attention: 'needed', ...(row.setByRun ? { setByRun: row.setByRun } : {}) }
       try {
         this.deps.post(row.threadId, payload, `monitor:${row.id}:restart`)
         told += 1
@@ -463,7 +507,7 @@ export class ThreadMonitors {
       ...(job.command ? { command: job.command } : {}),
       ...(job.url ? { url: job.url } : {}),
       startedAt: new Date(job.startedAt).toISOString(),
-      until: new Date(job.startedAt + job.limitMs).toISOString(),
+      until: new Date(Math.min(job.startedAt + job.limitMs, LATEST_DATE_MS)).toISOString(),
       events: job.events,
       ...(job.latest ? { latest: job.latest.line } : {}),
       ...(job.pid !== undefined ? { pid: job.pid } : {})
@@ -478,7 +522,7 @@ export class ThreadMonitors {
     if (!file) return
     // What runs now, taken when asked: a write that waits behind another still writes what ran then, never what a
     // `close()` in between left (nothing), so a restart still tells those threads.
-    const running: RecordRow[] = this.own().filter((job) => job.kind !== 'keep_working').map((job) => ({ id: job.id, threadId: threadOf(job), kind: job.kind as MonitorKind, description: job.label }))
+    const running: RecordRow[] = this.own().filter((job) => job.kind !== 'keep_working').map((job) => ({ id: job.id, threadId: threadOf(job), kind: job.kind as MonitorKind, description: job.label, ...setByRunOf(job) }))
     this.writing = this.writing.then(async () => {
       // The last run's leftovers are read only once the old record is loaded, which every write waits for.
       const rows: RecordRow[] = [...this.leftovers, ...running]
@@ -497,6 +541,8 @@ export class ThreadMonitors {
 }
 
 const threadOf = (job: JobInfo): string => (job.owner as Extract<JobOwner, { kind: 'thread' }>).threadId
+/** The run that started it, which its notices name. */
+const setByRunOf = ({ owner }: JobInfo): { setByRun?: string } => (owner.kind === 'thread' && owner.setByRun ? { setByRun: owner.setByRun } : {})
 
 const KINDS: ReadonlySet<string> = new Set<MonitorKind>(['command', 'url', 'background'])
 
@@ -507,7 +553,7 @@ function parseRecord(text: string): RecordRow[] {
     return parsed.monitors.flatMap((row): RecordRow[] => {
       const value = row as Partial<RecordRow> | null
       if (!value || typeof value.id !== 'string' || typeof value.threadId !== 'string' || typeof value.kind !== 'string' || !KINDS.has(value.kind)) return []
-      return [{ id: value.id, threadId: value.threadId, kind: value.kind, description: typeof value.description === 'string' ? value.description : '' }]
+      return [{ id: value.id, threadId: value.threadId, kind: value.kind, description: typeof value.description === 'string' ? value.description : '', ...(typeof value.setByRun === 'string' ? { setByRun: value.setByRun } : {}) }]
     })
   } catch {
     return []

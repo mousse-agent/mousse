@@ -1,6 +1,10 @@
 import { useState } from 'react'
+import { AGENT_WORKING_MESSAGE } from '../../shared/types'
 import type { PendingChangesDetails } from '../../shared/workspace'
+import { useActiveProjectLocation } from '../hooks/useActiveProjectPath'
+import { gitScopeFor } from '../lib/activeProject'
 import { ipcErrorLine } from '../lib/errorText'
+import { useGitStatus } from '../stores/gitStatusStore'
 import { useComposerNotice } from './ComposerNotice'
 import { showToast } from './ui/Toast'
 
@@ -17,6 +21,8 @@ export function PendingChangesNotice({ threadId, message, details, onResolved, o
   onResolved: () => void
   onDismiss?: () => void
 }) {
+  const location = useActiveProjectLocation(threadId)
+  const agentWorking = useGitStatus(location.key, gitScopeFor(location)).status?.agentWorking === true
   const [working, setWorking] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [left, setLeft] = useState<string | null>(null)
@@ -41,7 +47,7 @@ export function PendingChangesNotice({ threadId, message, details, onResolved, o
     tone: 'error',
     title: text,
     tooltip: `${text} (${details.path})`,
-    ...(details.discard ? { actions: [{ label: 'Discard', title: 'Discard the changes (a copy is kept), then try again', disabled: working, busy: working, onClick: () => void discard() }] } : {}),
+    ...(details.discard ? { actions: [{ label: 'Discard', title: agentWorking ? AGENT_WORKING_MESSAGE : 'Discard the changes (a copy is kept), then try again', disabled: working || agentWorking, busy: working, onClick: () => void discard() }] } : {}),
     ...(onDismiss ? { onDismiss } : {})
   })
   return null

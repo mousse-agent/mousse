@@ -6,6 +6,7 @@ import { NO_GPU_SWITCHES, runWithoutGpu } from './fixtures/electronWithoutGpu.mj
 
 /** Every Electron app the tests start. A new one goes here, as a file under tests/fixtures, never as a string in a test. */
 const ENTRY_POINTS = [
+  'tests/fixtures/applet-pictures/main.ts',
   'tests/fixtures/applet-preview/main.ts',
   'tests/fixtures/applet-runtime-input/main.ts',
   'tests/fixtures/archived-list/main.ts',
@@ -13,6 +14,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/bot-chat-pin/main.ts',
   'tests/fixtures/bot-chat-scroll/main.ts',
   'tests/fixtures/bot-chat-width/main.ts',
+  'tests/fixtures/bot-html-card/main.ts',
   'tests/fixtures/bot-list/main.ts',
   'tests/fixtures/chat-undo-full-shell-driver.mjs',
   'tests/fixtures/cli-no-display/main.ts',
@@ -20,6 +22,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/clipboard-roundtrip/main.ts',
   'tests/fixtures/code-block-copy/main.ts',
   'tests/fixtures/dialog-surface/main.ts',
+  'tests/fixtures/extension-panel-connections/main.ts',
   'tests/fixtures/file-viewer-keys/main.ts',
   'tests/fixtures/frameless-shell/main.mjs',
   'tests/fixtures/git-foundation-full-shell-driver.mjs',
@@ -37,8 +40,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/native-tabs/input.ts',
   'tests/fixtures/native-tabs/main.ts',
   'tests/fixtures/native-tabs/takeover.ts',
-  'tests/fixtures/net-gui/mounted-lifecycle/main.ts',
-  'tests/fixtures/net-gui/task-picker-electron.ts',
+  'tests/fixtures/preload-isolation-electron.ts',
   'tests/fixtures/profile-footer/main.ts',
   'tests/fixtures/profile-isolation/profile-production-main.ts',
   'tests/fixtures/prompt-markers/main.ts',
@@ -46,7 +48,6 @@ const ENTRY_POINTS = [
   'tests/fixtures/provider-credentials/vault-probe-electron.ts',
   'tests/fixtures/renderer-startup/main.ts',
   'tests/fixtures/reply-fold-blank/main.ts',
-  'tests/fixtures/repository-upgrades/electron-net-chats-bridge.ts',
   'tests/fixtures/resource-lifecycle-full-shell-driver.mjs',
   'tests/fixtures/shell-scroll/main.ts',
   'tests/fixtures/sidebar-peek/main.ts',
@@ -75,6 +76,8 @@ const PRELOAD_SCRIPTS: string[] = []
  */
 const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/applet-preview-electron.test.ts:27': { starts: 'tests/fixtures/applet-preview/main.ts', how: 'esbuild bundle of tests/fixtures/applet-preview/main.ts (line 22) in a temporary folder; AppletPreviewService spawns the binary with it for each preview' },
+  'tests/applet-pictures-electron.test.ts:33': { starts: 'tests/fixtures/applet-pictures/main.ts', how: 'esbuild bundle of tests/fixtures/applet-pictures/main.ts (line 30) in a temporary folder' },
+  'tests/extension-panel-connections-electron.test.ts:33': { starts: 'tests/fixtures/extension-panel-connections/main.ts', how: 'esbuild bundle of tests/fixtures/extension-panel-connections/main.ts (line 29) in a temporary folder' },
   'tests/applet-runtime-input-electron.test.ts:34': { starts: 'tests/fixtures/applet-runtime-input/main.ts', how: 'esbuild bundle of tests/fixtures/applet-runtime-input/main.ts (line 31) in a temporary folder' },
   'tests/cliNoDisplay-electron.test.ts:27': { starts: 'tests/fixtures/cli-no-display/main.ts', how: 'esbuild bundle of tests/fixtures/cli-no-display/main.ts (line 41) in node_modules/.cache' },
   'tests/clipboard-roundtrip-electron.test.ts:35': { starts: 'tests/fixtures/clipboard-roundtrip/main.ts', how: 'esbuild bundle of tests/fixtures/clipboard-roundtrip/main.ts (line 32) in a temporary folder' },
@@ -89,6 +92,7 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/renderer/bot-chat-pin-electron.test.ts:36': { starts: 'tests/fixtures/bot-chat-pin/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-pin/main.ts (line 33) in a temporary folder' },
   'tests/renderer/bot-chat-scroll-electron.test.ts:43': { starts: 'tests/fixtures/bot-chat-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-scroll/main.ts (line 40) in a temporary folder' },
   'tests/renderer/bot-chat-width-electron.test.ts:48': { starts: 'tests/fixtures/bot-chat-width/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-width/main.ts (line 45) in a temporary folder' },
+  'tests/renderer/bot-html-card-electron.test.ts:68': { starts: 'tests/fixtures/bot-html-card/main.ts', how: 'esbuild bundle of tests/fixtures/bot-html-card/main.ts (line 65) in a temporary folder' },
   'tests/renderer/image-clipboard-electron.test.ts:52': { starts: 'tests/fixtures/image-clipboard/main.ts', how: 'esbuild bundle of tests/fixtures/image-clipboard/main.ts (line 48) in a temporary folder' },
   'tests/renderer/archived-list-electron.test.ts:56': { starts: 'tests/fixtures/archived-list/main.ts', how: 'esbuild bundle of tests/fixtures/archived-list/main.ts (line 53) in a temporary folder' },
   'tests/renderer/shell-scroll-electron.test.ts:34':{ starts: 'tests/fixtures/shell-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/shell-scroll/main.ts (line 31) in a temporary folder' },
@@ -107,22 +111,20 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/renderer/live-row-spacing-electron.test.ts:28': { starts: 'tests/fixtures/live-row-spacing/main.ts', how: 'esbuild bundle of tests/fixtures/live-row-spacing/main.ts (line 25) in a temporary folder' },
   'tests/renderer/thread-card-title-electron.test.ts:48': { starts: 'tests/fixtures/thread-card-title/main.ts', how: 'esbuild bundle of tests/fixtures/thread-card-title/main.ts (line 45) in a temporary folder' },
   'tests/renderer/style-recalc-scope-electron.test.ts:24': { starts: 'tests/fixtures/style-recalc-scope/main.ts', how: 'esbuild bundle of tests/fixtures/style-recalc-scope/main.ts (line 21) in a temporary folder' },
+  'tests/preloadIsolation-electron.test.ts:32': { starts: 'tests/fixtures/preload-isolation-electron.ts', how: 'esbuild bundle of tests/fixtures/preload-isolation-electron.ts (line 27) in a temporary folder' },
   'tests/renderer/dialog-surface-electron.test.ts:32': { starts: 'tests/fixtures/dialog-surface/main.ts', how: 'esbuild bundle of tests/fixtures/dialog-surface/main.ts (line 29) in a temporary folder' },
   'tests/renderer/file-viewer-keys-electron.test.ts:33': { starts: 'tests/fixtures/file-viewer-keys/main.ts', how: 'esbuild bundle of tests/fixtures/file-viewer-keys/main.ts (line 28) in a temporary folder' },
   'tests/renderer/menu-shortcut-gate-electron.test.ts:26': { starts: 'tests/fixtures/menu-shortcuts/main.ts', how: 'esbuild bundle of tests/fixtures/menu-shortcuts/main.ts (line 16) in a temporary folder' },
-  'tests/renderer/networkTaskPicker-electron.test.ts:21': { starts: 'tests/fixtures/net-gui/task-picker-electron.ts', how: 'esbuild bundle of tests/fixtures/net-gui/task-picker-electron.ts (line 14) in a temporary folder' },
   'tests/renderer/profile-footer-electron.test.ts:18': { starts: 'tests/fixtures/profile-footer/main.ts', how: 'esbuild bundle of tests/fixtures/profile-footer/main.ts (line 15) in a temporary folder' },
   'tests/renderer/profileReady-startup-electron.test.ts:43': { starts: 'tests/fixtures/renderer-startup/main.ts', how: 'esbuild bundle of tests/fixtures/renderer-startup/main.ts (line 40) in a temporary folder' },
   'tests/renderer/prompt-rail-electron.test.ts:33': { starts: 'tests/fixtures/prompt-rail/main.ts', how: 'esbuild bundle of tests/fixtures/prompt-rail/main.ts (line 30) in a temporary folder' },
   'tests/renderer/storage-settings-electron.test.ts:26': { starts: 'tests/fixtures/storage-settings/main.ts', how: 'esbuild bundle of tests/fixtures/storage-settings/main.ts (line 21) in a temporary folder' },
-  'tests/renderer/reply-fold-blank-electron.test.ts:25': { starts: 'tests/fixtures/reply-fold-blank/main.ts', how: 'esbuild bundle of tests/fixtures/reply-fold-blank/main.ts (line 22) in a temporary folder' },
+  'tests/renderer/reply-fold-blank-electron.test.ts:26': { starts: 'tests/fixtures/reply-fold-blank/main.ts', how: 'esbuild bundle of tests/fixtures/reply-fold-blank/main.ts (line 23) in a temporary folder' },
   'tests/renderer/steer-and-selection-actions-electron.test.ts:30': { starts: 'tests/fixtures/steer-and-selection-actions/main.ts', how: 'esbuild bundle of tests/fixtures/steer-and-selection-actions/main.ts in a temporary folder' },
   'tests/renderer/theme-css-electron.test.ts:34': { starts: 'tests/fixtures/theme-css/main.ts', how: 'esbuild bundle of tests/fixtures/theme-css/main.ts in a temporary folder' },
   'tests/renderer/thread-open-blank-electron.test.ts:27': { starts: 'tests/fixtures/thread-open-blank/main.ts', how: 'esbuild bundle of tests/fixtures/thread-open-blank/main.ts (line 24) in a temporary folder' },
   'tests/renderer/turn-window-electron.test.ts:100': { starts: 'tests/fixtures/turn-window/main.ts', how: 'esbuild bundle of tests/fixtures/turn-window/main.ts in a temporary folder' },
   'tests/renderer/warm-start-column-electron.test.ts:39': { starts: 'tests/fixtures/warm-start-column/main.ts', how: 'esbuild bundle of tests/fixtures/warm-start-column/main.ts (line 36) in a temporary folder' },
-  'tests/net/chats/gui-electron.test.ts:37': { starts: 'tests/fixtures/repository-upgrades/electron-net-chats-bridge.ts', how: 'esbuild bundle of tests/fixtures/repository-upgrades/electron-net-chats-bridge.ts (line 32) in a temporary folder' },
-  'tests/net/chats/gui-renderer-lifecycle.test.ts:19': { starts: 'tests/fixtures/net-gui/mounted-lifecycle/main.ts', how: 'esbuild bundle of tests/fixtures/net-gui/mounted-lifecycle/main.ts (line 16) in a temporary folder' },
 }
 
 const READY_EVENT_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])

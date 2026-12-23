@@ -115,7 +115,7 @@ describe('P0 protocol catalogue', () => {
     ])
       expect(validateEnvelope({ ...chunk, body })).toBe(false)
     const event = vectors.events.find((event: { type: string }) => event.type === 'thread.event')
-    expect(validateEnvelope({ ...event, body: { ...event.body, type: 'files.write' } })).toBe(false)
+    expect(validateEnvelope({ ...event, body: { ...event.body, type: 'files.save' } })).toBe(false)
   })
   it('covers and validates every wire type and event body, including all result variants', () => {
     expect(new Set(vectors.messages.map((m: WireMessage) => m.t))).toEqual(

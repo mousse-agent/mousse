@@ -87,6 +87,11 @@ export class SshRequestStore {
     return this.get(request.requestId)!
   }
 
+  /** Forgets a request nothing was done for. */
+  drop(requestId: string): void {
+    this.db.prepare('DELETE FROM net_engine_ssh_requests WHERE request_id=?').run(requestId)
+  }
+
   /** Records a step's result. */
   update(
     requestId: string,

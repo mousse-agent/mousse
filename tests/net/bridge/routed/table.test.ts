@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_FORBIDDEN_KEYS, ROUTED_TERMINAL_LAUNCH_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
+import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_FORBIDDEN_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
 import { cleanup } from '../hub/fixture'
 
 afterEach(cleanup)
@@ -107,19 +107,19 @@ const snapshotOf = (table: Readonly<Record<string, RoutedRow>>): Snapshot =>
   )
 
 describe('the routed method table', () => {
-  it('keeps the direct save and the Files folder out of the table', () => {
-    for (const method of ['files.writeDirect', 'files.root', 'files.drives']) {
+  it('keeps the Files folder out of the table', () => {
+    for (const method of ['files.root', 'files.drives']) {
       expect(ROUTED_METHODS[method]).toBeUndefined()
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
-    // What a shell starts with goes only to a terminal row, which needs the device's terminal switch.
+    // The folder a shell starts in goes only to a terminal row, which needs the device's terminal switch.
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)
-        if (method !== 'pty.create' || !ROUTED_TERMINAL_LAUNCH_KEYS.includes(key))
+        if (method !== 'pty.create' || key !== 'cwd')
           expect(row.keys, `${method} takes ${key}`).not.toContain(key)
     expect(ROUTED_METHODS['pty.create'].terminal).toBe(true)
     expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'cwd')).toBe(false)
-    expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'projectPath')).toBe(true)
+    for (const key of ['projectPath', 'command', 'shellArgs', 'env']) expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], key), key).toBe(true)
     expect(routedKeyForbidden({ terminal: undefined, keys: ['cwd'] }, 'cwd')).toBe(true)
     // Only these name a path of the owner's disk; file and Git rows name a thread or a project. `review.turnFile`
     // names a file the thread's own Edit and Write calls wrote, and the owner reads no other (`turnFiles.test.ts`).
@@ -187,7 +187,6 @@ describe('the routed method table', () => {
       'pty.lookup',
       'pty.outputSince',
       'pty.resize',
-      'pty.scrollback',
       'pty.write'
     ])
     // Every terminal row, a bot's too, is behind the terminal switch.
@@ -195,13 +194,10 @@ describe('the routed method table', () => {
     for (const method of ['pty.create', 'pty.kill', 'pty.write', 'pty.resize', 'pty.bot.create', 'pty.bot.kill', 'pty.bot.write', 'pty.bot.resize']) {
       const row = ROUTED_METHODS[method]
       expect(row.capability, method).toBe('write')
-      // A folder, command, shell arguments and variables: only where a thread's shell starts. A bot's starts in the bot's
-      // folder there and nowhere else.
-      for (const key of ['cwd', 'command', 'env', 'shellArgs'])
-        if (method === 'pty.create') expect(row.keys, method).toContain(key)
-        else expect(row.keys, method).not.toContain(key)
+      // A folder: only where a thread's shell starts. A bot's starts in the bot's folder there and nowhere else.
+      expect(row.keys.includes('cwd'), method).toBe(method === 'pty.create')
     }
-    expect(ROUTED_METHODS['pty.bot.create'].keys).toEqual(['botId', 'agentId'])
+    expect(ROUTED_METHODS['pty.bot.create'].keys).toEqual(['botId', 'agentId', 'cols', 'rows'])
     // Input and resizes are numbered and kept out of the ledger; the rest of the terminal changes are in it.
     expect(
       Object.entries(ROUTED_METHODS)
@@ -232,7 +228,6 @@ describe('the routed method table', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
       'files.save',
-      'files.write',
       'orchestrator.answerQuestions',
       'orchestrator.send',
       'orchestrator.steer',
@@ -330,7 +325,7 @@ describe('the routed method table', () => {
       expect.stringContaining('queue.list changed its keys without a new version')
     ])
     // The columns that make a row safe are on record too: each change needs a deliberate update of the record.
-    const row = ROUTED_METHODS['files.write']
+    const row = ROUTED_METHODS['files.save']
     const edits: Array<[string, Partial<RoutedRow>]> = [
       ['capability', { capability: 'read' }],
       ['target', { target: 'project' }],
@@ -344,9 +339,9 @@ describe('the routed method table', () => {
     ]
     for (const [column, edit] of edits)
       expect(
-        routedVersionProblems({ ...everyRow, 'files.write': { ...row, ...edit } }, recorded),
+        routedVersionProblems({ ...everyRow, 'files.save': { ...row, ...edit } }, recorded),
         column
-      ).toEqual([expect.stringContaining('files.write changed its capability')])
+      ).toEqual([expect.stringContaining('files.save changed its capability')])
     // Raising the version is noticed until the record is updated, and a key that says which version added it is fine.
     const bumped = {
       ...everyRow,

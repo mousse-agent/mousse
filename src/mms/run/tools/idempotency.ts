@@ -36,7 +36,8 @@ export const IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   'permission_ask',
   // A bot's hosted file tools that only read.
   'files_read',
-  'files_list'
+  'files_list',
+  'group_memory_read'
 ])
 
 /** Tools with side effects. Listed for documentation; any unknown tool is also non-idempotent. */
@@ -63,6 +64,7 @@ export const NON_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   // Start, stop or hold background work of the thread (issue #1605).
   'monitor_start',
   'background_run',
+  'background_extend',
   'background_stop',
   'keep_working',
   // A bot's hosted file write.

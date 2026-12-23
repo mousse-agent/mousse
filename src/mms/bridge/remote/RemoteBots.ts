@@ -20,6 +20,7 @@ import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapab
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { plainCards } from '../../../shared/bots/personal/cards'
 import { presenceWithThreads } from '../../../shared/bots/personal/presence'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
@@ -42,7 +43,7 @@ import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { isReaction } from '../../bots/registerMethods'
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAccessProblem, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
+import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, accessWithDevice, botDeviceAccessProblem, devicesShown, listedDevicesProblem, botDeviceAllowed, copyOfAccess, devicesNamed, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
@@ -207,7 +208,8 @@ const imagePickOf = (value: unknown): boolean =>
   modelPickProblem(value, { client: true }) === undefined && (value as { effort?: unknown }).effort === undefined
 
 /**
- * Rule 5: a grant that would let the bot use threads with full access needs Full access here. Only the reason crosses
+ * Rule 5: a grant that would let the bot use threads with full access needs Full access here, as setting a bot up at all
+ * does (`botLevelOf`); checked again where it matters, whatever the level says. Only the reason crosses
  * the wire, and the device says it in its own words ("Allow this on <computer>.").
  */
 const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
@@ -419,6 +421,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(UUID.test(p.clientRequestId as string))
       // The other computers whose person wrote the turn: each a node, at most a few, none twice.
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
+      // Said only of a turn held as a webhook's there.
+      if (p.webhookRooted !== undefined) ok(p.webhookRooted === true)
       break
     }
     // A send of a message's files: its id, and each file's size and digest, in order. A file may be a long video: its bytes
@@ -591,7 +595,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(p.pick === null || imagePickOf(p.pick))
       break
     case 'bots.devices.set':
-      ok(botDeviceAccessProblem(p.access) === undefined)
+      ok(botDeviceAccessProblem(p.access) === undefined && listedDevicesProblem(p.listed) === undefined)
       // Make private from that device (version 2): offered messages close too. A device never opens them here.
       if (p.offers !== undefined) ok(p.offers === false)
       break
@@ -601,6 +605,12 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.chat.react':
       // One emoji, or null to take the reaction off.
       ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
+      break
+    // Settings on the bot's computer change: a person at a Mousse window only, as for a held chain's answer.
+    case 'bots.settings.undo':
+      ok(text(p.messageId, 200))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window undoes this.', { details: { reason: 'person_only' } })
       break
     case 'bots.reminders.cancel':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
@@ -755,9 +765,10 @@ export interface RemoteBotFile {
 /**
  * A card as another device sees it: a gallery's pictures by name, each with its place inside the bot's files folder
  * (`path`, read with `bots.chat.file`) and its place among the message's files (`index`, read with
- * `bots.chat.attachment`) when it is one of them, never its path on this computer.
+ * `bots.chat.attachment`) when it is one of them, never its path on this computer; one on the web by its address (`web`,
+ * read with `bots.chat.webPicture`).
  */
-export type RemoteBotCard = Exclude<BotChatCard, { type: 'gallery' }> | { type: 'gallery'; title?: string; files: Array<{ name: string; caption?: string; path?: string; index?: number }> }
+export type RemoteBotCard = Exclude<BotChatCard, { type: 'gallery' }> | { type: 'gallery'; title?: string; files: Array<{ name: string; caption?: string; path?: string; index?: number; web?: string }> }
 
 /** An applet a chat row shows, as another device sees it: its reference, opened by the message (`bots.applets.*`). */
 export interface RemoteBotApplet {
@@ -787,6 +798,7 @@ export function remoteBotMessage(message: BotChatMessage, botId: string, reader?
     type: 'gallery',
     ...(card.title ? { title: card.title } : {}),
     files: card.files.map((file) => {
+      if (file.web) return { name: file.name, ...(file.caption ? { caption: file.caption } : {}), web: file.web }
       const index = attachments?.findIndex((attached) => attached.path === file.path) ?? -1
       return { name: file.name, ...(file.caption ? { caption: file.caption } : {}), ...ref(file.path), ...(index >= 0 ? { index } : {}) }
     })
@@ -820,7 +832,7 @@ function remotePictures(pictures: BotChatMessage['pictures'], botId: string, mes
 
 const bytes = (value: unknown): number => Buffer.byteLength(canonicalJson(value))
 
-/** One message within a reply: a very long text is cut, with a note that the rest is on the computer. */
+/** One message within a reply: a very long text is cut, with a note that the rest is on the computer. Cards that leave the text no room are said by it instead. */
 function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMessage {
   if (bytes(message) <= budget) return message
   if (message.action) {
@@ -834,6 +846,12 @@ function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMess
         : action.result?.toolReportedError ? { result: { toolReportedError: true } } : {}), tooLarge: true
     } }
     if (bytes(message) <= budget) return message
+  }
+  if (message.cards && bytes({ ...message, text: '' }) + 256 > budget) {
+    const { cards, ...words } = message
+    const said = plainCards(cards)
+    const at = words.text.indexOf(said, words.plainFrom)
+    return fitted({ ...words, ...(words.plainFrom === undefined || at < 0 ? {} : { plainFrom: at + said.length }) }, budget)
   }
   const over = bytes(message) - budget
   const keep = Math.max(0, Buffer.byteLength(message.text) - over - 256)
@@ -1201,7 +1219,7 @@ export function remoteBotMethods(options: {
     if (level === 'off')
       throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
     if (!botLevelReaches(level, name === 'use' ? 'use' : remoteBotLevel(name)))
-      throw new NetError('forbidden', 'This computer lets this device use its bots, not set them up.', {
+      throw new NetError('forbidden', 'This computer lets this device use its bots, not set them up. That needs Full control here.', {
         details: { reason: 'bots_full_needed' }
       })
   }
@@ -1437,10 +1455,8 @@ export function remoteBotMethods(options: {
    * A choice a device sends keeps that device: it is never locked out of a bot by its own change, and "this computer
    * alone" from it means this computer and that device.
    */
-  const keepingCaller = (access: BotDeviceAccess, node: string): BotDeviceAccess => ({
-    mode: 'chosen',
-    nodes: access.mode === 'chosen' ? (access.nodes.includes(node) ? [...access.nodes] : [...access.nodes, node]) : [node]
-  })
+  const keepingCaller = (access: BotDeviceAccess, node: string): BotDeviceAccess =>
+    botDeviceAllowed(access, node) ? copyOfAccess(access) : accessWithDevice(access, node, true)
   /**
    * A Devices choice from a device, as it will be saved (`keepingCaller`): within the limit with that device counted,
    * and naming only the account's devices (the device itself always is one, as it is calling). Checked before the call
@@ -1450,7 +1466,7 @@ export function remoteBotMethods(options: {
   const checkChosen = (access: BotDeviceAccess, node: string): void => {
     const refuse = (reason: BotDevicesRefusal) => new NetError('bad_request', BOT_DEVICES_REFUSALS[reason], { details: { reason } })
     const kept = keepingCaller(access, node)
-    const others = (kept.mode === 'chosen' ? kept.nodes : []).filter((id) => id !== node)
+    const others = devicesNamed(kept).filter((id) => id !== node)
     if (others.length + 1 > MAX_BOT_DEVICES) throw refuse('bot_devices_too_many')
     if (!others.length) return
     const known = options.devices?.known?.()
@@ -1473,7 +1489,7 @@ export function remoteBotMethods(options: {
     return {
       ...source,
       devices: async () => {
-        const devices = await source.devices()
+        const devices = await source.devices(node)
         // Not known now: left unknown, as the choice is then saved unchecked.
         if (!devices) return devices
         return devices.some((device) => device.node === node) ? devices : [...devices, { node, name: 'This device', kind: 'unknown' }]
@@ -1834,7 +1850,8 @@ export function remoteBotMethods(options: {
           thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
           message: p.message as string,
           messageId: p.clientRequestId as string,
-          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) }
+          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) },
+          ...(p.webhookRooted ? { webhookRooted: true as const } : {})
         })
       } catch (error) {
         refusal(error)
@@ -1983,6 +2000,7 @@ export function remoteBotMethods(options: {
       }
     }),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
+    method('bots.settings.undo', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.undoSettings(botId(p), p.messageId as string).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),
@@ -2085,11 +2103,15 @@ export function remoteBotMethods(options: {
     method(
       'bots.devices.set',
       async (p, _port, context) => {
-        // Checked before the call was taken (`checkChosen`): saved as it is. Make private from that device closes the
-        // bot to offered messages first (`offers: false`), so it never shows private here while it still takes them.
+        // Checked before the call was taken (`checkChosen`): saved as it is, with nothing waited for since the gate let
+        // this run in (`method`), so a device blocked or turned down meanwhile saves nothing. Make private from that
+        // device closes the bot to offered messages first (`offers: false`), so it never shows private here while it
+        // still takes them. The device itself always reaches the bot, so it counts as shown.
         const source = devicesOf()
+        const access = keepingCaller(p.access as BotDeviceAccess, context.caller.node)
         if (p.offers === false) source.offers?.set(botId(p), false)
-        source.store.set(botId(p), keepingCaller(p.access as BotDeviceAccess, context.caller.node))
+        const shown = devicesShown(access, p.listed as string[] | undefined)
+        source.store.set(botId(p), access, shown && new Set([...shown, context.caller.node]))
         source.changed?.(botId(p))
         return devicesView(botId(p), context.caller.node)
       },

@@ -677,7 +677,8 @@ export interface AppState {
   /** Threads whose transcript is only its newest part: the older messages are loaded on request. */
   earlierByThread: Record<string, EarlierMessages>
   /** Puts a page of older messages in front of the shown transcript and records what is still left. */
-  applyEarlierMessages: (threadId: string, messages: ChatMessage[], earlier: EarlierMessages | undefined) => void
+  /** Puts the page asked for with the cursor `asked` in front; one whose place moved meanwhile is dropped. */
+  applyEarlierMessages: (threadId: string, asked: string, messages: ChatMessage[], earlier: EarlierMessages | undefined) => void
   /**
    * The selected thread's transcript is still on its way: the switch found nothing cached and the thread has
    * started, so an empty `messages` does not mean an empty thread. The chat holds back its empty page until it lands.
@@ -798,9 +799,15 @@ export interface AppState {
     patch: Partial<Pick<ProjectTerminalTab, 'ownerThreadId' | 'ptyId' | 'cwd' | 'exited' | 'title' | 'quickAction' | 'attached'>>
   ) => void
   openDocument: (title: string, markdown: string) => string
-  /** Shows a thread's applet in the side panel's Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a thread's applet in the open thread's Documents tab, reusing its tab there when it is already open. The applet
+   * may be of a thread shown beside the open one (a side chat, a subagent).
+   */
   openAppletDocument: (threadId: string, reference: AppletReference) => string
-  /** Shows a file a thread's agent wrote as a diff in the Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a file a thread's agent wrote as a diff in the open thread's Documents tab, reusing its tab there when it is
+   * already open. The thread may be a side chat of the open one.
+   */
   openTurnFileDiff: (threadId: string, path: string, title: string) => string
   closeDocumentTab: (tabId: string) => void
   /** Selects a Documents tab in the active thread. */
@@ -963,6 +970,18 @@ export function reconcileMessageSnapshot(
   return sortMessagesDeterministic([...merged.values()])
 }
 
+/**
+ * What `held` keeps beside `page`, a long thread's newest part that begins at `boundary`. When it does not hold that
+ * row, nothing says its older rows reach up to the page, so they go: "Load earlier messages" brings them back with
+ * whatever lies between. What arrived since the page was read stays, and so does a prompt sent from here and not
+ * saved yet.
+ */
+function heldBesidePage(held: ChatMessage[], page: readonly ChatMessage[], boundary: string): ChatMessage[] {
+  const first = page[0]
+  if (!first || held.some((message) => message.id === boundary)) return held
+  return held.filter((message) => message.timestamp >= first.timestamp || message.id.startsWith('optimistic:'))
+}
+
 const workspaceStorage = createJSONStorage(() =>
   typeof window !== 'undefined'
     ? window.localStorage
@@ -975,9 +994,9 @@ const workspaceStorage = createJSONStorage(() =>
 
 const STANDALONE_KEY = '__standalone__'
 
-/** The thread a Documents tab belongs to. */
+/** The thread whose panel holds a Documents tab: the one it was opened in, else the one its content is of. */
 export function documentTabThread(tab: DocumentTab): string | null {
-  return tab.applet?.threadId ?? tab.turnFile?.threadId ?? tab.ownerThreadId ?? null
+  return tab.ownerThreadId ?? tab.applet?.threadId ?? tab.turnFile?.threadId ?? null
 }
 
 /** The Documents tabs a thread's panel shows. */
@@ -1088,6 +1107,7 @@ export function registerComposerDraftFlush(flush: () => void): () => void {
 function saveWorkspaceBeforeLeaving(): void {
   for (const flush of [...composerDraftFlushes]) flush()
   flushPersonalWorkspaceSave()
+  saveWarmDrafts()
 }
 
 function flushPersonalWorkspaceSave(): void {
@@ -1106,6 +1126,38 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
   // what is still waiting (`flushPersonalWorkspaceSave`).
   draftSaveState = state
   if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
+}
+
+// What was typed since the warm view showed, by thread, until it is saved. This window is not bound to a profile yet, so
+// only these drafts are written, into the workspace saved for the profile the view shows (`savePersonalWorkspace` writes
+// all of it once the profile is bound).
+let warmDrafts: { profileId: string; typed: Record<string, string> } | null = null
+let warmDraftTimer: ReturnType<typeof setTimeout> | null = null
+
+function noteWarmDrafts(state: AppState, previous: AppState): void {
+  // The update that shows the view loads the saved drafts; what differs after it was typed here.
+  if (!state.warmView || state.warmView !== previous.warmView || state.composerDrafts === previous.composerDrafts) return
+  warmDrafts ??= { profileId: state.warmView.profileId, typed: {} }
+  for (const key of new Set([...Object.keys(previous.composerDrafts), ...Object.keys(state.composerDrafts)])) {
+    if (state.composerDrafts[key] !== previous.composerDrafts[key]) warmDrafts.typed[key] = state.composerDrafts[key] ?? ''
+  }
+  if (warmDraftTimer === null) warmDraftTimer = setTimeout(saveWarmDrafts, DRAFT_PERSIST_THROTTLE_MS)
+}
+
+function saveWarmDrafts(): void {
+  if (warmDraftTimer !== null) {
+    clearTimeout(warmDraftTimer)
+    warmDraftTimer = null
+  }
+  const typed = warmDrafts
+  warmDrafts = null
+  if (!typed || typeof window === 'undefined') return
+  try {
+    const key = `mousse-profile-${typed.profileId}-workspace`
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { composerDrafts?: Record<string, string> }
+    const composerDrafts = Object.fromEntries(Object.entries({ ...saved.composerDrafts, ...typed.typed }).filter(([, text]) => text))
+    window.localStorage.setItem(key, JSON.stringify({ ...saved, composerDrafts }))
+  } catch { /* quota/private mode */ }
 }
 
 /** The drafts as saved: each thread's own, then the messages of it still waiting to be sent again after a reconnect. */
@@ -1582,12 +1634,14 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       return { queueEditDrafts, queueDraftNotices }
     }),
   earlierByThread: {},
-  applyEarlierMessages: (threadId, messages, earlier) =>
+  applyEarlierMessages: (threadId, asked, messages, earlier) =>
     set((s) => {
+      // The transcript begins elsewhere now: this page would leave a hole after it, and no way to load what is missing.
+      // Nor for a thread no longer open: its rows have nowhere to go, so the page is asked for again when it is.
+      if (s.activeThreadId !== threadId || s.earlierByThread[threadId]?.before !== asked) return s
       const earlierByThread = { ...s.earlierByThread }
       if (earlier) earlierByThread[threadId] = earlier
       else delete earlierByThread[threadId]
-      if (s.activeThreadId !== threadId) return { earlierByThread }
       const have = new Set(s.messages.map((message) => message.id))
       const merged = sortMessagesDeterministic([...messages.filter((message) => !have.has(message.id)), ...s.messages])
       rememberMessages(threadId, merged)
@@ -1823,7 +1877,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const warm = warmTranscript?.threadId === view.threadId ? warmTranscript.messages : null
       if (warm) warmTranscript = null
       // A view whose messages are not a list adds none: the window keeps what it shows (#3092).
-      const reconciled = reconcileMessageSnapshot(warm ? s.messages.filter((message) => !warm.has(message)) : s.messages, Array.isArray(view.messages) ? view.messages : [])
+      const incoming = Array.isArray(view.messages) ? view.messages : []
+      const held = warm ? s.messages.filter((message) => !warm.has(message)) : s.messages
+      const boundary = view.earlier ? parseCursor(view.earlier.before).id : undefined
+      const reconciled = reconcileMessageSnapshot(boundary === undefined ? held : heldBesidePage(held, incoming, boundary), incoming)
       const messagesUnchanged = sameMessageSnapshot(s.messages, reconciled)
       // The cache keeps the array the store shows, so an unchanged view never holds a second copy of the transcript.
       const messages = messagesUnchanged ? s.messages : reconciled
@@ -1836,7 +1893,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // Older messages this window already loaded stay: a view that stops at the same boundary again
       // (a reconnect) does not bring the "load earlier" prompt back for them.
       // This window keeps one message per id (`reconcileMessageSnapshot`), so the boundary is found by the cursor's id.
-      const boundary = view.earlier ? parseCursor(view.earlier.before).id : undefined
       const loadedBeyond = Boolean(had && boundary !== undefined && s.messages.findIndex((message) => message.id === boundary) > 0)
       const next = loadedBeyond ? had : view.earlier
       let earlierByThread = s.earlierByThread
@@ -1971,7 +2027,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openAppletDocument: (threadId, reference) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.applet?.threadId === threadId &&
       tab.applet.profileId === state.profileId &&
       tab.applet.reference.revisionId === reference.revisionId)
@@ -1979,8 +2037,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title: reference.title, markdown: '', applet: { threadId, profileId: s.profileId, reference } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title: reference.title, markdown: '', ownerThreadId, applet: { threadId, profileId: s.profileId, reference } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -1988,14 +2046,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openTurnFileDiff: (threadId, path, title) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.turnFile?.threadId === threadId && tab.turnFile.profileId === state.profileId && tab.turnFile.path === path)
     const id = open?.id ?? crypto.randomUUID()
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title, markdown: '', turnFile: { threadId, profileId: s.profileId, path } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title, markdown: '', ownerThreadId, turnFile: { threadId, profileId: s.profileId, path } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -2036,6 +2096,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     // lists and transcript replace it as they arrive.
     const keepsWarmView = !profileActivated && state.warmView?.profileId === profileId
     if (profileActivated) savePersonalWorkspace(state)
+    else saveWarmDrafts()
     profileActivated = true
     messageCache.clear()
     messageCacheOrder.splice(0)
@@ -2159,7 +2220,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
 // blocks the main thread with a synchronous JSON.stringify + localStorage.setItem.
 // Clearing a draft (e.g. on send), profile switches, other workspace edits, and window close/hide flush immediately.
 useAppStore.subscribe((state, previous) => {
-  if (!profileActivated) return
+  if (!profileActivated) {
+    noteWarmDrafts(state, previous)
+    return
+  }
   if (state.profileId !== previous.profileId) {
     savePersonalWorkspace(state)
     return

@@ -49,10 +49,10 @@ describe('what this computer may do there', () => {
     }
   }, 60_000)
 
-  it('a device at bots Full whose grant has no write reports Use, as its real Full calls are refused', async () => {
+  it('a device with Full access here whose grant has no write reports Use, as its real Full calls are refused', async () => {
     const nodes = (await t.owner.net.request('bridge.nodes', {})) as { nodes: Array<{ node: string; caps: string[] }> }
     const caps = nodes.nodes.find((row) => row.node === t.callerNode)!.caps
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'full' })
     try {
       expect(await access()).toMatchObject({ bots: 'full' })
       for (const narrowed of [['read'], ['read', 'chat']]) {
@@ -62,7 +62,7 @@ describe('what this computer may do there', () => {
       }
     } finally {
       await t.owner.net.request('bridge.setCaps', { node: t.callerNode, caps })
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 

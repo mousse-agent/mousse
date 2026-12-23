@@ -77,6 +77,20 @@ describe('WebPictures', () => {
     expect(web.asked.filter((url) => url.endsWith('/a.png'))).toHaveLength(3)
   })
 
+  it('keeps a picture asked for while the copies of its cleared chat are still being removed', async () => {
+    const web = scripted()
+    const pictures = new WebPictures({ folder, fetch: web.fetch })
+    const all = Array.from({ length: 30 }, (_, n) => `https://pics.example/${n}.png`)
+    for (let round = 1; round <= 5; round++) {
+      await Promise.all(all.map((url) => pictures.get(BOT, url)))
+      const dropped = pictures.drop(BOT)
+      await Promise.all(all.map((url) => pictures.get(BOT, url)))
+      await dropped
+      expect(files()).toHaveLength(all.length)
+      expect(web.asked).toHaveLength(all.length * (round + 1))
+    }
+  })
+
   it('serves copies an earlier run kept, and removes what it left half written', async () => {
     const first = scripted()
     await new WebPictures({ folder, fetch: first.fetch }).get(BOT, 'https://pics.example/a.png')

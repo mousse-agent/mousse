@@ -26,13 +26,11 @@ import type {
   NodeCapability,
   NodeDelegation,
   NodeId,
-  PresenceMessage,
   Roster,
   Route,
   RoutesRecord,
   Signed,
   StoredRecord,
-  SpaceId,
   StreamId,
   UserId
 } from '../../shared/net'
@@ -42,7 +40,6 @@ import {
   DIAL_TLS_DEADLINE_MS,
   COMPUTER_NODE_CAPABILITIES,
   NODE_CAPABILITIES,
-  forbiddenReason,
   newId,
   isId
 } from '../../shared/net'
@@ -59,6 +56,7 @@ import type {
   BridgeAccessThere,
   BridgeNodeConnection,
   BridgeNodePolicy,
+  BridgeReach,
   BotLevel,
   EditorProbeResult,
   NetInitInput,
@@ -70,7 +68,6 @@ import type {
   NetStatus,
   SshUpdateResult
 } from '../../shared/net/local'
-import { isBotLevel } from '../../shared/net/local'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { BOT_FILE_BLOB_VERSION } from '../../shared/bots/personal/remoteFiles'
 import { ROUTED_REPLY_BLOB_VERSION, isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
@@ -92,14 +89,11 @@ import type {
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
 import { checkNodePolicy } from './checkNodePolicy'
-import type { SpaceJoinAdmissionPort } from './enrollment/quarantine'
 import { systemClock } from './clock'
 import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
-import { SqliteBudgetLedger } from './store/budgets'
 import { SqliteOutbox } from './store/outbox'
-import { SqliteQuotaRateLedger } from './store/limits'
 import { SqliteNodePolicy } from './store/nodePolicy'
 import {
   SqliteConnections,
@@ -160,6 +154,7 @@ import { ensurePresenceTable, PeerPresence, parsePeerInfo, versionStanding, type
 import { AuthorityNodeKinds, NODE_KINDS_MAX, NODE_KINDS_METHOD, parseNodeKinds, type NodeKindsAnswer } from './nodeKinds'
 import { isReleaseVersion, UPDATE_NET_METHODS, type UpdateNetMethod } from '../../shared/remoteUpdates'
 import type { RemoteUpdates } from '../updates/remoteUpdates'
+import { askAccessThere } from './askAccessThere'
 import { askUpdate, validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import type { TransportConfiguration } from './transports/registry'
 import type { RelayIdentity } from './relay/protocol'
@@ -172,7 +167,7 @@ import { NetSyncSession, type SyncSessionOptions } from './sync/session'
 import { NodeStreamAuthority } from './sync/nodeAuthority'
 import { SyncSupervisor } from './sync/supervisor'
 import { DurableRpcDispatcher } from './sync/rpcDispatcher'
-import { canonicalJson, encodeMessage, parseProtocolJson } from './sync/codec'
+import { canonicalJson, parseProtocolJson } from './sync/codec'
 import { compileProtocolValidators } from '../../shared/net/schemas'
 import {
   EnrollmentService,
@@ -325,9 +320,7 @@ export interface NetRuntime {
   identity: NetIdentityService
   streams: SqliteStreamStore
   executions: SqliteExecutionLedger
-  budgets: SqliteBudgetLedger
   outbox: SqliteOutbox
-  limits: SqliteQuotaRateLedger
   blobs: FileBlobStore
   /** What this computer lets each other device do here (`net_node_policy`). */
   policy: SqliteNodePolicy
@@ -368,19 +361,7 @@ export interface NetDomainComposition {
   privateStreams?: PrivateStreamsControl
   /** The latest delta of each reply in progress on a stream, sent to a reader once it caught up. */
   latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
-  session?: Pick<
-    SyncSessionOptions,
-    | 'canReceive'
-    | 'verifyRecord'
-    | 'retainRosterEvidence'
-    | 'verifyPresence'
-    | 'capabilities'
-    | 'discovery'
-    | 'spaceIdentity'
-  >
-  spaceJoin?: SpaceJoinAdmissionPort
-  /** The Spaces this computer hosts or belongs to, which Start over refuses or names. */
-  spaces?(): Array<{ name: string; host: boolean }>
+  session?: Pick<SyncSessionOptions, 'canReceive' | 'verifyRecord' | 'capabilities'>
   onSessionOpened?(session: SyncSession): void
   /** A session ended (it may never have opened); the peer's other sessions, if any, are still in `session()`. */
   onSessionClosed?(session: SyncSession): void
@@ -410,7 +391,6 @@ export class NetService {
   private localSignedRoutes?: Signed
   private readonly sessions = new Set<NetSyncSession>()
   private readonly drainingSessions = new Set<NetSyncSession>()
-  private readonly archiveFences = new Map<SpaceId, Set<StreamId>>()
   private readonly supervisors = new Map<NodeId, SyncSupervisor>()
   private readonly gateways = new Set<EnrollmentGateway | EnrollmentQuarantine>()
   private readonly tasks = new Set<Promise<unknown>>()
@@ -794,7 +774,11 @@ export class NetService {
           return params
         },
         // An engine pairing reaches it only through `authorizeEngine` (a live owner grant, the allowlist, the policy).
-        handle: async (_params, context) => this.accessMine(context.caller)
+        handle: async (_params, { caller }) => {
+          const access = this.accessMine(caller)
+          const reach = isEngineCaller(caller) && !access.blocked ? await this.engineReach?.(caller.node) : undefined
+          return { ...access, ...(reach ? { reach } : {}) }
+        }
       })
       // The id was loaded at startup; a `net.db` made just now is where it is recorded.
       try {
@@ -812,9 +796,7 @@ export class NetService {
         enrollment,
         links,
         transfer,
-        budgets: new SqliteBudgetLedger(db),
         outbox: new SqliteOutbox(db),
-        limits: new SqliteQuotaRateLedger(db),
         policy,
         connections,
         audit: new SqliteBridgeAudit(db, this.clock),
@@ -1297,7 +1279,7 @@ export class NetService {
           }
           return {
             connection: connectionView(rt.connections.state(node)),
-            policy: policyView(rt.policy.get(node))
+            policy: policyView(rt.policy.saved(node))
           }
         }
         case 'bridge.workOnThreads': {
@@ -1350,7 +1332,6 @@ export class NetService {
         : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
       ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
       ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
-      ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
       ...(params.work === undefined ? {} : { work: params.work as boolean }),
       ...(params.agentReach === undefined
         ? {}
@@ -1502,6 +1483,11 @@ export class NetService {
   setEngineAuthorizer(authorize: NetService['engineAuthorizer']): void {
     this.engineAuthorizer = authorize
   }
+  /** How one of the engine's pairings may dial this computer now, while its service runs. */
+  private engineReach?: (node: NodeId) => Promise<BridgeReach | undefined>
+  setEngineReach(reach: NetService['engineReach']): void {
+    this.engineReach = reach
+  }
   /**
    * The engine's editor tunnels (Phase 1b §9.2), while its service runs: an editor connection to one of its pairings
    * opens there, through the same local methods (`mousse-cli net ssh-proxy`) and the same host-key pinning.
@@ -1533,36 +1519,38 @@ export class NetService {
   }
   /**
    * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off ends what is open, not only the next call: the private streams,
-   * v1's editor tunnels and, through `onWorkOnThreadsOff`, the engine's.
+   * v1's editor tunnels and, through `onWorkOnThreads`, the engine's.
    */
   setWorkOnThreads(enabled: boolean): void {
     const was = this.config.workOnThreads !== false
     this.config = { ...this.config, workOnThreads: enabled }
     this.saveConfig()
+    let released: readonly StreamId[] = []
     if (was && !enabled) {
-      const released = this.domain?.privateStreams?.release() ?? []
+      released = this.domain?.privateStreams?.release() ?? []
       this.endPrivateServing(released)
       // ...and the editor tunnels, which are shell access on this computer.
       this.tunnels?.reconcile()
-      for (const listener of this.workOffListeners) {
+    }
+    if (was !== enabled)
+      for (const listener of this.workListeners) {
         try {
-          listener(released)
+          listener(enabled, released)
         } catch {
           // The engine's own reconcile cannot stop v1's.
         }
       }
-    }
     this.emit()
   }
   /**
-   * Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels and, for `released` (the
-   * private streams it closed), what its own connections served of them.
+   * "Work on threads" turned on or off. The engine hears it too: off, it ends its editor tunnels and, for `released`
+   * (the private streams it closed), what its own connections served of them.
    */
-  onWorkOnThreadsOff(listener: (released: readonly StreamId[]) => void): () => void {
-    this.workOffListeners.add(listener)
-    return () => this.workOffListeners.delete(listener)
+  onWorkOnThreads(listener: (enabled: boolean, released: readonly StreamId[]) => void): () => void {
+    this.workListeners.add(listener)
+    return () => this.workListeners.delete(listener)
   }
-  private readonly workOffListeners = new Set<(released: readonly StreamId[]) => void>()
+  private readonly workListeners = new Set<(enabled: boolean, released: readonly StreamId[]) => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true
@@ -1672,7 +1660,6 @@ export class NetService {
     ).catch(() => {})
     this.sessions.clear()
     this.drainingSessions.clear()
-    this.archiveFences.clear()
     this.state?.streams.close()
     this.state?.blobs.close()
     this.state?.db.close()
@@ -2023,7 +2010,6 @@ export class NetService {
           service: rt.enrollment,
           clock: this.clock,
           preauthDeadlineMs: remaining(),
-          spaceJoin: this.domain?.spaceJoin,
           link: { claim: (request, secure) => this.answerLinkClaim(request, secure) },
           onEnrolled: () => this.markAuthenticated(raw),
           normalSession: (secure, mux, context) =>
@@ -2112,9 +2098,7 @@ export class NetService {
           }
         : {}),
       clock: this.clock,
-      isStreamQuiesced: (stream) => this.streamQuiesced(stream),
       latestDeltas: (stream) => this.domain?.latestDeltas?.(stream) ?? [],
-      isSpaceQuiesced: (space) => this.archiveFences.has(space),
       // A request for a stream the device may not have is answered on that stream with `forbidden` and the
       // connection stays up: the same connection carries everything else the device does here.
       isStreamBlocked: (stream, peer) =>
@@ -2609,7 +2593,7 @@ export class NetService {
    * `bridge.access.mine`: what this computer lets `caller` do here now. Each answer is a real call's checks, run through
    * the dispatcher's own authorization (the grant, connected here, the block, "Let my other computers work here", the
    * per-device switches) without running anything, plus the checks a method makes in its handler: an editor
-   * connection's (`deviceRefusal`) and the bots' (the device's bot level, which `remoteBotMethods` checks).
+   * connection's (`deviceRefusal`) and the bots' (`botLevelOf`, which `remoteBotMethods` checks).
    */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const rt = this.requireEnrolled(),
@@ -2687,32 +2671,7 @@ export class NetService {
     } catch {
       return { state: 'unknown', reason: 'offline' }
     }
-    try {
-      const answer = (await session.rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 10_000 })) as BridgeAccessMine
-      if (answer?.v !== 1) return { state: 'unknown', reason: 'older' }
-      // An answer without a bot level gives no bot access.
-      const bots: BotLevel = isBotLevel(answer.bots) ? answer.bots : 'off'
-      return { state: 'known', access: { ...answer, bots } }
-    } catch (error) {
-      if (error instanceof NetError && error.code === 'forbidden') {
-        const reason = forbiddenReason(error.details)
-        if (reason === 'not_connected') return { state: 'not_connected' }
-        // A method it does not have is refused with no reason, as is a call this computer's grant does not cover there:
-        // `net.info` tells the two apart. Any other refusal is one.
-        if (reason !== undefined || (await this.knowsAccessMine(session))) return { state: 'refused' }
-        return { state: 'unknown', reason: 'older' }
-      }
-      return { state: 'unknown', reason: 'offline' }
-    }
-  }
-  /** Whether the device on `session` has `bridge.access.mine` (its `net.info` says so); false when it can't be asked. */
-  private async knowsAccessMine(session: SyncSession): Promise<boolean> {
-    try {
-      const info = await session.rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 10_000 })
-      return (info as { access?: unknown } | undefined)?.access === 1
-    } catch {
-      return false
-    }
+    return askAccessThere((method, params, options) => session.rpc(method, params, options))
   }
   /** The first editor tunnel a device ever opens on this computer (a desktop notification for the owner). */
   onEditorFirstOpen(listener: (node: NodeId) => void): () => void {
@@ -2914,93 +2873,17 @@ export class NetService {
         return true
     return false
   }
-  private streamQuiesced(stream: StreamId): boolean {
-    const space = (this.domain?.store ?? this.state?.streams)?.getStream(stream)?.space
-    return (
-      !!(space && this.archiveFences.has(space)) ||
-      [...this.archiveFences.values()].some((streams) => streams.has(stream))
-    )
-  }
-  /** Trusted local deny-only fence, restored from the archive journal before listeners. */
-  fenceSpaceArchive(space: SpaceId, streams: readonly StreamId[]): void {
-    if (
-      !isId('space', space) ||
-      !Array.isArray(streams) ||
-      !streams.length ||
-      streams.length > 128 ||
-      new Set(streams).size !== streams.length ||
-      streams.some((stream) => !isId('stream', stream))
-    )
-      throw new NetError('bad_request')
-    if (!this.archiveFences.has(space) && this.archiveFences.size >= 128)
-      throw new NetError('too_large')
-    const store = this.domain?.store ?? this.state?.streams
-    // A hidden staged ID may only cancel work; it conveys no descriptor or ACL.
-    for (const stream of streams) {
-      const descriptor = store?.getStream(stream)
-      if (descriptor && descriptor.space !== space) throw new NetError('forbidden')
-    }
-    const selected = new Set([...(this.archiveFences.get(space) ?? []), ...streams])
-    if (selected.size > 128) throw new NetError('too_large')
-    this.archiveFences.set(space, selected)
-    for (const session of [...this.sessions, ...this.drainingSessions])
-      session.fenceSpaceArchive(space, [...selected])
-  }
-  resumeSpaceStreams(space: SpaceId): void {
-    if (!isId('space', space)) throw new NetError('bad_request')
-    this.archiveFences.delete(space)
-    for (const session of [...this.sessions, ...this.drainingSessions])
-      session.resumeSpaceStreams(space)
-  }
-  async quiesceSpaceStreams(
-    space: SpaceId,
-    streams: readonly StreamId[],
-    signal: AbortSignal
-  ): Promise<void> {
-    this.fenceSpaceArchive(space, streams)
-    const selected = [...this.archiveFences.get(space)!],
-      sessions = [...new Set([...this.sessions, ...this.drainingSessions])]
-    // Domain RPC DTOs have no trusted Space scope. Never infer it from params.
-    if (sessions.some((session) => session.hasUnscopedArchiveWork()))
-      throw new NetError('outcome_uncertain')
-    const uncertainMutation = sessions.some((session) =>
-      session.hasPendingSpaceMutation(space, selected)
-    )
-    for (const session of sessions) session.cancelSpaceStreams(space, selected)
-    await this.drainTasks(
-      sessions.flatMap((session) => session.archiveTasks(space, selected)),
-      signal
-    )
-    if (
-      uncertainMutation ||
-      [...this.sessions, ...this.drainingSessions].some(
-        (session) =>
-          session.hasUnscopedArchiveWork() || session.archiveTasks(space, selected).length
-      )
-    )
-      throw new NetError('outcome_uncertain')
-    // Local BlobUpload has no Space binding. A remaining durable upload cannot
-    // safely be attributed to this archive, or cancelled on behalf of another.
-    if (this.state?.db.database.prepare('SELECT 1 FROM net_uploads LIMIT 1').get())
-      throw new NetError('outcome_uncertain')
-  }
-  private async drainTasks(
-    tasks: readonly Promise<unknown>[],
-    signal?: AbortSignal
-  ): Promise<void> {
-    if (signal?.aborted) throw new NetError('outcome_uncertain')
+  private async drainTasks(tasks: readonly Promise<unknown>[]): Promise<void> {
     let rejectDrain!: (error: unknown) => void
     const interrupted = new Promise<never>((_, reject) => {
       rejectDrain = reject
     })
     const abort = (): void => rejectDrain(new NetError('outcome_uncertain'))
     const timer = this.clock.setTimeout(abort, 5000)
-    signal?.addEventListener('abort', abort, { once: true })
     try {
       await Promise.race([Promise.allSettled(tasks), interrupted])
     } finally {
       timer.cancel()
-      signal?.removeEventListener('abort', abort)
     }
   }
   async publish(stream: StreamId, record: StoredRecord): Promise<void> {
@@ -3043,34 +2926,6 @@ export class NetService {
         session.discardDeltas(stream, matches)
       } catch {
         // A closing session has nothing left to send.
-      }
-    }
-  }
-  /** Trusted local composition only. Presence has no durable delivery receipt. */
-  async publishPresence(message: PresenceMessage, exclude?: NodeId): Promise<void> {
-    if (message.t !== 'presence') throw new NetError('bad_request')
-    encodeMessage(message)
-    if (this.stopped || this.disabled || !this.config.enabled) return
-    for (const session of this.sessions) {
-      if (session.state() !== 'open' || session.peer.node === exclude) continue
-      try {
-        session.sendEphemeral(message)
-      } catch (error) {
-        // Negotiated capability, current identity and stream ACL guards remain
-        // the session's responsibility; one denied recipient stops no others.
-        if (
-          error instanceof NetError &&
-          (NET_ERRORS[error.code].category === 'denied' ||
-            [
-              'peer_offline',
-              'cancelled',
-              'stream_unknown',
-              'meta_stale',
-              'roster_conflict'
-            ].includes(error.code))
-        )
-          continue
-        throw error
       }
     }
   }
@@ -3304,25 +3159,16 @@ export class NetService {
     return this.status()
   }
   /**
-   * Whether Start over may run here, and what it would leave behind. Refused while this computer
-   * hosts a Space, or other devices still hold a pass in its list.
+   * Whether Start over may run here. Refused while other devices still hold a pass in this computer's list.
    */
   private startOverCheck(): NetStartOverCheck {
     const standing = this.hasIdentity() ? this.runtime().identity.startOver() : undefined
     if (!standing) throw new NetError('not_enrolled')
-    const spaces = this.domain?.spaces?.() ?? [],
-      hosted = spaces.filter((space) => space.host).map((space) => space.name)
-    const refused = hosted.length
-      ? 'space_host'
-      : standing.allowed
-        ? undefined
-        : 'live_devices'
     return {
-      ...(refused ? { refused } : { allowed: standing.allowed }),
-      keeper: standing.keeper,
-      ...(hosted.length ? { hosted } : {}),
-      ...(standing.allowed ? {} : { live: standing.live }),
-      spaces: spaces.filter((space) => !space.host).map((space) => space.name)
+      ...(standing.allowed
+        ? { allowed: standing.allowed }
+        : { refused: 'live_devices' as const, live: standing.live }),
+      keeper: standing.keeper
     }
   }
   /**
@@ -4404,7 +4250,7 @@ export class NetService {
             ? 'computer'
             : (rt.enrollment.nodeKind(node.subject) ?? 'unknown'),
         // What this computer lets the device do here; the device's own limits are on that device.
-        policy: policyView(rt.policy.get(node.subject)),
+        policy: policyView(rt.policy.saved(node.subject)),
         self: node.subject === rt.identity.self()!.node,
         // The device that keeps the list: it signs every device's pass and its renewals.
         keeper: node.subject === roster.authorityNode,
@@ -4597,22 +4443,6 @@ export class NetService {
       return undefined
     }
   }
-  /** Whether this computer knows what devices are only from the authority's answers (it does not keep the list). */
-  learnsNodeKinds(): boolean {
-    const rt = this.state
-    const self = rt?.identity.self()
-    return !!rt && !!self && this.authorityNodeNow(rt) !== self.node
-  }
-  /** Hears each new answer from the authority (`refreshNodeKinds`) that changed what this computer knows. */
-  onNodeKindsChanged(listener: () => void): () => void {
-    let off: (() => void) | undefined
-    try {
-      off = this.runtime().nodeKinds.onChange(listener)
-    } catch {
-      // Net is not running: nothing is learned until it is.
-    }
-    return () => off?.()
-  }
   /**
    * Asks the account's authority what it recorded each device is and keeps the answer. Nothing to ask on the authority
    * itself or with no session open with it; false when nothing was learned, an authority from before `net.nodeKinds`
@@ -4687,19 +4517,6 @@ export class NetService {
     } catch {
       return undefined
     }
-  }
-  /**
-   * What `node` is, for a choice the owner just made about it (its bot access from Off to Use or Full): what the
-   * authority recorded, asking it first when this computer does not know yet. Only the authority's record counts: no
-   * other evidence a device can show (its link, a missing routes record or `net.info` answer) proves it is a phone, so
-   * with no record (an authority from before kinds, or one out of reach) it is undefined, which callers take as "not a
-   * phone", and the device gets bots through each bot's About.
-   */
-  async deviceKind(node: NodeId): Promise<NodeKind | undefined> {
-    const known = this.recordedNodeKind(node)
-    if (known) return known
-    await this.refreshNodeKinds()
-    return this.recordedNodeKind(node)
   }
   /** True once the device has sent a signed routes record: computers always do, phones never. */
   private publishesRoutes(node: NodeId): boolean {

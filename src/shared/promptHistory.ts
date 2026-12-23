@@ -3,6 +3,32 @@ import type { ThreadAction } from './threadActions'
 /** `actions.list` with this `view` answers {@link PromptHistory} instead of the whole history. */
 export const PROMPT_HISTORY_VIEW = 'prompts'
 
+/** The turn Undo takes back now. */
+export interface UndoTarget {
+  actionId: string
+  turnId: string
+  messageId: string
+  journalGeneration: number
+}
+
+/**
+ * What an Undo or a code revert answers instead of restoring, until exactly this is confirmed: what it would do to the
+ * files now. Confirming passes `diffSha` back as `reviewedDiffSha`; when the files would change otherwise by then, the
+ * answer is the new list.
+ */
+export interface RestoreReview {
+  requiresReview: true
+  /** What the restore does to each file: it writes one that is gone, writes over one, or deletes one. The first 200. */
+  files: Array<{ path: string; change: 'restored' | 'changed' | 'deleted' }>
+  /** How many files `files` leaves out. */
+  moreFiles?: number
+  diffSha: string
+}
+
+export function isRestoreReview(value: unknown): value is RestoreReview {
+  return Boolean(value) && typeof value === 'object' && (value as { requiresReview?: unknown }).requiresReview === true
+}
+
 /**
  * What a thread's prompts show: the Undo and Redo targets, which prompts can be edited and each edited prompt's
  * versions. A window keeps this for an idle thread instead of the whole history (every action and receipt), and reads
@@ -12,7 +38,7 @@ export interface PromptHistory {
   view: typeof PROMPT_HISTORY_VIEW
   journalGeneration: number
   activeBranchId?: string
-  undoTarget?: { actionId: string; turnId: string; messageId: string; journalGeneration: number }
+  undoTarget?: UndoTarget
   redoTarget?: { actionId: string; turnId: string; journalGeneration: number }
   undoUnavailableReason?: string
   /** The versions of each edited prompt the conversation shows (`turnId`), oldest first; `current` is the shown one. */
