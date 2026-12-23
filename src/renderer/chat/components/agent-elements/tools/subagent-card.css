@@ -508,8 +508,19 @@ button.subagent-notice-row:focus-visible,
   transform: rotate(180deg);
 }
 
+/* As wide as the row they open under, so a long one is cut there instead of running past it. */
+.wake-notice-group::details-content {
+  align-self: stretch;
+  min-width: 0;
+}
+
 .wake-notice-group-items {
   padding-inline-start: 21px;
+}
+
+/* The group already reaches past the column by its rows' padding; a row inside ends where it does. */
+.wake-notice-group-items .subagent-notice {
+  margin-inline-end: 0;
 }
 
 /* A row whose result could not be read from the subagent's computer: the row, then its retry at the end. */
