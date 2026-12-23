@@ -10,7 +10,7 @@
  *   `provider-continuation`, `resume` and `resume_now` (the continue turn after a
  *   usage-limit pause: the task is the paused run's), `restart` (the turn that carries on work a restart cut off), `goal` (a turn Mousse starts for the thread's goal), `steer-late` and `steer-followup` (a steer that
  *   missed its turn), `lease-race`, `queue` (a legacy queue item without a source), `schedule`,
- *   `workflow-observer`, `protocol`, `cli-steer`, `protocol-steer` and local actions (undo, restore).
+ *   `workflow-observer`, `protocol`, `protocol-steer` and local actions (undo, restore).
  */
 export const FOLLOW_UP_SOURCES: ReadonlySet<string> = new Set(['gui', 'cli', 'remote', 'internal'])
 

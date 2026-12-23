@@ -52,13 +52,15 @@ export function isSubagentOfActiveThread(threadId: string): boolean {
  * By default (when the setting is on, the window fits two panes, the thread workspace panel is available,
  * and no modifier/middle-click is used), it opens in the right-hand side panel beside the parent thread,
  * swapping any subagent already open there. Otherwise it falls back to opening the subagent in the main view.
+ * A subagent on another computer opens there, where its turns run and its questions are answered, not its stand-in.
  */
 export async function openSubagentThread(
-  childThreadId: string,
+  subagentThreadId: string,
   event?: ClickModifiers,
   fallback: (id: string) => void | Promise<void> = openThread
 ): Promise<void> {
   const app = useAppStore.getState()
+  const childThreadId = Object.values(app.subagentsByParent).flat().find((row) => row.childThreadId === subagentThreadId)?.computer?.ref ?? subagentThreadId
   const parentId = app.activeThreadId
   const panelAvailable = app.sidebarMode !== 'chats' || botThreadShownNow()
   if (parentId && parentId !== childThreadId && panelAvailable && shouldOpenSubagentInSidePanel(event)) {

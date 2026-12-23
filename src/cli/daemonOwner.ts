@@ -21,7 +21,6 @@ export async function createDaemonOwner(
   globals: Pick<CliGlobals, 'homeDir' | 'mode' | 'provider' | 'model' | 'apiKey'>,
   opts?: {
     start?: boolean
-    requireOwnership?: boolean
     /** See `MmsOptions.ownerToken`. */
     ownerToken?: string
   }
@@ -33,7 +32,6 @@ export async function createDaemonOwner(
     repoRoot: process.cwd(),
     headless: true,
     ownerKind: 'daemon',
-    requireOwnership: opts?.requireOwnership,
     ownerToken: opts?.ownerToken,
     version: process.env.MOUSSE_VERSION ?? process.env.npm_package_version
   }

@@ -1,6 +1,6 @@
 /**
  * Owner check `phase1a.removal`: an owner removes a paired computer while it has a thread view and a terminal open
- * there (§5.4). From the moment the row reads `removing` the removed computer is refused; its subscriptions and its
+ * there (§5.4). From the moment the row reads `removing` the removed computer is refused; its live views and its
  * terminal end; once Remove answers, the rows it left are pruned and its row is a tombstone; and its helper can no
  * longer reach the owner. A second computer is then removed while the owner's helper dies right after it saved the
  * removal (its `grant.closed` never reaches the app), with a terminal open: the terminal still ends, and the removal
@@ -11,7 +11,8 @@
  * `scripts/net-engine-check.mjs phase1a.removal` runs it and prints the marker.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { NodeId, StreamId } from '../../../src/shared/net'
+import type { LiveViews } from '../../../src/mms/bridge/live/LiveViews'
+import type { NodeId } from '../../../src/shared/net'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'
 import type { Spawned } from '../../net/bridge/routed/terminalFixture'
 import { eventually, Fabric, refused, rowFor, step, type Computer } from './harness'
@@ -26,19 +27,21 @@ describe('phase1a.removal', () => {
   }, 120_000)
   afterAll(() => fabric.close(), 120_000)
 
+  /** What `node` follows on the owner now. */
+  const readBy = (node: NodeId): string[] =>
+    (owner.mms.bridge as unknown as { views: LiveViews }).views.readBy(node).map((subject) => subject.kind)
+
   /** A caller paired with the owner, with terminal access, a thread view and a terminal open there. */
   async function openWork(name: string): Promise<{
     caller: Computer
     onOwner: NodeId
     ownerOn: NodeId
     shell: Spawned
-    streams: Set<StreamId>
   }> {
     const caller = await fabric.computer(name)
     const { callerOnOwner: onOwner, ownerOnCaller: ownerOn } = await fabric.pair(owner, caller)
     await fabric.connect(caller, ownerOn)
     await owner.dispatch('bridge.policy', { node: onOwner, terminal: true }, true)
-    const from = fabric.crossed.length
     const project = await step(undefined, () =>
       caller.dispatch('projects.open', { node: ownerOn, path: fabric.folder() })
     )
@@ -56,20 +59,8 @@ describe('phase1a.removal', () => {
       caller.dispatch('pty.create', { threadId, agentId: `${PROJECT_SHELL_AGENT_ID}:tab-1` })
     )
     const shell = shells[before]!
-    const streams = new Set<StreamId>()
-    await eventually(() => {
-      for (const row of fabric.crossed.slice(from))
-        if (
-          row.from === caller.endpoint &&
-          row.label === 'mousse.sub' &&
-          row.header.t === 'subscribe'
-        )
-          streams.add(row.header.stream as StreamId)
-      expect([...streams].some((stream) => owner.mms.netEngine.isSubscribed(stream, onOwner))).toBe(
-        true
-      )
-    })
-    return { caller, onOwner, ownerOn, shell, streams }
+    await eventually(() => expect(readBy(onOwner)).toEqual(expect.arrayContaining(['thread', 'terminal'])))
+    return { caller, onOwner, ownerOn, shell }
   }
 
   const db = () => owner.mms.net.runtime().db.database
@@ -80,17 +71,15 @@ describe('phase1a.removal', () => {
         .get(...(args as never[]))?.n ?? 0
     )
 
-  /** Nothing of `node` is left running on the owner: its terminal and its subscriptions ended. */
+  /** Nothing of `node` is left running on the owner: its terminal and its live views ended. */
   async function workEnded(work: {
     onOwner: NodeId
     shell: Spawned
-    streams: Set<StreamId>
   }): Promise<void> {
     await step('stale_work', () =>
       eventually(() => {
         expect(work.shell.pty.killed).toBe(true)
-        for (const stream of work.streams)
-          expect(owner.mms.netEngine.isSubscribed(stream, work.onOwner)).toBe(false)
+        expect(readBy(work.onOwner)).toEqual([])
       }, 10_000)
     )
   }
@@ -102,19 +91,8 @@ describe('phase1a.removal', () => {
         'removed'
       )
       expect(count('SELECT COUNT(*) AS n FROM net_node_policy WHERE node=?', node)).toBe(0)
-      expect(
-        count('SELECT COUNT(*) AS n FROM net_engine_streams WHERE peer_local_id=?', node)
-      ).toBe(0)
+      expect(count('SELECT COUNT(*) AS n FROM net_bridge_artifacts WHERE caller=?', node)).toBe(0)
       expect(count('SELECT COUNT(*) AS n FROM net_rpc_aliases WHERE caller=?', node)).toBe(0)
-      const privates = db()
-        .prepare('SELECT thread_id FROM bridge_thread_streams')
-        .all()
-        .filter(
-          (row) =>
-            String(row.thread_id).includes(`:${node}:`) ||
-            String(row.thread_id).includes(`${node}:`)
-        )
-      expect(privates).toEqual([])
     })
   }
 

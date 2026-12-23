@@ -24,7 +24,7 @@ import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIden
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
 import { getMousseHomeDir } from '../data/paths'
 import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolder, defaultWorktreeBase, folderConnected, notConnectedPlacementNote, placeThreadWorktree, worktreeRegistrationOf } from '../worktree/worktreeLayout'
-import { acquireRepositoryLease, describeLeaseHolder, olderBuildText, RepositoryLeaseBusyError, stoppedGitText, type RepositoryLeaseHandle } from '../git/RepositoryLease'
+import { acquireRepositoryLease, RepositoryLeaseBusyError, type RepositoryLeaseHandle } from '../git/RepositoryLease'
 import { resolveRepositoryIdentity, resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireForkCheckpoint, readForkCheckpointPin } from './forkCheckpointPin'
 import {
@@ -132,11 +132,8 @@ async function acquireWorkspaceRepositoryLease(identity: RepositoryIdentity, sig
     return await acquireRepositoryLease(identity, { signal, maxWaitMs: WORKSPACE_REPOSITORY_WAIT_MS })
   } catch (error) {
     if (!(error instanceof RepositoryLeaseBusyError)) throw error
-    // Who holds it, so a stuck holder can be found; a stopped Git command still running is said as what to do.
-    const stopped = stoppedGitText(error.holder)
-    const older = olderBuildText(error.holder, error.leasePath)
-    const message = stopped ?? `${REPOSITORY_BUSY_TEXT}${error.holder ? ` It is ${describeLeaseHolder(error.holder)}.` : ''}${older ? ` ${older}` : ''}`
-    throw new RepositoryLeaseBusyError(message, { ...(error.holder ? { holder: error.holder } : {}), cause: error, ...(error.leasePath ? { leasePath: error.leasePath } : {}) })
+    // A stopped Git command still running is said as what to do.
+    throw new RepositoryLeaseBusyError(error.stoppedGit ?? REPOSITORY_BUSY_TEXT, { cause: error })
   }
 }
 

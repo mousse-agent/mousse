@@ -38,13 +38,8 @@ export interface BotReachPort {
    */
   grant?(node: string): BotLevel | undefined
   /**
-   * Whether every device of the account reaches `botId`: what a stream every device may read (the phones' shared lists,
-   * a thread's shared display stream) may say about it.
-   */
-  everyone(botId: string): boolean
-  /**
-   * Which bots `reader` may not see named (with no reader, what a stream every device may read may not name), or
-   * undefined when none is held back, so a large result needs no looking at. For one result made now, never kept.
+   * Which bots `reader` may not see named (any, for a reader that is not known), or undefined when none is held back,
+   * so a large result needs no looking at. For one result made now, never kept.
    */
   hiddenFor(reader?: string): ((botId: string) => boolean) | undefined
   /**
@@ -52,7 +47,7 @@ export interface BotReachPort {
    * device however many pairings it has, `prefer` where that is one of them.
    */
   devices(prefer?: string): Promise<BotDeviceChoice[]>
-  /** Called after a bot's choice, a device's access or the devices on the account change. */
+  /** Called after a bot's choice, a device's access or the devices on the account change, and for nothing else. */
   onChange(listener: () => void): () => void
   /**
    * The most this computer lets `node` run a turn in now (Settings, Devices), for a bot turn held to that device; null

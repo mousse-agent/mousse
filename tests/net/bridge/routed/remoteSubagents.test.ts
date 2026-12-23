@@ -89,6 +89,17 @@ describe('remote subagents over Bridge (issue #469)', () => {
       await service.pass()
       expect(t.caller.runEngine.delegations.get(accepted.delegationId)!.status).toBe('running')
       expect(service.overlay(accepted.childThreadId)).toMatchObject({ online: true, activity: 'working' })
+      // The task named no model, so nothing here says what it runs on until its turn there started on that computer's own.
+      const shown = async () => ((await t.dispatch('subagents.list', { threadId: parentThread.id })) as { subagents: Array<{ provider: string | null; model: string | null }> }).subagents[0]
+      expect(await shown()).toMatchObject({ provider: null, model: null })
+      expect(t.caller.threads.getThread(accepted.childThreadId)!.modelOverride).toBeUndefined()
+      t.owner.runEngine.recordExecutionBinding(launched.remoteRunId, {
+        instanceId: 'codex', driver: 'codex', accountGeneration: 0, homeId: 'default', configRevision: 0, model: 'model-there', effort: 'high',
+        policy: { mode: 'default', origin: 'interactive', approvals: 'ask', permissionMode: 'accept_edits' }
+      })
+      await service.pass()
+      expect(await shown()).toMatchObject({ provider: 'codex', model: 'model-there', effort: 'high' })
+      expect(t.caller.threads.getThread(accepted.childThreadId)!.modelOverride).toMatchObject({ instanceId: 'codex', llmProvider: 'codex', model: 'model-there' })
 
       // The run there ends with a reply: the parent's task publishes it.
       vi.spyOn(t.owner.orchestrator, 'getMessages').mockImplementation((threadId) =>

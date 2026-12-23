@@ -122,7 +122,7 @@ describe('a database too old to upgrade', () => {
   })
 })
 
-const create = () => MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, headless: true, requireOwnership: false })
+const create = () => MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, headless: true })
 const connect = async (main: MousseMainService) => {
   const ownerToken = main.getOwnerLease()!.owner.token
   const server = new MmsProtocolServer({ mms: main, ownerToken, version: 'test' })

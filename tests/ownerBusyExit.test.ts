@@ -3,25 +3,27 @@
  * (`KeepAlive.SuccessfulExit`): under launchd it ends with 0 only when another service runs the home, so that launchd
  * tries again after anything else.
  */
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir, uptime } from 'node:os'
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { runDaemonForeground } from '../src/cli/commands/service'
-import { acquireMmsOwnerLease, getMmsOwnerPath, releaseMmsOwnerLease, type MmsOwnerHandle } from '../src/mms/ownership/MmsOwnerLease'
+import { OWNER_BUSY_EXIT_CODE } from '../src/cli/mmsRuntime'
+import { acquireMmsOwnerLease, readOwnerRecord } from '../src/mms/ownership/MmsOwnerLease'
 import { MACOS_LABEL } from '../src/mms/startup/macos'
 
 let home: string
-let holder: MmsOwnerHandle
 const saved = { home: process.env.MOUSSE_HOME, xpc: process.env.XPC_SERVICE_NAME, exitCode: process.exitCode }
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'mousse-owner-busy-'))
-  holder = acquireMmsOwnerLease(home, { kind: 'daemon' })
+  // The wait for the home (10 seconds) passes at once: every look at the clock is a second later.
+  const now = Date.now
+  let ahead = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + (ahead += 1_000))
 })
 afterEach(() => {
   vi.restoreAllMocks()
   chmodSync(home, 0o755)
-  releaseMmsOwnerLease(home, holder.owner.token)
   rmSync(home, { recursive: true, force: true })
   process.exitCode = saved.exitCode
   for (const [key, value] of [['MOUSSE_HOME', saved.home], ['XPC_SERVICE_NAME', saved.xpc]] as const) {
@@ -30,47 +32,25 @@ afterEach(() => {
   }
 })
 
-const file = () => getMmsOwnerPath(home)
-const rewrite = (change: object) => writeFileSync(file(), JSON.stringify({ ...holder.owner, ...change }))
-/** A home nothing can be written to or removed from (no permission; a full disk gives the same error). */
-const readOnly = () => chmodSync(home, 0o555)
-const canDenyWrites = process.platform !== 'win32' && process.getuid?.() !== 0
-
-it.each([
-  { row: 'a running service holds it', label: MACOS_LABEL, code: 0, prepare: () => undefined },
-  { row: 'a running service holds it, not under launchd', label: undefined, code: 1, prepare: () => undefined },
-  { row: 'the owner file is half written', label: MACOS_LABEL, code: 1, prepare: () => writeFileSync(file(), '{"pid":') },
-  ...(canDenyWrites
-    ? [
-        { row: 'no owner file can be written', label: MACOS_LABEL, code: 1, prepare: () => { rmSync(file()); readOnly() } },
-        { row: "an ended service's owner file cannot be removed", label: MACOS_LABEL, code: 1, prepare: () => { rewrite({ pid: 2 ** 30 }); readOnly() } }
-      ]
-    : []),
-  {
-    row: 'the owner is from before this boot, its pid now another program',
-    label: MACOS_LABEL,
-    code: 1,
-    prepare: () => rewrite({ acquiredAt: new Date(Date.now() - (uptime() + 60) * 1000).toISOString() })
-  },
-  { row: "the owner's date cannot be read", label: MACOS_LABEL, code: 1, prepare: () => rewrite({ acquiredAt: 'yesterday' }) }
-])('$row → exit $code, and the home is left as it was', async ({ label, code, prepare }) => {
-  prepare()
-  const read = () => {
-    try {
-      return readFileSync(file(), 'utf8')
-    } catch {
-      return 'no file'
-    }
-  }
-  const before = read()
+async function run(label: string | undefined): Promise<string> {
   if (label) process.env.XPC_SERVICE_NAME = label
   else delete process.env.XPC_SERVICE_NAME
-  vi.spyOn(process, 'exit').mockImplementation(((status?: number) => {
-    throw new Error(`process.exit(${status})`)
-  }) as typeof process.exit)
   const lines: string[] = []
   await runDaemonForeground({ homeDir: home, skipSignals: true, onLog: (line) => lines.push(line) })
+  return lines.join('\n')
+}
+
+it.each([[MACOS_LABEL, 0], [undefined, OWNER_BUSY_EXIT_CODE]] as const)('another service holds the home (launchd label %s) → exit %i, and that one keeps it', async (label, code) => {
+  const holder = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+  expect(await run(label)).toContain(`Another Mousse service (pid ${process.pid}`)
   expect(process.exitCode).toBe(code)
-  expect(lines.join('\n')).toMatch(/MMS home (is already owned|owner lease)/u) // not another failure
-  expect(read()).toBe(before)
+  expect(readOwnerRecord(home)?.token).toBe(holder.owner.token)
+  holder.release()
+})
+
+// A full disk ends the same way.
+it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)('a home nothing can be written to → exit 1, also under launchd', async () => {
+  chmodSync(home, 0o555)
+  expect(await run(MACOS_LABEL)).toContain('MMS failed to start')
+  expect(process.exitCode).toBe(1)
 })

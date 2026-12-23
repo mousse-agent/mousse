@@ -1,5 +1,5 @@
 // Queue behaviour through a bare OrchestratorService with a scripted model.
-import { existsSync, mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,7 +11,7 @@ import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleSt
 import { piAdapter } from './run/phase6Fixture'
 import { createOrchestrator } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
-import { getExecutionLeasePath } from '../src/mms/queue/ThreadExecutionLease'
+import { isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
 
 describe('OrchestratorService concurrent threads and queue', () => {
   let home: string
@@ -215,38 +215,14 @@ describe('OrchestratorService concurrent threads and queue', () => {
     expect(orch.queueSnapshot(thread.id).items.map((i) => i.content)).toContain('from-peer')
   })
 
-  it('persists external steer intent for the active owner and drops it once', () => {
-    const thread = store.createThread('ExternalSteer')
+  it('a steer of the running turn is a steer row bound to its run, with no transcript copy until the turn reads it', () => {
+    const thread = store.createThread('Steer row')
     orch.bindThread(thread.id, [], undefined, [])
-    // No local turn — enqueue external steer for peer owner.
-    const item = orch.enqueueExternalSteer(thread.id, 'prefer unit tests', { source: 'cli' })
-    expect(item).not.toBeNull()
-    expect(item!.intent).toBe('steer')
-    expect(orch.listQueue(thread.id).find((i) => i.id === item!.id)?.intent).toBe('steer')
-
-    // A local turn's steer is a steer row bound to its run, with no transcript copy until the turn reads it.
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
     expect(orch.steerThread(thread.id, 'local-fast')).toBe(true)
     expect(orch.listQueue(thread.id).find((i) => i.content === 'local-fast')).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-live' })
     expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
-  })
-
-  it('promotes a queued GUI item for a live external owner', () => {
-    const thread = store.createThread('External queue steer')
-    orch.bindThread(thread.id, [], undefined, [])
-    const item = orch.enqueueForThread(thread.id, 'change direction')
-    vi.spyOn(orch, 'isThreadLeaseHeldExternally').mockReturnValue(true)
-
-    expect(orch.promoteQueueItemToSteer(thread.id, item.id)).toBe(true)
-    expect(orch.queueSnapshot(thread.id).items).toEqual([
-      expect.objectContaining({
-        id: item.id,
-        content: 'change direction',
-        intent: 'steer',
-        state: 'steering'
-      })
-    ])
   })
 
   it('holds the execution lease through final transcript persistence', async () => {
@@ -255,14 +231,14 @@ describe('OrchestratorService concurrent threads and queue', () => {
     let chatCalls = 0
     scriptTurns(() => { chatCalls += 1; return 'complete' })
 
-    const leasePath = getExecutionLeasePath(store.getThreadDir(thread.id))
+    const threadDir = store.getThreadDir(thread.id)
     const persistedWithLease: boolean[] = []
-    orch.setPersistCallback(() => persistedWithLease.push(existsSync(leasePath)))
+    orch.setPersistCallback(() => persistedWithLease.push(isExecutionLeaseHeld(threadDir)))
     // The turn's awaited saves are written off the event loop; the lease is held until each is done, not just sent.
     const awaitedWithLease: boolean[] = []
     orch.setPersistInBackgroundCallback(async () => {
       await new Promise((resolve) => setImmediate(resolve))
-      awaitedWithLease.push(existsSync(leasePath))
+      awaitedWithLease.push(isExecutionLeaseHeld(threadDir))
     })
 
     await orch.send('run', false, { threadId: thread.id })
@@ -271,7 +247,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     expect(persistedWithLease.every(Boolean)).toBe(true)
     expect(awaitedWithLease.length).toBeGreaterThan(0)
     expect(awaitedWithLease.every(Boolean)).toBe(true)
-    expect(existsSync(leasePath)).toBe(false)
+    expect(isExecutionLeaseHeld(threadDir)).toBe(false)
     expect(chatCalls).toBe(1)
   })
 
@@ -294,7 +270,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const runs = (orch as unknown as { runEngine: { listRuns(id: string): Array<{ status: string }> } }).runEngine.listRuns(thread.id)
     expect(runs.map((run) => run.status)).toEqual(['failed'])
     expect(responses).toEqual([])
-    expect(existsSync(getExecutionLeasePath(store.getThreadDir(thread.id)))).toBe(false)
+    expect(isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
   })
 
   // Once the provider has replied, the turn saves the thread only with awaited saves written off the event loop. A

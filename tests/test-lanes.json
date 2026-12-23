@@ -61,7 +61,7 @@
     "tests/platformProfileCrossFeature.test.ts",
     "tests/platformProfileDrain.test.ts",
     "tests/platformScript.test.ts",
-    "tests/platformUnixSocketRecovery.test.ts",
+    "tests/oneServicePerHome.test.ts",
     "tests/platformWorkflowCli.test.ts",
     "tests/platformWorkflowCoordinator.test.ts",
     "tests/platformWorkflowCrossFeature.test.ts",

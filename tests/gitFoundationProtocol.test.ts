@@ -9,7 +9,9 @@ import { LocalMmsClient } from '../src/mms/protocol/client'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { buildSubagentResultReport } from '../src/mms/agents/subagentResultReport'
+import * as executionLease from '../src/mms/queue/ThreadExecutionLease'
 import { waitAcquireExecutionLease, releaseExecutionLeaseHandle } from '../src/mms/queue/ThreadExecutionLease'
+import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { acquireWorkspaceMutationLease, resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { CRASH_CHILD_REQUIRE, actionOptions, git, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -112,6 +114,33 @@ describe('Git foundation through daemon protocol', () => {
     const [action] = new ThreadActionService(workspace.threadDirectory).list()
     expect(action).toMatchObject({ actor: { kind: 'workflow' }, changedPaths: [] })
     expect(git(workspace.workspacePath, 'show', `${action!.startSha}:pending.txt`)).toBe('written while queued')
+  }, 30_000)
+
+  it('a message sent while an agent\'s result is recorded waits for the thread\'s lock instead of running on the recorder\'s', async () => {
+    const adapter = piAdapter(() => 'ran')
+    mms.orchestrator.setHarness(testHarness({ adapters: [adapter], profileHome: mms.getProfileHomeDir() }))
+    const provider = mms.providerAuth.models.getProviders().find((item) => mms.providerAuth.models.getModels(item.id).length > 0)!
+    mms.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: mms.providerAuth.models.getModels(provider.id)[0]!.id } })
+    const thread = mms.threads.createThread('Agent result', mms.projects.openProject(f.repo).id)
+    const recorder = mms.orchestrator as unknown as { withTaskWriter(session: unknown, work: () => Promise<void>): Promise<void> }
+    await recorder.withTaskWriter(mms.orchestrator.getOrCreateSession(thread.id), async () => {
+      expect(await mms.orchestrator.send('meanwhile', false, { threadId: thread.id })).toMatchObject({ queued: true })
+      expect(adapter.turns).toHaveLength(0)
+    })
+    await vi.waitFor(() => expect(adapter.turns).toHaveLength(1), { timeout: 10_000 })
+  }, 30_000)
+
+  it('an Abort whose wait for the thread runs out says the thread is busy', async () => {
+    const thread = mms.threads.createThread('Busy abort', mms.projects.openProject(f.repo).id)
+    const directory = mms.threads.getThreadDir(thread.id)
+    await new WorkspaceResolver(directory, thread.id, f.repo).resolve('agent')
+    new ThreadJournal(directory).append({ operationId: 'conflict', operationType: 'undo', state: 'recovery_required', details: {} })
+    const lease = await waitAcquireExecutionLease(directory, { source: 'storage-sweep' })
+    const wait = executionLease.waitAcquireExecutionLease
+    vi.spyOn(executionLease, 'waitAcquireExecutionLease').mockImplementation((dir, opts) => wait(dir, { ...opts, waitMs: 0 }))
+    try {
+      await expect(client.request('operations.abort', { threadId: thread.id, operationId: 'conflict' })).rejects.toMatchObject({ code: 'thread_busy' })
+    } finally { releaseExecutionLeaseHandle(lease) }
   }, 30_000)
 
   it('public recovery finishes conversation restoration after a process exits with only the undo receipt persisted', async () => {

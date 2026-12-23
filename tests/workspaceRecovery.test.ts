@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { describeRecovery, liveCheckpointTest } from '../src/mms/workspace/workspaceRecovery'
-import { getExecutionLeasePath, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ManagedConflictService } from '../src/mms/actions/ManagedConflictService'
 import { abortKeptNotice, keptCopyRestoreCommand } from '../src/mms/actions/keptCopies'
 import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
@@ -209,10 +209,8 @@ describe('what a thread is waiting on', () => {
       expect(await liveStatus()).toEqual({ kind: 'paused', reason: 'The action-checkpoint operation did not finish.', operationId: 'turn-end', operationType: 'action-checkpoint' })
     })
 
-    it('is a pause when the lease was left by an earlier instance of the daemon (a crash or a restart)', async () => {
+    it('is a pause when nothing holds the lease (after a crash or a restart)', async () => {
       await new ThreadWorkspaceManager(f.thread).provision('task', 'main', f.repo)
-      const at = new Date().toISOString()
-      writeFileSync(getExecutionLeasePath(f.thread), JSON.stringify({ pid: process.pid, token: 'before-restart', processInstanceId: 'an-earlier-instance', acquiredAt: at, heartbeatAt: at }))
       checkpointing('prepared')
       expect(await liveStatus()).toEqual({ kind: 'paused', reason: 'The action-checkpoint operation did not finish.', operationId: 'turn-end', operationType: 'action-checkpoint' })
     })

@@ -53,7 +53,7 @@ describe('profile cross-feature production composition', () => {
   it('switches A to B while chat and workflow are active without publishing late A state into B', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
     const root = tempRoot('profile-cross-switch'), home = join(root, 'home')
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false, headless: true })
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, headless: true })
     const host = main.getInstallationHost()!
     const a = host.manager.create({ displayName: 'Profile A', slug: 'profile-a' })
     const b = host.manager.create({ displayName: 'Profile B', slug: 'profile-b' })

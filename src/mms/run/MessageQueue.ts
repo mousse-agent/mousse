@@ -393,7 +393,8 @@ export class MessageQueue {
       if (!row) return false
       const item = this.toItem(row, false)
       if (!item) return false
-      return this.transition(row, 'queued', null, waiting(item), ['dispatched', 'provider_owned'])
+      // A Stop that reached it while it was claimed holds it.
+      return this.transition(row, item.heldAfterStop ? 'held' : 'queued', null, waiting(item), ['dispatched', 'provider_owned'])
     })
   }
 
@@ -497,16 +498,13 @@ export class MessageQueue {
 
   /**
    * Boot: every row a crashed daemon left `dispatched` or `provider_owned` becomes `uncertain` (its outcome is
-   * unknown: it is neither sent again nor dropped). Returns their ids. `ownerAlive` keeps a row whose dispatching
-   * process still runs (another process of this profile).
+   * unknown: it is neither sent again nor dropped). Returns their ids.
    */
-  recoverInFlight(ownerAlive: (item: QueuedMessage) => boolean = () => false): string[] {
+  recoverInFlight(): string[] {
     return this.db.transaction(() => {
       const rows = this.db.statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('dispatched','provider_owned') ORDER BY created_at`).all() as unknown as Row[]
       const marked: string[] = []
       for (const row of rows) {
-        const item = this.toItem(row, false)
-        if (item && ownerAlive(item)) continue
         if (this.transition(row, 'uncertain', row.dispatch_token, undefined, ['dispatched', 'provider_owned'])) marked.push(row.message_id)
       }
       return marked
@@ -534,7 +532,7 @@ export class MessageQueue {
       effects?.(item, action)
       if (action === 'dismiss') return { items: items.filter((entry) => entry.id !== messageId), result: { outcome: 'dismissed' as const, itemId: messageId } }
       // The run of the earlier attempt is not this one's: a fresh run is made when it drains.
-      const { steerRunId: _run, inboxEffectId: _effect, runId: _attemptRun, ...rest } = item
+      const { steerRunId: _run, inboxEffectId: _effect, runId: _attemptRun, heldAfterStop: _held, ...rest } = item
       const resent: QueuedMessage = { ...rest, intent: 'normal', state: 'pending' }
       return { items: items.map((entry) => (entry.id === messageId ? resent : entry)), result: { outcome: 'resent' as const, itemId: messageId } }
     })

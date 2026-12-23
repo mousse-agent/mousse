@@ -65,7 +65,6 @@ function devicePair(views: LegacyBotBrowsers) {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Desk',
-    store: {},
     rpc: { dispatch: async () => ({}), result: async () => null, cancel: async () => undefined },
     botview: (_connection: unknown, stream: never) => views.accept(node, stream)
   } as never)
