@@ -19,6 +19,7 @@ import { ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE } from '../../../../src/
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { appToolRegistry, appTurn } from '../../../run/appToolsFixture'
+import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { PI, piAdapter, ScriptedAdapter, waitFor } from '../../../run/phase6Fixture'
 import { cleanupAll, cleanups, linked } from './routerFixture'
 
@@ -126,7 +127,7 @@ async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode
   await waitFor(() => owner.prompts.some((turn) => turn.runId === sent.runId) && Boolean(t.owner.runEngine.bindingForRun(sent.runId!)), 'the reply there')
   const calls = vi.spyOn(portOf(), 'call')
   return {
-    thread, far, tool, reply: sent.runId!,
+    thread, far, tool, reply: sent.runId!, actor: { threadId: thread.id, runId: run.runId },
     send: (args: Loose) => tool('thread_send', { threadId: qualifyId(t.node, far), ...args }),
     /** The parameters of each message that computer was sent. */
     sends: () => calls.mock.calls.filter(([, method]) => method === 'orchestrator.send').map((call) => call[2] as Loose),
@@ -193,6 +194,63 @@ describe('work an agent sends a thread that is writing a reply on another comput
     expect(w.sends()).toHaveLength(1)
     expect(w.sends()[0]).not.toHaveProperty(ROUTED_AGENT_JOIN_KEY)
     await ranNext(w, sent, 'accept_edits')
+  }, 60_000)
+
+  it('a repeat gives the same reason once that computer was updated', async () => {
+    const w = await working()
+    const client = t.client()
+    const versions = client.versions.bind(client)
+    const older = vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({ ...(await versions(node, session)), 'orchestrator.send': ROUTED_AGENT_JOIN_SINCE - 1 }))
+    const args = { content: 'do more', clientRequestId: `updated-${seq}` }
+    const sent = await w.send(args)
+    older.mockRestore()
+    expect(await w.send(args)).toMatchObject({ runId: sent.runId, delivery: 'queued', notJoined: 'computer_outdated' })
+    expect(w.sends()[1]).toMatchObject({ [ROUTED_AGENT_JOIN_KEY]: true })
+    await ranNext(w, sent, 'accept_edits')
+  }, 60_000)
+
+  describe('a note to it', () => {
+    const steer = (w: Awaited<ReturnType<typeof working>>, runId?: string) => {
+      const host = callerOrch().mcpToolHost() as AppToolHost
+      const reach = host.remoteThreads!.reach(w.thread.id, qualifyId(t.node, w.far)) as Loose
+      expect(reach).toMatchObject({ ok: true })
+      return host.remoteThreads!.steer(reach as never, runId, 'use v2', { clientRequestId: `note-${seq}`, actor: w.actor })
+    }
+
+    it('that names no run goes into the one that is active there', async () => {
+      const w = await working()
+      expect(await steer(w)).toEqual({ status: 'accepted', runId: w.reply })
+      await waitFor(() => owner.read.length === 1, 'the note in the reply')
+      expect(owner.read[0]).toMatchObject({ runId: w.reply, text: expect.stringContaining('use v2') })
+    }, 60_000)
+
+    it('is refused once the reply has finished its answer: it never becomes new work', async () => {
+      const w = await working()
+      vi.spyOn(t.owner.orchestrator as unknown as Loose, 'turnInputClosed').mockReturnValue(true)
+      await expect(w.send({ content: 'use v2', intent: 'note', runId: w.reply })).rejects.toThrow('already finished its answer')
+      owner.release()
+      await waitFor(() => t.owner.runEngine.getRun(w.reply)?.status === 'completed', 'the reply')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(owner.read).toEqual([])
+      expect(owner.prompts).toHaveLength(1)
+    }, 60_000)
+  })
+
+  it('held there at the pause limit: once Continue puts it into the reply, a repeat says so', async () => {
+    const w = await working()
+    pauseChainsAt(t.owner.runEngine)
+    cleanups.push(() => pauseChainsAt(t.owner.runEngine, 0))
+    const store = t.caller.runEngine.store
+    const real = store.getRun.bind(store)
+    vi.spyOn(store, 'getRun').mockImplementation((runId) => {
+      const run = real(runId)
+      return run && runId === w.actor.runId ? { ...run, outcome: { ...run.outcome, agentHops: TEST_CHAIN_PAUSE } } : run
+    })
+    const args = { content: 'use v2', clientRequestId: `held-${seq}` }
+    expect(await w.send(args)).toMatchObject({ status: 'held' })
+    const card = t.owner.orchestrator.getTurnState(w.far).chainHold!
+    expect(await t.owner.orchestrator.answerChainHold(w.far, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
+    expect(await w.send(args)).toMatchObject({ delivery: 'presented', joinedRunId: w.reply })
   }, 60_000)
 
   it('queue: true waits there for a turn of its own', async () => {

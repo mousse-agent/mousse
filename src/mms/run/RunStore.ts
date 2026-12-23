@@ -571,6 +571,15 @@ export class RunStore {
     })
   }
 
+  /** Keeps why an agent's message did not join the running reply, decided after its send was stored: a repeat says the same. */
+  recordNotJoined(threadId: string, requestId: string, reason: string): void {
+    this.db.statement(
+      `UPDATE receipts SET result = json_set(result, '$.notJoined', ?)
+       WHERE client_request_id = ? AND thread_id = ? AND command_kind = 'send' AND status = 'accepted'
+         AND json_extract(result, '$.notJoined') IS NULL`
+    ).run(reason, requestId, threadId)
+  }
+
   /** Records provider acceptance before dropping the queue row that identifies this send. */
   recordSteerDelivery(threadId: string, requestId: string, itemId: string, runId: string): void {
     this.db.statement(

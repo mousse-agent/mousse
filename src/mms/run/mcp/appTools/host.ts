@@ -227,7 +227,8 @@ export interface RemoteThreadsHost {
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
   /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
   send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean; joinRunning?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
-  steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
+  /** Without `runId`, into the run that is active there. */
+  steer(target: RemoteTarget, runId: string | undefined, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId?: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
   interrupt(target: RemoteTarget, runId: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain>
   /**
    * `thread_archive` of a thread there, under one key per request (`idem`). A refusal (still working, outside the reach,

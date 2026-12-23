@@ -102,7 +102,8 @@ describe('thread addresses', () => {
       const task = await w.f.delegate(w.parentRun.runId, 'c3', { title: 'Mac tester', remote: REMOTE })
       const far = `${REMOTE.node}:far-thread`
       w.threads.set(task.childThreadId, thread(task.childThreadId, 'Mac tester', { ...subagentOf('parent'), runsOn: { node: REMOTE.node, computerName: 'Laptop', ref: far } }))
-      const steer = vi.fn(async (_target: unknown, runId: string) => ({ status: 'accepted' as const, runId }))
+      // That computer puts a note that names no run into the one that is active there: here one that carries the task on.
+      const steer = vi.fn(async (_target: unknown, runId?: string) => ({ status: 'accepted' as const, runId: runId ?? 'far-run-2' }))
       ;(w.host as { remoteThreads?: unknown }).remoteThreads = {
         self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], steer,
         reach: () => ({ ok: true, node: REMOTE.node, remoteThreadId: 'far-thread', computer: 'Laptop', threadId: far })
@@ -124,9 +125,21 @@ describe('thread addresses', () => {
     ])('gets a note by %s in the run it works on there, never in its thread here', async (_name, named) => {
       const { send, result, steer, started, untouched, standIn, far } = await withRemote()
       started()
-      expect(await result(send('parent', { ...named(standIn), content: 'use v2', intent: 'note' }))).toMatchObject({ threadId: far, computer: 'Laptop', runId: 'far-run-1' })
-      expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ remoteThreadId: 'far-thread' }), 'far-run-1', 'use v2', expect.anything())
+      expect(await result(send('parent', { ...named(standIn), content: 'use v2', intent: 'note' }))).toMatchObject({ threadId: far, computer: 'Laptop', runId: 'far-run-2' })
+      expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ remoteThreadId: 'far-thread' }), undefined, 'use v2', expect.anything())
       untouched()
+    })
+
+    it('a note that names a run there is for that run only', async () => {
+      const { send, result, steer, started, standIn } = await withRemote()
+      started()
+      steer.mockResolvedValueOnce({ status: 'ignored', reason: 'run_not_active' } as never)
+      expect((await denied(send('parent', { thread: standIn, content: 'use v2', intent: 'note', runId: 'far-run-1' })))!.details).toMatchObject({ conflict: 'run_not_active', expectedRunId: 'far-run-1' })
+      expect(steer.mock.calls[0]![1]).toBe('far-run-1')
+      // The run of its task here means the task, whichever run works on it there now.
+      steer.mockResolvedValueOnce({ status: 'ignored', reason: 'run_not_active' } as never)
+      expect((await denied(send('parent', { subagent: 'Mac tester', content: 'use v2', intent: 'note' }, 'mcp:n2')))!.message).toContain('has no active run on Laptop')
+      expect(await result(send('parent', { subagent: 'Mac tester', content: 'use v2', intent: 'note' }, 'mcp:n3'))).toMatchObject({ runId: 'far-run-2' })
     })
 
     it('gets a note to children as one by name; once it has finished it is skipped like any other', async () => {
@@ -135,7 +148,7 @@ describe('thread addresses', () => {
       const note = (key: string) => result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, key))
       const rows = (await note('mcp:1')).results as Array<{ threadId: string }>
       expect(rows.map((row) => row.threadId)).toEqual([reader, writer, standIn])
-      expect(rows[2]).toMatchObject({ result: { threadId: far, runId: 'far-run-1' } })
+      expect(rows[2]).toMatchObject({ result: { threadId: far, runId: 'far-run-2' } })
       expect(steer).toHaveBeenCalledTimes(1)
       expect([notes(reader).length, notes(writer).length]).toEqual([1, 1])
       untouched()

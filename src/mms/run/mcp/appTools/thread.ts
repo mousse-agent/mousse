@@ -1127,7 +1127,7 @@ function remoteRefusal(error: unknown): ToolOutcome | undefined {
  * A refusal of the computer that runs the thread about the run itself (a steer into a looser run, a question waiting, a
  * run not started yet), as the same conflict the tool gives on one computer.
  */
-function remoteRunConflict(error: unknown, runId: string): McpToolError | undefined {
+function remoteRunConflict(error: unknown, runId = 'there'): McpToolError | undefined {
   const code = (error as { code?: unknown } | null)?.code
   const details = ((error as { details?: unknown } | null)?.details ?? {}) as { callerMode?: unknown; targetMode?: unknown }
   if (code === 'ceiling_exceeded')
@@ -1138,6 +1138,8 @@ function remoteRunConflict(error: unknown, runId: string): McpToolError | undefi
     )
   if (code === 'steer_target_not_ready')
     return new McpToolError('mousse_conflict', `Run ${runId} has not started its turn yet, so there is nothing to steer. Steer it once it is running, or send a message instead.`, { conflict: code, expectedRunId: runId })
+  if (code === 'run_input_closed')
+    return new McpToolError('mousse_conflict', `Run ${runId} already finished its answer, so the note was not turned into new work. Read the thread again.`, { conflict: code, expectedRunId: runId })
   return sendConflict(error)
 }
 
@@ -2377,9 +2379,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     return json({ threadId: target.threadId, computer: target.computer, ...rest, delivery: deliveryOf(sent), ...watched, ...sentNote(sent),
       ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}) })
   })
-  /** A note (`thread_send` intent note) into the running turn of a thread this thread launched on another computer. */
-  const steerOnComputer = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => onComputer(async () => {
-    const runId = requiredId(args, 'runId')
+  /**
+   * A note (`thread_send` intent note) into the running turn of a thread this thread launched on another computer: the run
+   * it names, or with `activeRun` whichever run is active there.
+   */
+  const steerOnComputer = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext, activeRun = false): Promise<ToolOutcome> => onComputer(async () => {
+    const runId = activeRun ? undefined : requiredId(args, 'runId')
     if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('thread_send requires content')
     if (args.text.length > ROUTED_AGENT_BODY_MAX)
       throw new Error(`A note to another computer is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters. Nothing was sent.`)
@@ -2396,13 +2401,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (result.status === 'ignored') {
       if (result.reason === 'run_not_found')
         throw new McpToolError('mousse_conflict', `Run ${runId} is not a run of this thread.`, { conflict: 'run_not_found', expectedRunId: runId })
-      throw new McpToolError('mousse_conflict', `Run ${runId} is not the thread's active run on ${target.computer}, or it is paused; nothing was sent. Read the thread again.`, { conflict: 'run_not_active', expectedRunId: runId, reason: result.reason })
+      throw new McpToolError('mousse_conflict', `${runId ? `Run ${runId} is not the thread's active run on ${target.computer}, or it is paused` : `The thread has no active run on ${target.computer}: it has ended, or it is paused`}; nothing was sent. Read the thread again.`, { conflict: 'run_not_active', ...(runId ? { expectedRunId: runId } : {}), reason: result.reason })
     }
-    return json({ threadId: target.threadId, computer: target.computer, runId: result.runId })
+    return json({ threadId: target.threadId, computer: target.computer, ...(result.runId ? { runId: result.runId } : {}) })
   })
   /**
    * A note to a subagent that runs on another computer, named by its thread here: that thread only stands in for the one
-   * there and never runs a turn, so the note goes into the run of its task there. A retry replays that computer's answer.
+   * there and never runs a turn, so the note goes into the run that works there now: the task's first one, or one that
+   * carries it on after a pause. A run the caller names there stays the only one. A retry replays that computer's answer.
    */
   const noteToStandIn = (threadId: string, runsOn: NonNullable<Thread['runsOn']>, args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> | ToolOutcome => {
     const task = engine.remoteSubagents.listForChildThread(threadId).at(-1)
@@ -2411,8 +2417,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     // A steer would settle what it asks: the note never answers a question or an approval waiting there.
     if (task.state !== 'done' && task.waitingInput)
       throw new McpToolError('mousse_conflict', `This subagent waits on a question or an approval on ${runsOn.computerName}, which a note never answers; nothing was sent. A person answers it there.`, { conflict: 'waiting_on_request' })
-    const runId = args.runId === undefined || args.runId === task.childRunId ? task.remoteRunId : args.runId
-    return steerOnComputer(qualifyId(task.node, task.remoteThreadId), { ...args, runId, text: args.content }, ctx)
+    return steerOnComputer(qualifyId(task.node, task.remoteThreadId), { ...args, text: args.content }, ctx, args.runId === undefined || args.runId === task.childRunId)
   }
   /** The thread when it is a native helper's mirror (docs/plans/tool-api.md §2.7), whose runtime owns its turns. */
   const mirrorOf = (threadId: string): (Thread & { native: ThreadNativeHelper }) | undefined => {

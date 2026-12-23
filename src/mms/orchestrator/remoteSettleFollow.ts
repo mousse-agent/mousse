@@ -213,6 +213,11 @@ export class RemoteSettleFollower {
             if (watch.needsInput === null) this.decide.needsInput(watchId, { runId: reply.run.runId, hops: await this.hopsOf(reads, target, watch, reply.run.runId, signal) })
           }
           if (awaiting) locate = true
+          // A message sent into a reply that has not read it yet: that reply asks, and the message waits for the answer.
+          else if (reply.run?.status === 'queued' && watch.needsInput === null) {
+            const { followed } = await this.locate(reads, target, watch, signal)
+            if (followed.kind === 'live' && followed.joins) this.decide.needsInput(watchId, { runId: followed.joins, hops: await this.hopsOf(reads, target, watch, followed.joins, signal) })
+          }
           // It waits on a person: asked again a little later, not at once (the wait there answers at once meanwhile).
           await this.pause(this.host.needsInputRecheckMs ?? DEFAULT_NEEDS_INPUT_RECHECK_MS, signal)
           continue
@@ -250,14 +255,20 @@ export class RemoteSettleFollower {
     const read = (method: string, params: Record<string, unknown>): Promise<unknown> => reads.readThread(target, method, params, 'following the thread for a settle notice', signal)
     const listed = await read('runs.list', { limit: RUNS_READ })
     const runs = (isRecord(listed) && Array.isArray(listed.runs) ? listed.runs : []).filter(isRecord) as unknown as RunRecord[]
-    if (watch.runId && !runs.some((run) => run.runId === watch.runId)) {
+    /** Run `runId`, read on its own when it is not among the newest. */
+    const include = async (runId: string | null | undefined): Promise<RunRecord | undefined> => {
+      const known = runs.find((run) => run.runId === runId)
+      if (known || !runId) return known
       try {
-        const got = await read('runs.get', { runId: watch.runId })
+        const got = await read('runs.get', { runId })
         if (isRecord(got) && isRecord(got.run)) runs.push(got.run as unknown as RunRecord)
       } catch (error) {
         if (codeOf(error) !== 'run_not_found') throw error
       }
+      return runs.find((run) => run.runId === runId)
     }
+    // The reply a message joined can be older than the newest runs: each message that joins it is a run of its own.
+    await include((await include(watch.runId))?.outcome?.joinedRunId)
     const queue = await read('queue.list', {})
     const items = (isRecord(queue) && Array.isArray(queue.items) ? queue.items : []).filter(isRecord) as unknown as QueuedMessage[]
     const byId = (runId: string): RunRecord | undefined => runs.find((run) => run.runId === runId)
@@ -270,6 +281,7 @@ export class RemoteSettleFollower {
       activeRun: () => runs.find((run) => run.status === 'starting' || run.status === 'running' || run.status === 'finalizing') ?? null
     }
     const queueItemId = watch.queueItemId ?? (watch.runId ? snapshot.queueItemForRun(watch.targetThreadId, watch.runId) ?? null : null)
+    if (queueItemId) await include(snapshot.queueRun(watch.targetThreadId, queueItemId)?.outcome?.joinedRunId)
     return { followed: followMessage(snapshot, watch.targetThreadId, watch.runId, queueItemId), queueItemId, runs }
   }
 

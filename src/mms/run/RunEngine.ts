@@ -1303,9 +1303,9 @@ un_time_limits). */
    */
   private takesBackgroundContinuation(threadId: string): boolean {
     if (this.store.getPausedRun(threadId)) return false
-    const runs = this.store.listRuns(threadId)
-    if (runs.some((run) => run.status === 'queued')) return false
-    const latest = [...runs].sort((a, b) => b.ordinal - a.ordinal)[0]
+    if (this.store.listRuns(threadId).some((run) => run.status === 'queued')) return false
+    // Not the run of a message that joined a reply: it ends cancelled, which is no Stop of the thread.
+    const latest = this.store.latestRun(threadId)
     if (!latest) return true
     // A thread the person stopped stays stopped, whatever its provider left running.
     if (stoppedByPerson(latest.outcome) || isRunAdmissionStale(this.store, latest.runId)) return false

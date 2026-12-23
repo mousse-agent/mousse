@@ -363,6 +363,7 @@ describe('work an agent sends a thread that is writing a reply', () => {
       await w.working()
       const sent = await w.send({ content: 'from outside' }, { source: 'schedule', clientRequestId: 'schedule:job-1:webhook:delivery-1' })
       expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'started_by_webhook' })
+      expect(w.d.engine.store.getReceipt(w.d.engine.getRun(sent.runId as string)!.clientRequestId!)).toMatchObject({ result: { notJoined: 'started_by_webhook' } })
       await settle()
       await ranAsNextTurn(w, 'from outside')
     })
@@ -374,7 +375,10 @@ describe('work an agent sends a thread that is writing a reply', () => {
       await w.working()
       void w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], w.worker).catch(() => undefined)
       gates.push(() => w.d.questions.dismissAllForThread(w.worker))
-      expect(await w.send({ content: 'meanwhile' })).toMatchObject({ delivery: 'queued', notJoined: 'questions_pending' })
+      const args = { content: 'meanwhile', clientRequestId: 'asked-twice' }
+      expect(await w.send(args)).toMatchObject({ delivery: 'queued', notJoined: 'questions_pending' })
+      // A repeat gives the same reason.
+      expect(await w.send(args)).toMatchObject({ delivery: 'queued', notJoined: 'questions_pending' })
       await settle()
       expect(w.adapter.read).toEqual([])
       const [pending] = w.d.questions.listPendingForThread(w.worker)

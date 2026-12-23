@@ -6842,6 +6842,7 @@ export class OrchestratorService extends EventEmitter {
     const join = this.agentSendJoin(threadId, options.clientRequestId)
     const queued = !join.joinedRunId && (response.queued === true || (replayed && engine.getRun(response.runId)?.status === 'queued'))
     const notJoined = join.notJoined ?? (webhook ? 'started_by_webhook' : response.notJoined)
+    if (queued && notJoined && !join.notJoined) engine.store.recordNotJoined(threadId, options.clientRequestId, notJoined)
     return {
       runId: response.runId,
       sequence: response.sequence,
@@ -7251,19 +7252,19 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Whether the agent's message sent under `clientRequestId` joined a running reply, from its receipt and its queue row:
-   * the run that read it, or that it still waits to go into; or why it did not join. One handed back unread is an
-   * ordinary queued message again: neither.
+   * the run that read it, or that it still waits to go into; or why it did not join. One handed back unread waits in the
+   * queue, because the reply it was sent into has ended.
    */
   private agentSendJoin(threadId: string, clientRequestId: string): { joinedRunId?: string; notJoined?: string } {
     const receipt = this.runEngine.store.getReceipt(clientRequestId)
     if (!receipt || receipt.threadId !== threadId || receipt.commandKind !== 'send') return {}
     const { runId, steerRunId, steerMessageId, steerDeliveredRunId, notJoined } = (receipt.result ?? {}) as { runId?: string; steerRunId?: string; steerMessageId?: string; steerDeliveredRunId?: string; notJoined?: string }
-    if (notJoined) return { notJoined }
     const read = steerDeliveredRunId ?? (runId ? this.runEngine.getRun(runId)?.outcome?.joinedRunId : undefined)
     if (read) return { joinedRunId: read }
+    if (notJoined) return { notJoined }
     if (!steerRunId || !steerMessageId) return {}
     const row = this.pendingQueueOf(threadId).find((item) => item.id === steerMessageId)
-    return row?.intent === 'steer' && row.steerRunId === steerRunId ? { joinedRunId: steerRunId } : {}
+    return row?.intent === 'steer' && row.steerRunId === steerRunId ? { joinedRunId: steerRunId } : { notJoined: 'run_not_active' }
   }
 
   /**
@@ -8601,9 +8602,10 @@ export class OrchestratorService extends EventEmitter {
    * its computer's read (`ROUTED_HELD_SEND_METHOD`, issue #2045): sent (its run), still held, stopped, failed (why), or
    * unknown here. Reads only.
    */
-  remoteSendState(threadId: string, key: string): { status: 'sent'; runId: string; queued: boolean } | { status: 'held'; holdId: string } | { status: 'stopped' } | { status: 'failed'; reason: string } | { status: 'unknown' } {
+  remoteSendState(threadId: string, key: string): { status: 'sent'; runId: string; queued: boolean; joinedRunId?: string; notJoined?: string } | { status: 'held'; holdId: string } | { status: 'stopped' } | { status: 'failed'; reason: string } | { status: 'unknown' } {
     const sent = this.earlierAgentSend(threadId, key)
-    if (sent) return { status: 'sent', runId: sent.runId, queued: sent.queued }
+    if (sent)
+      return { status: 'sent', runId: sent.runId, queued: sent.queued, ...(sent.joinedRunId ? { joinedRunId: sent.joinedRunId } : {}), ...(sent.notJoined ? { notJoined: sent.notJoined } : {}) }
     const hold = this.runEngine.chains.holdByRequestKey(key)
     if (!hold || hold.targetThreadId !== threadId) return { status: 'unknown' }
     if (hold.status === 'stopped') return { status: 'stopped' }
@@ -8615,11 +8617,11 @@ export class OrchestratorService extends EventEmitter {
     return { status: 'held', holdId: hold.holdId }
   }
 
-  /** A routed `orchestrator.steer` marked as an agent's: a note's path, refused for a run looser than the sender. */
+  /** A routed `orchestrator.steer` marked as an agent's: a note's path, refused for a run looser than the sender and, as on one computer, once the run's answer is complete. */
   async steerForRemoteAgent(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRunCommandResult> {
     if (!options.actor.remote) throw new Error('steerForRemoteAgent needs an agent on another computer.')
     this.assertNotBotThread(threadId)
-    return this.steerRunAsAgent(threadId, runId, text, options)
+    return this.steerRunAsAgent(threadId, runId, text, { ...options, joinOnly: true })
   }
 
   /**
