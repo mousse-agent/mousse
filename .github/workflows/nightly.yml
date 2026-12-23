@@ -196,7 +196,8 @@ jobs:
         run: |
           notes="Nightly build of ${GITHUB_SHA::12}. Unsigned and not tested by hand; use a stable release for daily work. Linux comes first; Windows and macOS are added once their own checks pass."
           args=(--prerelease --latest=false --target "$GITHUB_SHA" --title "Mousse $VERSION" --notes "$notes" --generate-notes)
-          if [ -n "$PREVIOUS" ]; then args+=(--notes-start-tag "$PREVIOUS"); fi
+          # The previous nightly may still have been running when this one started, and been deleted since.
+          if [ -n "$PREVIOUS" ] && gh api "repos/$GH_REPO/git/ref/tags/$PREVIOUS" --silent; then args+=(--notes-start-tag "$PREVIOUS"); fi
           gh release create "v$VERSION" "${args[@]}" dist/*
       - name: Keep the newest ${{ env.KEEP_NIGHTLIES }} nightlies
         run: |
@@ -212,7 +213,8 @@ jobs:
   cleanup-failed-checks:
     name: Delete failed nightly release
     needs: [resolve, checks-linux, publish]
-    if: always() && needs.publish.result == 'success' && needs.checks-linux.result != 'success'
+    # A publish that failed or timed out may have created the release already.
+    if: always() && needs.publish.result != 'skipped' && needs.checks-linux.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

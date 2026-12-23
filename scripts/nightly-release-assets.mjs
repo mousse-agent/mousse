@@ -22,7 +22,9 @@ const DIGEST_PREFIX = /^sha256:([0-9a-fA-F]{64})$/
 const SUM_LINE = /^([0-9a-fA-F]{64}) [ *](.+)$/
 const NIGHTLY_FEED = /^nightly.*\.yml$/
 const NIGHTLY_VERSION = /^\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/
-const RELEASE_NOT_FOUND = /release not found|HTTP 404\b|status 404\b/i
+// What `gh release view`, `upload` and `delete` say when the release is missing. A bare 404 is not that: `upload --clobber`
+// also gets one when another job has just deleted the old copy of the same file.
+const RELEASE_NOT_FOUND = /release not found/i
 
 export class ReleaseGoneError extends Error {
   constructor(tag) {
@@ -78,15 +80,15 @@ export async function deleteReleaseIfOwned({ tag, version, runNumber, sha, getRe
   }
 }
 
-/** Every platform of a nightly, by the ids of the jobs in nightly.yml that check, build and publish it. */
+/** Every platform of a nightly: the ids of the jobs in nightly.yml that check, build and publish it, and its release files. */
 export const NIGHTLY_PLATFORMS = [
-  { name: 'Linux x64', checks: 'checks-linux', build: 'package-linux-x64', publish: ['publish', 'publish-feed-linux-x64'] },
-  { name: 'Linux arm64', checks: 'checks-linux', build: 'package-linux-arm64', publish: ['publish-linux-arm64'] },
-  { name: 'Windows app x64', checks: 'checks-windows', build: 'package-windows-x64', publish: ['publish-windows-x64'] },
-  { name: 'Windows app arm64', checks: 'checks-windows', build: 'package-windows-arm64', publish: ['publish-windows-arm64'] },
-  { name: 'Windows CLI x64', checks: 'checks-windows', build: 'package-windows-cli-x64', publish: ['publish-windows-cli-x64'] },
-  { name: 'Windows CLI arm64', checks: 'checks-windows', build: 'package-windows-cli-arm64', publish: ['publish-windows-cli-arm64'] },
-  { name: 'macOS arm64', checks: 'checks-mac', build: 'package-mac-arm64', publish: ['publish-mac-arm64'] }
+  { name: 'Linux x64', checks: 'checks-linux', build: 'package-linux-x64', publish: ['publish', 'publish-feed-linux-x64'], files: (v) => [`Mousse-${v}.AppImage`, `mousse-cli-${v}-linux-x86_64.AppImage`, 'nightly-linux.yml'] },
+  { name: 'Linux arm64', checks: 'checks-linux', build: 'package-linux-arm64', publish: ['publish-linux-arm64'], files: (v) => [`Mousse-${v}-arm64.AppImage`, `mousse-cli-${v}-linux-arm64.AppImage`, 'nightly-linux-arm64.yml'] },
+  { name: 'Windows app x64', checks: 'checks-windows', build: 'package-windows-x64', publish: ['publish-windows-x64'], files: (v) => [`Mousse.Setup.${v}.exe`, `Mousse.Setup.${v}.exe.blockmap`, 'nightly.yml'] },
+  { name: 'Windows app arm64', checks: 'checks-windows', build: 'package-windows-arm64', publish: ['publish-windows-arm64'], files: (v) => [`Mousse.Setup.${v}-arm64.exe`, `Mousse.Setup.${v}-arm64.exe.blockmap`] },
+  { name: 'Windows CLI x64', checks: 'checks-windows', build: 'package-windows-cli-x64', publish: ['publish-windows-cli-x64'], files: (v) => [`mousse-cli-${v}-win-x64.exe`] },
+  { name: 'Windows CLI arm64', checks: 'checks-windows', build: 'package-windows-cli-arm64', publish: ['publish-windows-cli-arm64'], files: (v) => [`mousse-cli-${v}-win-arm64.exe`] },
+  { name: 'macOS arm64', checks: 'checks-mac', build: 'package-mac-arm64', publish: ['publish-mac-arm64'], files: (v) => [`Mousse-${v}-arm64.dmg`, `Mousse-${v}-arm64-mac.zip`, `Mousse-${v}-arm64-mac.zip.blockmap`, 'nightly-mac.yml'] }
 ]
 
 /** The names nightly.yml gives the jobs that call another workflow: GitHub lists what they ran as `<name> / <job>`. */
@@ -107,22 +109,25 @@ const wentWell = (result) => result === 'success' || result === 'skipped'
 
 /**
  * How each platform ended: `published`, `left out` (GitHub had no machine for its checks or its build) or `failed`.
- * `needs` is the last job's `needs` context, `jobs` the run's jobs as the GitHub API lists them, and `released`
- * whether the release exists. Linux is never left out: a nightly without it failed.
+ * `needs` is the last job's `needs` context, `jobs` the run's jobs as the GitHub API lists them, and `assets` the
+ * files on the release, or null when there is no release. A platform is published only when all its files are there,
+ * its update feed among them. Linux is never left out: a nightly without it failed.
  */
-export function nightlyOutcomes({ needs, jobs, released }) {
+export function nightlyOutcomes({ version, needs, jobs, assets }) {
   const result = (id) => needs[id]?.result ?? 'missing'
-  if (!released) {
+  if (!assets) {
     const why =
-      result('publish') !== 'success'
-        ? 'the release was not created'
-        : result('checks-linux') !== 'success'
-          ? `the release was deleted: Linux checks ended with ${result('checks-linux')}`
+      result('publish') !== 'skipped' && result('checks-linux') !== 'success'
+        ? `the release was deleted: Linux checks ended with ${result('checks-linux')}`
+        : result('publish') !== 'success'
+          ? 'the release was not created'
           : 'the release no longer exists'
     return NIGHTLY_PLATFORMS.map(({ name }) => ({ name, outcome: 'failed', why }))
   }
-  return NIGHTLY_PLATFORMS.map(({ name, checks, build, publish }) => {
+  return NIGHTLY_PLATFORMS.map(({ name, checks, build, publish, files }) => {
     if (publish.every((id) => result(id) === 'success')) {
+      const missing = missingAssets(assets, files(version))
+      if (missing.length > 0) return { name, outcome: 'failed', why: `not on the release: ${missing.join(', ')}` }
       const why = checks === 'checks-mac' && result(checks) === 'skipped' ? 'its checks passed on our own Mac' : ''
       return { name, outcome: 'published', why }
     }
@@ -235,7 +240,8 @@ export function parseChecksums(text) {
 /**
  * Keeps SHA256SUMS-<version>.txt converged with the live release asset list even when several
  * upload jobs finish together: uploads only when changed, pauses briefly, and re-checks the live
- * release and checksum file to heal any concurrent clobber.
+ * release and checksum file to heal any concurrent clobber. An upload that fails, as it does when another
+ * job replaces the file at the same moment, is tried again with the then current list.
  */
 export async function reconcileChecksums({
   sumsName,
@@ -274,7 +280,9 @@ export async function reconcileChecksums({
         if (error instanceof ReleaseGoneError) {
           return { attempts: attempt, updated: false, skipped: true, reason: 'release_deleted', text: '' }
         }
-        throw error
+        lastError = error
+        if (attempt < maxAttempts) await wait(jitterMs())
+        continue
       }
       await wait(jitterMs())
     }
@@ -362,11 +370,11 @@ function runGh(args, options = {}) {
   }
 }
 
-async function retryGh(label, fn, { attempts = 3, tag } = {}) {
+async function retryGh(label, fn, { attempts = 3, tag, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      return fn()
+      return await fn()
     } catch (error) {
       if (tag && isReleaseNotFound(error)) throw new ReleaseGoneError(tag)
       lastError = error
@@ -374,7 +382,7 @@ async function retryGh(label, fn, { attempts = 3, tag } = {}) {
       if (attempt === attempts) break
       const delayMs = attempt * 2000
       console.error(`[nightly-release-assets] ${label} failed (attempt ${attempt}/${attempts}); retrying in ${delayMs}ms`)
-      await new Promise((resolve) => setTimeout(resolve, delayMs))
+      await wait(delayMs)
     }
   }
   throw lastError
@@ -400,16 +408,17 @@ function parseArgs(argv) {
   return { command, flags }
 }
 
-function makeGitHubOps(tag, sumsName, dir) {
+/** The release's operations through `gh`. Tests pass a `run` that stands in for it, and their own clock. */
+export function makeGitHubOps(tag, sumsName, dir, { run = runGh, wait, jitterMs } = {}) {
   const tempDir = mkdtempSync(join(tmpdir(), 'mousse-sums-'))
   const cleanup = () => rmSync(tempDir, { recursive: true, force: true })
   const listAssets = async () =>
-    retryGh('list release assets', () => JSON.parse(runGh(['release', 'view', tag, '--json', 'assets'])).assets ?? [], { tag })
+    retryGh('list release assets', async () => JSON.parse(await run(['release', 'view', tag, '--json', 'assets'])).assets ?? [], { tag, wait })
   const readRemoteSums = async () => {
     const target = join(tempDir, sumsName)
     rmSync(target, { force: true })
     try {
-      runGh(['release', 'download', tag, '--pattern', sumsName, '--dir', tempDir, '--clobber'])
+      await run(['release', 'download', tag, '--pattern', sumsName, '--dir', tempDir, '--clobber'])
       return readFileSync(target, 'utf8')
     } catch {
       return null
@@ -417,14 +426,15 @@ function makeGitHubOps(tag, sumsName, dir) {
   }
   const uploadFiles = async (names) => {
     const paths = names.map((name) => join(dir, name))
-    await retryGh(`upload ${names.join(', ')}`, () => runGh(['release', 'upload', tag, '--clobber', ...paths]), { tag })
+    await retryGh(`upload ${names.join(', ')}`, () => run(['release', 'upload', tag, '--clobber', ...paths]), { tag, wait })
   }
   const uploadSums = async (content) => {
     const target = join(tempDir, sumsName)
     writeFileSync(target, content, 'utf8')
-    await retryGh(`upload ${sumsName}`, () => runGh(['release', 'upload', tag, '--clobber', target]), { tag })
+    await retryGh(`upload ${sumsName}`, () => run(['release', 'upload', tag, '--clobber', target]), { tag, wait })
   }
-  return { listAssets, readRemoteSums, uploadFiles, uploadSums, cleanup }
+  const reconcile = (expectedHashes) => reconcileChecksums({ sumsName, expectedHashes, listAssets, readRemoteSums, uploadSums, wait, jitterMs })
+  return { listAssets, uploadFiles, reconcile, cleanup }
 }
 
 async function main(argv) {
@@ -437,12 +447,7 @@ async function main(argv) {
   if (command === 'sync-checksums') {
     const ops = makeGitHubOps(tag, sumsName, process.cwd())
     try {
-      const result = await reconcileChecksums({
-        sumsName,
-        listAssets: ops.listAssets,
-        readRemoteSums: ops.readRemoteSums,
-        uploadSums: ops.uploadSums
-      })
+      const result = await ops.reconcile()
       if (result.skipped) {
         console.log(`[nightly-release-assets] release ${tag} no longer exists; skipping checksum sync`)
         return
@@ -496,11 +501,15 @@ async function main(argv) {
         .filter(Boolean)
         .map((line) => JSON.parse(line))
     )
-    const released = await retryGh('view the release', () => Boolean(runGh(['release', 'view', tag, '--json', 'tagName'])), { tag }).catch((error) => {
-      if (error instanceof ReleaseGoneError) return false
-      throw error
-    })
-    const outcomes = nightlyOutcomes({ needs: JSON.parse(process.env.NEEDS_JSON), jobs, released })
+    const ops = makeGitHubOps(tag, sumsName, process.cwd())
+    const assets = await ops
+      .listAssets()
+      .catch((error) => {
+        if (error instanceof ReleaseGoneError) return null
+        throw error
+      })
+      .finally(ops.cleanup)
+    const outcomes = nightlyOutcomes({ version, needs: JSON.parse(process.env.NEEDS_JSON), jobs, assets })
     const lines = [`### Nightly ${tag}`, '', '| Platform | Result | Why |', '|---|---|---|', ...outcomes.map(({ name, outcome, why }) => `| ${name} | ${outcome} | ${why} |`)]
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`)
     console.log(lines.join('\n'))
@@ -531,14 +540,7 @@ async function main(argv) {
         hashFile: (name) => sha256File(join(dir, name)),
         listAssets: ops.listAssets,
         uploadFiles: ops.uploadFiles,
-        reconcile: (expectedHashes) =>
-          reconcileChecksums({
-            sumsName,
-            expectedHashes,
-            listAssets: ops.listAssets,
-            readRemoteSums: ops.readRemoteSums,
-            uploadSums: ops.uploadSums
-          })
+        reconcile: ops.reconcile
       })
       if (uploaded.skipped) {
         console.log(`[nightly-release-assets] release ${tag} no longer exists; skipping upload`)
