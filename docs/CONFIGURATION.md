@@ -6,7 +6,7 @@ Provider credentials in installation `auth.json` and the provider/model catalog 
 
 Electron encrypts provider credentials with its OS-backed vault. GUI and headless Electron use the same user-data directory for an installation, including an explicit `MOUSSE_ELECTRON_USER_DATA` override. An incompatible runtime, unavailable vault, invalid file or stale writer reports an error and preserves the original file. It never quarantines credentials on startup or silently replaces them with an empty/plaintext store. A fresh standalone Node installation may use plaintext credentials; it cannot open an Electron-encrypted store. Normal CLI clients can connect to the owning Electron daemon. See [credential recovery](PROVIDER_CREDENTIALS.md).
 
-Legacy personal data migrates to Default using the durable `migration/journal.json`, staging, and snapshot directories. Preserve these recovery records and back up the whole installation home before an upgrade; do not manually re-run old global writes over migrated profile data. The schema examples below describe the configuration sections, whose ownership is now split as above. See [profile usage and recovery](implementation/agent-platform/usage-and-support.md).
+The schema examples below describe the configuration sections, whose ownership is now split as above. See [profile usage and recovery](implementation/agent-platform/usage-and-support.md).
 
 ## Location and environment
 
@@ -33,7 +33,7 @@ Account eligibility, usage limits and billing are managed by Claude. Consult [Cl
 
 ## Permission modes
 
-Every thread has a permission mode: **Ask before acting** (commands and file edits ask), **Auto-accept edits** (edits go ahead, commands ask), **Auto** (edits go ahead, and the agent's own auto mode runs the commands it judges safe and asks about the rest) or **Full access** (nothing asks). Only an agent with an auto mode of its own runs in Auto; on any other agent a thread set to Auto runs exactly as Auto-accept edits would there, never with more access, and the composer's menu says so for that thread. The mode in effect is worked out again for every turn, so moving a thread to another agent applies this again. New threads start in the mode set in **Settings → General → Permissions** (default: Auto-accept edits). The composer shows and changes the thread's mode; a change applies from the next turn, the agent is told, and a running turn or a pending approval is not touched. A subagent never exceeds the narrowest mode of the threads it belongs to, and a fork starts in its source's mode.
+Every thread has a permission mode: **Ask before acting** (commands and file edits ask), **Auto-accept edits** (edits go ahead, commands ask), **Auto** (edits go ahead, and the agent's own auto mode runs the commands it judges safe and asks about the rest) or **Full access** (nothing asks). Only an agent with an auto mode of its own runs in Auto; on any other agent a thread set to Auto runs exactly as Auto-accept edits would there, never with more access, and the composer's menu says so for that thread. For a chat on another computer the menu offers what the agent there can run in; a computer on an older version does not say, so Auto is not offered for it. The mode in effect is worked out again for every turn, so moving a thread to another agent applies this again. New threads start in the mode set in **Settings → General → Permissions** (default: Auto-accept edits). The composer shows and changes the thread's mode; a change applies from the next turn, the agent is told, and a running turn or a pending approval is not touched. A subagent never exceeds the narrowest mode of the threads it belongs to, and a fork starts in its source's mode.
 
 Each agent enforces the mode with its own controls:
 
@@ -300,18 +300,11 @@ Mousse Main Service / daemon options (used by CLI and launch-on-startup work-gro
 
 ---
 
-## Migration from legacy files
+## Data from old versions
 
-On **first load** when `mousse.conf` is missing, MMS imports configuration and leaves markers next to the originals:
+Mousse upgrades a profile's databases when it opens them. The oldest it can upgrade are `run/run.db` version 25 and `bots/bots.db` version 13, which v0.1.4 was the first release to write. A profile with an older database is not opened: Mousse says which file is too old, changes nothing in the profile, and opens the other profiles as usual. When it is the default profile, the service does not start. Open such a profile once with Mousse 0.3.0, then with the current version. The versions are in one place, `OLDEST_SCHEMA` in `src/mms/run/db/ProfileDatabase.ts`.
 
-| Legacy file | Imported into | Marker file |
-|-------------|---------------|-------------|
-| `$MOUSSE_HOME/settings.json` | `settings`, `providers`, `agents` | `settings.json.migrated` |
-| `$MOUSSE_HOME/scheduled/jobs.json` | `scheduled.jobs` (definitions) | `jobs.json.migrated` |
-
-Original files are **not deleted**. Runtime from `jobs.json` is copied to `scheduled/jobs-runtime.json` on first access if needed.
-
-After migration, edit **`mousse.conf`** (or use `mousse-cli config`) as the source of truth for configuration. Legacy paths are no longer written by `SettingsStore` or `ScheduledJobStore`.
+A profile that does not open or start for another reason (another program holds its `run.db` locked, the file is damaged, or Mousse may not read it) stays closed too, and the service's log says why. The other profiles open as usual, and this one opens once the cause is gone. When only `bots.db` does not open, the profile opens with its bots off.
 
 A `channels` section and a `channels/` folder left by builds that had Channels (Telegram, Discord and webhook chats) are not read. The section stays in `mousse.conf` and is written back unchanged; nothing deletes the folder.
 

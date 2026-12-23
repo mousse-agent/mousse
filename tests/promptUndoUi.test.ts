@@ -28,6 +28,8 @@ import { PromptUndoButton, PromptUndoProvider, promptUndoNotice, type PromptUndo
 
 const target = { actionId: 'action-latest', turnId: 'turn-latest', messageId: 'prompt-latest', journalGeneration: 7 }
 const history = { actions: [], receipts: [], journalGeneration: 7, undoTarget: target }
+/** The toolbar's Undo button for a prompt; undefined when the prompt has none. */
+const undoButton = (messageId: string) => PromptUndoButton({ messageId })?.props.children[0]
 let task = 0
 let threadId = ''
 /** The composer notice the current provider state asks for. */
@@ -58,22 +60,22 @@ afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); vi.unstub
 it('keeps historical and active prompts unavailable and rejects a changed target before dispatch', async () => {
   const list = vi.fn().mockResolvedValueOnce(history).mockResolvedValue({ ...history, undoTarget: { ...target, turnId: 'new-turn', journalGeneration: 8 } })
   const { undoLatest } = await mount(list)
-  const older = PromptUndoButton({ messageId: 'prompt-older' })
-  expect(older).toBeNull()
+  const older = undoButton('prompt-older')
+  expect(older).toBeUndefined()
   await (hooks.context as { undo: (messageId: string) => Promise<void> }).undo('prompt-older')
   expect(undoLatest).not.toHaveBeenCalled()
   render(true)
-  const active = PromptUndoButton({ messageId: target.messageId })
+  const active = undoButton(target.messageId)
   expect(active.props.disabled).toBe(true); active.props.onClick()
   render(false)
-  PromptUndoButton({ messageId: target.messageId }).props.onClick()
+  undoButton(target.messageId).props.onClick()
   await vi.waitFor(() => expect(hooks.states[2]).toContain('Conversation history changed'))
   expect(undoLatest).not.toHaveBeenCalled()
 })
 
 it('shows backend failure and leaves the prompt available rather than deleting it locally', async () => {
   const { undoLatest } = await mount(vi.fn().mockResolvedValue(history), vi.fn().mockRejectedValue(new Error('Checkpoint is unavailable')))
-  PromptUndoButton({ messageId: target.messageId }).props.onClick()
+  undoButton(target.messageId).props.onClick()
   await vi.waitFor(() => expect(hooks.states[2]).toBe('Checkpoint is unavailable'))
   render()
   const shown = notice()!
@@ -81,7 +83,7 @@ it('shows backend failure and leaves the prompt available rather than deleting i
   expect(shown.title).toBe('Checkpoint is unavailable')
   shown.onDismiss!()
   expect(hooks.states[2]).toBeNull()
-  expect(PromptUndoButton({ messageId: target.messageId }).props.disabled).toBe(false)
+  expect(undoButton(target.messageId).props.disabled).toBe(false)
   expect(undoLatest).toHaveBeenCalledTimes(1)
 })
 
@@ -102,7 +104,7 @@ it('does not let a completion from an unmounted profile alter the new binding', 
   let complete!: () => void
   const oldUndo = vi.fn(() => new Promise<void>(resolve => { complete = resolve }))
   await mount(vi.fn().mockResolvedValue(history), oldUndo)
-  PromptUndoButton({ messageId: target.messageId }).props.onClick()
+  undoButton(target.messageId).props.onClick()
   await vi.waitFor(() => expect(oldUndo).toHaveBeenCalledTimes(1))
   // MousseAgentChatShell keys the provider by profile and thread: remount hooks.
   for (const cleanup of cleanups.splice(0)) cleanup()
@@ -113,7 +115,7 @@ it('does not let a completion from an unmounted profile alter the new binding', 
   render()
   expect(hooks.states[1]).toBe(false)
   expect(hooks.states[2]).toBeNull()
-  expect(PromptUndoButton({ messageId: target.messageId }).props.disabled).toBe(false)
+  expect(undoButton(target.messageId).props.disabled).toBe(false)
 })
 
 it('hands an Undo refused over a conflict to the Discard notice, and undoes again once it is resolved', async () => {
@@ -121,7 +123,7 @@ it('hands an Undo refused over a conflict to the Discard notice, and undoes agai
     details: { label: 'Thread workspace', path: '/w', files: ['notes.md'], count: 1, conflict: true, operation: 'merge', discard: true } }
   const undoLatest = vi.fn().mockResolvedValueOnce({ pendingChangesError: refusal }).mockResolvedValue(undefined)
   await mount(vi.fn().mockResolvedValue(history), undoLatest)
-  PromptUndoButton({ messageId: target.messageId }).props.onClick()
+  undoButton(target.messageId).props.onClick()
   await vi.waitFor(() => expect(hooks.states[2]).toBe(refusal.message))
   render()
   // The plain error notice stands down: PendingChangesNotice shows the refusal with Discard.

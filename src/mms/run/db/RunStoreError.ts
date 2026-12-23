@@ -1,11 +1,13 @@
 export type RunStoreErrorCode =
   | 'storage_full'
   | 'storage_corrupt'
+  | 'storage_unreadable'
   | 'stale_write'
   | 'bad_request'
   | 'internal'
   | 'conflict'
   | 'downgrade_unsupported'
+  | 'data_too_old'
 
 export class RunStoreError extends Error {
   readonly code: RunStoreErrorCode
@@ -18,6 +20,11 @@ export class RunStoreError extends Error {
     this.name = 'RunStoreError'
     this.code = code
   }
+}
+
+/** A profile that was not opened: its data is too old, or its run.db did not open (`openRunStore`). Its message is for the owner. */
+export function isProfileRefused(error: unknown): error is RunStoreError {
+  return error instanceof RunStoreError && (error.code === 'data_too_old' || error.code === 'storage_unreadable')
 }
 
 export function fail(code: RunStoreErrorCode, message: string): never {

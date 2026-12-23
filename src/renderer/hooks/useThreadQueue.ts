@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
+import { settleAnsweredItem } from '../lib/answeredItem'
 import { readableError } from '../lib/errorText'
 import { hydrateQueuedImages, queuedImagesVersion, showQueuedImagesOf, subscribeQueuedImages, withQueuedImageBytes } from '../lib/messageImages'
+import { errorCodeOf } from '../lib/threadSetup'
 import { canEditQueued, isOptimisticQueueItem, queuedWords, splitQueuedContent, type QueueEditDraft } from '../lib/queuedContent'
 import { useAppStore } from '../stores/appStore'
 
 export { isOptimisticQueueItem }
-export type { QueueEditDraft }
 
 /** Waits before the first tries of a queue load that failed; after these it tries every `QUEUE_LOAD_RETRY_CAP_MS`. */
 export const QUEUE_LOAD_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000]
@@ -20,6 +21,11 @@ export const STARTING_ITEM_HOLD_MS = 2500
 /** The composer's notice when an unsaved edit of a queued message went to the composer. */
 export const QUEUE_DRAFT_MOVED_NOTICE = 'Your edit is in the composer: the message had already started.'
 
+/** Above the composer when a message its send had queued is found neither in the queue nor in the thread. */
+export const ANSWERED_ITEM_UNCLEAR = 'Couldn’t confirm that your message arrived: it is no longer queued, and the thread doesn’t show it. Its text is back in the composer.'
+/** Above the composer when Remove finds the message already gone from the queue. */
+export const ALREADY_LEFT_QUEUE = 'That message was no longer queued: it was already sent or removed.'
+
 /** The composer's text with `text` added: alone when the composer is empty, else on a new line after what it has. */
 export function withDraftAppended(current: string, text: string): string {
   if (!current.trim()) return text
@@ -32,6 +38,11 @@ export interface UseThreadQueueOptions {
   sidePanel?: boolean
   /** Messages just sent while a reply runs, shown until the daemon lists them. */
   optimisticItems?: QueuedMessage[]
+  /**
+   * Whether the shown thread's transcript has the queued message `itemId`, reading the thread again when what is loaded
+   * does not show it. Rejects when the thread cannot be read. Settles a message kept with `keepAnswered`.
+   */
+  arrivedInThread?: (threadId: string, item: QueuedMessage) => Promise<boolean>
   onQueueObserved?: (threadId: string, items: QueuedMessage[], previous: readonly QueuedMessage[]) => void
   /** A compaction holds the queue until it ends; null when nothing does. */
   hold?: QueueHold | null
@@ -83,6 +94,11 @@ export interface ThreadQueue {
    * transcript shows it as that turn's prompt, above the turn's Working row, never in the queue under it.
    */
   opening: QueuedMessage | null
+  /**
+   * Shows a queued message a send was answered with before any list showed it, until the computer that runs the thread
+   * lists it or no longer has it (`settleAnsweredItem`).
+   */
+  keepAnswered: (item: QueuedMessage) => void
   /** Items with a change in flight. */
   busyIds: Readonly<Record<string, boolean>>
   /** The last failed change, for the composer's notice line; it stays until dismissed or a change succeeds. */
@@ -171,18 +187,27 @@ const EMPTY_QUEUE: QueuedMessage[] = []
 // A visible side composer can recover its own edits and keep their attachments with it.
 const sideQueueOwners = new Set<string>()
 
-export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = [], onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, replyTakesSteer = true }: UseThreadQueueOptions): ThreadQueue {
+export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = [], arrivedInThread, onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, replyTakesSteer = true }: UseThreadQueueOptions): ThreadQueue {
   const [loadedItems, setItems] = useState<QueuedMessage[]>([])
   const recentQueues = useRef(new Map<string, QueuedMessage[]>())
   const queueObserved = useRef(onQueueObserved)
   queueObserved.current = onQueueObserved
+  // Messages known only from their send's answer (`keepAnswered`), by id, and the copy of them that renders.
+  const answered = useRef(new Map<string, QueuedMessage>())
+  const [answeredItems, setAnsweredItems] = useState<QueuedMessage[]>(EMPTY_QUEUE)
+  const dropAnswered = useCallback((gone: (item: QueuedMessage) => boolean) => {
+    let changed = false
+    for (const item of [...answered.current.values()]) if (gone(item)) changed = answered.current.delete(item.id) || changed
+    if (changed) setAnsweredItems([...answered.current.values()])
+  }, [])
   const rememberQueue = useCallback((id: string, list: QueuedMessage[]) => {
+    dropAnswered((item) => list.some((entry) => sameQueuedSend(entry, item)))
     const cache = recentQueues.current
     queueObserved.current?.(id, list, cache.get(id) ?? EMPTY_QUEUE)
     cache.delete(id)
     cache.set(id, list)
     if (cache.size > 8) cache.delete(cache.keys().next().value!)
-  }, [])
+  }, [dropAnswered])
   // The first queued message, just taken by the daemon for its turn, kept in the list until that turn's prompt shows
   // (the transcript's last prompt is no longer `promptId`, or is this message's).
   const [starting, setStarting] = useState<{ item: QueuedMessage; promptId: string | null } | null>(null)
@@ -192,7 +217,12 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const removing = useRef(new Set<string>())
   // The thread `items` were read for; null until the shown thread's list arrives.
   const [itemsThread, setItemsThread] = useState<string | null>(null)
-  const items = itemsThread === threadId ? loadedItems : (threadId && recentQueues.current.get(threadId)) || EMPTY_QUEUE
+  const listedItems = itemsThread === threadId ? loadedItems : (threadId && recentQueues.current.get(threadId)) || EMPTY_QUEUE
+  // The list, then the messages it does not show yet.
+  const items = useMemo(() => {
+    const waiting = answeredItems.filter((item) => item.threadId === threadId && !listedItems.some((entry) => sameQueuedSend(entry, item)))
+    return waiting.length ? [...listedItems, ...waiting] : listedItems
+  }, [listedItems, answeredItems, threadId])
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   // Open edits and "your edit is in the composer" notices live in the app store, by thread: they outlast the thread
@@ -217,6 +247,8 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({})
   const itemsRef = useRef(items)
   itemsRef.current = items
+  const listedRef = useRef(listedItems)
+  listedRef.current = listedItems
   const itemsThreadRef = useRef(itemsThread)
   itemsThreadRef.current = itemsThread
 
@@ -238,7 +270,8 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
 
   // A failed load is never shown: the last list stays, and the load keeps retrying quietly with
   // backoff until it succeeds or is superseded. Only the first failure of a streak is logged.
-  const loadQueue = useCallback(async (id: string) => {
+  // Resolves with the list it showed, or undefined when something newer took its place.
+  const loadQueue = useCallback(async (id: string, onList?: (list: QueuedMessage[]) => void): Promise<QueuedMessage[] | undefined> => {
     // A load for a thread no longer shown must not supersede the shown thread's load.
     if (threadIdRef.current !== id) return
     const generation = ++loadGeneration.current
@@ -249,9 +282,10 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
         if (!current()) return
         loggedLoadFailure.current = false
         rememberQueue(id, list)
+        onList?.(list)
         setItems(list)
         setItemsThread(id)
-        return
+        return list
       } catch (err) {
         if (!current()) return
         if (!loggedLoadFailure.current) {
@@ -303,6 +337,84 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     if (thread === threadIdRef.current) setError(null)
   }, [])
 
+  // Rendered with the new list, so the message is never missing from both the queue and the transcript.
+  const holdStarting = useCallback((id: string, next: QueuedMessage[]) => {
+    const left = itemsThreadRef.current === id ? startingItem(listedRef.current, next, (itemId) => removing.current.has(itemId)) : null
+    if (left) setStarting({ item: left, promptId: lastPromptIdRef.current })
+  }, [])
+  // The end of a reply settles its steers and starts the next message. The update that says so can be lost on its way
+  // from another computer, and nothing else would take those rows away: a list that still has some is read again.
+  const reply = useRef({ threadId, takesSteer: replyTakesSteer })
+  useEffect(() => {
+    const before = reply.current
+    reply.current = { threadId, takesSteer: replyTakesSteer }
+    if (!threadId || before.threadId !== threadId || !before.takesSteer || replyTakesSteer || !listedRef.current.length) return
+    void loadQueue(threadId, (list) => holdStarting(threadId, list))
+  }, [threadId, replyTakesSteer, loadQueue, holdStarting])
+
+  const arrived = useRef(arrivedInThread)
+  arrived.current = arrivedInThread
+  // Wakes the messages that wait for their thread to be shown again. After the hook unmounts nothing is held.
+  const shownWaiters = useRef(new Set<() => void>())
+  useEffect(() => {
+    for (const wake of [...shownWaiters.current]) wake()
+  }, [threadId])
+  useEffect(() => () => {
+    answered.current.clear()
+    for (const wake of [...shownWaiters.current]) wake()
+  }, [])
+  const keepAnswered = useCallback((item: QueuedMessage) => {
+    const { id, threadId: thread } = item
+    const settling = answered.current.has(id)
+    answered.current.set(id, item)
+    setAnsweredItems([...answered.current.values()])
+    if (settling) return
+    const profile = useAppStore.getState().profileId
+    const held = () => answered.current.has(id) && useAppStore.getState().profileId === profile
+    const isShown = () => threadIdRef.current === thread
+    void settleAnsweredItem({
+      held,
+      shown: async () => {
+        while (held() && !isShown()) {
+          await new Promise<void>((resolve) => {
+            const wake = () => { shownWaiters.current.delete(wake); resolve() }
+            shownWaiters.current.add(wake)
+          })
+        }
+      },
+      // Read past the updates, which may be what went missing. A list an update overtook is not shown: it may be older.
+      listed: async () => {
+        for (;;) {
+          const generation = loadGeneration.current
+          const list = await window.mousse.queue.list(thread)
+          const has = list.some((entry) => sameQueuedSend(entry, item))
+          if (!has || !held()) return has
+          if (!isShown()) throw new Error('The thread was left.')
+          if (loadGeneration.current !== generation) continue
+          loadGeneration.current += 1
+          rememberQueue(thread, list)
+          setItems(list)
+          setItemsThread(thread)
+          return true
+        }
+      },
+      arrived: async () => {
+        if (!arrived.current) return false
+        const found = await arrived.current(thread, item)
+        if (!found && !isShown()) throw new Error('The thread was left.')
+        return found
+      }
+    }).then((outcome) => {
+      if (outcome === 'dropped') return dropAnswered((entry) => entry.id === id)
+      const kept = answered.current.get(id) ?? item
+      dropAnswered((entry) => entry.id === id)
+      if (outcome !== 'unclear') return
+      const { text, markers } = splitQueuedContent(queuedWords(kept.content, kept.origin))
+      toComposer.current?.(thread, { text, markers, itemId: id, ...(kept.images?.length ? { images: kept.images } : {}) })
+      if (isShown()) setError(ANSWERED_ITEM_UNCLEAR)
+    })
+  }, [dropAnswered, rememberQueue])
+
   useEffect(() => {
     const cached = threadId ? recentQueues.current.get(threadId) : undefined
     setItems(cached ?? EMPTY_QUEUE)
@@ -327,11 +439,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       }
       settled = true
       loadGeneration.current += 1
-      // Rendered with the new list, so the message is never missing from both the queue and the transcript.
-      const left = itemsThreadRef.current === updatedId
-        ? startingItem(itemsRef.current, next, (id) => removing.current.has(id))
-        : null
-      if (left) setStarting({ item: left, promptId: lastPromptIdRef.current })
+      holdStarting(updatedId, next)
       setItems(next)
       setItemsThread(updatedId)
     })
@@ -352,7 +460,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       if (sidePanel) sideQueueOwners.delete(threadId)
       window.clearTimeout(fallback)
       // The list this thread had when it stopped being shown, for an edit of it still saving.
-      if (useAppStore.getState().queueEditDrafts[threadId] && itemsThreadRef.current === threadId) hiddenLists.current.set(threadId, itemsRef.current)
+      if (useAppStore.getState().queueEditDrafts[threadId] && itemsThreadRef.current === threadId) hiddenLists.current.set(threadId, listedRef.current)
       // Stops a load that is retrying for this thread, and makes its changes still in flight change nothing.
       loadGeneration.current += 1
       threadSession.current += 1
@@ -360,7 +468,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current)
       retryTimer.current = null
     }
-  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue])
+  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue, holdStarting])
 
   useEffect(() => {
     if (threadId && itemsThread === threadId) reconcileEdit(threadId, items)
@@ -380,8 +488,8 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const reorder = useCallback(async (orderedIds: string[]) => {
     if (!threadId) return
     const live = changeScope(threadId)
-    const previous = itemsRef.current
-    setItems(reorderByIds(previous, orderedIds))
+    const previous = listedRef.current
+    setItems(reorderByIds(itemsRef.current, orderedIds))
     try {
       const next = await window.mousse.queue.reorder(threadId, orderedIds)
       if (!live()) return
@@ -395,6 +503,19 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     }
   }, [threadId, loadQueue, changeScope])
 
+  // A change to one message was refused. The queue is read again from the computer that runs the thread: a message it no
+  // longer has leaves the list, and `gone` says so in place of the refusal; one it still has shows why it was refused.
+  const refused = useCallback((itemId: string, line: string, code: string | undefined, live: () => boolean, gone: () => void) => {
+    if (!threadId) return
+    if (code !== 'queue_item_not_found') setError(line)
+    void loadQueue(threadId).then((list) => {
+      if (!live()) return
+      if ((list ?? recentQueues.current.get(threadId) ?? EMPTY_QUEUE).some((item) => item.id === itemId)) { setError(line); return }
+      setError((current) => (current === line ? null : current))
+      gone()
+    })
+  }, [threadId, loadQueue])
+
   const remove = useCallback(async (itemId: string) => {
     if (!threadId) return
     const live = changeScope(threadId)
@@ -402,18 +523,21 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     removing.current.add(itemId)
     try {
       await window.mousse.queue.remove(threadId, itemId)
+      dropAnswered((item) => item.id === itemId)
       if (!live()) return
       setError(null)
     } catch (err) {
       // Still listed: if it leaves later, that is not this remove.
       removing.current.delete(itemId)
       if (!live()) return
-      setError(readableError(err, 'Could not remove the queued message.'))
-      void loadQueue(threadId)
+      refused(itemId, readableError(err, 'Could not remove the queued message.'), errorCodeOf(err), live, () => {
+        dropAnswered((item) => item.id === itemId)
+        setNotice(ALREADY_LEFT_QUEUE)
+      })
     } finally {
       if (live()) markBusy(itemId, false)
     }
-  }, [threadId, loadQueue, markBusy, changeScope])
+  }, [threadId, refused, dropAnswered, markBusy, changeScope])
 
   // Send now requests in flight, by item: a second click before the first answers (and before the button shows
   // busy) sends nothing more. The message then shows in the reply it joins (a steer row of the queue) until the turn
@@ -425,7 +549,10 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     if (steering.current.has(key)) return
     steering.current.add(key)
     const live = changeScope(threadId)
-    const refused = 'Could not send it now; the reply may have ended. The message is still queued.'
+    const stillQueued = 'Could not send it now; the reply may have ended. The message is still queued.'
+    const item = itemsRef.current.find((entry) => entry.id === itemId)
+    // Not in the queue any more: whether it was delivered decides if its text comes back.
+    const gone = () => { if (item) keepAnswered(item) }
     markBusy(itemId, true)
     setError(null)
     setNotice(null)
@@ -433,18 +560,16 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       const sent = await window.mousse.queue.promoteToSteer(threadId, itemId)
       if (!live()) return
       if (!sent.ok) {
-        setError(refused)
-        void loadQueue(threadId)
+        refused(itemId, stillQueued, undefined, live, gone)
       } else if (sent.notice === 'compaction_finished') setNotice(COMPACTION_FINISHED_NOTICE)
     } catch (err) {
       if (!live()) return
-      setError(readableError(err, refused))
-      void loadQueue(threadId)
+      refused(itemId, readableError(err, stillQueued), errorCodeOf(err), live, gone)
     } finally {
       steering.current.delete(key)
       if (live()) markBusy(itemId, false)
     }
-  }, [threadId, loadQueue, markBusy, changeScope])
+  }, [threadId, refused, keepAnswered, markBusy, changeScope])
   // Send now: refused when the wait it was shown for changed since (a newer one shows instead).
   const interrupt = useCallback(async (runId: string, waitRev: number): Promise<boolean> => {
     if (!threadId) return false
@@ -486,6 +611,10 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       outcome = changed ? 'changed' : 'saved'
       if (!live()) return 'failed'
       setItems((current) => current.map((entry) => (entry.id === item.id ? item : entry)))
+      if (answered.current.has(item.id)) {
+        answered.current.set(item.id, item)
+        setAnsweredItems([...answered.current.values()])
+      }
       if (changed) return 'changed'
       setError(null)
       return 'saved'
@@ -577,7 +706,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const busy = useMemo(() => (startingShown ? { ...busyIds, [startingShown.id]: true } : busyIds), [busyIds, startingShown])
 
   return useMemo(
-    () => ({ threadId, items: shownWithImages, opening, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit }),
-    [threadId, shownWithImages, opening, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit]
+    () => ({ threadId, items: shownWithImages, opening, keepAnswered, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit }),
+    [threadId, shownWithImages, opening, keepAnswered, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit]
   )
 }

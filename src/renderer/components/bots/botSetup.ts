@@ -15,7 +15,7 @@ export function botSetupBlock(bot: Pick<BotSummary, 'lives'>): string | undefine
     const why = LEVEL_PROBLEM_WORDS[lives.levelProblem]
     return `Can't check bot access on ${lives.name}${why ? `: ${why}` : ''}`
   }
-  return `Needs Full bot access on ${lives.name}`
+  return `Needs Full control on ${lives.name}`
 }
 
 /** Why this computer's bot access on another computer could not be read there, in a few fixed words. */

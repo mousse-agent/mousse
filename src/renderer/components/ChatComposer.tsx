@@ -1,3 +1,4 @@
+import { searchedFolders, useFilesChanged } from '../lib/filesChanged'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
@@ -100,8 +101,9 @@ import {
 } from '../lib/composerThreadChips'
 import { threadLinkStatus } from '../../shared/threadAttention'
 import { threadLink } from '../../shared/threadLink'
+import { parseRef } from '../../shared/ref'
 import { parseQualifiedId } from '../../shared/threadRef'
-import { threadComputerState, threadIdOfHere, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
+import { linkedThreadIdHere, threadComputerState, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
 import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
@@ -455,7 +457,6 @@ interface ChipHit {
 const COMPOSER_TEXT_MIME = 'application/x-mousse-composer-text'
 
 const MENTION_SEARCH_DEBOUNCE_MS = 120
-const MENTION_INDEXING_RETRY_MS = 500
 const MENTION_ROW_LIMIT = 20
 
 interface MentionSearchState {
@@ -1076,9 +1077,13 @@ export function ChatComposer({
     }
   }, [selectedSuggestion, pickerOpen])
 
-  // Search the project for the typed query after a short pause. The effect re-runs only when the
-  // query or the scope changes; a response is kept only while it still belongs to both.
+  // Search the project for the typed query after a short pause. The effect re-runs when the query, the scope or the
+  // files change (or their index is ready); a response is kept only while it still belongs to the query and scope.
   const mentionQueryText = mentionQuery?.query
+  const [mentionFilesChanged, setMentionFilesChanged] = useState(0)
+  useFilesChanged(mentionQueryText !== undefined && mentionScope ? searchedFolders(mentionScope.threadId, mentionScope.projectId) : null, (changed) => {
+    if (changed.has('files') || changed.has('search')) setMentionFilesChanged((count) => count + 1)
+  })
   useEffect(() => {
     setMentionSearch((current) => (current && current.scopeKey === mentionScopeKey ? current : null))
     // `@model:account` names a model's account, never a file: no search for it.
@@ -1111,8 +1116,6 @@ export function ChatComposer({
               truncated: response.truncated,
               failed: false
             })
-            // The first index of a large project is still building: ask again for fuller results.
-            if (response.indexing) timer = setTimeout(run, MENTION_INDEXING_RETRY_MS)
           },
           () => {
             if (!owned()) return
@@ -1125,7 +1128,7 @@ export function ChatComposer({
       cancelled = true
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [mentionQueryText, mentionScopeKey])
+  }, [mentionQueryText, mentionScopeKey, mentionFilesChanged])
 
   const addFiles = useCallback(
     (files: Array<File | Omit<AttachedFile, 'id'>>) => {
@@ -2693,10 +2696,6 @@ export function ChatComposer({
   )
 }
 
-export function formatVoiceDuration(seconds: number): string {
-  return formatDuration(seconds)
-}
-
 /**
  * The message a send carries. Images travel as separate vision payloads; every other file is listed with its path
  * (`filePaths`, by attached id, from `composerFilePaths`) so the model can read it. Without a path (a draft measured
@@ -2919,7 +2918,7 @@ function ComposerAttachmentChip({ index, token, kind, hover }: { index: number; 
  * remove mark while the pointer is on the chip.
  */
 function ComposerThreadChip({ index, token, threadId: linked, hover }: { index: number; token: string; threadId: string; hover: 'chip' | 'close' | null }) {
-  const threadId = threadIdOfHere(linked)
+  const threadId = useAppStore((state) => linkedThreadIdHere(linked, useComputersStore.getState(), state.threads))
   const thread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
   const activity = useAppStore((state) => state.threadActivity[threadId])
   const lastPhase = useAppStore((state) => state.turnStates[threadId]?.phase)
@@ -2933,7 +2932,7 @@ function ComposerThreadChip({ index, token, threadId: linked, hover }: { index: 
     ? reach
     : thread
       ? threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun)
-      : node ? 'quiet' : 'missing'
+      : node || parseRef(threadId) ? 'quiet' : 'missing'
   const parts = threadChipParts(token)
   return (
     <span

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { basename, delimiter } from 'node:path'
+import { basename } from 'node:path'
 import { WINDOWS_CLI_FOLDER_VARIABLES } from './env'
 
 /**
@@ -86,12 +86,6 @@ export function parseShellVariables(output: string): Record<string, string> {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
   const known = new Set<string>(WINDOWS_CLI_FOLDER_VARIABLES)
   return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => known.has(entry[0]) && typeof entry[1] === 'string' && Boolean(entry[1].trim())))
-}
-
-/** `entries` after the inherited PATH entries, without repeats: inherited ones win. */
-export function mergePath(inherited: string | undefined, entries: readonly string[], platform: NodeJS.Platform = process.platform): string[] {
-  const own = (inherited ?? '').split(platform === 'win32' ? ';' : delimiter).filter(Boolean)
-  return [...new Set([...own, ...entries])]
 }
 
 /**

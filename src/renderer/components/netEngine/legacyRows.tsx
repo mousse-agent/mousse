@@ -3,21 +3,7 @@ import { Laptop, Server } from '../../lib/icons'
 import type { NetStatus } from '../../../shared/net'
 import type { NetAddonRecords, SshRecordView } from '../../../shared/net/local'
 import type { TransportManifest } from '../../../mms/net/contracts'
-import {
-  accessHere,
-  accessWords,
-  allowDetail,
-  connectedHere,
-  connectStep,
-  isComputer,
-  isIncompatible,
-  lastSeenLabel,
-  listedDevices,
-  presetLabel,
-  readDevices,
-  routeDetails,
-  type Device
-} from '../../lib/netDevices'
+import { allowDetail, listedDevices, readDevices, type Device } from '../../lib/netDevices'
 import { SettingsRow } from '../settings/SettingsRow'
 
 /*
@@ -77,66 +63,6 @@ export function legacyListed(devices: Device[]): Device[] {
   )
 }
 
-/** How an old pairing is connected, in plain words. */
-const V1_HOW: Record<string, string> = {
-  direct: 'same network',
-  tailscale: 'via Tailscale',
-  ssh: 'over SSH',
-  relay: 'via relay',
-  cloudflared: 'over the internet'
-}
-
-export const legacyHow = (device: Device): string | undefined =>
-  device.state === 'open' && device.route?.transport
-    ? (V1_HOW[device.route.transport] ?? `via ${device.route.transport}`)
-    : undefined
-
-/** What a device may do here, as the row's last words; undefined when it may do nothing worth naming. */
-export function accessShort(
-  device: Device | undefined,
-  switches: { workOnThreads: boolean }
-): string | undefined {
-  if (!device?.policy) return undefined
-  if (device.policy.blocked) return 'Blocked here'
-  if (!connectedHere(device)) return undefined
-  const preset = presetLabel(device)
-  if (preset) return preset
-  const access = accessHere(device, switches)
-  if (!access || typeof access === 'string') return undefined
-  const line = accessWords(access, { phone: !isComputer(device) }).line
-  return line === 'Nothing' ? undefined : line
-}
-
-/** An old pairing's row line: its state in plain words, then the fix as the tooltip. */
-export function legacyLine(
-  device: Device,
-  now: number,
-  { signedOut = false }: { signedOut?: boolean } = {}
-): { line: string; detail?: string; warn?: boolean } {
-  const routes = routeDetails(device) || undefined
-  if (isIncompatible(device))
-    return {
-      line: 'Needs an update',
-      detail: `Update Mousse on ${device.name} or on this computer so they can work together.`,
-      warn: true
-    }
-  if (!connectedHere(device)) {
-    const step = connectStep(device)
-    return {
-      line: 'Not connected here',
-      detail: step && 'hint' in step ? 'Pair it again from Devices.' : 'Connect from its menu.'
-    }
-  }
-  if (device.state === 'open')
-    return { line: ['Connected', legacyHow(device)].filter(Boolean).join(' · '), detail: routes }
-  if (device.state === 'connecting') return { line: 'Connecting…', detail: routes }
-  const seen = lastSeenLabel(device.lastSeenAt, now)
-  return {
-    line: signedOut ? 'Not nearby' : `Can't reach it · open Mousse on ${device.name}`,
-    detail: [seen && `${seen[0]!.toUpperCase()}${seen.slice(1)}.`, routes].filter(Boolean).join('\n') || undefined
-  }
-}
-
 /** A computer that came in by a link and waits for Allow, on either side. */
 export function LegacyHeldRow({
   device,
@@ -175,7 +101,7 @@ export function LegacyHeldRow({
           )}
           <button
             type="button"
-            className="settings-btn primary"
+            className="settings-btn ui-btn-primary"
             data-mousse-decision=""
             disabled={busy}
             title={allowDetail(device.name, side)}

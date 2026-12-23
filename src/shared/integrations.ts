@@ -134,17 +134,6 @@ export interface McpToolDescriptor {
   readOnlyHint?: boolean
 }
 
-export interface McpToolCallLog {
-  serverId: string
-  serverName: string
-  toolName: string
-  providerName: string
-  arguments: Record<string, unknown>
-  status: 'started' | 'completed' | 'failed'
-  resultSummary?: string
-  error?: string
-}
-
 export type SkillSource =
   | 'cursor-global'
   | 'cursor-project'
@@ -308,7 +297,7 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'theme_set', label: 'theme_set', description: 'Create or update a theme and switch to it, or switch themes.', group: 'appearance' },
   { id: 'voice_settings_read', label: 'voice_settings_read', description: 'Read voice chat settings, such as speaking speed. Voice chat only.', group: 'appearance' },
   { id: 'voice_settings_set', label: 'voice_settings_set', description: 'Change speaking speed and voice chat settings when asked. Voice chat only.', group: 'appearance' },
-  { id: 'voice_chat_end', label: 'voice_chat_end', description: 'End voice chat after asking the user to confirm. Voice chat only.', group: 'appearance' }
+  { id: 'voice_chat_end', label: 'voice_chat_end', description: 'End voice chat when the user asks. Voice chat only.', group: 'appearance' }
 ]
 
 export const MOUSSE_BUILTIN_TOOL_IDS: string[] = MOUSSE_BUILTIN_TOOLS.map((tool) => tool.id)

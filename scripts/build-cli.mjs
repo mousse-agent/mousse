@@ -2,7 +2,7 @@ import { context } from 'esbuild'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'fs'
 import { dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
-import { buildPackagedNativeReader } from './build-net-native-reader.mjs'
+import { buildOwnedProcess } from './build-owned-process.mjs'
 import { buildPiRuntime } from './build-pi-runtime.mjs'
 import { cachedBuild } from './cached-build.mjs'
 import { asciiSourceEsbuildPlugin } from './ascii-source.mjs'
@@ -208,7 +208,7 @@ export function getBotSupervisorBuildOptions(projectRoot = root) {
  */
 export async function buildCli(opts = {}) {
   const { watch = false, onRebuild, log = true, reuse = false } = opts
-  buildPackagedNativeReader()
+  buildOwnedProcess()
   // Pi's agent runs from out/pi-runtime (a copy of the pinned bundle plus Mousse's extension).
   await buildPiRuntime(root)
   mkdirSync(dirname(outfile), { recursive: true })

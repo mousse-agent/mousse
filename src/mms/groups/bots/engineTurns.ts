@@ -2,6 +2,7 @@ import type { EventEmitter } from 'node:events'
 import { GROUP_TURN_NODE_PREFIX, botMessageKey } from '../../../shared/bots/personal/botMessages'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { qualifyId } from '../../../shared/threadRef'
+import { CHAT_REPLY_WAIT_MS } from '../../bots/activation/unattended'
 import type { GroupBotTurns } from './GroupBotBridge'
 
 /** What the turns need of the bot engine (`BotEngine`) and its store (`BotStore`). */
@@ -14,6 +15,8 @@ export interface GroupTurnEngine {
     device: { limit: 'ask' }
     origin: 'webhook'
   }): Promise<{ replayed?: true }>
+  /** The owner's choices an answer of that turn rests on (`GroupBotBinding.tools`). Throws when that can't be read. */
+  groupAnswerNeeds?(activationId: string): readonly string[]
   readonly events: EventEmitter
 }
 export interface GroupTurnStore {
@@ -23,6 +26,8 @@ export interface GroupTurnStore {
 
 /** How long a mention waits for the bot's answer before the bridge moves on without one. */
 const ANSWER_WAIT_MS = 10 * 60_000
+/** How long an ended turn's answer may still come: the engine posts it up to `CHAT_REPLY_WAIT_MS` after the end. */
+const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS + 1_000
 
 /**
  * Asks a local Mousse bot about a person's Group mention (issue #3287, D5).
@@ -30,10 +35,12 @@ const ANSWER_WAIT_MS = 10 * 60_000
  * The mention is delivered with `receiveBotMessage` as an outside sender's message (`origin: 'webhook'`): the turn is
  * never the owner's (no work handed out, no reminders carrying work, no reply rights), and it is held to the strictest
  * mode (`ask`) on this computer (no other device). Its key is the mention's message ID, so a repeat is `replayed`,
- * never a second turn. The answer is what the bot writes in that turn, collected until the turn ends or the time limit passes. Only that turn's own public answer is taken: never another
+ * never a second turn. The answer is what the bot writes in that turn, collected until the turn ends or the time limit passes.
+ * A turn that ended without one (silent, failed, stopped) resolves with none soon after, so it never holds up the next
+ * mention. Only that turn's own public answer is taken: never another
  * channel's turn, a batched one (Group turns are never batched), a question to the owner or a service line.
  */
-export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTurnStore; timeoutMs?: number }): GroupBotTurns {
+export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTurnStore; timeoutMs?: number; replyWaitMs?: number }): GroupBotTurns {
   const { engine, store } = deps
   return {
     mention(input) {
@@ -46,13 +53,22 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         let original: { id: string; trigger: unknown } | undefined
         // Only this mention's own turn: its answer never comes from another channel's or a batched turn.
         const ours = (activationId: string | undefined): boolean => !!activationId && activationId === original?.id
-        let latest: string | undefined
+        let late: ReturnType<typeof setTimeout> | undefined
         const finish = () => {
-          engine.events.off('message', onMessage)
+          engine.events.off('groupMessage', onMessage)
           engine.events.off('changed', onChanged)
           clearTimeout(timer)
+          clearTimeout(late)
           const reply = answers.join('\n\n').trim()
-          resolve(reply ? { reply } : {})
+          let needs: readonly string[] = []
+          try {
+            if (original) needs = engine.groupAnswerNeeds?.(original.id) ?? []
+          } catch (error) {
+            // Not known what it rests on: it is not posted.
+            console.warn('a Group answer was held back', error instanceof Error ? error.message : String(error))
+            return resolve({})
+          }
+          resolve(reply ? { reply, ...(needs.length ? { needs } : {}) } : {})
         }
         const onMessage = (event: { botId: string; message: BotChatMessage }) => {
           const m = event.message
@@ -70,17 +86,21 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           )
             return
           if (!ours(m.activationId)) return
-          latest = m.activationId
           answers.push(m.text)
+          settle()
+        }
+        // The answer may be posted before the turn ends or after it, and an end after it may come with no further event.
+        const settle = () => {
+          if (!original || !store.activation(original.id)?.endedAt) return
+          if (answers.length) finish()
+          else late ??= setTimeout(finish, deps.replyWaitMs ?? REPLY_WAIT_MS)
         }
         const onChanged = (event: { botId?: string; activationId?: string }) => {
           if (event.botId !== input.mousseBotId || !ours(event.activationId)) return
-          // Done when this turn has ended with an answer.
-          const id = latest ?? event.activationId!
-          if (answers.length && store.activation(id)?.endedAt) finish()
+          settle()
         }
         const timer = setTimeout(finish, deps.timeoutMs ?? ANSWER_WAIT_MS)
-        engine.events.on('message', onMessage)
+        engine.events.on('groupMessage', onMessage)
         engine.events.on('changed', onChanged)
         engine
           .receiveBotMessage({
@@ -97,12 +117,14 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           })
           .then(() => {
             original = store.activationByKey(key)
-            if (!original) finish()
+            if (original) settle()
+            else finish()
           })
           .catch((error: unknown) => {
-            engine.events.off('message', onMessage)
+            engine.events.off('groupMessage', onMessage)
             engine.events.off('changed', onChanged)
             clearTimeout(timer)
+            clearTimeout(late)
             reject(error)
           })
       })

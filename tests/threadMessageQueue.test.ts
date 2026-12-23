@@ -7,7 +7,6 @@ import {
   clearPendingQueue,
   completeClaim,
   demoteSteerItems,
-  drainNextNormal,
   editQueuedMessage,
   dropSteerItems,
   enqueueMessage,
@@ -112,7 +111,7 @@ describe('ThreadMessageQueue domain', () => {
     expect(listPendingQueue(removed.items).map((i) => i.content)).toEqual(['c', 'b'])
   })
 
-  it('promotes to steer and drains only normal items', () => {
+  it('promotes to steer, and dropping the steer leaves the normal items', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'normal-1' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'normal-2' }).items
     const firstId = listPendingQueue(items)[0].id
@@ -120,9 +119,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoted.items
     expect(promoted.item.intent).toBe('steer')
     items = dropSteerItems(items, [firstId])
-    const drained = drainNextNormal(items)
-    expect(drained.next?.content).toBe('normal-2')
-    expect(drainNextNormal(drained.items).next).toBeNull()
+    expect(listPendingQueue(items).map((item) => item.content)).toEqual(['normal-2'])
   })
 
   it('drops only the named steer items: an empty list drops none', () => {
@@ -140,7 +137,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoteQueuedMessageToSteer(items, items[0].id).items
     const recovered = demoteSteerItems(items)
     expect(recovered[0]).toMatchObject({ intent: 'normal', state: 'pending' })
-    expect(drainNextNormal(recovered).next?.content).toBe('late guidance')
+    expect(listPendingQueue(recovered)[0]?.content).toBe('late guidance')
   })
 
   it('claims, releases, and completes while preserving FIFO order', () => {
@@ -263,19 +260,6 @@ describe('ThreadMessageQueue domain', () => {
     expect(releaseClaim(malformed, claimed.claimed!.id).released?.state).toBe('pending')
   })
 
-  it('drainNextNormal preserves claimed items when there is no next pending', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'held' }).items
-    items = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 't'
-    }).items
-    const drained = drainNextNormal(items)
-    expect(drained.next).toBeNull()
-    expect(drained.items).toHaveLength(1)
-    expect(drained.items[0].state).toBe('claimed')
-    expect(drained.items[0].content).toBe('held')
-  })
-
   it('never silently demotes recognized claimed state during normalization', () => {
     const raw = [
       {
@@ -325,6 +309,11 @@ describe('ThreadMessageQueue domain', () => {
     for (const body of [{ head: -1, tail: 2 }, { head: 1.5, tail: 2 }, { head: 1 }, 'head', null])
       expect(normalizeQueuedMessages([{ ...base, origin: { kind: 'agent', threadId: 'sender', runId: 'run-s', title: 7, body } }], 't1')[0].origin)
         .toEqual({ kind: 'agent', threadId: 'sender', runId: 'run-s' })
+
+    // A sender on another computer, with what that computer says of a webhook.
+    const from = { node: 'nod_far', thread: 'far', run: 'run-f', title: 'Planner', webhookRooted: true as const }
+    const elsewhere = enqueueMessage([], { threadId: 't1', content: 'x', source: 'mcp', origin: { kind: 'agent', from, hops: 1 } }).items
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(elsewhere)), 't1')[0].origin).toEqual({ kind: 'agent', from, hops: 1 })
   })
 
   // A bot's message waits in the queue as any agent's does, and runs with the bot it names and that bot's face.
@@ -584,6 +573,7 @@ describe('DESIGN.md queue invariants', () => {
       item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
       text: 'first notice',
       hops: 1,
+      runId: 'sender-1',
       held: false
     })
     expect(first.item.internal).toBe(true)
@@ -593,10 +583,14 @@ describe('DESIGN.md queue invariants', () => {
       item: { watchId: 'w2', threadId: 't3', runId: 'r2', event: 'ended', status: 'completed', title: 'Third', cut: false },
       text: 'second notice',
       hops: 1,
+      runId: 'sender-2',
       held: false
     })
     expect(second.item.internal).toBe(true)
     expect(second.item.settleNotice).toHaveLength(2)
+    // Its turn carries on every run the messages came from.
+    expect(second.item.settleRuns).toEqual(['sender-1', 'sender-2'])
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(second.items)), 't1')[0]!.settleRuns).toEqual(['sender-1', 'sender-2'])
     expect(listVisibleQueue(second.items)).toEqual([])
   })
 

@@ -101,6 +101,7 @@ export interface ToastAction {
   /** Primary action gets the subtle neutral button treatment on the right of the footer. */
   primary?: boolean
   disabled?: boolean
+  title?: string
 }
 
 /** What a line of a toast's list is, shown by its icon. */
@@ -217,6 +218,7 @@ function ToastActions({ actions }: { actions: readonly ToastAction[] }) {
             data-action={action.dataAction}
             aria-label={action.ariaLabel}
             disabled={action.disabled}
+            title={action.title}
             onClick={action.onClick}
           >{action.label}</button>
         )
@@ -417,8 +419,8 @@ export interface ToastInput {
   title?: string
   /** One line each under the title (what still runs, say), at most `TOAST_ITEMS_SHOWN`, then "+N more". */
   items?: readonly ToastItem[]
-  /** One action, such as Undo or Retry. Running it closes the toast. */
-  action?: { label: string; run: () => void }
+  /** One action, such as Undo or Retry. Running it closes the toast. `useOffReason` is a hook: why it is off now, or null. */
+  action?: { label: string; run: () => void; useOffReason?: () => string | null }
   tone?: ToastTone
   durationMs?: number
   /** A toast with the same key replaces the earlier one, so one thread never has two toasts. */
@@ -430,6 +432,8 @@ export interface ToastInput {
   /** Details shown as the text's tooltip. */
   detail?: string
 }
+
+const useNeverOff = () => null
 
 interface ToastEntry extends ToastInput { id: number; shownAt: number }
 
@@ -693,6 +697,8 @@ function StackedToast({
     else setDrag(0)
   }
   const { action } = toast
+  const { useOffReason = useNeverOff } = action ?? {}
+  const offReason = useOffReason()
   const open = toast.onOpen
   // An error toast offers Report (Settings → General → Report button), which opens the report dialog with its draft.
   const reportable = useBugReportStore((state) => state.settings.enabled) && toast.tone === 'error'
@@ -703,7 +709,7 @@ function StackedToast({
       ariaLabel: 'Report this error',
       onClick: () => { dismissToast(toast.id); reportError({ title: toast.title ?? '', message: toast.detail ? `${toast.message ?? ''}\n${toast.detail}` : toast.message ?? '', surface: 'toast' }) }
     }] : []),
-    ...(action ? [{ label: action.label, dataAction: action.label.toLowerCase(), primary: true, onClick: () => { dismissToast(toast.id); action.run() } }] : [])
+    ...(action ? [{ label: action.label, dataAction: action.label.toLowerCase(), primary: true, disabled: offReason !== null, title: offReason ?? undefined, onClick: () => { dismissToast(toast.id); action.run() } }] : [])
   ]
   return (
     <li

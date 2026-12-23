@@ -1,10 +1,12 @@
+import { followedFolder, useFilesChanged } from '../../lib/filesChanged'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown, ChevronRight, MessageSquare, MoreHorizontal } from '../../lib/icons'
 import { joinReviewPath, type ChatReference } from '../../../shared/chatReferences'
 import type { ReviewFileEntry, ReviewScope } from '../../../shared/review'
+import { AGENT_WORKING_MESSAGE } from '../../../shared/types'
 import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
-import { initGitRepository, refreshGitStatus } from '../../stores/gitStatusStore'
+import { initGitRepository, refreshGitStatus, useGitStatusStore } from '../../stores/gitStatusStore'
 import { useActiveThreadPullRequest } from '../../hooks/useActiveThreadPullRequest'
 import { gitScopeFor } from '../../lib/activeProject'
 import { offlineLabel, refreshComputers, threadComputerState, UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
@@ -17,7 +19,7 @@ import { dismissToastByKey, showToast } from '../ui/Toast'
 import { useGitActionRunner } from '../git/useGitActionRunner'
 import { runSync, whileFolder, type SyncRequest } from '../git/gitSyncActions'
 import { IDLE_SYNC_ACTIVITY, syncLabel, syncState, type SyncActivity } from '../git/gitSyncLogic'
-import { canAmendCommit, changedFileCount, gitActionRowModel, gitChangeCounts, gitErrorMessage, pullRequestRow } from '../sideCard/gitSectionLogic'
+import { canAmendCommit, changedFileCount, gitActionLock, gitActionRowModel, gitChangeCounts, gitErrorMessage, pullRequestRow } from '../sideCard/gitSectionLogic'
 import { commentCounts, commentScopeLabel, scopeKey } from '../review/reviewComments'
 import { readReviewHistory, readWorkspaceAvailability, turnReturnedToIdle, type WorkspaceAvailability } from '../review/reviewData'
 import { turnChoices, type TurnChoice } from '../review/reviewModel'
@@ -27,7 +29,6 @@ import {
   changesErrorText,
   commitSelectionFor,
   mergeFiles,
-  selectionEventMatches,
   withInclude,
   type ChangedFile,
   type ChangesResult,
@@ -39,7 +40,6 @@ import {
   changesKeyAction,
   defaultScope,
   fileSignature,
-  folderTurnRunning,
   hunkLineCounts,
   footerState,
   includeValueForLines,
@@ -130,6 +130,20 @@ function useWidth(): [(element: HTMLElement | null) => void, number] {
   return [setElement, width]
 }
 
+/** For reads that overlap: a started read lands unless a newer one already did, so each still shows something. */
+function readsInOrder(): () => () => boolean {
+  let started = 0
+  let landed = 0
+  return () => {
+    const read = ++started
+    return () => {
+      if (landed > read) return false
+      landed = read
+      return true
+    }
+  }
+}
+
 /**
  * The Changes tab: what changed, and what's next. A one-line header (scope, counts, sync chip, "…"), one accordion of
  * file cards (only the open card renders a diff) and a footer with one next step.
@@ -156,8 +170,6 @@ export function ChangesPanel() {
   const bodyRef = useRef<HTMLDivElement>(null)
   const [rootRef, width] = useWidth()
   const turnRunning = phase !== undefined && phase !== 'idle'
-  // Git writes are refused (`thread_busy`) while a turn runs where they would land: this worktree, or any thread in the project folder.
-  const folderBusy = useAppStore((s) => folderTurnRunning(gitScope, s.threads, (id) => s.turnStates[id]?.phase))
   const reverts = useChangesStore((s) => (folderId ? s.reverts[folderId] ?? NO_REVERTS : NO_REVERTS))
 
   const [availability, setAvailability] = useState<{ threadId: string; value: WorkspaceAvailability } | null>(null)
@@ -239,6 +251,8 @@ export function ChangesPanel() {
 
   // ---- The scope: a request from a chat edit line or a comment pill, else the default for a fresh open
   const status = git.status
+  /** An agent works in the folder, so every Git change here but Push and Fetch is off, with this as its hint. */
+  const folderBusy = status?.agentWorking === true
   const uncommitted = changedFileCount(status)
   const resolvedFor = useRef<string | null>(null)
   const requested = threadState?.requested
@@ -287,33 +301,35 @@ export function ChangesPanel() {
   const isRepo = status?.isRepo === true
 
   // ---- Reads
-  const requestId = useRef(0)
+  const [startList] = useState(readsInOrder)
+  const [startUncommitted] = useState(readsInOrder)
   const loadList = useCallback(async () => {
     if (!targetJson || !scopeReady || !isRepo) return
-    const id = ++requestId.current
+    const lands = startList()
     const key = listKey
     try {
       const read = await readScopeList(JSON.parse(targetJson) as object, JSON.parse(scopeJson) as ReviewScope)
-      if (id !== requestId.current) return
+      if (!lands()) return
       setList({ key, list: read })
       setListError(null)
       setVersion((value) => value + 1)
     } catch (error) {
-      if (id === requestId.current) setListError({ key, message: errorText(error) })
+      if (lands()) setListError({ key, message: errorText(error) })
     }
-  }, [targetJson, scopeReady, isRepo, listKey, scopeJson])
+  }, [startList, targetJson, scopeReady, isRepo, listKey, scopeJson])
 
   const showsWorktree = reviewScope.kind === 'worktree'
   const uncommittedKey = `${targetJson ?? ''}\0uncommitted`
   const loadUncommitted = useCallback(async () => {
     if (!targetJson || showsWorktree || uncommitted === 0 || !isRepo) return
+    const lands = startUncommitted()
     try {
       const read = await readScopeList(JSON.parse(targetJson) as object, { kind: 'worktree' })
-      setUncommittedList({ key: uncommittedKey, files: read.result.files })
+      if (lands()) setUncommittedList({ key: uncommittedKey, files: read.result.files })
     } catch {
-      setUncommittedList(null)
+      if (lands()) setUncommittedList(null)
     }
-  }, [targetJson, showsWorktree, uncommitted, isRepo, uncommittedKey])
+  }, [startUncommitted, targetJson, showsWorktree, uncommitted, isRepo, uncommittedKey])
 
   const apiKey = `${folderId ?? ''}\0${gitScope.projectId ?? ''}\0${gitScope.workspaceThreadId ?? ''}`
   const hasFolder = gitScope.projectId !== null || gitScope.workspaceThreadId !== null
@@ -334,27 +350,31 @@ export function ChangesPanel() {
       setApiFailed(apiKey)
     }
   }, [hasFolder, gitScope, folderId, isRepo, uncommitted, apiKey])
-  // Another window, computer or view changed the selection of this folder.
-  useEffect(() => changesApi.onSelectionChanged((event) => {
-    if (selectionEventMatches(gitScope, event)) void loadApi()
-  }), [gitScope, loadApi])
-
-  // Every status change (a commit, a stage, files written by a turn) re-reads what is shown, in place.
+  // A change in the folder (a commit, a stage, a file written by anyone, a selection made elsewhere) re-reads what is
+  // shown, in place. Changes that come during a read are read once it is over: while an agent keeps writing, each
+  // read still lands.
+  const [folderChanges, setFolderChanges] = useState(0)
+  const reading = useRef({ count: 0, again: false })
+  useFilesChanged(followedFolder(gitScope), (changed) => {
+    if (!changed.has('files') && !changed.has('git')) return
+    if (reading.current.count) reading.current.again = true
+    else setFolderChanges((count) => count + 1)
+  })
   useEffect(() => {
-    void loadList()
-    void loadUncommitted()
-    void loadApi()
-  }, [loadList, loadUncommitted, loadApi, status])
+    reading.current.count++
+    void Promise.all([loadList(), loadUncommitted(), loadApi()]).finally(() => {
+      if (--reading.current.count || !reading.current.again) return
+      reading.current.again = false
+      setFolderChanges((count) => count + 1)
+    })
+  }, [loadList, loadUncommitted, loadApi, folderChanges])
 
   const previousPhase = useRef<{ threadId: string | null; phase: typeof phase } | null>(null)
   useEffect(() => {
     const before = previousPhase.current
     previousPhase.current = { threadId, phase }
-    if (before?.threadId === threadId && turnReturnedToIdle(before.phase, phase)) {
-      if (ownWorktree) void loadChoices(true)
-      void loadList()
-    }
-  }, [threadId, phase, ownWorktree, loadChoices, loadList])
+    if (ownWorktree && before?.threadId === threadId && turnReturnedToIdle(before.phase, phase)) void loadChoices(true)
+  }, [threadId, phase, ownWorktree, loadChoices])
 
   useEffect(() => {
     setActivity(IDLE_SYNC_ACTIVITY)
@@ -444,7 +464,7 @@ export function ChangesPanel() {
   const canRevert = revertScope && !folderBusy && !ignoreWhitespace
   const canInclude = api !== null && showsUncommitted && !folderBusy && !ignoreWhitespace
   /** Why Include and Revert are off where the scope would allow them; a tooltip says it. */
-  const offReason = folderBusy ? 'Off while a turn runs' : ignoreWhitespace ? 'Off while ignoring whitespace' : null
+  const offReason = folderBusy ? AGENT_WORKING_MESSAGE : ignoreWhitespace ? 'Off while ignoring whitespace' : null
   // The boxes show what a partial selection holds even while Include is off; they are disabled then.
   const showChecks = showIncludeChecks({ canInclude: api !== null && showsUncommitted, choosing, selection })
 
@@ -609,7 +629,8 @@ export function ChangesPanel() {
       const outcome = await changesApi.revert(gitScope, latest(file), choice)
       versions.current.set(outcome.path, outcome.version)
       if (folderId) useChangesStore.getState().pushRevert(folderId, outcome.revertId)
-      showToast({ message: 'Reverted', action: { label: 'Undo', run: () => void undoRevert(outcome.revertId) }, key: `${REVERT_TOAST}:${outcome.revertId}` })
+      const useOffReason = () => useGitStatusStore((state) => (folderId && state.entries[folderId]?.status?.agentWorking ? AGENT_WORKING_MESSAGE : null))
+      showToast({ message: 'Reverted', action: { label: 'Undo', run: () => void undoRevert(outcome.revertId), useOffReason }, key: `${REVERT_TOAST}:${outcome.revertId}` })
       if (outcome.left) setMessage({ text: outcome.left, tone: 'notice' })
       refreshAll()
     } catch (revertError) {
@@ -759,7 +780,8 @@ export function ChangesPanel() {
       case 'undo-revert': {
         const last = reverts[reverts.length - 1]
         if (!last) return
-        void undoRevert(last)
+        if (folderBusy) setMessage({ text: AGENT_WORKING_MESSAGE, tone: 'notice' })
+        else void undoRevert(last)
         break
       }
       case 'leave-selection':
@@ -800,7 +822,7 @@ export function ChangesPanel() {
         hint: 'Space',
         checked: showChecks,
         disabled: folderBusy || api === null,
-        title: folderBusy ? 'Off while a turn runs' : api !== null ? undefined : apiFailed === apiKey ? 'Not available for this folder' : 'Reading the changes…',
+        title: folderBusy ? AGENT_WORKING_MESSAGE : api !== null ? undefined : apiFailed === apiKey ? 'Not available for this folder' : 'Reading the changes…',
         onSelect: () => {
           if (ignoreWhitespace) setIgnoreWhitespace(false)
           setChoosing(!showChecks)
@@ -810,7 +832,7 @@ export function ChangesPanel() {
     { label: 'Ignore whitespace', checked: ignoreWhitespace, onSelect: () => setIgnoreWhitespace(!ignoreWhitespace) },
     ...(width >= SPLIT_MIN_WIDTH ? [{ label: 'Split', checked: split, onSelect: () => setSplit((value) => !value) }] : []),
     ...(!inThread && projectId && canAmendCommit(git.commits)
-      ? [{ label: 'Undo last commit', title: folderBusy ? 'Off while a turn runs' : git.commits[0]?.message, disabled: running !== null || folderBusy, onSelect: () => void undoLastCommit() }]
+      ? [{ label: 'Undo last commit', title: folderBusy ? AGENT_WORKING_MESSAGE : git.commits[0]?.message, disabled: running !== null || folderBusy, onSelect: () => void undoLastCommit() }]
       : []),
     ...(isRepo ? [{ label: 'Restore reverted…', onSelect: () => void openRestore() }] : []),
     { label: 'Keyboard shortcuts', hint: '?', onSelect: () => setHelpOpen(true) }
@@ -822,6 +844,7 @@ export function ChangesPanel() {
     return <div className="changes-panel"><p className="changes-empty">{location.loading || location.plannedWorktree ? '' : 'No project open'}</p></div>
   }
   if (git.loaded && status && !status.isRepo) {
+    const initLock = gitActionLock(running, 'init', folderBusy)
     const initialize = async () => {
       if (!begin('init')) return
       try {
@@ -835,7 +858,7 @@ export function ChangesPanel() {
     return (
       <div className="changes-panel">
         <p className="changes-empty">
-          Not a Git repository · <button type="button" className="changes-link" disabled={running !== null} onClick={() => void initialize()}>Initialize</button>
+          Not a Git repository · <button type="button" className="changes-link" title={initLock.reason ?? undefined} disabled={initLock.disabled} onClick={() => void initialize()}>Initialize</button>
         </p>
         {message && <p className="changes-message" data-tone={message.tone} role="alert">{message.text}</p>}
       </div>
@@ -1050,6 +1073,7 @@ export function ChangesPanel() {
           commits={git.commits}
           model={model}
           running={running}
+          agentWorking={folderBusy}
           begin={begin}
           end={end}
           onReviewUncommitted={() => {
@@ -1116,7 +1140,7 @@ export function ChangesPanel() {
                       Open file
                     </button>
                   ) : outcome !== 'expired' && (
-                    <button type="button" className="changes-secondary" disabled={outcome === 'pending'} onClick={() => void restoreFromList(entry)}>
+                    <button type="button" className="changes-secondary" title={folderBusy ? AGENT_WORKING_MESSAGE : undefined} disabled={folderBusy || outcome === 'pending'} onClick={() => void restoreFromList(entry)}>
                       Restore
                     </button>
                   )}

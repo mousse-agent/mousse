@@ -283,7 +283,7 @@ function useFileText(path: string, enabled: boolean): TextRead {
     setRead({ state: 'loading' })
     const at = fileLocation(path)
     window.mousse.fs.readFile(at.path, undefined, null, at.root)
-      .then((text) => { if (live) setRead({ state: 'read', text: text.slice(0, MAX_TEXT), cut: text.length > MAX_TEXT }) })
+      .then(({ content: text }) => { if (live) setRead({ state: 'read', text: text.slice(0, MAX_TEXT), cut: text.length > MAX_TEXT }) })
       .catch(() => { if (live) setRead({ state: 'failed' }) })
     return () => { live = false }
   }, [path, enabled])

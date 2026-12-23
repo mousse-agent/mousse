@@ -71,6 +71,7 @@ import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from
 import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
 import { BackgroundNotice, NoticeGroup, SettleNotice, SubagentNotice, type NoticeGroupKind } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
+import { usePillRoom } from "./composer-pill-room";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useForkedReviews, useSubagentCards } from "./tools/subagent-cards-context";
 import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, isNoteOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice, type ShownNoticeItem } from "../../adapters/subagentNotice";
@@ -130,6 +131,7 @@ import {
 import {
   RENDER_ALL_THRESHOLD,
   estimateTurnHeight,
+  JOINED_ROW_GAP,
   lastIndexAtOrBefore,
   holdLeadTurnKey,
   resolveTurnKey,
@@ -1019,11 +1021,13 @@ export function MessageToolbar({
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [undoOpen, setUndoOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
   // Keep the toolbar interactive while a popup is open — otherwise the
   // hover-gated opacity hides the popup the moment the cursor leaves (or
-  // focus moves into the Review with… menu, which is portaled outside it).
-  const visible = isVisible || metadataOpen || reviewOpen || reading;
+  // focus moves into the Review with… menu or Undo's question, which are
+  // portaled outside it).
+  const visible = isVisible || metadataOpen || reviewOpen || undoOpen || reading;
   return (
     <div
       data-find-ignore
@@ -1041,7 +1045,7 @@ export function MessageToolbar({
       onPointerDown={(event) => event.stopPropagation()}
     >
       {timestamp && <span>{timestamp}</span>}
-      {undoMessageId && <PromptUndoButton messageId={undoMessageId} />}
+      {undoMessageId && <PromptUndoButton messageId={undoMessageId} onOpenChange={setUndoOpen} />}
       {onEdit && <PromptEditButton turnId={promptTurnId} onEdit={onEdit} />}
       {speechKey && ((speechText ?? text) || hasSpeechAttachments(speechAttachments)) && (
         <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text ?? ""} attachments={speechAttachments} />
@@ -1140,6 +1144,19 @@ function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMess
     return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
   });
 }
+
+/** True for a message the person sent: not an agent's or a bot's, not a notice, and with something to show. */
+function isPersonPrompt(message: UIMessage | null | undefined): boolean {
+  return message?.role === "user" && !isResultNotice(message) && agentOriginOfMessage(message) === undefined && (message.parts ?? []).length > 0;
+}
+
+/** True for a turn that is the person's message alone: nothing answered it. */
+function isUnansweredPrompt(turn: Turn): boolean {
+  return turn.assistantMsgs.length === 0 && isPersonPrompt(turn.userMsg);
+}
+
+/** A joined row: what is left of the rows' `gap-6` under it is `JOINED_ROW_GAP`. */
+const JOINED_ROW_STYLE: React.CSSProperties = { marginBottom: `calc(${JOINED_ROW_GAP}px - var(--spacing) * 6)` };
 
 /** True when `key` is the copy key (`user-<id>`) of a message steered into this turn's reply. */
 function isSteerCopyKeyOf(turn: Turn, key: string): boolean {
@@ -2027,6 +2044,20 @@ export const MessageList = memo(function MessageList({
   });
   const follower = followerRef.current;
   useEffect(() => () => followerRef.current?.dispose(), []);
+  // The pill above the composer covers the end of the transcript: the end stands that much higher while it shows. A
+  // pill there from the first frame has its room at once; one that comes, goes or changes size later eases it.
+  const pillRoom = usePillRoom();
+  useLayoutEffect(() => {
+    if (!pillRoom) return;
+    let painted = false;
+    const frame = requestAnimationFrame(() => { painted = true; });
+    followerRef.current?.setPillRoom(pillRoom.get(), true);
+    const unsubscribe = pillRoom.subscribe((px) => followerRef.current?.setPillRoom(px, !painted));
+    return () => {
+      cancelAnimationFrame(frame);
+      unsubscribe();
+    };
+  }, [pillRoom]);
   // The queued messages after the turns, and a message in the turns that folds (`FoldLayoutProvider`), tell the end
   // follower when they change size by themselves.
   const afterTurnsLayout = useMemo<AfterTurnsLayout>(() => ({
@@ -2115,6 +2146,8 @@ export const MessageList = memo(function MessageList({
     cancelPromptScroll();
     follower.cancel();
     dispatchFollow({ type: "intent", intent });
+    // Going back down: the scrolls that follow are the reader's, even right after one of ours.
+    if (intent === "scroll-toward" && followModeRef.current === "free") programmaticScrollAtRef.current = -Infinity;
     follower.settle();
   };
 
@@ -2220,11 +2253,15 @@ export const MessageList = memo(function MessageList({
   // A run admitted to open a new transcript turn whose prompt has not been saved yet: the previous
   // turn stays finished while a Starting row stands in for the new turn. An optimistic prompt sent
   // from this window already represents that turn and counts from the click.
+  // A long turn can fill all of the thread this window loaded: when even the oldest row was written after the run
+  // started, the run's prompt is saved, on a page not loaded, and the rows shown are its own.
+  const openedAt = Date.parse(openingTurn?.startedAt ?? "");
+  const promptNotLoadedSince = (readCreatedAt(normalizedMessages[0]) ?? -Infinity) > openedAt ? openedAt : null;
   const hasOpeningPrompt = Boolean(
     openingTurn &&
-      normalizedMessages.some(
+      (promptNotLoadedSince !== null || normalizedMessages.some(
         (message) => message.role === "user" && messageTurnId(message) === openingTurn.runId,
-      ),
+      )),
   );
   const pendingTurn =
     isStreaming && openingTurn && !trailingOptimistic && !hasOpeningPrompt
@@ -2444,11 +2481,37 @@ export const MessageList = memo(function MessageList({
     });
   });
   useEffect(() => () => stopFoldHoldRef.current?.(), []);
+  // Older messages exist above the pages loaded here (`earlierByThread`).
+  const hasEarlier = useAppStore((s) => Boolean(threadId && s.earlierByThread[threadId]));
+  // Reviews a person started, each at the end of the turn its fork ends after (by time when that turn is not loaded;
+  // left out while it may be on an earlier page). A turn keeps the same list while its reviews are the same, so a
+  // streamed delta does not draw an older turn again.
+  const forkedReviews = useForkedReviews();
+  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
+  const reviewsByTurn = useMemo(() => {
+    const next = placeDirectReviews(turns, forkedReviews, { earlierUnloaded: hasEarlier });
+    for (const [index, list] of next) {
+      const before = previousReviewsRef.current.get(index);
+      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
+    }
+    previousReviewsRef.current = next;
+    return next;
+  }, [turns, forkedReviews, hasEarlier]);
+  // The person's messages sent in a row, with no reply between them, read as one group: every one of them but the last
+  // is joined to the next. One open for editing keeps its room.
+  const opensNext = openingPrompt && !lastTurnLive ? openingPrompt : undefined;
+  const joinedTurns = useMemo(
+    () => turns.map((turn, index) =>
+      isUnansweredPrompt(turn) && !reviewsByTurn.has(index) && turn.userMsg!.id !== editingPromptId &&
+      isPersonPrompt(index === turns.length - 1 ? opensNext : turns[index + 1]!.userMsg)),
+    [turns, reviewsByTurn, editingPromptId, opensNext],
+  );
   const virtualization = useTurnWindow({
     containerRef: chatContainerRef,
     rowsRef,
     keys: turnKeys,
-    estimate: (_key, index) => estimateTurnHeight(turns[index]!),
+    estimate: (_key, index) => estimateTurnHeight(turns[index]!, joinedTurns[index]),
+    joined: (index) => joinedTurns[index] === true,
     enabled: windowed,
     modeRef: followModeRef,
     openAt: restoreRef.current,
@@ -2741,8 +2804,8 @@ export const MessageList = memo(function MessageList({
   // newest text sits about three lines above the composer, never a share of the
   // viewport. The last turn's toolbar takes its place when the reply ends; a
   // last turn without one (only tool calls, or stopped before any text), or
-  // one ending with direct review cards below its toolbar, keeps the gap so
-  // the last row clears the floating background-work pill above the composer.
+  // one ending with direct review cards below its toolbar, keeps the gap. The
+  // pill floating above the composer has its own room below it (`usePillRoom`).
   const lastTurnHasToolbar = useMemo(() => {
     const last = turns[turns.length - 1];
     return Boolean(last && last.assistantMsgs.length > 0 && finishedTurnHasToolbar(last.assistantMsgs, showCopyToolbar));
@@ -2793,7 +2856,8 @@ export const MessageList = memo(function MessageList({
     const freshIds = new Set(fresh.map((message) => message.id));
     const rows = rowsRef.current;
     if (rows) markArrived(rows, turns.map((turn, index) => ({ key: keyOfTurn(turn, index), turn })), freshIds);
-    if (syncDistanceRef.current <= ARRIVED_SCROLLED_UP_PX) return;
+    // At the end the view moves to what arrived by itself, however far that end was when last measured.
+    if (followModeRef.current === "following-end" || syncDistanceRef.current <= ARRIVED_SCROLLED_UP_PX) return;
     const first = fresh[0]!;
     const index = turns.findIndex((turn) => turn.userMsg?.id === first.id || turn.assistantMsgs.some((message) => message.id === first.id));
     if (index < 0) return;
@@ -2831,7 +2895,7 @@ export const MessageList = memo(function MessageList({
     (workClock.turnId === lastUserMessageId ||
       (workClock.endedAt == null && !normalizedMessages.some((message) => message.id === workClock.turnId)))
       ? workClock.startedAt
-      : null;
+      : lastTurnLive && lastUserMessageId == null ? promptNotLoadedSince : null;
   // Tick position and active-turn state live in PromptMarkersOverlay so
   // scrolling never re-renders the conversation to update the rail.
 
@@ -2847,27 +2911,12 @@ export const MessageList = memo(function MessageList({
   // A thread opened at its newest page while older messages exist above it (`earlierByThread`) anchors a short
   // initial page to the bottom of the scrollport, so auto-fetched earlier pages fill in above without pushing the
   // visible turns down. Latched per thread mount so clearing `earlier` never snaps a short transcript back up.
-  const hasEarlier = useAppStore((s) => Boolean(threadId && s.earlierByThread[threadId]));
   const tailAnchorRef = useRef<{ threadId: string | null | undefined; anchored: boolean }>({ threadId, anchored: false });
   if (tailAnchorRef.current.threadId !== threadId) {
     tailAnchorRef.current = { threadId, anchored: false };
   }
   if (hasEarlier) tailAnchorRef.current.anchored = true;
 
-  // Reviews a person started, each at the end of the turn its fork ends after (by time when that turn is not loaded;
-  // left out while it may be on an earlier page). A turn keeps the same list while its reviews are the same, so a
-  // streamed delta does not draw an older turn again.
-  const forkedReviews = useForkedReviews();
-  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
-  const reviewsByTurn = useMemo(() => {
-    const next = placeDirectReviews(turns, forkedReviews, { earlierUnloaded: hasEarlier });
-    for (const [index, list] of next) {
-      const before = previousReviewsRef.current.get(index);
-      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
-    }
-    previousReviewsRef.current = next;
-    return next;
-  }, [turns, forkedReviews, hasEarlier]);
   const lastTurnHasDirectReviews = (reviewsByTurn.get(turns.length - 1)?.length ?? 0) > 0;
   const showReplyGap =
     replyActive || showAwaitingReply || showPlanning || (turns.length > 0 && (!lastTurnHasToolbar || lastTurnHasDirectReviews));
@@ -3001,6 +3050,7 @@ export const MessageList = memo(function MessageList({
                 turnKey={turnKey}
                 rowRef={windowed ? virtualization.rowRef(turnKey) : undefined}
                 isLastTurn={isLastTurn}
+                joined={joinedTurns[turnIndex]}
                 replyActive={isLastTurn && lastTurnLive}
                 syncing={isLastTurn ? syncLine : undefined}
                 isStreaming={isLastTurn && lastTurnStreaming}
@@ -3191,6 +3241,8 @@ type TurnRowProps = {
   turnKey: string;
   rowRef?: (el: HTMLDivElement | null) => void;
   isLastTurn: boolean;
+  /** A prompt with no reply, followed by the person's next one: it sits tight against it (`joinedTurns`). */
+  joined?: boolean;
   /** The flags below describe the reply in progress; they are false on every turn but the last. */
   replyActive: boolean;
   /** "Syncing…" on the last turn's live line while the thread catches up (`ThreadSyncLine`); undefined otherwise. */
@@ -3305,6 +3357,7 @@ const TurnRow = memo(function TurnRow({
   turnKey,
   rowRef,
   isLastTurn,
+  joined = false,
   replyActive,
   syncing,
   isStreaming,
@@ -3366,6 +3419,7 @@ const TurnRow = memo(function TurnRow({
       ref={rowRef}
       data-turn-key={turnKey}
       className="relative space-y-2"
+      style={joined ? JOINED_ROW_STYLE : undefined}
     >
       {turn.userMsg &&
         (() => {
@@ -3417,7 +3471,7 @@ const TurnRow = memo(function TurnRow({
           const editPrompt = fromAgent ? undefined : turnActionsForEdit?.editPrompt;
           return (
             <div
-              className="group/user-message relative"
+              className={cn("group/user-message relative", joined && "joined-message")}
               data-prompt-id={turn.userMsg.id}
             >
               {turn.userMsg.id.startsWith("optimistic:") && editingPromptId !== turn.userMsg.id && <SendingClock />}

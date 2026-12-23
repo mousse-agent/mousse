@@ -1,5 +1,6 @@
 import { actionDigest, maskedActionData } from '../actions/BotActions'
 import type { BotLane } from '../../../shared/bots/personal/definition'
+import { isGroupMentionRow } from '../../../shared/bots/personal/botMessages'
 import { memoryToolOf } from '../../../shared/bots/personal/memory'
 import type { ChatMessage, ThreadData } from '../../../shared/types'
 import type { BotJournal, BotJournalInput, BotStoreTx } from '../seams'
@@ -39,6 +40,11 @@ export interface BotJournalCaptureOptions {
   /** Whether a bot thread is one of its work's subagents' (`BotStore.threadRole`): its rows are marked as theirs. */
   isSubagentThread?: (threadId: string) => boolean
   asksFirstEnabled?: () => boolean
+  /**
+   * Whether a turn answers a person in a chat Group: its run when the thread names one, else the activation the copy is
+   * for. Nothing of such a turn is journaled, so no search, summary or later turn of the bot's private chat reads it.
+   */
+  groupTurn?: (turn: { runId?: string; activationId?: string | null }) => boolean
   log?: (message: string, error?: unknown) => void
 }
 
@@ -233,10 +239,15 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
       let written = 0
       const heldDigests = options.asksFirstEnabled?.() === true && ref.activationId ? store.storedActionDigests(ref.activationId) : new Set<string>()
       const maskArguments = heldDigests.size > 0
+      // A notices thread holds turns of the private chat and of Groups: each message is its own turn's, never the latest's.
+      let runId = messages.slice(0, start).reverse().find((message) => message.turnId)?.turnId
+      const inGroup = new Map<string | undefined, boolean>()
       for (let index = start; index < messages.length; index++) {
         const message = messages[index]!
         const partial = unsettled(message)
-        for (const row of capturedRows(message, ref, subagent, maskArguments, heldDigests)) {
+        runId = message.turnId ?? runId
+        if (!inGroup.has(runId)) inGroup.set(runId, options.groupTurn?.({ runId, activationId: ref.activationId }) === true)
+        if (!inGroup.get(runId)) for (const row of capturedRows(message, ref, subagent, maskArguments, heldDigests)) {
           store.putCaptured(row, partial)
           written++
         }
@@ -252,6 +263,8 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
 
   return {
     appendInTx: (tx: BotStoreTx, row: BotJournalInput) => {
+      if (row.sourceKey.startsWith('bm:') && isGroupMentionRow(row.sourceKey.slice(3))) return
+      if (row.activationId && options.groupTurn?.({ activationId: row.activationId })) return
       store.appendInTx(tx, row)
     },
     syncThread: async (input) => {

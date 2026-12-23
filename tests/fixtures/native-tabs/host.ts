@@ -8,7 +8,7 @@ import type { BrowserThreadFacts, NativeBrowserState } from '../../../src/shared
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 // What the service says of each thread (`threads.get`); `ownerBot` is the bot whose own thread it is.

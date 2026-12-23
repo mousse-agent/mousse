@@ -10,12 +10,7 @@ import {
   REMOTE_ATTACHMENT_MIME
 } from '../../../shared/bridge'
 
-export {
-  REMOTE_MAX_ATTACHMENTS,
-  REMOTE_ATTACHMENT_CHUNK_CHARS,
-  REMOTE_ATTACHMENT_MAX_CHARS,
-  REMOTE_ATTACHMENT_MIME
-}
+export { REMOTE_ATTACHMENT_MAX_CHARS }
 
 /** A Git commit id: SHA-1 or SHA-256 in hex. */
 const COMMIT_HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/

@@ -150,6 +150,8 @@ export interface RoutedOwnerOptions {
         isRead?: (stream: StreamId, holder?: string) => boolean
         /** Told of a stream closed to make room; as the Bridge service, it ends the stream for its reader. */
         onEvicted?: (stream: StreamId) => void
+        /** What the reader is sent besides records: notes that something changed, replies as they grow. */
+        onDelta?: (stream: StreamId, data: unknown, key: string) => void
         /** Told of a stream `routed.stream.close` ended; as the Bridge service, it ends the stream for its reader. */
         ended?: (stream: StreamId) => void
       }
@@ -161,10 +163,8 @@ export interface RoutedOwnerOptions {
   bots?: { level?: 'use' | 'full'; reaches?: () => boolean; browser?: BotBrowserSource }
   /** The threads' browsers the `browser.view.*` rows reach (`LegacyThreadBrowsers`). */
   threadBrowsers?: ConstructorParameters<typeof OwnerRoutes>[0]['threadBrowsers']
-  /** What the owner's terminals are told about the devices: whether one is connected, its name, a first terminal. */
+  /** What the owner's terminals are told about the devices: its name, a first terminal. */
   terminals?: {
-    connected?: (node: NodeId) => boolean
-    awayMs?: number
     deviceName?: (node: NodeId) => string
     onFirstTerminal?: (info: { node: NodeId; name: string; threadId: string }) => void
     onFirstUse?: (info: { node: NodeId; name: string; threadId?: string }) => void
@@ -213,9 +213,9 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
       source: {
         snapshot: (key) => (isPrivateKey(key) ? sources.snapshot(key) : shared.snapshot(key)),
         warm: (key) => (isPrivateKey(key) ? sources.warm(key) : shared.warm(key)),
-        onThread: (key, listener, onError) =>
+        onThread: (key, listener, onError, isRead) =>
           isPrivateKey(key)
-            ? sources.onThread(key, listener, onError)
+            ? sources.onThread(key, listener, onError, isRead)
             : shared.onThread(key, listener, onError)
       },
       isTurnActive: (threadId) => f.mms.orchestrator.isTurnActive(threadId),
@@ -234,11 +234,9 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     ...(options.threadBrowsers ? { threadBrowsers: options.threadBrowsers } : {}),
     ...(options.terminals
       ? {
-          connected: options.terminals.connected,
           deviceName: options.terminals.deviceName,
           onFirstTerminal: options.terminals.onFirstTerminal,
-          onFirstUse: options.terminals.onFirstUse,
-          terminalAwayMs: options.terminals.awayMs
+          onFirstUse: options.terminals.onFirstUse
         }
       : {}),
     ...(staging ? { staging } : {}),

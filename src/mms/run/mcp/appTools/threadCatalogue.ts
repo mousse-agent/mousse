@@ -113,7 +113,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   {
     id: 'background',
     line: 'wait on a command, CI, a log line or a socket in the background instead of polling; what already runs in your folder',
-    tools: ['monitor_start', 'background_run', 'background_stop', 'keep_working', 'running_list'],
+    tools: ['monitor_start', 'background_run', 'background_extend', 'background_stop', 'keep_working', 'running_list'],
     guidance: [bullet(BACKGROUND_BULLET), bullet(RUNNING_COMMANDS_BULLET)].join('\n')
   },
   {
@@ -191,7 +191,6 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
 ]
 
 const GROUPS: ReadonlyMap<string, CatalogueGroup> = new Map(THREAD_CATALOGUE.map((group) => [group.id, group]))
-const GROUP_OF: ReadonlyMap<string, string> = new Map(THREAD_CATALOGUE.flatMap((group) => group.tools.map((tool) => [tool, group.id] as const)))
 
 /** Groups visible for the thread's role, filtered against `SUBAGENT_OMITTED_UI_TOOLS`. */
 export function threadCatalogueGroups(options?: { subagent?: boolean }): readonly CatalogueGroup[] {
@@ -222,11 +221,6 @@ export function threadCatalogueGroups(options?: { subagent?: boolean }): readonl
 export function threadCatalogueGroup(id: string, options?: { subagent?: boolean }): CatalogueGroup | undefined {
   if (!options?.subagent) return GROUPS.get(id)
   return threadCatalogueGroups(options).find((group) => group.id === id)
-}
-
-/** The group a catalogued tool sits in, if any. */
-export function threadCatalogueGroupOf(tool: string): string | undefined {
-  return GROUP_OF.get(tool)
 }
 
 /**
@@ -328,12 +322,6 @@ export function mcpServersLine(tools: ReadonlyArray<{ name: string; server?: str
   })
   return `The user's MCP servers (group mcp): ${parts.join('; ')}.`
 }
-
-/**
- * The per-connection switch (`ProviderInstanceConfig.config.toolCatalogue`). For a Pi connection's threads `auto` (or no
- * setting) is on like `on`; for its bots `auto` is compact on a local server only (`botPromptProfile`).
- */
-export type ToolCatalogueSwitch = 'auto' | 'on' | 'off'
 
 /**
  * Whether a Pi connection's threads get the catalogue: on unless its switch is `off`, on cloud and local servers alike,

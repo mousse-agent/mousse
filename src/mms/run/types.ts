@@ -103,6 +103,19 @@ export interface RunOutcome {
    */
   sentByAgent?: true
   agentHops?: number
+  /** The run on this computer that sent it. */
+  sentByRun?: string
+  /**
+   * Whether a webhook request started this run's work. Kept as the run starts, from the runs it comes from
+   * (`webhookRootToKeep`), or as another computer said of its agent's message (`RoutedAgentMark`). Absent on a run that
+   * comes from no other, or whose origin could not be read then.
+   */
+  webhookRooted?: boolean
+  /**
+   * The runs that sent the messages its settle notices are about (notices that waited together may be of several), or
+   * that started the background tasks a provider's continuation reports on.
+   */
+  noticeRuns?: string[]
   /**
    * The person sent it from another device, verified as this profile's own user in the owner's signed roster (a linked
    * phone's send through the remote bridge, source `remote`): the run holds `person` (`startedByPerson`) and roots a
@@ -186,12 +199,6 @@ export interface ProviderCheckpoint {
   nativeCutId?: string
   preambleHash?: string
 }
-
-/** Truth returned when opening a provider session before prompt assembly. */
-export type SessionOpenResult =
-  | { state: 'resumed'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
-  | { state: 'interrupted'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
-  | { state: 'fresh'; reason: 'no_session' | 'runtime_changed' | 'session_missing' | 'cleared' | 'head_diverged' }
 
 export interface AttemptRecord {
   attemptId: string
@@ -537,6 +544,8 @@ export interface AgentActor {
      * chain here (`chain` stays unset), so it is never sent on as another computer's chain id.
      */
     chain?: string
+    /** Whether a webhook request started the sender's work, as that computer said (`RoutedAgentMark.webhookRooted`). */
+    webhookRooted: boolean
   }
 }
 
@@ -657,12 +666,16 @@ export interface MonitorEventPayload {
   events: string[]
   /** Events left out of this notice because it was full. */
   droppedEvents?: number
+  /** Its time is nearly up: about how many minutes until it is stopped, unless the agent gives it more. */
+  minutesLeft?: number
   /** Set on its last notice. */
   end?: MonitorEnd
-  /** A background command's last output, on its end notice. */
+  /** A background command's last output, when its time is nearly up and on its end notice. */
   tail?: string
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn (after a Stop). */
   attention: 'needed' | 'none'
+  /** The run that started it: the turn its notice starts carries that run's work on. */
+  setByRun?: string
 }
 
 export function isMonitorEventRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {
@@ -686,6 +699,8 @@ export interface ThreadWakePayload {
   brief: string
   text: string
   attention: 'needed' | 'none'
+  /** The run that set it: the turn it starts carries that run's work on. */
+  setByRun?: string
 }
 
 export function isThreadWakeRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {

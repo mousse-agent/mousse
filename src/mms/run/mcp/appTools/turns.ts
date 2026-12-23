@@ -15,8 +15,6 @@ export class AppToolTurns {
   private readonly turns = new Map<string, AppToolTurn>()
   /** The latest turn token per thread, for a turn the runtime started itself (`continuation`). */
   private readonly lastToken = new Map<string, string>()
-  /** Monotonic turn count per thread, kept across continuations so two-turn confirmations require a fresh turn. */
-  private readonly lastSeq = new Map<string, number>()
 
   /**
    * Registers the run's turn with a fresh token, or, for a turn the runtime started on its own, with
@@ -25,13 +23,9 @@ export class AppToolTurns {
    */
   register(turn: Omit<AppToolTurn, 'turnToken'> & { turnToken?: string }, options: { continuation?: boolean } = {}): { turn: AppToolTurn; drop(): void } {
     const turnToken = turn.turnToken ?? (options.continuation ? this.lastToken.get(turn.threadId) : undefined) ?? mintTurnToken()
-    const previousSeq = this.lastSeq.get(turn.threadId)
-    const seq = options.continuation && previousSeq !== undefined ? previousSeq : (previousSeq ?? 0) + 1
-    const turnSeq = turn.turnSeq ?? seq
-    const registered: AppToolTurn = { ...turn, turnToken, turnSeq }
+    const registered: AppToolTurn = { ...turn, turnToken }
     this.turns.set(turn.runId, registered)
     this.lastToken.set(turn.threadId, turnToken)
-    this.lastSeq.set(turn.threadId, turnSeq)
     return {
       turn: registered,
       drop: () => {
@@ -56,20 +50,6 @@ export class AppToolTurns {
     return updated
   }
 
-  /**
-   * A spoken steer from the person joined this running turn: marks it spoken and advances `turnSeq` so a two-step
-   * verbal confirmation can complete after the person interrupts and confirms in the same run.
-   */
-  advanceSpokenTurn(runId: string): AppToolTurn | undefined {
-    const turn = this.turns.get(runId)
-    if (!turn) return undefined
-    const nextSeq = (this.lastSeq.get(turn.threadId) ?? turn.turnSeq ?? 0) + 1
-    this.lastSeq.set(turn.threadId, nextSeq)
-    const updated: AppToolTurn = { ...turn, spoken: true, turnSeq: nextSeq }
-    this.turns.set(runId, updated)
-    return updated
-  }
-
   /** The run's turn ended, however it ended (the executor's last word on it). */
   dropRun(runId: string): void {
     this.turns.delete(runId)
@@ -78,7 +58,6 @@ export class AppToolTurns {
   /** The thread was deleted: nothing of it stays. */
   forgetThread(threadId: string): void {
     this.lastToken.delete(threadId)
-    this.lastSeq.delete(threadId)
     for (const [runId, turn] of this.turns) if (turn.threadId === threadId) this.turns.delete(runId)
   }
 }

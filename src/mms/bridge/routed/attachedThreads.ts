@@ -120,10 +120,17 @@ interface Attachment {
   retries?: number
   /** The next attempt to attach again, while the thread is in view. */
   retry?: ReturnType<typeof setTimeout>
+  /**
+   * The computer said it serves this one while the stream was still held or being opened (`nodeOnline`). A refusal that
+   * arrives after that is older than it: the thread is attached once more instead of waiting to be told again.
+   */
+  servedAgain?: boolean
   /** The view may be older than the thread on its computer: its stream was lost, or is no longer fed. */
   stale?: boolean
   /** When the view was last known to hold everything the computer had (the stream caught up, or a record came live). */
   confirmedAt?: number
+  /** Its stream caught up, or failed, before: windows may have missed what changed in the thread's folder since. */
+  mayHaveMissed?: boolean
   /** Where the stream's last record was, to compare with where its computer says the stream is. */
   position?: { epoch: number; seq: number }
   /** A check that the stream reaches where its computer said it was. */
@@ -353,9 +360,12 @@ export class AttachedThreads {
    * may be out of date.
    */
   private retrySoon(attachment: Attachment, code?: string): void {
+    attachment.mayHaveMissed = true
     if (this.closed || attachment.dropped) return
     const kind = code === undefined ? undefined : computerFailureKindOfCode(code)
-    const waits = kind === 'offline' || kind === 'connecting' || kind === 'denied' || kind === 'update' || kind === 'not_used'
+    const outOfDate = kind === 'denied' && attachment.servedAgain
+    attachment.servedAgain = false
+    const waits = !outOfDate && (kind === 'offline' || kind === 'connecting' || kind === 'denied' || kind === 'update' || kind === 'not_used')
     if (waits || !this.focused(attachment)) {
       this.stopRetrying(attachment)
       this.tellFreshness(attachment)
@@ -415,6 +425,7 @@ export class AttachedThreads {
   private confirm(attachment: Attachment): void {
     if (attachment.replica || !attachment.handle) return
     attachment.confirmedAt = Date.now()
+    attachment.mayHaveMissed = true
     // Only a stream that caught up resets the wait: one that opens and fails again at once keeps backing off.
     attachment.retries = 0
     if (!attachment.stale) return
@@ -526,11 +537,15 @@ export class AttachedThreads {
     return attachment.attaching
   }
 
-  /** A session with `node` opened: the threads windows have in view there are attached again. */
+  /** A session with `node` opened, or it serves this computer again: the threads windows have in view there are attached again. */
   async nodeOnline(node: NodeId): Promise<void> {
-    for (const attachment of this.threads.values())
-      if (attachment.node === node && this.focused(attachment) && !attachment.handle)
-        await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
+    const waiting: Attachment[] = []
+    for (const attachment of this.threads.values()) {
+      if (attachment.node !== node || !this.focused(attachment)) continue
+      if (attachment.handle || attachment.attaching) attachment.servedAgain = true
+      else waiting.push(attachment)
+    }
+    for (const attachment of waiting) await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
   }
 
   // ------------------------------------------------------------------ the stream's records
@@ -712,7 +727,7 @@ export class AttachedThreads {
       case 'pullRequests.updated':
       case 'actions.updated':
       case 'workspace.updated':
-      case 'git.selectionChanged':
+      case 'files.changed':
       case 'thread.title-generation-failed':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
       // The whole picture, with the thread's id qualified; one too large to send says only that it changed
@@ -790,6 +805,13 @@ export class AttachedThreads {
       type: 'subagents.updated',
       data: qualifyRoutedEvent('subagents.updated', { parentThreadId: owner }, context)
     })
+    // So does what changed in its folder, and where that is. Not on the first open: a window opening the thread has just
+    // read it, and its computer says so once itself, as soon as it watches the folder (`MmsThreadSource`).
+    if (attachment.mayHaveMissed)
+      this.push(attachment, {
+        type: 'files.changed',
+        data: qualifyRoutedEvent('files.changed', { threadId: owner, changed: ['folder', 'files', 'git', 'search'] }, context)
+      })
   }
 
   // ------------------------------------------------------------------ snapshots

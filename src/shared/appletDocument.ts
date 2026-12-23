@@ -37,13 +37,16 @@ export const APPLET_EVENT_PREFIX = '__MOUSSE_APPLET_EVENT__'
  *
  * Backdrop: `transparent` (the app) leaves the page itself unpainted, so the chat or panel behind it shows through,
  * its theme surface or the acrylic window, as behind a reply. A standalone export keeps the opaque theme surface.
+ *
+ * Pictures: `webPictures` lets the page name `https:` pictures (`appletWebPictures`). The page's session answers those
+ * itself with bytes Mousse read, and refuses any other address, so the page still has no way to the web.
  */
 export function appletDocument(
   source: AppletSource,
   state?: unknown,
   appearance?: AppletAppearance,
   scrollPositions?: Array<{path:number[];top:number;left:number}>,
-  options: { transparent?: boolean } = {}
+  options: { transparent?: boolean; webPictures?: boolean } = {}
 ): string {
   const nonce = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(24)), (value) =>
     value.toString(16).padStart(2, '0')
@@ -52,7 +55,7 @@ export function appletDocument(
   const json = (value: unknown) => JSON.stringify(value ?? null).replace(/</g, '\\u003c')
   const script = source.js.replace(/<\/script/gi, '<\\/script')
   const css = source.css.replace(/<\/style/gi, '<\\/style')
-  const policy = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`
+  const policy = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:${options.webPictures ? ' https:' : ''}; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`
   return `<!doctype html><html${options.transparent ? ' data-mousse-backdrop="transparent"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>@layer mousse-applet-scrollbars;</style><style>${css}</style><style id="mousse-applet-host-style">${APPLET_HOST_STYLES}</style><script nonce="${nonce}">
 (()=>{
  for(const key of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport'])Object.defineProperty(window,key,{value:undefined,writable:false,configurable:false});

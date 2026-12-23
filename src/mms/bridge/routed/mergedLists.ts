@@ -226,7 +226,6 @@ function listsSnapshot(value: unknown): ListsSnapshot | undefined {
     threads: rows(value.threads, MAX_THREAD_ROWS) as unknown as ListsSnapshot['threads'],
     projects: rows(value.projects, MAX_PROJECT_ROWS) as unknown as ListsSnapshot['projects'],
     status: isRecord(value.status) ? (value.status as ListsSnapshot['status']) : {},
-    chats: []
   }
 }
 

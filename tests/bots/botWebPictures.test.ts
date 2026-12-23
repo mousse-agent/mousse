@@ -2,7 +2,8 @@
  * `bots.chat.webPicture` on the bot's computer: a real engine and `bots.db`, a real keep, the web scripted. The claim:
  * a window or another device gets a picture from the web only for an address a stored message of that bot, written by
  * the bot, shows as a picture; and nothing once the chat is cleared. Inputs, one case each: the bot's message showing
- * it; an address it does not show (or shows only as a link, or in code); the owner's message; another bot's message;
+ * it, in its words, in a gallery card or in an applet; an address it does not show (or shows only as a link, or in
+ * code); the owner's message; another bot's message;
  * a fetch that fails; the chat cleared before and during the read.
  */
 import { afterEach, describe, expect, it } from 'vitest'
@@ -12,6 +13,7 @@ import { WebPictures } from '../../src/mms/webPictures/WebPictures'
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 3)])
 const TOWER = 'https://upload.example/Tower_(1889).png'
+const MAP = 'https://maps.example/paris.png'
 
 let f: BotFixture | undefined
 afterEach(() => f?.close())
@@ -19,10 +21,14 @@ afterEach(() => f?.close())
 async function setUp(answer: () => Promise<Buffer> | Buffer = () => PNG) {
   const asked: string[] = []
   let pictures!: WebPictures
-  f = botFixture({ webPictures: () => pictures })
+  f = botFixture({
+    webPictures: () => pictures,
+    // The bot's one applet shows one picture; any other's source is gone.
+    applets: () => ({ webPictures: (_threadId, appletId) => { if (appletId !== 'map') throw new Error('gone'); return [MAP] } })
+  })
   pictures = new WebPictures({ folder: join(f.profile, 'web-pictures'), fetch: async (url) => { asked.push(url); return { bytes: await answer(), mimeType: 'image/png' } } })
   await f.bots.reconcileOnStartup()
-  return { f, asked }
+  return { f, asked, pictures }
 }
 
 const failure = async (promise: Promise<unknown>) => promise.then(() => 'ok', (error: { code?: string; details?: { reason?: string } }) => `${error.code}${error.details?.reason ? `:${error.details.reason}` : ''}`)
@@ -46,6 +52,42 @@ describe("a bot's pictures from the web", () => {
     const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
     expect(await failure(f.bots.service.webPicture(botId, message.id, TOWER, 0, 1024))).toBe('ok')
     expect(asked).toEqual([TOWER])
+  })
+
+  it('hands over one a gallery card or an applet on the message shows, and no other', async () => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: 'hi' })
+    const row = { botId, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Here.', chips: [], askId: null, error: null, activationId: null, clientRequestId: null }
+    const applet = (appletId: string) => ({ name: 'Map', path: '', applet: { threadId: 't1', reference: { appletId, revisionId: 'r1', title: 'Map' } } })
+    f.store.insertMessage({ ...row, id: 'card', cards: [{ type: 'gallery', files: [{ path: '/home/me/a.png' }, { path: TOWER }] }] } as never)
+    f.store.insertMessage({ ...row, id: 'applet', attachments: [applet('lost'), applet('map')] } as never)
+    const read = (id: string, src: string) => failure(f.bots.service.webPicture(botId, id, src, 0, 1024))
+    expect([await read('card', TOWER), await read('applet', MAP)]).toEqual(['ok', 'ok'])
+    expect([await read('card', MAP), await read('applet', TOWER), await read('applet', `${MAP}?typed=secret`)]).toEqual(Array(3).fill('image_not_found'))
+    expect(asked).toEqual([TOWER, MAP])
+  })
+
+  it('hands over one an HTML card shows, and no other address in it', async () => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: 'hi' })
+    const html = `<a href="https://pictures.example/page.png">the page</a><img src="${TOWER}" alt="Tower"><div style="background:url(${MAP})"></div><!-- <img src="https://pictures.example/old.png"> -->`
+    f.store.insertMessage({ botId, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Here.', chips: [], askId: null, error: null, activationId: null, clientRequestId: null, id: 'drawn', cards: [{ type: 'html', html }] } as never)
+    const read = (src: string) => failure(f.bots.service.webPicture(botId, 'drawn', src, 0, 1024))
+    expect([await read(TOWER), await read(MAP)]).toEqual(['ok', 'ok'])
+    expect([await read('https://pictures.example/page.png'), await read('https://pictures.example/old.png'), await read(`${TOWER}?typed=secret`)]).toEqual(Array(3).fill('image_not_found'))
+    expect(asked).toEqual([TOWER, MAP])
+  })
+
+  it("a cleared chat lets go of the copies its applets' threads kept too", async () => {
+    const { f, asked, pictures } = await setUp()
+    const { botId } = await createBot(f, { reply: 'hi' })
+    const scope = { kind: 'thread' as const, id: f.store.registry(botId)!.homeThreadId! }
+    await pictures.get(scope, MAP)
+    await pictures.get(scope, MAP)
+    expect(asked).toEqual([MAP])
+    await f.bots.service.chatClear(botId)
+    await pictures.get(scope, MAP)
+    expect(asked).toEqual([MAP, MAP])
   })
 
   it("refuses a picture in the owner's words, a message of another bot, and another bot's message here", async () => {

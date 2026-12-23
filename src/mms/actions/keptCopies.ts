@@ -347,14 +347,6 @@ async function recordKept(owner: string, top: string, operationType: KeepCopyOpe
   return { operationId, ref }
 }
 
-/** Keeps a commit that is already made (a snapshot of the files) as one of the owner's copies, under the same rules. */
-export async function keepExistingCommit(input: { owner: string; top: string; operationType: KeepCopyOperation; sha: string }): Promise<{ ref: string; windowMs: number }> {
-  const top = resolve(input.top)
-  await settleInterruptedKeeps(input.owner, top)
-  const { ref } = await recordKept(input.owner, top, input.operationType, input.sha)
-  return { ref, windowMs: keptCopyWindowMs(input.owner) }
-}
-
 // ---------------------------------------------------------------------------------------------------------
 // Keeping a copy
 

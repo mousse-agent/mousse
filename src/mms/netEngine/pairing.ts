@@ -6,6 +6,9 @@ import {
   directCode,
   isNetEngineWay,
   isSshParked,
+  type GrantWay,
+  type NetEngineEnded,
+  type NetEngineEndedWhy,
   type NetEngineWay,
   type NetEngineInviteApproval,
   type NetEngineDirectInvite,
@@ -14,22 +17,34 @@ import {
   type NetEngineInvite,
   type NetEngineLinkInvite,
   type NetEngineLinkJoin,
-  type NetEngineSshParked
+  type NetEngineSshParked,
+  type NetEngineUnpairedWhy
 } from '../../shared/netEngine/local'
 import type { EngineCaller } from '../net/contracts'
-import { helperAttempts, helperCode } from './helper/appChannel'
+import { grantName } from './access'
+import { helperAttempts, helperCode, helperWhy } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
-import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
-import { approvedHints, loopbackClass, offersRelay, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
+import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
+import { approvedHints, loopbackClass, ownerRoutes, pairbackRoutes, privateRoute, splitPairback } from './routes'
+import { allowedWays } from './deviceWays'
+import { grantRole } from './roles'
 import type { EngineSessions } from './sessions'
+import type { EngineConnection } from './session/transport'
 import {
+  ACCOUNT_PHONE,
+  accountReservation,
   computerReservation,
+  directionOf,
+  isPairedState,
   isServingState,
+  USED_AGAIN,
   type EngineLink,
+  type EnginePeerChange,
   type EnginePeerRow,
   type EnginePeerStore,
-  type EngineWays
+  type EngineWays,
+  type EngineWaysOff
 } from './store'
 import { LINK_KIND, pairingLink, readTicket, sendLink, type TicketFacts } from './ticket'
 import { parseRoute, routeClass } from '../../shared/netEngine/routes'
@@ -63,6 +78,8 @@ export type PairingStep =
   | 'grant-removed'
   /** Either: one direction's grant is journaled as revoking and no longer served, `grant.revoke_local` not sent. */
   | 'revoking'
+  /** Either: this computer uses the device no more (its row is `in`, `forgetting`), `peer.forget` not sent. */
+  | 'forgetting'
   /** Either: the other direction's level saved and `grant.add_connected` answered, its row not written. */
   | 'let-in'
 
@@ -74,10 +91,17 @@ export interface PairingPort {
   teardown(node: NodeId): void
   /** Ends only what this computer serves to `node` (its sessions here, their work); its own clients stay. */
   endServing?(node: NodeId): void
+  /** Ends what runs here for `node` at once; its connections stay, so it can still be told why. */
+  stopServing?(node: NodeId): void
+  /** Says to `node` what holds here now (`ended`: the pairing is removed), and waits a moment: whether it heard. */
+  told?(node: NodeId, ended?: boolean): Promise<boolean>
+  /** Lifts the owner's block of `node`: its owner pairs with it again. */
+  unblock?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
-  applyAccess?(node: NodeId, access: AccessPresetFields): void
-  /** Whether `endpoint` holds a grant from this computer's Mousse ID account (the helper never removes one here). */
-  fromAccount?(endpoint: string): boolean
+  /** `returning`: an automatic computer paired here before, which stays blocked with its settings, or at bots Off, if it was. */
+  applyAccess?(node: NodeId, access: AccessPresetFields, returning?: boolean): void
+  /** Whether the pairing `row` is this computer's Mousse ID account's (the helper never removes its grant here). */
+  fromAccount?(row: EnginePeerRow): boolean
   /** Grants were reconciled and committed: which rows are on the account (`source: 'account'`) may have changed. */
   grantsReconciled?(): void
   automaticComputers?(): boolean
@@ -85,13 +109,12 @@ export interface PairingPort {
   levelSaved?(node: NodeId): boolean
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
   copyAccess?(from: NodeId, to: NodeId): void
-  /**
-   * The role a grant made now takes (§8): for `node`'s level here, or for `access` when it is given (a device not
-   * known yet takes the default level).
-   */
-  grantRole?(node: NodeId | undefined, access?: AccessPresetFields): string
-  /** A row took a grant: its role follows the row's level (`EngineRoles.follow`). True once it does. */
-  followRole?(node: NodeId): Promise<boolean>
+  /** Gives `to` what every one of `from` allows, blocked when any of `from` or `blocks` is: the narrowest of each setting. */
+  mergeAccess?(from: readonly NodeId[], to: NodeId, blocks?: readonly NodeId[]): void
+  /** What `node` may do here now, for the role of a grant made for it (`grantRole`). */
+  accessNow?(node: NodeId): Pick<AccessPresetFields, 'work'>
+  /** A row took a grant. */
+  granted?(node: NodeId): void
   changed(): void
   /** A test stops this computer at `step` when this answers true. */
   crashAt?(step: PairingStep): boolean
@@ -100,8 +123,9 @@ export interface PairingPort {
    * leaves an open one's grant to its row and removes a removed one's.
    */
   sshRequest?(receipt: string): 'open' | 'done' | 'removed' | undefined
+  /** The owner removed this pairing (Remove alone, never a pairing that ends or is replaced on its own). */
+  ownerRemoved?(row: EnginePeerRow): void
   /** A removal finished (its grants gone, its peer forgotten): the SSH requests of that peer read `removed`. */
-  resetPolicy?(row: EnginePeerRow): void
   removed?(row: EnginePeerRow): Promise<void>
   /** Runs a removal's steps under the lock its SSH prepares take for `endpoint` (§3.6); unset runs them as they are. */
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
@@ -124,6 +148,8 @@ export interface JoinOptions {
   back?: boolean
 }
 
+/** How often one join is asked for while another connection to that computer takes its place (`askJoin`). */
+const JOIN_TRIES = 4
 /** The helper's join errors after which a Send link cannot finish: its pending link goes (§3.6, §5.3). */
 const LINK_ENDED = new Set([
   'attempts_exhausted',
@@ -135,6 +161,7 @@ const LINK_ENDED = new Set([
   'not_supported',
   'declined',
   'pairing_declined',
+  'cancelled',
   'no_route',
   'forgotten'
 ])
@@ -155,6 +182,9 @@ const LINK_TEXT: Record<string, string> = {
   not_supported: LINK_DAMAGED,
   forgotten: 'Removed while joining.'
 }
+
+/** The first wait before a joiner's last step is tried again (`advance`); each one after it doubles. */
+const CUT_OFF_RETRY_MS = 250
 
 /** A row added over SSH runs its own steps (1b §3.6): 1a's ceremony, pairback and recovery skip it. */
 const skipsCeremony = (row: EnginePeerRow): boolean => row.source === 'ssh'
@@ -200,8 +230,6 @@ export class EnginePairing {
   private readonly approvals = new Map<string, NetEngineInviteApproval>()
   /** The name each joiner gave in its approval, by invitation, for the row `enrolled` writes. */
   private readonly approvedNames = new Map<string, string>()
-  /** Pairings the other computer no longer accepts (`not_authorized`, `grant_revoked`), until they connect again. */
-  private readonly notAccepted = new Set<NodeId>()
   /** Pairings whose last dial failed on a certificate outside its validity window, until they connect again. */
   private readonly outsideWindow = new Set<NodeId>()
   /** Pairings whose SSH login failed in a way only the owner can fix (§1.4): nothing dials them on its own. */
@@ -213,12 +241,24 @@ export class EnginePairing {
    * beside an older pairing. Neither a start's recovery nor a pairing's steps send that join again meanwhile.
    */
   private readonly joinsWaiting = { rows: new Set<NodeId>(), journals: new Set<string>() }
+  /** The hosts of joins asked of the helper and not written yet, one entry for each. */
+  private readonly joiningHosts: string[] = []
   /** The session features each caller's app said in its last `hello` here, this run. */
   private readonly callerFeatures = new Map<NodeId, string[]>()
   /** Removals under way, so one runs at a time per pairing and a second Remove joins it. */
   private readonly removals = new Map<NodeId, Promise<void>>()
   private readonly waiters = new Set<() => void>()
   private readonly retries = new Map<NodeId, ReturnType<typeof setTimeout>>()
+  /** How many times in a row the last step of a joiner's pairing failed (`advance`). */
+  private readonly cutOff = new Map<NodeId, number>()
+  /** Removals and stopped directions the helper has not finished, each tried again at its time. */
+  private readonly endRetries = new Map<NodeId, ReturnType<typeof setTimeout>>()
+  /** Unfinished joins, each ended at the time its invitation ends. */
+  private readonly expiries = new Map<NodeId, ReturnType<typeof setTimeout>>()
+  /** Endpoints that refused a dial and are being asked once more (`checkRefusal`). */
+  private readonly checking = new Set<string>()
+  /** Removed devices being told so over a connection now, by endpoint. */
+  private readonly telling = new Map<string, { done: Promise<void>; hurry: AbortController }>()
   /** Send links this computer shows, by invitation: the code to read out and the tries left (§5.1). */
   private readonly linkInvites = new Map<string, NetEngineLinkInvite>()
   /**
@@ -228,7 +268,7 @@ export class EnginePairing {
   private readonly triesBefore = new Map<string, number>()
   /** Send link joins running here, by invitation: whether the helper waits for the code (§5.3). */
   private readonly linkJoins = new Map<string, NetEngineLinkJoin>()
-  /** Rows whose Send link did not finish and has no outcome to recover: "Pairing didn't finish" (§5.4). */
+  /** Rows whose join did not finish and has no outcome yet: "Pairing didn't finish" (§5.4). */
   private readonly unfinished = new Set<NodeId>()
   /** Pair with IP invitations this computer shows, by invitation (pair-with-IP design §4); never with their code. */
   private readonly directInvites = new Map<string, NetEngineDirectInvite>()
@@ -241,6 +281,8 @@ export class EnginePairing {
   private readonly openLinks = new Map<string, { uri: string; way?: NetEngineWay; expiresAt?: number }>()
   /** The code-free links that ended lately and why (`endedInvites`), oldest first. */
   private readonly endedLinks = new Map<string, string>()
+  /** Joins of this computer that ended without pairing, by the other computer's key, until read or tried again. */
+  private readonly notPaired = new Map<string, NetEngineEnded>()
   /** Invitations being made: each holds its place under the cap until its reply lands (or fails). */
   private reserving = 0
   /**
@@ -251,6 +293,8 @@ export class EnginePairing {
   /** Wakes at the next expiry of an open invitation, so Active invites drops it then. */
   private expiryTimer: ReturnType<typeof setTimeout> | undefined
   private accountRetryTimer: ReturnType<typeof setTimeout> | undefined
+  /** The next try to tell removed devices so (`tellOwed`). */
+  private tellTimer: ReturnType<typeof setTimeout> | undefined
   private accountRetryAttempts = 0
   private accountRetryHelper: EngineHelper | undefined
   /**
@@ -274,10 +318,13 @@ export class EnginePairing {
 
   stop(): void {
     this.stopped = true
-    for (const timer of this.retries.values()) clearTimeout(timer)
-    this.retries.clear()
+    for (const timers of [this.retries, this.endRetries, this.expiries]) {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
     clearTimeout(this.expiryTimer)
     this.expiryTimer = undefined
+    clearTimeout(this.tellTimer)
     this.clearAccountRetry()
     for (const wake of [...this.waiters]) wake()
   }
@@ -399,6 +446,17 @@ export class EnginePairing {
     while (this.endedLinks.size > ENDED_LINKS_KEPT) this.endedLinks.delete(this.endedLinks.keys().next().value!)
   }
 
+  /** The devices a join here ended without pairing, whose entry went with it. */
+  unpaired(): NetEngineEnded[] {
+    for (const endpoint of this.notPaired.keys()) if (this.port.peers.byEndpoint(endpoint)) this.notPaired.delete(endpoint)
+    return [...this.notPaired.values()]
+  }
+
+  /** The owner read how the join with `node` ended. */
+  dismissUnpaired(node: NodeId): void {
+    for (const [endpoint, item] of this.notPaired) if (item.node === node) this.notPaired.delete(endpoint)
+  }
+
   /** What Copy gives for an open invitation, for this computer's own windows only: its link, or its code. */
   inviteShare(invitation: string): { uri?: string; code?: string } {
     const link = this.openLinks.get(invitation)
@@ -477,7 +535,44 @@ export class EnginePairing {
     return this.unfinished.has(node)
   }
   accepted(node: NodeId): boolean {
-    return !this.notAccepted.has(node)
+    return !this.port.peers.get(node)?.notAccepted
+  }
+  /** Whether an unfinished join may still be continued: its invitation has not ended. */
+  linkValid(row: EnginePeerRow, now = Date.now()): boolean {
+    if (row.state === 'ssh_requested')
+      return ((row.ssh?.issuedAt ?? 0) + engineLimits().sshRequestMaxAgeSecs) * 1000 > now
+    if (!row.link && !row.ticket) return false
+    const expiresAt = row.link ? row.link.expiresAt : ticketExpiry(row.ticket)
+    return expiresAt === undefined || expiresAt * 1000 > now
+  }
+  /** The other computer refuses this one: kept on the row until a connection it accepts is up. */
+  private refused(node: NodeId): void {
+    if (this.port.peers.serving(node)?.notAccepted !== undefined) return
+    this.port.peers.advance(node, SERVING, { notAccepted: true })
+  }
+  /**
+   * A dial was refused. The other computer may have been between two grants when it was asked: it takes the account's
+   * away and gives the pairing its own back when this computer signs out. So it is asked once more, and only a second
+   * refusal counts. The helper stops trying after a refusal, so this is also what connects the two again.
+   */
+  private async checkRefusal(row: EnginePeerRow): Promise<void> {
+    const refusedRows = () =>
+      this.port.peers.all().filter((other) =>
+        other.endpoint === row.endpoint && isServingState(other.state) && directionOf(other) !== 'in' && !other.notAccepted)
+    if (this.checking.has(row.endpoint) || !refusedRows().length) return
+    this.checking.add(row.endpoint)
+    try {
+      await this.helper().dial(row.endpoint, row.localId)
+    } catch (error) {
+      if (!isRefusal(error)) return
+      for (const other of refusedRows()) this.refused(other.localId)
+      this.port.changed()
+    } finally {
+      this.checking.delete(row.endpoint)
+    }
+  }
+  private admitted(node: NodeId): void {
+    if (this.port.peers.serving(node)?.notAccepted) this.port.peers.advance(node, SERVING, { notAccepted: null })
   }
   /** Its last dial failed on a certificate outside its window: either computer's clock may be wrong. */
   certificateWindow(node: NodeId): boolean {
@@ -517,11 +612,9 @@ export class EnginePairing {
     attemptsLeft?: number
     ways?: NetEngineWay[]
   }> {
-    // The role is fixed in the invitation (§8.1): for a link, at the level picked with it, since it has no Allow; in
-    // person, at the default level until the Allow names its own. The way is the one the device may use to reach
-    // this computer: its grant allows that way only, until the owner changes it in its Routes.
-    const role = this.roleOf(undefined, kind === 'link' ? access : undefined)
-    const wayFields = { way, ...(role ? { role } : {}) }
+    // The way is the one the device comes in by to pair; once paired it may use every way this computer has on, except
+    // the ones turned off for it.
+    const wayFields = { way, role: grantRole(kind === 'link' ? access : undefined) }
     const ways = (answer: Record<string, unknown>): { ways: NetEngineWay[] } => {
       const listed = Array.isArray(answer.ways) ? answer.ways.filter(isNetEngineWay) : []
       return { ways: listed.length ? listed : [way] }
@@ -590,14 +683,12 @@ export class EnginePairing {
   /**
    * Pair with IP (pair-with-IP design §4): a kind-3 invitation for one way (`lan` or `tailnet`), with no ticket. It
    * shows the way's first address (the others under it), the code to read out, the tries left and the expiry. The
-   * role is the default level's until the Allow names its own, as for a QR code. The code is in this reply only: the
-   * status lists the invitation without it.
+   * code is in this reply only: the status lists the invitation without it.
    */
   async inviteDirect(way: 'lan' | 'tailnet'): Promise<NetEngineDirectInvite & { code: string }> {
     const helper = this.helper()
-    const role = this.roleOf(undefined)
     return this.inSlot(async () => {
-      const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
+      const answer = await helper.request('invite.create', { kind: 'direct', way, role: grantRole() })
       const shown: NetEngineDirectInvite = {
         invitation: String(answer.invitation),
         way,
@@ -696,9 +787,7 @@ export class EnginePairing {
   ): Promise<void> {
     if (approval && yes) this.approvedNames.set(approval.invitation, approval.name)
     const known = approval?.identity && yes ? this.keptRow(approval.identity, approval.invitation) : undefined
-    // The grant takes the role of the level picked (a computer known here keeps its own, unless Allow named one);
-    // read before the level is saved, so a helper that cannot take it refuses with nothing changed.
-    const role = yes ? this.roleOf(known?.localId, access) : undefined
+    const role = this.roleOf(known?.localId, access)
     if (approval && yes && access && this.port.applyAccess) {
       const node = known?.localId ?? this.port.peers.pendingAccess(approval.invitation)
       try {
@@ -713,7 +802,7 @@ export class EnginePairing {
       }
     }
     try {
-      await this.helper().request('approval.answer', { request, yes, ...(role ? { role } : {}) })
+      await this.helper().request('approval.answer', { request, yes, ...(yes ? { role } : {}) })
     } finally {
       this.approvals.delete(request)
       this.port.changed()
@@ -737,7 +826,7 @@ export class EnginePairing {
         details: { reason: 'answered' }
       })
     const known = yes && approval.identity ? peers.byEndpoint(approval.identity) : undefined
-    const role = yes ? this.roleOf(known?.localId, access) : undefined
+    const role = this.roleOf(known?.localId, access)
     if (yes)
       peers.addDirectChoice({
         request,
@@ -747,7 +836,7 @@ export class EnginePairing {
         ...(access ? { access } : {})
       })
     try {
-      await this.helper().request('approval.answer', { request, yes, ...(role ? { role } : {}) })
+      await this.helper().request('approval.answer', { request, yes, ...(yes ? { role } : {}) })
     } catch (error) {
       if (yes)
         try {
@@ -795,6 +884,7 @@ export class EnginePairing {
         { details: { reason: 'pairing_failed' } }
       )
     const { peers } = this.port
+    await this.settled(facts.host)
     // Connect approves the ticket's destinations (§1.3); the ticked routes of this computer go in pairback.
     const approved = approvedHints(facts.routes)
     const back = options.back !== false
@@ -843,20 +933,49 @@ export class EnginePairing {
     const waiting = row ? this.joinsWaiting.rows : this.joinsWaiting.journals
     const key = row ? row.localId : facts.invitation
     waiting.add(key)
+    this.joiningHosts.push(facts.host)
     try {
-      const joined = await helper
-        .request('join', joinFields(ticket, approved, came), engineLimits().joinDeadlineMs)
-        .catch((error) => {
+      const joined = await this.askJoin(joinFields(ticket, approved, came), () => !row || !!peers.serving(row.localId))
+        .catch(async (error) => {
           // Refused, or that host was removed here: nothing to resume. Any other failure keeps the journal, as the
           // host may have let this computer in before the answer was lost.
           if (!row && (isRefusal(error) || isForgotten(error))) peers.dropJournal(facts.invitation)
-          throw isForgotten(error) ? removedWhileJoining() : error
+          if (isForgotten(error)) throw removedWhileJoining()
+          const proven = row && (await this.joinFailed(row, error))
+          if (proven) return proven
+          throw error
         })
       return this.joined(row, facts, joined, share, back, approved, row ? undefined : serving?.localId)
     } finally {
       // Until the answer moved the row on: a join that failed is the steps' and the next start's to repeat.
       waiting.delete(key)
+      this.joiningHosts.splice(this.joiningHosts.indexOf(facts.host), 1)
     }
+  }
+
+  /**
+   * `join` at the helper, asked again when that computer's older pairing got in its way (`path_replaced`): the helper
+   * keeps one connection for each device, and its own try to reach that device again takes the join's place. Refused
+   * there, that try is not repeated. An answer lost with the connection may be a pairing made: `already` is that one.
+   */
+  private async askJoin(fields: Record<string, unknown>, wanted: () => boolean): Promise<Record<string, unknown>> {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        const answer = await this.helper().request('join', fields, engineLimits().joinDeadlineMs)
+        return tries > 1 ? { ...answer, already: false } : answer
+      } catch (error) {
+        if (helperCode(error) !== 'path_replaced' || tries >= JOIN_TRIES || this.stopped || this.crashed || !wanted()) throw error
+      }
+    }
+  }
+
+  /** Whether a new pairing with the device of `row` is being joined now. Pair with IP names no device before it ends. */
+  private joining(row: EnginePeerRow): boolean {
+    return (
+      this.joiningHosts.includes(row.endpoint) ||
+      this.linkJoining(row.localId) ||
+      [...this.directJoinList.values()].some((running) => !running.done && !running.error)
+    )
   }
 
   /**
@@ -878,19 +997,21 @@ export class EnginePairing {
     journaledOlder?: NodeId
   ): EnginePeerRow {
     this.at('join-replied')
+    if (row) this.unfinished.delete(row.localId)
     const identity = typeof joined.identity === 'string' ? joined.identity : facts.host
     const name = typeof joined.name === 'string' && joined.name ? joined.name : shortName(identity)
     const { peers } = this.port
     // The row this join wrote or found was removed while the join ran: the removal stands.
     const now = row && peers.get(row.localId)
     if (row && (!now || !isServingState(now.state))) throw removedWhileJoining()
-    // The pairing the join was journaled beside was removed (or replaced) while the join ran: the removal stands, and
-    // no row is written for a late answer.
-    if (journaledOlder && !peers.serving(journaledOlder)) {
+    // The pairing the join was journaled beside was removed here (or replaced) while the join ran: the removal stands,
+    // and no row is written for a late answer. One the other side ended is over for good: this ceremony's row is new.
+    const over = !!journaledOlder && !peers.serving(journaledOlder)
+    if (over && !peers.get(journaledOlder!)?.ended) {
       peers.dropJournal(facts.invitation)
       throw removedWhileJoining()
     }
-    const older = row ? undefined : journaledOlder ? peers.serving(journaledOlder) : peers.byEndpoint(identity)
+    const older = row ? undefined : journaledOlder && !over ? peers.serving(journaledOlder) : peers.byEndpoint(identity)
     const both = back !== false
     if (older && joined.already === true) {
       peers.dropJournal(facts.invitation)
@@ -948,6 +1069,9 @@ export class EnginePairing {
         replaced = true
       }
     }
+    // Its owner pairs with it again: a block from before ends, unless it is let in here already and this ceremony is
+    // only about using it.
+    if (both || saved.grant === '') this.port.unblock?.(saved.localId)
     this.helper().claim(identity)
     // The replaced pairing's connections belong to this row now.
     if (replaced) this.helper().reattach(identity, true)
@@ -956,15 +1080,85 @@ export class EnginePairing {
     return saved
   }
 
+  /**
+   * A join that failed. One the helper will never finish (declined, cancelled, used up, expired) leaves nothing: its row
+   * goes, unless the host admits this computer, which proves it let it in before the answer was lost (answered as the
+   * join's outcome then). Any other failure keeps the row as "Pairing didn't finish", tried again until its invitation
+   * ends.
+   */
+  private async joinFailed(row: EnginePeerRow, error: unknown): Promise<Record<string, unknown> | undefined> {
+    if (this.stopped || this.crashed) return undefined
+    const node = row.localId
+    const over = isRefusal(error) || isJoinEnded(error) || !this.linkValid(row)
+    if (!isRefusal(error)) {
+      const admitted = await this.helper().dial(row.endpoint, node).then(
+        () => true,
+        () => false
+      )
+      if (this.stopped || this.crashed) return undefined
+      if (admitted) return { identity: row.endpoint, name: row.name }
+    }
+    if (this.port.peers.get(node)?.state !== 'consented') return undefined
+    if (over) this.forgetUnpaired(node, helperCode(error))
+    if (this.port.peers.get(node)?.state === 'consented') {
+      this.unfinished.add(node)
+      this.endAtExpiry(node)
+      this.retryLater(node)
+    } else this.unfinished.delete(node)
+    this.port.changed()
+    return undefined
+  }
+
+  /**
+   * A join ended without pairing (`code`: the helper's reason): its row goes, or is the pairing the other side ended
+   * again. The page listed that row, so why it left is kept for it.
+   */
+  private forgetUnpaired(node: NodeId, code?: string): void {
+    const row = this.port.peers.get(node)
+    this.port.peers.forgetUnpaired(node)
+    if (row) {
+      this.notPaired.delete(row.endpoint)
+      this.notPaired.set(row.endpoint, { node, name: row.name, at: Date.now(), why: unpairedWhy(code) })
+      while (this.notPaired.size > ENDED_LINKS_KEPT) this.notPaired.delete(this.notPaired.keys().next().value!)
+    }
+    if (this.port.peers.get(node)?.state === 'removing') void this.endAgain(node)
+  }
+
+  /** An unfinished join is looked at again when its invitation ends, which ends it (`joinFailed`). */
+  private endAtExpiry(node: NodeId): void {
+    if (this.expiries.has(node) || this.stopped || this.crashed) return
+    const row = this.port.peers.get(node)
+    const expiresAt = row?.link ? row.link.expiresAt : ticketExpiry(row?.ticket)
+    if (expiresAt === undefined || expiresAt * 1000 <= Date.now()) return
+    const timer = setTimeout(
+      () => {
+        this.expiries.delete(node)
+        if (!this.stopped && !this.crashed) void this.advance(node)
+      },
+      Math.min(Math.max(0, expiresAt * 1000 - Date.now()) + 50, 2 ** 31 - 1)
+    )
+    timer.unref?.()
+    this.expiries.set(node, timer)
+  }
+
   /** Runs a pairing's next steps unless they run already; failures wait for the next connection or retry. */
   advance(node: NodeId): Promise<void> {
     const held = this.running.get(node)
     if (held) return held
     const run = this.steps(node)
+      .then(() => void this.cutOff.delete(node))
       .catch((error) => {
         if (this.crashed || this.stopped) return
-        if (isRefusal(error)) this.notAccepted.add(node)
-        this.retryLater(node)
+        if (isRefusal(error)) {
+          this.refused(node)
+          return this.retryLater(node)
+        }
+        // Both computers dial and settle their access right after the pairing, which can cut off its last step: that one
+        // is asked again soon, then less often.
+        const cuts = this.port.peers.get(node)?.state === 'granted' ? (this.cutOff.get(node) ?? 0) : undefined
+        if (cuts === undefined) return this.retryLater(node)
+        this.cutOff.set(node, cuts + 1)
+        this.retryLater(node, CUT_OFF_RETRY_MS * 2 ** Math.min(cuts, 10))
       })
       .finally(() => this.running.delete(node))
     this.running.set(node, run)
@@ -1002,9 +1196,13 @@ export class EnginePairing {
         // One way: Connect let nothing back in, so no grant is made and no pairback is sent. A grant this computer
         // gave the host before stays: then it is both ways, as it was.
         this.at('joined')
-        if (!peers.advance(node, ['joined'], { state: 'connected', oneWay: null, ways: row.grant === '' ? 'out' : null }))
+        if (!peers.advance(node, ['joined'], {
+          state: 'connected',
+          oneWay: null,
+          notAccepted: null,
+          ways: row.grant === '' ? 'out' : null
+        }))
           return
-        this.notAccepted.delete(node)
         this.port.changed()
         await this.dial(row).catch(() => undefined)
         return
@@ -1020,13 +1218,7 @@ export class EnginePairing {
       }
       if (row.state === 'granted') {
         this.at('granted')
-        // A grant the host held here already comes back with its own role: the ceremony goes on only once that role
-        // follows the row's level (pending on the row until then, and this step is tried again).
-        if (this.port.followRole && !(await this.port.followRole(node)))
-          throw new NetError('peer_offline', "Networking hasn't applied its access yet.", {
-            details: { reason: 'role_pending' }
-          })
-        this.alive()
+        this.port.granted?.(node)
         await this.waitOnline(node, engineLimits().pairbackDeadlineMs, () => this.dial(row))
         this.alive()
         // Its LAN routes, and only the ticked ones of the rest (§1.3).
@@ -1037,8 +1229,7 @@ export class EnginePairing {
         })
         this.alive()
         // Both ways now, whatever single direction the row had before.
-        peers.advance(node, ['granted'], { state: 'connected', ways: null })
-        this.notAccepted.delete(node)
+        peers.advance(node, ['granted'], { state: 'connected', ways: null, notAccepted: null })
         this.port.changed()
         return
       }
@@ -1085,19 +1276,15 @@ export class EnginePairing {
     // that fails stops this step (it is tried again later); it never goes on to take the old grant.
     for (const old of this.port.peers.inState('replaced'))
       if (old.endpoint === row.endpoint) await this.finishReplaced(old)
+    // So does the grant of the pairing the other side ended, whose row this one took up.
+    await this.finishOldGrant(row.localId)
     const role = this.roleOf(row.localId)
-    // The host may reach this computer over the ways the pairback offers it (sent once this grant is made), and the
-    // relays this computer's helper offers it.
     const fields = {
       identity: row.endpoint,
       name: row.name,
       ...(row.receipt ? { receipt: row.receipt } : {}),
-      ...(role ? { role } : {}),
-      ways: pairbackWays(
-        pairbackRoutes(this.helper().info, row.share ?? []),
-        // A helper without relays refuses the list: it offers none.
-        offersRelay(await this.helper().request('relay.list').catch(() => undefined))
-      )
+      role,
+      ways: allowedWays(row.waysOff)
     }
     let answer: Record<string, unknown>
     try {
@@ -1117,7 +1304,12 @@ export class EnginePairing {
    * ordinary caller proves the grant too.
    */
   private async rejoin(row: EnginePeerRow): Promise<void> {
-    if (!row.ticket) return
+    // Nothing to repeat: only the host's own word that it let this computer in continues it.
+    if (!row.ticket) {
+      const proven = await this.joinFailed(row, undefined)
+      if (proven) this.joined(this.port.peers.get(row.localId), { host: row.endpoint, invitation: row.receipt ?? '' }, proven)
+      return
+    }
     const facts = readTicket(row.ticket)
     let joined: Record<string, unknown>
     // Repeated as it came: a pasted ticket with the id the person confirmed, a scan as a scan. A pasted one is never
@@ -1127,21 +1319,18 @@ export class EnginePairing {
         ? { arrival: 'link' as const, ...(row.confirmed ? { confirmed: row.confirmed } : {}) }
         : undefined
     try {
-      joined = await this.helper().request(
-        'join',
+      joined = await this.askJoin(
         joinFields(row.ticket, row.approved ?? [], came),
-        engineLimits().joinDeadlineMs
+        () => !!this.port.peers.serving(row.localId)
       )
     } catch (error) {
-      if (isRefusal(error)) {
-        this.notAccepted.add(row.localId)
-        throw error
-      }
       // The host was removed here while the join ran: the removal stands, and nothing dials it.
       if (isForgotten(error)) throw removedWhileJoining()
+      this.alive()
       // The host may hold this computer's grant already: a dial it admits proves it.
-      await this.helper().dial(row.endpoint, row.localId)
-      joined = { identity: row.endpoint, name: row.name }
+      const proven = await this.joinFailed(row, error)
+      if (!proven) return
+      joined = proven
     }
     this.alive()
     this.joined(this.port.peers.get(row.localId), facts, joined)
@@ -1175,6 +1364,9 @@ export class EnginePairing {
         details: { reason: 'busy' }
       })
     const { peers } = this.port
+    await this.settled(facts.host)
+    if (this.linkJoins.has(facts.invitation))
+      throw new NetError('bad_request', 'This link is being joined already.', { details: { reason: 'busy' } })
     const known = this.linkRow(undefined, facts.host)
     const row = known
       ? peers.update(known.localId, { link })!
@@ -1203,20 +1395,18 @@ export class EnginePairing {
     this.port.changed()
     let answer: Record<string, unknown>
     try {
-      answer = await this.helper().request(
-        'join',
-        {
-          ticket: link.ticket,
-          arrival: 'link',
-          approved: link.approved
-        },
-        engineLimits().joinDeadlineMs
-      )
+      answer = await this.askJoin({ ticket: link.ticket, arrival: 'link', approved: link.approved }, () => {
+        const row = this.port.peers.get(node)
+        return !!row && (isServingState(row.state) || !!row.ended)
+      })
     } catch (error) {
       const code = helperCode(error)
       if (!this.crashed && !this.stopped) {
-        if (code && LINK_ENDED.has(code)) this.dropLink(node)
-        else if (this.port.peers.get(node)?.link?.pending) this.unfinished.add(node)
+        if (code && LINK_ENDED.has(code)) this.dropLink(node, code)
+        else if (this.port.peers.get(node)?.link?.pending) {
+          this.unfinished.add(node)
+          this.endAtExpiry(node)
+        }
       }
       if (code && (LINK_ENDED.has(code) || code in LINK_TEXT)) throw linkError(code)
       throw error
@@ -1248,16 +1438,18 @@ export class EnginePairing {
     this.at('join-replied')
     const { peers } = this.port
     const now = peers.get(node)
-    // Removed while joining, or a late completion of a row another ceremony replaced meanwhile: nothing is written.
-    if (!now || !isServingState(now.state)) throw new NetError('cancelled', 'Removed while joining.')
+    // Removed here while joining, or a late completion of a row another ceremony replaced meanwhile: nothing is written.
+    // A pairing the other side ended meanwhile is over for good: this ceremony's row is new.
+    const over = !!now && !isServingState(now.state)
+    if (!now || (over && !now.ended)) throw removedWhileJoining()
     const identity = typeof paired.identity === 'string' ? paired.identity : now.endpoint
     const name = typeof paired.name === 'string' && paired.name ? paired.name : shortName(identity)
     // The link was journaled beside an older pairing with that computer (one added over SSH too): this ceremony replaces
     // it with a fresh row in one write (rule 7), keeping only the routes the owner gave it. A pairing with only the other
     // direction gains this one instead, in place.
-    const older = now.state !== 'consented' && !(now.ways === 'in' && !now.source)
-    if (older) {
-      const fresh = peers.replaceWith(now.localId, {
+    const older = !over && now.state !== 'consented' && !(now.ways === 'in' && !now.source)
+    if (older || over) {
+      const fresh = peers.replaceWith(over ? undefined : now.localId, {
         state: 'joined',
         endpoint: identity,
         fingerprint: fingerprintOf(identity),
@@ -1272,7 +1464,8 @@ export class EnginePairing {
         ...(now.ssh ? { ssh: now.ssh } : {}),
         pairedAt: Date.now()
       })
-      this.retired(now)
+      if (over) this.port.unblock?.(fresh.localId)
+      else this.retired(now)
       this.unfinished.delete(node)
       void this.helper()
         .request('join.ack', { ticket_hash: link.ticketHash })
@@ -1300,8 +1493,12 @@ export class EnginePairing {
       link: null,
       // One way only while nothing lets that computer in here already (a row added over SSH, say).
       ways: link.oneWay && now.grant === '' ? 'out' : now.ways === 'out' ? null : (now.ways ?? null),
-      oneWay: link.oneWay ? true : null
+      oneWay: link.oneWay ? true : null,
+      // A new pairing starts with the ways it was made with, all of them on.
+      waysOff: null,
+      ...USED_AGAIN
     })!
+    if (!link.oneWay || saved.grant === '') this.port.unblock?.(node)
     this.unfinished.delete(node)
     void this.helper()
       .request('join.ack', { ticket_hash: link.ticketHash })
@@ -1338,9 +1535,12 @@ export class EnginePairing {
       return
     }
     const valid = link.expiresAt === undefined || link.expiresAt * 1000 > Date.now()
-    // A row added another way keeps nothing of a link that can no longer finish.
-    if (!valid && row.state !== 'consented') this.dropLink(row.localId)
-    else this.unfinished.add(row.localId)
+    // Nothing is left of a link that can no longer finish: a row it made goes, one added another way stays without it.
+    if (!valid) this.dropLink(row.localId)
+    else {
+      this.unfinished.add(row.localId)
+      this.endAtExpiry(row.localId)
+    }
     this.port.changed()
   }
 
@@ -1374,12 +1574,12 @@ export class EnginePairing {
   }
 
   /** The link's ending left nothing to pair: a row it made goes; a row there before keeps all but the link. */
-  private dropLink(node: NodeId): void {
+  private dropLink(node: NodeId, code?: string): void {
     const { peers } = this.port
     this.unfinished.delete(node)
     const row = peers.get(node)
     if (!row?.link) return
-    if (row.state === 'consented' && row.grant === '') peers.forgetUnpaired(node)
+    if (row.state === 'consented' && row.grant === '') this.forgetUnpaired(node, code)
     else peers.update(node, { link: null })
   }
 
@@ -1804,7 +2004,7 @@ export class EnginePairing {
       this.retired(added, grant)
       this.helper().claim(identity)
       this.helper().reattach(identity, true)
-      void this.port.followRole?.(row.localId)
+      this.port.granted?.(row.localId)
       this.port.changed()
     } else this.owe(identity, grant, name, invitation)
   }
@@ -1824,20 +2024,22 @@ export class EnginePairing {
     const account = projection?.account === true
     const binding = projection?.computerBinding
     let existing = peers.byEndpoint(identity)
-    // Never convert an explicit pairing or a phone into an automatic computer, even on a racing grant list.
-    if (existing && existing.computerBinding !== binding) return
-    if (peers.holdsGrant(grant, identity)) {
+    // Never convert an explicit pairing or a phone into an automatic computer, even on a racing grant list. The other
+    // way round it is a new pairing: made by hand now, it takes the place of the one the account made.
+    const byHand = !account && !!existing?.computerBinding
+    if (existing && existing.computerBinding !== binding && !byHand) return
+    if (peers.holdsGrant(grant, identity, account)) {
       const current = peers.byEndpoint(identity)
-      if (account && current?.grant === grant && !current.source) {
-        peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.phoneBots ? { phoneBots: 'pending' as const } : {}) })
+      if (account && current?.grant === grant && !current.source && !current.accountGrant) {
+        peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.deviceKind ? { deviceKind: 'phone' as const } : {}) })
         this.port.changed()
       }
       return
     }
-    const reservedFor = binding ? computerReservation(binding) :
+    const reservedFor = binding ? (peers.reserved(computerReservation(binding)) ? computerReservation(binding) : computerReservation(identity)) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     const access = binding
-      ? { ...accessPreset('work').fields, bots: 'off' as const }
+      ? { ...accessPreset('work').fields }
       : projection && { ...accessPreset(presetOfRole(projection.role)).fields }
     let older: EnginePeerRow | undefined
     // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
@@ -1863,8 +2065,14 @@ export class EnginePairing {
         letIn
           ? {
               grant,
-              ...(account && !existing.source ? { source: 'account' as const } : {}),
-              ...(projection?.phone && !existing.phoneBots ? { phoneBots: 'pending' as const } : {}),
+              // A phone paired by hand, whose own grant the account's took the place of, stays that: it is let in again
+              // by hand once the account lets it in no more (`accountLeft`).
+              ...(account && !existing.source
+                ? existing.grant || existing.regrant
+                  ? { accountGrant: ACCOUNT_PHONE, regrant: null }
+                  : { source: 'account' as const }
+                : {}),
+              ...(projection?.phone && !existing.deviceKind ? { deviceKind: 'phone' as const } : {}),
               // A computer this one only used now uses this one too.
               ...(existing.ways === 'out' ? { ways: null } : {})
             }
@@ -1872,9 +2080,10 @@ export class EnginePairing {
         reserved ? reservedFor : undefined
       )
       if (letIn) {
+        if (!account) this.port.unblock?.(existing.localId)
         if (existing.grant && existing.grant !== grant) this.port.teardown(existing.localId)
         this.helper().claim(identity)
-        void this.port.followRole?.(existing.localId)
+        this.port.granted?.(existing.localId)
         this.port.changed()
       }
       return
@@ -1884,11 +2093,13 @@ export class EnginePairing {
     if (access && reservedFor && (binding || !(held && this.port.levelSaved?.(held)))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access)
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access, !!held && !!binding)
       } catch {
         return
       }
     }
+    if (!older) this.forgetOwed(identity)
+    if (!older) this.accessBack(identity, reservedFor ? peers.reserved(reservedFor) : undefined, !!binding, account)
     // The row takes the id reserved with the owner's level in the same write: a stop before it leaves the
     // reservation for the next start's reconciliation. A replaced pairing is fenced in that write too, and the new row
     // keeps the routes the owner gave it (addresses, an SSH route), not its access.
@@ -1909,25 +2120,58 @@ export class EnginePairing {
       },
       reservedFor ? { reservedFor } : {}
     )
-    if (projection?.phone && !row.phoneBots) peers.update(row.localId, { phoneBots: 'pending' })
+    if (projection?.phone && !row.deviceKind) peers.update(row.localId, { deviceKind: 'phone' })
+    if (!account) this.port.unblock?.(row.localId)
     this.helper().claim(identity)
     if (older) {
       this.retired(older, grant)
       // The replaced pairing's connections belong to this row now.
       this.helper().reattach(identity, true)
     }
-    void this.port.followRole?.(row.localId)
+    this.port.granted?.(row.localId)
+    this.clearOld(row.localId)
     this.port.changed()
   }
 
-  /** The role a grant made now takes: its device's level's. */
-  private roleOf(node: NodeId | undefined, access?: AccessPresetFields): string | undefined {
-    return this.port.grantRole?.(node, access)
+  /**
+   * A device removed here that has not heard so is let in again: the helper's record of it, kept to reach it, goes. Its
+   * pairback, if it sends one, makes a new one.
+   */
+  forgetOwed(identity: string): void {
+    if (!this.port.peers.toldNext(identity)) return
+    void this.helper().request('peer.forget', { identity }).catch(() => undefined)
+  }
+
+  /**
+   * The device's last pairing was ended by the other side, and the row about to be written takes up what was kept of it:
+   * the access picked for it now (saved under `reserved`) goes there, else what it had stays. Let in by its owner it is
+   * not blocked. Let in by the Mousse ID account, which nobody here chose, it gets no more than either allows, and a
+   * block stays.
+   */
+  private accessBack(identity: string, reserved: NodeId | undefined, automatic: boolean, account: boolean): void {
+    const back = this.port.peers.endedRow(identity)
+    if (!back) return
+    const node = back.localId
+    if (automatic)
+      this.port.mergeAccess?.(reserved && !back.computerBinding ? [node, reserved] : [node], node, reserved ? [node, reserved] : [node])
+    else {
+      if (reserved && this.port.levelSaved?.(reserved)) this.port.copyAccess?.(reserved, node)
+      if (!account) this.port.unblock?.(node)
+    }
+  }
+
+  /** The role of a grant made now: for `access` when the owner picked it, else for what `node` may do here already. */
+  private roleOf(node: NodeId | undefined, access?: AccessPresetFields): string {
+    return grantRole(access ?? (node && this.port.accessNow?.(node)))
   }
 
   /**
    * Rows the host owes (§5.1 recovery: the app stopped between `enrolled` and its write): every live grant with no
    * row gets one. The helper keeps account grant IDs across restarts. Only a fresh explicit Allow takes a new ID.
+   *
+   * A list that was on its way while a device was paired or removed is older than that: it is read again. Or the pairing
+   * just made would take up the grant of the one before, which the helper no longer has, and nothing that device sends
+   * would be taken in.
    */
   private projection = Promise.resolve()
 
@@ -1947,10 +2191,12 @@ export class EnginePairing {
     retrying: boolean
   ): Promise<void> {
     if (this.port.helper() !== helper) return
-    const hasAccountRows = this.port.peers.all().some((row) => row.source === 'account')
+    const ofAccount = (row: EnginePeerRow): boolean => row.source === 'account' || row.accountGrant !== undefined
+    const hasAccountRows = this.port.peers.all().some(ofAccount)
     const accountStatus = hasAccountRows && !signedOut
       ? await helper.request('account.status').catch(() => undefined)
       : undefined
+    const held = this.heldGrants()
     const answer = await helper.request('grants.list')
     this.alive()
     if (this.port.helper() !== helper) return
@@ -1969,6 +2215,7 @@ export class EnginePairing {
         : undefined
     this.alive()
     if (this.port.helper() !== helper) return
+    if (this.heldGrants() !== held) return this.projectGrants(helper, accountsOnly, signedOut, retrying)
     const members = Array.isArray(directory?.members) ? directory.members.filter((member) => member && member.blocked !== true) : undefined
     // account.devices returns only { members } without state: require the same active snapshot before and after.
     const consistentActive = sameActiveStatus(accountStatus, statusAfter)
@@ -1988,25 +2235,32 @@ export class EnginePairing {
     const unlinked = signedOut || latestStatus?.state === 'signed_out'
     for (const row of this.port.peers.all()) {
       if (!isServingState(row.state) || !row.grant) continue
-      const removedAccount = row.source === 'account' && (unlinked ||
-        (!accountIdentities.has(row.endpoint) && present && !present.has(row.endpoint)))
+      // A phone that signed in again waits for Allow on the account, and is on its list meanwhile: paired by hand, it
+      // needs none.
+      const removedAccount = ofAccount(row) && (unlinked ||
+        (!accountIdentities.has(row.endpoint) && present && (!present.has(row.endpoint) || row.accountGrant === ACCOUNT_PHONE)))
       // Keep the row and its policy when the helper has not confirmed removal yet.
       // A changed binding (account, Plus endpoint id, or agreement key) replaces the row with default access.
       const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
       const rebound = Boolean(row.computerBinding && nextBinding && nextBinding !== row.computerBinding)
-      if (removedAccount || rebound) {
+      if (removedAccount && row.source !== 'account') this.accountLeft(row)
+      // Still signed in here, and the account lists that computer no more: it signed out there.
+      else if (removedAccount && !unlinked && row.computerBinding) this.endedByOther(row.localId, 'signed_out_there')
+      else if (removedAccount || rebound) {
+        // Its bots stay as they were picked: they are the device's, not this row's, and it may be back at once.
         this.port.teardown(row.localId)
-        this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
         this.port.changed()
       }
     }
-    const stillHasAccountRows = this.port.peers.all().some((row) => isServingState(row.state) && row.source === 'account')
+    const stillHasAccountRows = this.port.peers.all().some((row) => isServingState(row.state) && ofAccount(row))
     if (!signedOut && !accountsOnly && stillHasAccountRows && latestStatus?.state === 'off') {
       this.scheduleAccountRetry(helper, retrying)
     } else if (retrying || latestStatus?.state !== 'off' || !stillHasAccountRows) {
       this.clearAccountRetry()
     }
+    // Nothing is waited for from here to the last grant: the list stays as new as the rows it is laid on.
+    const removals: Array<Promise<unknown>> = []
     for (const grant of grants) {
       const computerBinding = automatic.get(grant.identity)
       if (grant.computer_binding !== undefined && (!computerBinding || grant.computer_binding !== computerBinding)) continue
@@ -2014,7 +2268,7 @@ export class EnginePairing {
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
       if (request === 'removed')
-        await this.helper().request('grant.remove', { grant: grant.grant }).catch(() => undefined)
+        removals.push(helper.request('grant.remove', { grant: grant.grant }).catch(() => undefined))
       if (request) continue
       // Nor is one whose request this computer no longer keeps while its SSH row still waits: the row settles it.
       if (
@@ -2040,6 +2294,9 @@ export class EnginePairing {
         continue
       }
       if (typeof grant.expires_at === 'number' && grant.expires_at <= now) continue
+      if (computerBinding && this.adopted(grant.identity, id, computerBinding, grants)) continue
+      // Removed here, or by that computer: the account still listing it makes it no device again.
+      if (computerBinding && this.port.peers.keptOut(grant.identity, computerBinding)) continue
       this.owe(
         grant.identity,
         String(grant.grant),
@@ -2053,6 +2310,55 @@ export class EnginePairing {
         }
       )
     }
+    await Promise.all(removals)
+  }
+
+  /** Which device holds which grant here now: two answers are the same only when no pairing was made or ended between. */
+  private heldGrants(): string {
+    return this.port.peers
+      .all()
+      .filter((row) => isServingState(row.state) && row.grant)
+      .map((row) => `${row.localId} ${row.grant}`)
+      .sort()
+      .join()
+  }
+
+  /**
+   * The account's grant took the place of the one a hand-made pairing was let in under (the helper keeps one per
+   * device): that pairing goes on under it, with the access its owner gave it. Only a pairing that held a grant of its
+   * own which the helper lists no more: a device this owner never let in, or stopped, is let in by nothing here. True
+   * when a hand-made pairing holds the account's grant now.
+   */
+  private adopted(identity: string, grant: string, binding: string, listed: Array<Record<string, unknown>>): boolean {
+    const { peers } = this.port
+    const row = peers.byEndpoint(identity)
+    if (!row || row.computerBinding || row.deviceKind || row.source === 'account' || (!row.grant && !row.regrant)) return false
+    if (row.grant === grant && row.accountGrant === binding) return true
+    if (row.state !== 'connected' && row.state !== 'awaiting_pairback' && row.state !== 'ssh_granted') return false
+    if (row.grant !== grant && listed.some((item) => String(item.grant) === row.grant)) return false
+    // A block kept for the account's own row of that computer is a block of this one.
+    const reservation = [computerReservation(identity), computerReservation(binding)].find((of) => peers.reserved(of))
+    const reserved = reservation && peers.reserved(reservation)
+    if (reserved) this.port.mergeAccess?.([row.localId], row.localId, [reserved])
+    if (row.grant !== grant) this.port.endServing?.(row.localId)
+    peers.updateReleasing(row.localId, { grant, accountGrant: binding, regrant: null }, reservation)
+    this.helper().claim(identity)
+    this.port.granted?.(row.localId)
+    this.port.changed()
+    return true
+  }
+
+  /**
+   * The account no longer lets in the device of a hand-made pairing, whose own grant went when the account's took its
+   * place: only what the account added goes. The pairing's own grant is made again (`finishRegrant`).
+   */
+  accountLeft(row: EnginePeerRow): void {
+    const { peers } = this.port
+    const node = row.localId
+    if (!peers.advance(node, SERVING, { grant: '', accountGrant: null, inUnused: null, regrant: true })) return
+    this.port.endServing?.(node)
+    this.port.changed()
+    void this.endAgain(node)
   }
 
   /**
@@ -2065,7 +2371,7 @@ export class EnginePairing {
     const row = peers.serving(caller.node)
     if (!row) throw new NetError('forbidden')
     if (row.computerBinding) throw new NetError('bad_request', 'Mousse ID manages both directions.')
-    if (row.phoneBots) throw new NetError('bad_request', 'A phone can only use this computer.')
+    if (row.deviceKind) throw new NetError('bad_request', 'A phone can only use this computer.')
     // A row only let in has no client of its own: the pairback is the other computer letting this one in too.
     if (row.state === 'connected' && row.ways !== 'in' && this.port.sessions.online(row.localId)) return
     this.at('pairback')
@@ -2098,7 +2404,7 @@ export class EnginePairing {
     await this.offer(row, split.offered)
     // Both ways from here: the helper holds its peer record now, so this computer may dial it.
     if (row.ways === 'in') {
-      peers.advance(row.localId, ['connected'], { ways: null })
+      peers.advance(row.localId, ['connected'], { ways: null, ...USED_AGAIN })
       this.port.changed()
     }
     await this.waitOnline(row.localId, engineLimits().pairbackDeadlineMs, () => this.dial(row))
@@ -2117,12 +2423,12 @@ export class EnginePairing {
     const fresh = offered.filter((route) => !known.includes(route))
     // A tailnet address is inside the owner's own tailnet: it is used at once, as a LAN one is, so a computer that
     // paired over Tailscale is reached back over Tailscale without a Use. Internet addresses and tunnels still wait.
-    let now = fresh.filter(tailnetRoute)
+    let now = row.waysOff?.tailnet ? [] : fresh.filter(tailnetRoute)
     let waiting = fresh.filter((route) => !now.includes(route))
     if (now.length) {
       const addresses = [...now, ...known]
       try {
-        await this.helper().request('peer.addresses.set', { identity: row.endpoint, routes: addresses })
+        await this.helper().request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, addresses) })
         peers.setAddresses(row.localId, addresses)
       } catch {
         // A helper that refuses them: they wait for Use like the others, and the pairback goes on.
@@ -2154,8 +2460,9 @@ export class EnginePairing {
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
   heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
     const row = this.port.peers.serving(node)
-    if (deviceKind === 'phone' && row && !row.computerBinding && !row.phoneBots)
-      this.port.peers.update(node, { phoneBots: 'pending' })
+    if (deviceKind === 'phone' && row && !row.computerBinding && !row.deviceKind)
+      this.port.peers.update(node, { deviceKind: 'phone' })
+    this.clearOld(node)
     this.callerFeatures.set(node, [...features])
     this.port.changed()
   }
@@ -2167,9 +2474,41 @@ export class EnginePairing {
 
   // ---------------------------------------------------------------- connections and recovery
 
+  /**
+   * The device is paired: what an earlier pairing with it left, made with a key that was lost since, goes. A block on
+   * one stays on a pairing the account made by itself, which nobody here allowed again.
+   */
+  private clearOld(node: NodeId): void {
+    const { peers } = this.port
+    const row = peers.serving(node)
+    if (!row || !isPairedState(row.state)) return
+    this.forgetOldRoutes(row)
+    const old = peers.rowsOfDevice(row).filter((other) => other.state === 'key_replaced' || other.state === 'ended')
+    if (!old.length) return
+    for (const { localId } of old) {
+      if (row.computerBinding) this.port.mergeAccess?.([node, localId], node)
+      peers.prune(localId)
+    }
+    this.port.changed()
+  }
+
+  /** The SSH routes kept to tell the device of an earlier removal go once it is paired again. */
+  private forgetOldRoutes(row: EnginePeerRow): void {
+    const { peers } = this.port
+    const rows = peers.all()
+    for (const old of rows) {
+      const route = old.ssh?.routeId
+      if (old.state !== 'removed' || old.endpoint !== row.endpoint || !route || old.telling !== undefined) continue
+      if (!rows.some((other) => other.state !== 'removed' && other.ssh?.routeId === route))
+        void this.port.helper()?.request('ssh.forget', { route_id: route }).catch(() => undefined)
+      peers.update(old.localId, { ssh: null })
+    }
+  }
+
   /** A client of a pairing is ready: waiters wake, and a pairing that owes its pairback sends it now. */
   clientReady(node: NodeId): void {
-    this.notAccepted.delete(node)
+    this.admitted(node)
+    this.clearOld(node)
     this.outsideWindow.delete(node)
     this.parked.delete(node)
     for (const wake of [...this.waiters]) wake()
@@ -2190,21 +2529,22 @@ export class EnginePairing {
    */
   async recover(): Promise<void> {
     const { peers } = this.port
-    for (const row of peers.inState('removing'))
-      await this.finishRemovalLocked(row).catch(() => undefined)
+    for (const row of peers.inState('removing')) await this.endAgain(row.localId)
     // A ceremony's replace a stop cut short: the old pairing's grant goes by id and its row is pruned.
-    for (const row of peers.inState('replaced')) await this.finishReplaced(row).catch(() => undefined)
+    for (const row of peers.inState('replaced')) await this.endAgain(row.localId)
     // A join sent beside an older pairing and not answered (a stop, a lost answer): asked again with its ticket.
     for (const pending of peers.journaledJoins())
       if (!this.joinsWaiting.journals.has(pending.invitation))
         await this.resumeJournal(pending).catch(() => undefined)
     // A direction the owner removed stays removed: its grant goes before any owed row could take it back.
-    for (const row of peers.all())
-      if (row.revoking) await this.finishRevoke(row).catch(() => undefined)
+    for (const row of peers.all()) if (row.revoking || row.forgetting || row.regrant) await this.endAgain(row.localId)
+    await this.mergeRows().catch(() => undefined)
     const reconciled = await this.reconcileGrants().then(
       () => true,
       () => false
     )
+    for (const row of peers.inState('connected')) this.clearOld(row.localId)
+    this.tellOwed()
     // Invitations end with the helper run that made them: once every owed row is written, no reserved id is waiting
     // for one. While a row may still be owed, its reserved id and level stay for the next try.
     if (reconciled)
@@ -2239,14 +2579,89 @@ export class EnginePairing {
     }
   }
 
-  /** A pairing step failed: it is tried again after `pairingRetryMs`, while this run lasts. */
-  private retryLater(node: NodeId): void {
+  /**
+   * Rows stored for one device become one: its hand-made pairing before the account's own, holding the grant the
+   * helper serves, with every direction, address and SSH route the rows had. What the device may do here is the
+   * narrowest its rows allowed, and a block on any of them stays.
+   */
+  private async mergeRows(): Promise<void> {
+    const { peers } = this.port
+    const groups = new Map<string, EnginePeerRow[]>()
+    for (const row of peers.all())
+      if (row.state === 'connected' || row.state === 'ssh_granted')
+        groups.set(row.endpoint, [...(groups.get(row.endpoint) ?? []), row])
+    if (![...groups.values()].some((rows) => rows.length > 1)) return
+    const listed = await this.helper().request('grants.list')
+    this.alive()
+    const grants = (Array.isArray(listed.grants) ? listed.grants : []) as Array<Record<string, unknown> | null>
+    for (const [endpoint, found] of groups) {
+      const rows = found.map((row) => peers.get(row.localId) ?? row).filter((row) => isServingState(row.state))
+      if (rows.length < 2) continue
+      const live = grants.find((grant) => grant?.identity === endpoint)
+      const serves = (row: EnginePeerRow): boolean => !!live && row.grant === String(live.grant)
+      const worth = (row: EnginePeerRow): number =>
+        (row.computerBinding ? 0 : 8) + (row.source === 'account' ? 0 : 4) + (serves(row) ? 2 : 0) + (row.state === 'connected' ? 1 : 0)
+      const [keep, ...others] = [...rows].sort((a, b) => worth(b) - worth(a) || a.pairedAt - b.pairedAt) as [
+        EnginePeerRow,
+        ...EnginePeerRow[]
+      ]
+      const holder = rows.find(serves)
+      const letIn = rows.filter((row) => row.grant !== '' && directionOf(row) !== 'out')
+      const using = rows.filter((row) => directionOf(row) !== 'in')
+      const ways: EngineWays | null = !letIn.length ? 'out' : !using.length ? 'in' : null
+      const binding = keep.source !== 'account' && holder && live?.source === 'account' ? (holder.computerBinding ?? holder.accountGrant ?? ACCOUNT_PHONE) : undefined
+      const routes = rows.map((row) => row.ssh).filter((ssh) => ssh?.routeId && !ssh.removed)
+      const list = (key: 'addresses' | 'approved' | 'offered'): string[] => [
+        ...new Set([keep, ...others].flatMap((row) => row[key] ?? []))
+      ]
+      const addresses = list('addresses')
+      const told = [keep, ...others].find((row) => row.reach)?.reach
+      const typed = [...new Set([keep, ...others].flatMap((row) => row.typed ?? []))]
+      const waysOff: EngineWaysOff = Object.assign({}, ...rows.map((row) => row.waysOff ?? {}))
+      this.port.mergeAccess?.(
+        (letIn.length ? letIn : [keep]).map((row) => row.localId),
+        keep.localId,
+        rows.map((row) => row.localId)
+      )
+      for (const row of others) this.port.teardown(row.localId)
+      // One added over SSH keeps being that only while it still has just the direction that made.
+      const plain = keep.source === 'ssh' && directionOf(keep) !== (ways ?? undefined)
+      peers.absorb(
+        others.map((row) => row.localId),
+        keep.localId,
+        {
+          grant: (holder ?? letIn[0])?.grant ?? '',
+          ...(keep.deviceKind ? {} : { ways: keep.source === 'ssh' && !plain ? null : ways }),
+          ...(plain ? { source: null } : {}),
+          ...(keep.source !== 'ssh' || plain || rows.some((row) => row.source !== 'ssh') ? { state: 'connected' as const } : {}),
+          ...(binding ? { accountGrant: binding } : {}),
+          ...(routes.length && !keep.ssh?.routeId ? { ssh: routes[0]! } : {}),
+          approved: list('approved').filter((route) => !addresses.includes(route)),
+          offered: list('offered').filter((route) => !addresses.includes(route)),
+          ...(told ? { reach: told } : {}),
+          typed,
+          waysOff,
+          ...(using.length ? USED_AGAIN : {}),
+          notAccepted: using.length && using.every((row) => row.notAccepted) ? true : null,
+          inUnused: holder?.inUnused ? true : null
+        },
+        addresses
+      )
+      this.helper().claim(endpoint)
+      this.helper().reattach(endpoint, true)
+      this.port.granted?.(keep.localId)
+    }
+    this.port.changed()
+  }
+
+  /** A pairing step failed: it is tried again after `ms`, at most `pairingRetryMs`, while this run lasts. */
+  private retryLater(node: NodeId, ms = Infinity): void {
     if (this.retries.has(node) || this.stopped || this.crashed) return
     const timer = setTimeout(() => {
       this.retries.delete(node)
       // A parked SSH login waits for the owner's Retry: a step that would dial it again does not run.
       if (!this.stopped && !this.crashed && !this.parked.has(node)) void this.advance(node)
-    }, engineLimits().pairingRetryMs)
+    }, Math.min(ms, engineLimits().pairingRetryMs))
     timer.unref?.()
     this.retries.set(node, timer)
   }
@@ -2375,7 +2790,11 @@ export class EnginePairing {
             typeof event.identity === 'string'
               ? this.port.peers.byEndpoint(event.identity)
               : undefined
-          if (!row) return
+          if (!row) {
+            const owed = typeof event.identity === 'string' ? this.port.peers.toldNext(event.identity) : undefined
+            if (owed && event.ev === 'dial.failed' && reason === 'not_authorized') void this.forgetTold(owed.localId).catch(() => undefined)
+            return
+          }
           // An SSH login only the owner can fix: the helper stops (`retry_ms` null), and so does this computer.
           if (event.ev === 'dial.failed' && event.retry_ms === null && isSshParked(reason)) {
             this.park(row.localId, reason)
@@ -2388,9 +2807,9 @@ export class EnginePairing {
             this.outsideWindow.add(row.localId)
             this.port.changed()
           }
-          if (reason !== 'not_authorized' && reason !== 'grant_revoked') return
-          this.notAccepted.add(row.localId)
-          this.port.changed()
+          // A closed connection says nothing yet: a grant also goes when a new pairing takes its place, or the account's
+          // does. The helper dials again by itself, and that dial is let in or refused.
+          if (event.ev === 'dial.failed' && (reason === 'not_authorized' || reason === 'grant_revoked')) void this.checkRefusal(row)
           return
         }
       }
@@ -2404,7 +2823,8 @@ export class EnginePairing {
   /**
    * Remove (§5.4): the row is `removing` first (from then on nothing is served to it), the pairing's work ends,
    * the helper removes the grant (journaled) and forgets the peer, and one transaction prunes the rows it left and
-   * makes the row a tombstone. Resolves once that committed; a failure leaves the row `removing`, still refused.
+   * makes the row a tombstone. Every pairing with that device goes the same way. Resolves once that committed, or once
+   * the helper could not take it yet: the row stays `removing`, still refused, and is tried again by itself.
    */
   // ---------------------------------------------------------------- replace (rule 7)
 
@@ -2420,12 +2840,11 @@ export class EnginePairing {
     const { peers } = this.port
     this.port.teardown(old.localId)
     this.callerFeatures.delete(old.localId)
-    this.notAccepted.delete(old.localId)
     this.parked.delete(old.localId)
     this.unfinished.delete(old.localId)
     this.port.changed()
     // A failure leaves the row `replaced`: the joiner's grant step finishes it first, and every start tries again.
-    void this.finishReplaced(peers.get(old.localId) ?? old, keepGrant).catch(() => undefined)
+    void this.finishReplaced(peers.get(old.localId) ?? old, keepGrant).catch(() => this.retryEnd(old.localId))
   }
 
   /**
@@ -2436,7 +2855,7 @@ export class EnginePairing {
   private async resumeJournal(pending: { invitation: string; older: NodeId; journal: Record<string, unknown> }): Promise<void> {
     const { peers } = this.port
     const ticket = typeof pending.journal.ticket === 'string' ? pending.journal.ticket : undefined
-    if (!ticket || !peers.serving(pending.older)) return peers.dropJournal(pending.invitation)
+    if (!ticket || !(peers.serving(pending.older) || peers.get(pending.older)?.ended)) return peers.dropJournal(pending.invitation)
     const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
     const approved = strings(pending.journal.approved)
     const share = strings(pending.journal.share)
@@ -2446,19 +2865,25 @@ export class EnginePairing {
         ? { arrival: 'link' as const, ...(typeof pending.journal.confirmed === 'string' ? { confirmed: pending.journal.confirmed } : {}) }
         : undefined
     const helper = this.helper()
+    const { host } = readTicket(ticket)
     let answer: Record<string, unknown>
+    this.joiningHosts.push(host)
     try {
-      answer = await helper.request('join', joinFields(ticket, approved, came), engineLimits().joinDeadlineMs)
+      answer = await this.askJoin(joinFields(ticket, approved, came), () => true)
     } catch (error) {
       // Only a final answer ends the journal (refused, the ticket used up or no good, or that host removed here); a
       // helper that failed for now is asked again at the next start, as the host may have let this computer in already.
-      if (isRefusal(error) || isJoinEnded(error)) peers.dropJournal(pending.invitation)
+      const expiresAt = ticketExpiry(ticket)
+      const expired = expiresAt !== undefined && expiresAt * 1000 <= Date.now()
+      if (isRefusal(error) || isJoinEnded(error) || expired) peers.dropJournal(pending.invitation)
       return
+    } finally {
+      this.joiningHosts.splice(this.joiningHosts.indexOf(host), 1)
     }
     this.alive()
     this.joined(
       undefined,
-      { host: readTicket(ticket).host, invitation: pending.invitation },
+      { host, invitation: pending.invitation },
       answer,
       share,
       back,
@@ -2492,7 +2917,8 @@ export class EnginePairing {
       if (peers.all().some((other) => other.localId !== row.localId && (other.grant === held || other.revoking === held)))
         continue
       try {
-        await this.helper().request('grant.remove', { grant: Number(held) })
+        // Only the grant: `grant.remove` takes the approvals kept for that device too, and those are the new pairing's.
+        await this.helper().request('grant.revoke_local', { grant: Number(held) })
       } catch (error) {
         if (helperCode(error) !== 'not_found') throw error
       }
@@ -2502,25 +2928,59 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  async remove(node: NodeId): Promise<void> {
+  /** `ask` is called right before the device is served nothing more: it refuses by throwing, and nothing has changed. */
+  async remove(node: NodeId, ask?: () => void): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     if (row.state === 'removed') return
-    // Made with this computer's old key: the new key's helper holds nothing of it (a grant or peer of the same
-    // computer it holds now is a new pairing's), so only the row goes here.
-    if (row.state === 'key_replaced') {
-      this.port.peers.prune(node)
+    // The other side ended it: only what was kept for the next pairing with that device is left.
+    if (row.state === 'ended') {
+      this.port.ownerRemoved?.(row)
+      peers.prune(node)
       this.port.changed()
       return
     }
-    if (row.state === 'replaced') return this.finishReplaced(row)
-    // A phone let in from the Mousse ID account is removed from the account, not here: nothing is started.
-    if (row.endpoint && this.port.fromAccount?.(row.endpoint)) throw managedByAccount()
+    // Made with this computer's old key: the new key's helper holds nothing of it (a grant or peer of the same
+    // computer it holds now is a new pairing's), so only the rows made with the old key go here.
+    if (row.state === 'key_replaced') {
+      for (const old of peers.rowsOfDevice(row)) {
+        if (old.state !== 'key_replaced') continue
+        this.port.ownerRemoved?.(old)
+        peers.prune(old.localId)
+      }
+      this.port.changed()
+      return
+    }
     const under = this.removals.get(node)
-    if (under) return under
-    const run = this.removing(node).finally(() => this.removals.delete(node))
-    this.removals.set(node, run)
+    if (under && !row.ended) {
+      // Another Remove or a replacement of this row runs, or failed and waits for its next try.
+      if (row.state === 'removing' || row.state === 'replaced') return under
+      // One direction or an old grant of it ends: the pairing itself is still there after that.
+      await under.catch(() => undefined)
+      return this.remove(node, ask)
+    }
+    if (row.state === 'removing' && row.ended) {
+      peers.update(node, { ended: null })
+      return this.endAgain(node)
+    }
+    // A phone let in from the Mousse ID account is removed from the account, not here: nothing is started. Paired by
+    // hand as well, it is no more from here on, so it is gone once the account lets it in no more.
+    if (row.accountGrant === ACCOUNT_PHONE) {
+      peers.update(node, { source: 'account', accountGrant: null })
+      this.port.changed()
+      throw managedByAccount()
+    }
+    if (this.port.fromAccount?.(row)) throw managedByAccount()
+    if (row.state === 'replaced') return this.endAgain(node)
+    // Every pairing with that device goes: none of them may come back as a second row of it.
+    const rows = peers.rowsOfDevice(row).filter((other) => other.localId === node || !this.port.fromAccount?.(other))
+    ask?.()
+    for (const other of rows) if (other.state === 'ended') peers.prune(other.localId)
+    const run = this.removing(rows.filter((other) => other.state !== 'replaced' && other.state !== 'ended')).finally(() => {
+      for (const { localId } of rows) if (this.removals.get(localId) === run) this.removals.delete(localId)
+    })
+    for (const { localId } of rows) this.removals.set(localId, run)
     return run
   }
 
@@ -2529,15 +2989,21 @@ export class EnginePairing {
    * here and keeps the peer record; `out` (this computer uses it) forgets the peer record and keeps the grant. A
    * pairing with only that direction, or one added over SSH, is removed whole.
    */
-  async removeDirection(node: NodeId, direction: EngineWays): Promise<void> {
+  async removeDirection(node: NodeId, direction: EngineWays, ask?: () => void): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
-    if (row.state === 'removed' || row.state === 'removing') return this.remove(node)
+    // It has only the other direction: this one ended already (there, a moment ago, say), and nothing else is asked for.
+    const only = directionOf(row)
+    if (only && only !== direction && isServingState(row.state)) return
     const both = row.state === 'connected' && !row.ways && row.grant !== '' && !row.source
-    if (!both) return this.remove(node)
+    if (!both) return this.remove(node, ask)
     const under = this.removals.get(node) ?? this.running.get(node)
-    if (under) await under.catch(() => undefined)
+    if (under) {
+      await under.catch(() => undefined)
+      return this.removeDirection(node, direction, ask)
+    }
+    ask?.()
     const run = (direction === 'in' ? this.endIn(row) : this.endOut(row)).finally(() =>
       this.removals.delete(node)
     )
@@ -2547,34 +3013,29 @@ export class EnginePairing {
 
   /** It no longer uses this computer: serving stops first, then the helper drops the grant (`grant.revoke_local`). */
   private async endIn(row: EnginePeerRow): Promise<void> {
-    const helper = this.helper()
     const { peers } = this.port
     const node = row.localId
     const grant = row.grant
     // From here nothing is served to it: no row holds the grant, and the row keeps it as revoking until the helper
     // has dropped it, so a stop in between finishes the removal at the next start.
-    if (!peers.advance(node, ['connected'], { grant: '', ways: 'out', revoking: grant })) return
-    this.port.endServing?.(node)
+    if (!peers.advance(node, ['connected'], { grant: '', ways: 'out', revoking: grant, inUnused: null })) return
+    this.port.stopServing?.(node)
     this.port.changed()
     this.at('revoking')
+    await this.port.told?.(node)
+    this.port.endServing?.(node)
     try {
-      await helper.request('grant.revoke_local', { grant: Number(grant) })
+      await this.finishRevoke(peers.get(node)!)
     } catch (error) {
-      // Still let in: the row says so again.
-      if (helperCode(error) !== 'not_found') {
-        peers.advance(node, ['connected'], { grant, ways: null, revoking: null })
-        this.port.changed()
-        if (helperCode(error) === 'managed_by_account') throw managedByAccount()
-        throw new NetError('peer_offline', "Couldn't remove; try again.", {
-          details: { reason: helperCode(error) ?? 'helper' }
-        })
-      }
+      if (helperCode(error) !== 'managed_by_account') return this.retryEnd(node)
+      // Still let in, by the account: the row says so again.
+      peers.advance(node, ['connected'], { grant, ways: null, revoking: null })
+      this.port.changed()
+      throw managedByAccount()
     }
-    peers.update(node, { revoking: null })
-    this.port.changed()
   }
 
-  /** A removed direction whose grant the helper may still hold (the app stopped in between): it goes now. */
+  /** The grant of a removed direction goes at the helper; the row keeps it as `revoking` until it has. */
   private async finishRevoke(row: EnginePeerRow): Promise<void> {
     const grant = row.revoking!
     try {
@@ -2587,48 +3048,308 @@ export class EnginePairing {
     this.port.changed()
   }
 
+  /**
+   * The grant `node` still has to lose, if any, goes. A new grant is made only after it: the helper keeps one for each
+   * device, and answers with the old one while it is there. One that is the Mousse ID account's by now is the
+   * account's to end.
+   */
+  async finishOldGrant(node: NodeId): Promise<void> {
+    const row = this.port.peers.get(node)
+    if (!row?.revoking) return
+    await this.finishRevoke(row).catch((error) => {
+      if (helperCode(error) !== 'managed_by_account') throw error
+      this.port.peers.update(node, { revoking: null })
+    })
+  }
+
   /** This computer no longer uses it: the helper forgets its peer record; it may still use this computer. */
   private async endOut(row: EnginePeerRow): Promise<void> {
-    const helper = this.helper()
-    const { peers } = this.port
     const node = row.localId
-    await helper.request('peer.forget', { identity: row.endpoint }).catch((error) => {
-      throw new NetError('peer_offline', "Couldn't remove; try again.", {
-        details: { reason: helperCode(error) ?? 'helper' }
-      })
+    if (!this.stopUsing(row, { stoppedUsing: true })) return
+    this.at('forgetting')
+    await this.port.told?.(node)
+    await this.closeOut(node)
+  }
+
+  /**
+   * The other computer stopped letting this one in: this computer's use of it ends here too, as if its owner had
+   * stopped it, but for who ended it.
+   */
+  endedThere(node: NodeId): void {
+    const row = this.port.peers.serving(node)
+    if (!row || row.state !== 'connected' || directionOf(row) || !row.grant || row.source) return
+    if (this.removals.has(node) || !this.stopUsing(row, { outEnded: 'there' })) return
+    const run = this.closeOut(node).finally(() => this.removals.delete(node))
+    this.removals.set(node, run)
+    void run.catch(() => undefined)
+  }
+
+  /**
+   * The other side ended the pairing (it said so, or the Mousse ID account lists it no more): what is left of it here
+   * goes, as at a Remove, and the row stays as `ended`. Written down at once; the rest runs once `after` settles, so an
+   * answer to what was heard still goes out.
+   */
+  endedByOther(node: NodeId, why: NetEngineEndedWhy, after: Promise<void> = Promise.resolve()): void {
+    const { peers } = this.port
+    const row = peers.serving(node)
+    if (!row || this.removals.has(node)) return
+    // Signing out ends what the account made. A removal ends every pairing with that device.
+    const nodes = (why === 'signed_out_there' ? [row] : peers.rowsOfDevice(row).filter((other) => isServingState(other.state))).map((other) => other.localId)
+    peers.markRemoving(nodes, { ended: { at: Date.now(), why } })
+    for (const other of nodes) {
+      this.parked.delete(other)
+      this.unfinished.delete(other)
+      this.port.stopServing?.(other)
+    }
+    this.port.changed()
+    for (const wake of [...this.waiters]) wake()
+    void after.then(async () => {
+      if (this.stopped || this.crashed) return
+      for (const other of nodes) await this.endAgain(other)
     })
-    peers.advance(node, ['connected'], {
+  }
+
+  /**
+   * Before a new pairing with `endpoint`: every removal of an earlier one under way here is done, or failed and waits
+   * for its next try, and nothing is being said to it about one: the new pairing doesn't wait for a device to hear of
+   * the old one's end.
+   */
+  async settled(endpoint: string): Promise<void> {
+    for (const row of this.port.peers.inState('removing')) if (row.endpoint === endpoint) await this.endAgain(row.localId)
+    const telling = this.telling.get(endpoint)
+    telling?.hurry.abort()
+    await telling?.done
+  }
+
+  /** The row uses the device no more, from this write on; its peer record goes next (`closeOut`), a start included. */
+  private stopUsing(row: EnginePeerRow, why: { stoppedUsing: true } | { outEnded: 'there' }): boolean {
+    const { peers } = this.port
+    const stopped = peers.advance(row.localId, ['connected'], {
       ways: 'in',
-      stoppedUsing: true,
+      forgetting: true,
+      stoppedUsing: null,
+      outEnded: null,
+      notAccepted: null,
       offered: null,
+      reach: null,
+      typed: null,
       approved: null,
       share: null,
-      link: null
+      link: null,
+      ...why
     })
-    peers.setAddresses(node, [])
-    helper.dropCallBack(row.endpoint)
+    if (!stopped) return false
+    peers.setAddresses(row.localId, [])
+    this.outsideWindow.delete(row.localId)
+    this.parked.delete(row.localId)
+    this.port.changed()
+    return true
+  }
+
+  private async closeOut(node: NodeId): Promise<void> {
+    const row = this.port.peers.serving(node)
+    if (!row) return
+    this.port.helper()?.dropCallBack(row.endpoint)
     this.port.sessions.closeClients(node, 'peer_forgotten')
-    this.notAccepted.delete(node)
-    this.outsideWindow.delete(node)
-    this.parked.delete(node)
+    await this.finishForget(row).catch(() => this.retryEnd(node))
+  }
+
+  /** The helper's peer record of a device this computer stopped using goes; the row says so until it has. */
+  private async finishForget(row: EnginePeerRow): Promise<void> {
+    const { peers } = this.port
+    // Another pairing with that device still uses it: the one record is that pairing's now.
+    const used = peers
+      .all()
+      .some((other) => other.localId !== row.localId && other.endpoint === row.endpoint && isServingState(other.state) && directionOf(other) !== 'in')
+    if (!used) await this.helper().request('peer.forget', { identity: row.endpoint })
+    const routeId = row.state === 'removed' ? row.ssh?.routeId : undefined
+    if (routeId) await this.helper().request('ssh.forget', { route_id: routeId }).catch(() => undefined)
+    this.alive()
+    peers.update(row.localId, { forgetting: null, ...(routeId ? { ssh: null } : {}) })
     this.port.changed()
   }
 
-  private async removing(node: NodeId): Promise<void> {
+  /** An end the helper could not take yet (a Remove, a stopped direction) is tried again by itself while this run lasts. */
+  private retryEnd(node: NodeId): void {
+    if (this.endRetries.has(node) || this.stopped || this.crashed) return
+    const timer = setTimeout(() => {
+      this.endRetries.delete(node)
+      // Without a helper, the next one's hello finishes it (`recover`).
+      if (!this.stopped && !this.crashed && this.port.helper()) void this.endAgain(node)
+    }, engineLimits().pairingRetryMs)
+    timer.unref?.()
+    this.endRetries.set(node, timer)
+  }
+
+  /** The rest of an end that was cut short, one at a time per pairing; it waits for its next try when it fails. */
+  private async endAgain(node: NodeId): Promise<void> {
+    const under = this.removals.get(node)
+    if (under) return under.catch(() => undefined)
+    const run = this.finishEnd(node)
+      .catch((error) => {
+        if (helperCode(error) !== 'managed_by_account' && !isManaged(error)) this.retryEnd(node)
+      })
+      .finally(() => {
+        if (this.removals.get(node) === run) this.removals.delete(node)
+      })
+    this.removals.set(node, run)
+    return run
+  }
+
+  private async finishEnd(node: NodeId): Promise<void> {
     const { peers } = this.port
-    peers.advance(node, SERVING, { state: 'removing' })
-    this.notAccepted.delete(node)
-    this.parked.delete(node)
+    let row = peers.get(node)
+    if (!row) return
+    if (row.state === 'removing') {
+      await this.finishRemovalLocked(row)
+      // A new pairing took the row up while that ran: the grant of the old one is still to go.
+      row = peers.serving(node)
+      if (!row) return
+    }
+    if (row.state === 'replaced') return this.finishReplaced(row)
+    await this.finishOldGrant(node)
+    if (row.forgetting) await this.finishForget(row)
+    if (row.regrant) await this.finishRegrant(node)
+  }
+
+  /**
+   * A hand-made pairing outlives the account's grant that stood in for its own: the device is let in again under a
+   * grant of the pairing's, at the access its owner set and over the ways it had. Never while the account still lets
+   * it in: the helper keeps one grant per device.
+   */
+  private async finishRegrant(node: NodeId): Promise<void> {
+    const { peers } = this.port
+    const row = peers.serving(node)
+    if (!row?.regrant) return
+    const helper = this.helper()
+    const listed = await helper.request('grants.list')
+    const held = (Array.isArray(listed.grants) ? (listed.grants as Array<Record<string, unknown>>) : []).find(
+      (grant) => grant?.identity === row.endpoint
+    )
+    if (held?.source === 'account') throw new NetError('peer_offline', "Networking hasn't applied it yet. Retrying.")
+    const role = this.roleOf(node)
+    // A grant has one way at least; one that is off is taken away again as it is listed.
+    const ways = allowedWays(row.waysOff)
+    const answer = held ?? (await helper.request('grant.add', {
+      identity: row.endpoint,
+      name: grantName(row.name, shortName(row.endpoint)),
+      role,
+      ways: ways.length ? ways : ['lan']
+    }))
+    this.alive()
+    if (typeof answer.grant !== 'number' && typeof answer.grant !== 'string') throw new NetError('internal', 'The helper named no grant.')
+    if (!peers.serving(node)?.regrant) return
+    peers.update(node, { grant: String(answer.grant), regrant: null })
+    helper.claim(row.endpoint)
+    this.port.granted?.(node)
     this.port.changed()
-    this.port.teardown(node)
+  }
+
+  // ---------------------------------------------------------------- telling a device it was removed
+
+  /** Dials every removed device that has not heard so; its connection says it (`tellRemoved`). */
+  private tellOwed(): void {
+    clearTimeout(this.tellTimer)
+    this.tellTimer = undefined
+    if (this.stopped || this.crashed) return
+    const owed = this.port.peers.owedTelling()
+    if (!owed.length) return
+    const helper = this.port.helper()
+    if (!helper) return
+    for (const row of this.addingOverSsh() ? [] : owed) {
+      if (this.telling.has(row.endpoint)) continue
+      void helper.dial(row.endpoint).catch((error) => {
+        // It lets this computer in no more, or the helper knows it no more: there is nothing left to end or to reach.
+        if (isRefusal(error) || helperCode(error) === 'no_peer') return this.forgetTold(row.localId).catch(() => undefined)
+        return undefined
+      })
+    }
+    this.tellTimer = setTimeout(() => this.tellOwed(), engineLimits().tellRemovedMs)
+    this.tellTimer.unref?.()
+  }
+
+  /** Whether `node` is a removed device that is still to hear of it, and is not paired again. */
+  private owesTelling(node: NodeId): boolean {
+    if (this.stopped || this.crashed || this.addingOverSsh()) return false
+    return this.port.peers.owedTelling().some((row) => row.localId === node)
+  }
+
+  /**
+   * A computer being added over SSH is known only once it answered, and may have made the new pairing before that: until
+   * then no device is told of an earlier removal, or that one could end the new pairing.
+   */
+  private addingOverSsh(): boolean {
+    return this.port.peers.inState('ssh_requested').length > 0
+  }
+
+  /**
+   * This computer's connection to a removed device that is still to hear of it: it is told, then forgotten. Undefined
+   * for any other connection. It rejects when the device did not hear, and the connection is tried again.
+   */
+  tellRemoved(connection: EngineConnection): Promise<void> | undefined {
+    const node = connection.peer
+    if (connection.direction !== 'outbound' || !this.owesTelling(node)) return undefined
+    const endpoint = this.port.peers.get(node)!.endpoint
+    const hurry = new AbortController()
+    const run = this.port.sessions.sayRemoved(connection, () => this.owesTelling(node), hurry.signal).then(async (heard) => {
+      if (!heard) throw new NetError('peer_offline')
+      await this.forgetTold(node)
+    })
+    const telling = { done: run.catch(() => undefined), hurry }
+    this.telling.set(endpoint, telling)
+    void telling.done.then(() => {
+      if (this.telling.get(endpoint) === telling) this.telling.delete(endpoint)
+    })
+    return run
+  }
+
+  /**
+   * The removed device heard (or refuses this computer). Written down at once, so nothing dials it again; what was kept
+   * to reach it goes after, at the next try or start when the helper can't now (`forgetting`).
+   */
+  private async forgetTold(node: NodeId): Promise<void> {
+    if (!this.owesTelling(node)) return
+    this.port.peers.update(node, { telling: null, forgetting: true })
+    await this.removals.get(node)?.catch(() => undefined)
+    await this.endAgain(node)
+  }
+
+  private async removing(rows: EnginePeerRow[]): Promise<void> {
+    const { peers } = this.port
+    // Only a device this computer uses can be reached to hear it later: one that only used this one finds itself refused.
+    const owed = rows
+      .filter((row) => directionOf(row) !== 'in' && isPairedState(row.state) && row.state !== 'awaiting_pairback')
+      .map((row) => row.localId)
+    peers.markRemoving(rows.map((row) => row.localId), { telling: owed })
+    for (const { localId } of rows) {
+      this.parked.delete(localId)
+      this.port.stopServing?.(localId)
+    }
+    this.port.changed()
     // A step that waits for a connection stops now; one waiting on the helper (`grant.add`, say) ends first, so
     // the grant it made is there to revoke and it writes nothing after.
     for (const wake of [...this.waiters]) wake()
     this.at('removing')
-    await this.running.get(node)?.catch(() => undefined)
+    if (this.port.told)
+      await Promise.all(
+        rows.map(async (row) => {
+          if (await this.port.told!(row.localId, true)) peers.update(row.localId, { telling: null })
+        })
+      )
+    for (const { localId } of rows) this.port.teardown(localId)
+    for (const { localId } of rows) await this.running.get(localId)?.catch(() => undefined)
+    this.alive()
     // A prepare of that computer running now ends first (it sees the row `removing` and records nothing more); its
     // grant is then there to remove.
-    await this.finishRemovalLocked(peers.get(node)!)
+    for (const { localId } of rows)
+      try {
+        await this.finishRemovalLocked(peers.get(localId)!)
+      } catch (error) {
+        if (isManaged(error)) throw error
+        this.alive()
+        this.retryEnd(localId)
+      }
+    this.tellOwed()
   }
 
   /** Steps 2 and 3 under the lock the SSH prepares of that computer take (§3.6). */
@@ -2642,9 +3363,16 @@ export class EnginePairing {
   /** Steps 2 and 3 of a removal; a replay that finds the grant or the peer gone already carries on. */
   private async finishRemoval(row: EnginePeerRow): Promise<void> {
     if (row.state !== 'removing') return
+    const { peers } = this.port
+    // The device was paired again meanwhile, under this row or beside it: what the new pairing holds is not touched.
+    const over = (): boolean => peers.get(row.localId)?.state !== 'removing'
+    const again = (): EnginePeerRow[] => peers.all().filter((other) => other.endpoint === row.endpoint && isServingState(other.state))
     this.port.teardown(row.localId)
     const helper = this.port.helper()
     if (!helper) throw new NetError('peer_offline', "Couldn't remove; try again.")
+    // Removing its grant, or forgetting it, makes the helper drop a join with that device: one that is no part of this
+    // removal runs on, and takes this row up or fails first.
+    if ((row.ended || again().length) && this.joining(row)) throw new NetError('peer_offline', "Couldn't remove; try again.")
     if (row.invitation && row.state === 'removing' && row.ticket)
       await helper.request('join.cancel', { invitation: row.invitation }).catch(() => undefined)
     if (row.link?.pending)
@@ -2654,20 +3382,32 @@ export class EnginePairing {
     this.unfinished.delete(row.localId)
     try {
       // The row's grant, and any other this computer made for that endpoint (a `grant.add` whose answer the
-      // removal overtook): none may outlive the removal and bring the pairing back.
+      // removal overtook): none may outlive the removal and bring the pairing back. Not one a new pairing with that
+      // device holds.
       const grants = new Set<number>()
+      const listed = await helper.request('grants.list')
+      if (over()) return
       for (const held of [row.grant, row.revoking ?? ''])
         if (held !== '' && Number.isSafeInteger(Number(held))) grants.add(Number(held))
-      const listed = await helper.request('grants.list')
-      for (const grant of Array.isArray(listed.grants) ? listed.grants : [])
-        if (grant && grant.identity === row.endpoint && Number.isSafeInteger(Number(grant.grant)))
-          grants.add(Number(grant.grant))
-      for (const grant of grants) await helper.request('grant.remove', { grant })
+      const newer = again().map((other) => other.grant)
+      for (const grant of Array.isArray(listed.grants) ? listed.grants : []) {
+        if (!grant || grant.identity !== row.endpoint || !Number.isSafeInteger(Number(grant.grant))) continue
+        // The Mousse ID account's grant is the account's to end. The device it lets in gets no row here again.
+        if (grant.source === 'account' && !this.port.fromAccount?.(row)) {
+          grants.delete(Number(grant.grant))
+          if (typeof grant.computer_binding === 'string' && row.ended?.why !== 'signed_out_there')
+            this.port.peers.update(row.localId, { keptOut: grant.computer_binding })
+        } else if (newer.includes(String(grant.grant)) || this.enrolling(grant.receipt, row)) grants.delete(Number(grant.grant))
+        else grants.add(Number(grant.grant))
+      }
+      // `grant.remove` takes the approvals kept for that device too, and those are a new pairing's when it uses it.
+      for (const grant of grants)
+        await helper.request(again().some((other) => directionOf(other) !== 'in') ? 'grant.revoke_local' : 'grant.remove', { grant })
     } catch (error) {
       // Its grant comes from the Mousse ID account: the helper never removes it here. The row is what it was, never
       // left `removing`.
       if (helperCode(error) === 'managed_by_account') {
-        this.port.peers.advance(row.localId, ['removing'], { state: 'connected' })
+        this.port.peers.advance(row.localId, ['removing'], { state: row.retired ? 'key_replaced' : 'connected' })
         this.port.changed()
         throw managedByAccount()
       }
@@ -2676,17 +3416,32 @@ export class EnginePairing {
       })
     }
     this.at('grant-removed')
-    // An SSH add B never answered knows B only by its request (`ssh:<id>`): the helper holds no peer for it.
-    if (row.endpoint && !row.endpoint.startsWith('ssh:'))
-      await helper.request('peer.forget', { identity: row.endpoint })
-    // A: the SSH route it kept for the other computer goes too (its config and pin).
-    if (row.ssh?.routeId)
-      await helper.request('ssh.forget', { route_id: row.ssh.routeId }).catch(() => undefined)
+    if (over()) return
+    // A device still to be told it was removed stays known to the helper until it was (`tellOwed`).
+    if (peers.get(row.localId)?.telling === undefined) {
+      const used = again().some((other) => directionOf(other) !== 'in')
+      // An SSH add B never answered knows B only by its request (`ssh:<id>`): the helper holds no peer for it.
+      if (row.endpoint && !row.endpoint.startsWith('ssh:') && !used) await helper.request('peer.forget', { identity: row.endpoint })
+      // A: the SSH route it kept for the other computer goes too (its config and pin).
+      if (row.ssh?.routeId)
+        await helper.request('ssh.forget', { route_id: row.ssh.routeId }).catch(() => undefined)
+    }
     await this.port.removed?.(row)
-    this.port.resetPolicy?.(row)
     this.alive()
-    this.port.peers.prune(row.localId)
+    if (over()) return
+    // Read again: a Remove here since then keeps nothing of it.
+    if (peers.get(row.localId)?.ended) peers.endRow(row.localId)
+    else {
+      this.port.ownerRemoved?.(row)
+      peers.prune(row.localId)
+    }
     this.port.changed()
+  }
+
+  /** Whether a grant with `receipt` is a new pairing's, let in here a moment ago, whose row is still to be written. */
+  private enrolling(receipt: unknown, removed: EnginePeerRow): boolean {
+    if (typeof receipt !== 'string' || receipt === removed.receipt || receipt === removed.invitation) return false
+    return this.approvedNames.has(receipt) || this.linkInvites.has(receipt) || this.directInvites.has(receipt)
   }
 
   // ---------------------------------------------------------------- helpers
@@ -2776,11 +3531,24 @@ const isJoinEnded = (error: unknown): boolean => {
   return code !== undefined && code !== 'no_route' && LINK_ENDED.has(code)
 }
 
+/** Why a join ended without pairing, by the helper's code; without one, its link had ended. */
+const unpairedWhy = (code: string | undefined): NetEngineUnpairedWhy =>
+  code === 'declined' || code === 'pairing_declined' ? 'declined' : code === 'no_route' ? 'not_reached' : 'link_over'
+
 const removedWhileJoining = (): NetError => new NetError('cancelled', 'Removed while joining.')
 
 const DIRECT_STEPS: readonly NetEngineDirectStep[] = ['connecting', 'checking_code', 'awaiting_approval', 'reconnecting']
 const isDirectStep = (value: unknown): value is NetEngineDirectStep =>
   (DIRECT_STEPS as readonly unknown[]).includes(value)
+
+/** When a stored ticket's invitation ends, in seconds since 1970; undefined when it names none or can't be read. */
+function ticketExpiry(ticket: string | undefined): number | undefined {
+  try {
+    return ticket ? readTicket(ticket).expiresAt : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * A row this computer had with the host before Connect: one it only used turns both ways when "Also let" is ticked;
@@ -2790,17 +3558,20 @@ const isDirectStep = (value: unknown): value is NetEngineDirectStep =>
 function joinWays(
   row: EnginePeerRow,
   back: boolean
-): { ways?: EnginePeerRow['ways'] | null; oneWay: true | null; stoppedUsing: null } {
-  if (back) return { oneWay: null, stoppedUsing: null, ...(row.ways === 'out' ? { ways: null } : {}) }
-  return { oneWay: true, stoppedUsing: null, ...(!row.ways && row.grant === '' ? { ways: 'out' as const } : {}) }
+): Pick<EnginePeerChange, 'ways' | 'oneWay' | 'waysOff'> & typeof USED_AGAIN {
+  // The ways it is joined over are on again, whatever was turned off before.
+  if (back) return { oneWay: null, waysOff: null, ...USED_AGAIN, ...(row.ways === 'out' ? { ways: null } : {}) }
+  return { oneWay: true, waysOff: null, ...USED_AGAIN, ...(!row.ways && row.grant === '' ? { ways: 'out' as const } : {}) }
 }
 
 /**
  * The other computer refuses this one (it removed it, or never let it in). A route it refuses for this computer
- * (`route_not_allowed`) is not that: the next route may work.
+ * (`route_not_allowed`) is not that: the next route may work. A refused join is named by its code; a refused dial is
+ * `unreachable` to the helper like any other that failed, and only its `why` tells it apart.
  */
 export function isRefusal(error: unknown): boolean {
-  const code = helperCode(error)
+  const named = helperCode(error)
+  const code = named === 'unreachable' ? helperWhy(error) : named
   return code === 'not_authorized' || code === 'grant_revoked' || code === 'pairing_declined'
 }
 
@@ -2819,6 +3590,9 @@ function joinFields(
     ...(approved.length ? { approved: [...approved] } : {})
   }
 }
+
+const isManaged = (error: unknown): boolean =>
+  (error as { details?: { reason?: unknown } } | undefined)?.details?.reason === 'managed_by_account'
 
 /** Remove refused for a phone let in from the Mousse ID account (`managed_by_account`). */
 function managedByAccount(): NetError {

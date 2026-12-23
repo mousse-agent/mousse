@@ -10,8 +10,7 @@ export type {
   EnrollmentGatewayOptions,
   EnrollmentQuarantineOptions,
   GatewayNormalSession,
-  GatewayNormalContext,
-  SpaceJoinAdmissionPort
+  GatewayNormalContext
 } from './quarantine'
 export { AuthorityTransferDelivery } from './authorityTransfer'
 export type {

@@ -302,20 +302,6 @@ function readParts(message: UIMessage, math: boolean): SearchablePart[] {
   return result;
 }
 
-/**
- * Every occurrence of `query` in the thread, in reading order. The search is
- * case-insensitive, runs inside one block at a time (never across a paragraph,
- * cell or code block) and does not overlap itself. It reads every message it
- * needs at once; the find bar reads them in slices through its own `FindIndex`.
- */
-export function buildFindIndex(
-  turns: readonly FindTurn[],
-  query: string,
-  options: { math?: boolean; cap?: number } = {},
-): FindMatch[] {
-  return (options.math ? sharedIndexes.math : sharedIndexes.plain).search(turns, query, { cap: options.cap }).matches;
-}
-
 export function identityOf(match: FindMatch): MatchIdentity {
   return {
     messageId: match.messageId,

@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
-import { RedoService } from '../src/mms/actions/RedoService'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { waitAcquireExecutionLease, releaseExecutionLeaseHandle } from '../src/mms/queue/ThreadExecutionLease'
 import { actionOptions, git, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -34,7 +33,7 @@ describe('Git foundation merge-aware compensation', () => {
     expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(merged)
     expect(git(f.repo, 'rev-parse', `${undo.endSha}^{tree}`)).toBe(git(f.repo, 'rev-parse', `${f.baseSha}^{tree}`))
     expect(git(f.repo, 'status', '--porcelain')).toBe('M value.txt')
-    const redo = await pressed('Redo', () => new RedoService(f.thread).redoLatest('main', f.repo))
+    const redo = await pressed('Redo', () => new UndoService(f.thread).undoLatest('main', f.repo, undefined, undefined, undefined, 'redo'))
     expect(f.read(f.repo)).toBe('child second\n')
     expect(git(f.repo, 'rev-parse', `${redo.endSha}^{tree}`)).toBe(git(f.repo, 'rev-parse', `${merged}^{tree}`))
     expect(git(f.repo, 'status', '--porcelain')).toBe('')
@@ -58,7 +57,7 @@ describe('Git foundation merge-aware compensation', () => {
     expect(f.read(f.repo)).toBe('base\n')
     expect(() => f.read(f.repo, 'parent.txt')).toThrow()
     expect(git(f.repo, 'status', '--porcelain')).toContain('D parent.txt')
-    await pressed('Redo', () => new RedoService(f.thread).redoLatest('main', f.repo))
+    await pressed('Redo', () => new UndoService(f.thread).undoLatest('main', f.repo, undefined, undefined, undefined, 'redo'))
     expect(f.read(f.repo)).toBe('two\n')
     expect(f.read(f.repo, 'parent.txt')).toBe('parent after\n')
   }, 30_000)

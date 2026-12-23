@@ -17,6 +17,7 @@ import { openFileInPanel } from "../../../../utils/chatLinks";
 import { openTurnInChanges } from "../../../../components/changes/openChanges";
 import { useAppStore } from "../../../../stores/appStore";
 import { lazyNamed } from "../../../../lib/lazyComponent";
+import { TranscriptThread } from "../thread-images";
 import { TurnIdContext } from "../turn-context";
 import { NO_ROW_INFO, RecoveredFailureMark, ToolRowContext, ToolRowTime, ToolStateIcon, useToolRowInfo } from "./tool-icon";
 
@@ -223,7 +224,6 @@ function fileFromRawCall(
  * and no theme watcher.
  */
 const EditDiff = lazyNamed(() => import("./edit-diff"), "EditDiff");
-export const preloadEditDiff = (): Promise<unknown> => EditDiff.preload();
 
 function Stat({ added, removed }: { added: number; removed: number }) {
   if (added === 0 && removed === 0) return null;
@@ -374,6 +374,7 @@ function useRowOpen(failed: boolean): [boolean, () => void] {
 /** One file's row: "Edited <name> +N −M", opening to its diff, with Changes and Files actions on hover. */
 function EditFileRow({ file, status }: { file: EditedFile; status: RowStatus }) {
   const turnId = useContext(TurnIdContext);
+  const transcriptThreadId = useContext(TranscriptThread);
   const rowStatus: RowStatus = status === "done" && file.error ? "failed" : status;
   const failed = rowStatus === "failed";
   const [open, toggle] = useRowOpen(failed);
@@ -387,7 +388,7 @@ function EditFileRow({ file, status }: { file: EditedFile; status: RowStatus }) 
         className={ROW_ICON_BUTTON}
         aria-label={`Open ${file.name} in Changes`}
         title="Open in Changes"
-        onClick={() => void openTurnInChanges(useAppStore.getState().activeThreadId, turnId, path)}
+        onClick={() => void openTurnInChanges(transcriptThreadId ?? useAppStore.getState().activeThreadId, turnId, path)}
       >
         <GitCompare size={16} />
       </button>

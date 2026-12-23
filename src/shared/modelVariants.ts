@@ -343,13 +343,6 @@ export function modelNewnessScore(text: string): number {
   return nums.reduce((score, n, index) => score + n / 1000 ** index, 0)
 }
 
-/** Newest first by digit score (GPT 5.6 above GPT 5.5 / Opus 4.x). */
-export function compareModelsNewestFirst(a: string, b: string): number {
-  const byScore = modelNewnessScore(b) - modelNewnessScore(a)
-  if (byScore !== 0) return byScore
-  return b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' })
-}
-
 /**
  * Families already grouped, per model list and provider. The composer asks for a provider's families several
  * times on each render (the level, the speed and the model button's name), and grouping a large catalog
@@ -695,27 +688,6 @@ function speedEndpoint(model: LlmModelOption, candidates: ParsedModelVariant[], 
     endpoints.find((variant) => !variant.effort) ?? endpoints[0]
   if (!target) return undefined
   return effort && !target.effort && target.availableEfforts?.includes(effort) ? applyEffortToModelId(target.id, effort) : target.id
-}
-
-/** Resolve a toggle only when the catalog lists both endpoint speeds for this context. */
-export function getModelFastToggle(
-  providerId: string,
-  modelId: string,
-  models: LlmModelOption[]
-): { active: boolean; targetModelId: string } | undefined {
-  const { baseId, effort: effortFromId } = parseThinkingSuffixFromModelId(modelId)
-  const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === baseId)
-  const family = findModelFamily(providerId, models, modelId)
-  if (!model || !family) return undefined
-
-  const current = parseModelVariant(model)
-  const variants = family.variants.filter((variant) => variant.context === current.context)
-  if (!variants.some((variant) => variant.speed === 'fast') ||
-      !variants.some((variant) => variant.speed !== 'fast')) return undefined
-
-  const active = current.speed === 'fast'
-  const target = speedEndpoint(model, variants.filter((variant) => (variant.speed === 'fast') !== active), effortFromId ?? current.effort)
-  return target ? { active, targetModelId: target } : undefined
 }
 
 /** Speeds slowest first; one the list does not know goes last. */

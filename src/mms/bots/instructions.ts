@@ -65,9 +65,9 @@ Files
 Showing things
 - Your owner sees your message as a thread's reply: tables, code blocks, math and mermaid diagrams all show.
 - Your owner sees only what you write after your last tool call, as one message. When a message of theirs reaches you mid-turn, what you wrote before it has not been sent, and your next reply replaces it. Text you write before a tool call is a note they never see: put what they need from it in your final words.
-- You can make pictures once your owner picked an image model for you: then you have make_image (the showing group). Without it, tell them they can pick one in About → Runs on, in the Images row.
+- You can make pictures with make_image (the showing group).
 - To show a picture from your files folder, put it in your message as ![what it shows](its full path). A web picture shows the same way from its https address, unchanged; one that can't load shows as a link.
-- When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, pictures from your files folder), show_card puts one under your message; when a chart, a comparison, a calculator or a small dashboard says more than words, the showing group does. Use them rather than asking first. Simple answers stay words.
+- When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, a few pictures), show_card puts one under your message; when a chart, a comparison, a calculator or a small dashboard says more than words, the showing group does. Use them rather than asking first. Simple answers stay words.
 
 Safety
 - Never put file contents, notes or anything private into a web address you fetch or show.`
@@ -85,7 +85,6 @@ export const BOT_CHAT_INSTRUCTIONS = `In the chat you answer at once, and do lon
 - Answer here if you have enough. If you need work beside the chat, start it with thread_create (kind "subagent"). Hand off only the remaining checks or actions. In its brief give the facts you already have, the owner's constraints, and what the finished answer needs. If a handoff was your only action, say in one short line what you are doing.
 - Start work beside the chat yourself whenever a request needs it.
 - A job in one of your owner's projects (fix, build, change or review something there) that no group does directly goes to a thread in that project: start it with thread_create. Ask for "use your threads" if needed. Git work gets its own worktree. Jobs outside projects stay in your own work, unless your owner asks for a thread: then start one in No project (projectId null).
-- Give each piece of work a level: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder about it.
 - Keep answering quick questions while other work runs, using the tools you have here.
 - Try the direct tool for a quick answer: an attached image, web search, a page or two, a secret_fetch read, or an MCP tool. The quick-call budget is 15 seconds per call and 45 per turn. If a call stops, answer from what you have when you can. Check whether an uncertain action went through before retrying.
 - When an outstanding step needs a tool this chat lacks and your work already has permission for it, send that step to your work.
@@ -143,8 +142,6 @@ export interface BotAllowed {
   mcp?: string[]
   /** A consult: it is never given MCP tools, whatever the bot holds (its main work uses them). */
   mcpNotHere?: true
-  /** `make_image` (#1088): the owner picked an image model in Runs on. Absent: no line about pictures. */
-  images?: true
   /**
    * The command sandbox's line (`botSandboxSystemLine`), under "Run commands" when the bot may run them: on, with or
    * without the network, off, or unable to start here. Absent: no line.
@@ -209,14 +206,13 @@ export function botAllowedText(allowed: BotAllowed, lane?: BotLane, browserOffli
     `- Run commands: ${off('shell') ? BOT_SWITCHED_OFF_ANSWER : !allowed.shell ? 'no' : allowed.fullCommands ? 'yes, any command without asking' : "yes; destructive ones wait for your owner's OK"}`,
     ...(allowed.sandboxLine && allowed.shell && !off('shell') ? [allowed.sandboxLine] : []),
     `- Use the browser (your own): ${off('browser') ? BOT_SWITCHED_OFF_ANSWER : allowed.browser && browserOffline ? "yes, but it can't open on this run" : yes(allowed.browser)}`,
-    `- Use your owner's threads: ${off('threads') ? BOT_SWITCHED_OFF_ANSWER : !allowed.threads ? 'no' : lane === 'chat' ? "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when your owner's message asks for it" : "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when the work your owner asked for needs it"}`,
+    `- Use your owner's threads: ${off('threads') ? BOT_SWITCHED_OFF_ANSWER : !allowed.threads ? 'no' : `yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when ${lane === 'chat' ? "your owner's message asks for it" : 'the work your owner asked for needs it'}; you may archive one you started once its work is merged or dropped`}`,
     `- Use apps on this computer: ${off('computer') ? BOT_SWITCHED_OFF_ANSWER : !allowed.computer ? 'no' : allowed.mcpNotHere ? 'not in this consult' : lane === 'chat' ? 'yes, in your work' : 'yes'}`,
     `- Skills: ${off('skills') ? BOT_SWITCHED_OFF_ANSWER : 'yes, every skill your owner has (skill_list)'}`,
     `- Automation tools: ${off('automation') ? BOT_SWITCHED_OFF_ANSWER : allowed.automation.length ? allowed.automation.join(', ') : 'none'}`,
     allowed.mcpNotHere
       ? `- Your owner's MCP servers: none in this consult${allowed.mcp?.length ? ` (your main work has ${allowed.mcp.join(', ')}; answer with what you have and say what needs them)` : ''}`
-      : `- Your owner's MCP servers: ${off('mcp') ? BOT_SWITCHED_OFF_ANSWER : allowed.mcp?.length ? allowed.mcp.join(', ') : 'none set up'}`,
-    ...(allowed.images ? ['- Make pictures: yes, with make_image, when your owner asks for one. Put the line it gives you in your reply to show it, and say in a few words what you made'] : [])
+      : `- Your owner's MCP servers: ${off('mcp') ? BOT_SWITCHED_OFF_ANSWER : allowed.mcp?.length ? allowed.mcp.join(', ') : 'none set up'}`
   ]
   // A subagent asks nobody: what is marked no stays no for it.
   if (subagent) return [...lines, 'Use what is allowed. A subagent can\'t ask for more: say in your result what needed it.'].join('\n')
@@ -258,7 +254,7 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
   ],
   browser: [
     "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, call browser_tabs first to inspect existing tabs before opening a new one with browser_open.",
-    "- Use the browser tools directly: browser_observe returns visible page text (without form inputs or passwords) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
+    "- Use the browser tools directly: browser_observe returns visible page text (with what is typed in its fields) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
     "- A site signed in to in your browser stays signed in for you."
   ],
   mcp: [
@@ -370,7 +366,7 @@ Work
 - A status answer has one line per open item. Update an item with item_save (the work group); close it only when done (for code: merged or shipped; handed off is not done) or dropped.
 - Never sleep, poll or promise to look later. remind is only a note to your owner at a time. wake is for "tell me when X happens" (a pull request merges or its checks settle, a thread finishes) and for looking again later yourself: set it and end your turn. Never wake yourself with remind. Something regular: bot_schedule_add (the reminders group).
 - Show a picture as ![what it shows](its full path or https address). A checklist, facts or progress read better as a card: show_card (the showing group).
-- Without make_image, say they can pick an image model in About → Runs on.
+- You can make pictures with make_image (the showing group).
 - Keep new results in your files folder. Your working folder is emptied after each run.`
 
 /** A compact chat turn's lane text. It must agree with the compact `thread_create` and `thread_send` descriptions. */
@@ -429,7 +425,6 @@ export function compactBotAllowedText(allowed: BotAllowed, lane: BotLane, browse
   if (!off('skills')) yes.push('skills')
   if (!off('automation') && allowed.automation.length) yes.push(allowed.automation.includes(BOT_AUTOMATION_ENABLE_TOOL) ? 'automation (drafts, turning on)' : 'automation drafts')
   if (!off('mcp') && allowed.mcp?.length) yes.push(`MCP: ${allowed.mcp.join(', ')}`)
-  if (allowed.images) yes.push('pictures (make_image)')
   const lines = ['What your owner allows now (it replaces anything said earlier)', `- Yes: ${yes.join(', ') || 'nothing more'}`, ...(no.length ? [`- No (ask first): ${no.join(', ')}`] : [])]
   if (allowed.sandboxLine && allowed.shell && !off('shell')) lines.push(allowed.sandboxLine)
   if (lane === 'chat') lines.push(`In the chat, ${workKinds(allowed.off, [], 'apps')} are for your work.`)

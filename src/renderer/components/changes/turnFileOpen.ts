@@ -85,12 +85,13 @@ function openInChanges(threadId: string, turnId: string | undefined, own: boolea
 
 /**
  * Opens a file from a turn's changed-files summary where it can be seen (see `turnFileOpen`). `file` is the path as the
- * agent wrote it: absolute, or relative to the thread's folder.
+ * agent wrote it: absolute, or relative to the thread's folder. `threadId` is the open thread, whose panel shows it;
+ * `writer` is the thread whose agent wrote it, when that is a side chat of it. Only the writer can look the file up.
  */
-export async function openTurnFile(threadId: string, turnId: string | undefined, file: string): Promise<void> {
+export async function openTurnFile(threadId: string, turnId: string | undefined, file: string, writer = threadId): Promise<void> {
   const own = (await readWorkspaceAvailability(threadId)) === 'own'
   const scope: ReviewScope = !own ? { kind: 'worktree' } : turnId ? { kind: 'turn', turnId } : { kind: 'thread' }
-  const [list, located] = await Promise.all([readScopeList({ threadId }, scope).catch(() => null), lookUp(threadId, file)])
+  const [list, located] = await Promise.all([readScopeList({ threadId }, scope).catch(() => null), lookUp(writer, file)])
   const computer = computerOf(threadId)
   // File names compare as the thread's computer compares them, which for another computer its paths tell.
   const platform = pathPlatform(list?.result.root || file, useAppStore.getState().appInfo?.platform ?? '', computer !== undefined)
@@ -104,11 +105,11 @@ export async function openTurnFile(threadId: string, turnId: string | undefined,
       openInChanges(threadId, turnId, own, file)
       return
     case 'diff':
-      if (located && 'kind' in located && located.kind === 'diff') handOverTurnFile(threadId, target.path, located)
-      useAppStore.getState().openTurnFileDiff(threadId, target.path, fileName(target.path))
+      if (located && 'kind' in located && located.kind === 'diff') handOverTurnFile(writer, target.path, located)
+      useAppStore.getState().openTurnFileDiff(writer, target.path, fileName(target.path))
       return
     case 'content':
-      await openContent(threadId, target.path)
+      await openContent(threadId, writer, target.path)
       return
     case 'file':
       openFileInPanel({ path: target.path, threadId })
@@ -133,14 +134,14 @@ function outdated(computer: string): void {
  * A file of another computer outside its thread's folder: its content is read there (`read: 'file'`) and shown in the
  * Documents tab. A computer too old to send it is named; a read that failed opens the tab, which says so and retries.
  */
-async function openContent(threadId: string, path: string): Promise<void> {
-  const found = await lookUp(threadId, path, 'file')
+async function openContent(threadId: string, writer: string, path: string): Promise<void> {
+  const found = await lookUp(writer, path, 'file')
   if (useAppStore.getState().activeThreadId !== threadId) return
   if (found && 'outdated' in found) return outdated(found.outdated)
   if (found?.kind === 'missing') {
     showToast({ key: 'turn-file-missing', message: `${fileName(path)} no longer exists`, detail: path })
     return
   }
-  if (found) handOverTurnFile(threadId, path, found)
-  useAppStore.getState().openTurnFileDiff(threadId, path, fileName(path))
+  if (found) handOverTurnFile(writer, path, found)
+  useAppStore.getState().openTurnFileDiff(writer, path, fileName(path))
 }

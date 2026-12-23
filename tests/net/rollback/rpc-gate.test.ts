@@ -3,8 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
-import type { SyncSession } from '../../../src/mms/net/contracts'
-import { encodeEnvelope } from '../../../src/mms/net/sync/codec'
 import { newId, type StreamDescriptor } from '../../../src/shared/net'
 
 const cleanup: Array<() => void | Promise<void>> = []
@@ -47,42 +45,9 @@ async function fixture() {
     { id: newId('rpc'), idem: 'enabled-artifact', deadlineMs: 5000 }
   )) as StreamDescriptor
   expect(artifact.kind).toBe('node.artifact')
-  const space = await target.spaces.local.request('spaces.create', { name: 'Independent Spaces' })
-
-  const postSpace = async (connection: SyncSession) => {
-    const rt = caller.net.runtime(),
-      self = rt.identity.self()!,
-      head = target.spaces.meta.position(space.space)!,
-      event = newId('event')
-    const envelope = encodeEnvelope({
-      v: 1,
-      minor: 0,
-      id: event,
-      stream: space.channel,
-      type: 'message.posted',
-      crit: false,
-      author: {
-        user: self.user,
-        node: self.node,
-        keyEpoch: target.net.session(self.node).peer.delegation.keyEpoch
-      },
-      ts: Date.now(),
-      auth: { metaEpoch: head.epoch, metaSeq: head.seq },
-      body: { text: 'Spaces on the same session as Bridge' }
-    })
-    const receipt = await connection.append(
-      space.channel,
-      event,
-      envelope,
-      rt.keys.signAsNode(envelope)
-    )
-    expect(target.spaces.store.getById(space.channel, event)).toMatchObject(receipt)
-    expect(connection.state()).toBe('open')
-  }
-  await postSpace(session)
   expect(
     await session.rpc('authority.transfer.ready', {}, { id: newId('rpc'), deadlineMs: 5000 })
   ).toMatchObject({ protected: true, unlocked: true })
 }
 
-it('serves Bridge, Spaces and authority RPCs over one enabled session', fixture, 20000)
+it('serves Bridge and authority RPCs over one enabled session', fixture, 20000)

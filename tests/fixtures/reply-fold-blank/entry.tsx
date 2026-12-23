@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import type { UIMessage } from 'ai'
 import { MessageList } from '../../../src/renderer/chat/components/agent-elements/message-list'
+import { createPillRoom, PillRoomProvider } from '../../../src/renderer/chat/components/agent-elements/composer-pill-room'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
 import '../../../src/renderer/styles/app.css'
 import { setReplyPacing } from '../../../src/renderer/lib/replyPacingSetting'
@@ -47,6 +48,19 @@ type Scenario = {
   at: 'end' | 'near' | 'far'
   /** What comes. */
   change: 'turn-end-fold' | 'turn-end-fold-queued' | 'steer-agent' | 'steer-own' | 'show-less' | 'agent-turn' | 'long-reply-then-end'
+}
+
+/** The pill above the composer changes the room it takes from the end while the reader is up in the thread. */
+type PillScenario = {
+  /** The room before and after. */
+  from: number
+  to: number
+  /** How far up from the end the reader is when it changes. */
+  up: number
+  /** The reader is at the end when it changes, and goes up only this many frames later. */
+  leavesAt?: number
+  /** The reader scrolls to the end this many frames after the change; not at all without it. */
+  returnsAt?: number
 }
 
 const root = createRoot(document.getElementById('root')!)
@@ -95,13 +109,16 @@ function render(name: string, messages: UIMessage[], status: 'streaming' | 'read
   flushSync(() =>
     root.render(
       <div style={{ height: 760, width: 900, display: 'flex', flexDirection: 'column' }}>
-        <MessageList key={name} messages={messages} status={status} threadId={name} afterTurns={afterTurns} />
+        <PillRoomProvider value={pillRoom}>
+          <MessageList key={name} messages={messages} status={status} threadId={name} afterTurns={afterTurns} />
+        </PillRoomProvider>
       </div>,
     ),
   )
 }
 
 let scenarioCount = 0
+const pillRoom = createPillRoom()
 
 ;(window as unknown as { qa: unknown }).qa = {
   run: async (scenario: Scenario) => {
@@ -210,6 +227,41 @@ let scenarioCount = 0
       }
     }
     return { before, samples }
+  },
+  runPill: async ({ from, to, up, leavesAt, returnsAt }: PillScenario) => {
+    const name = `thread-${scenarioCount++}`
+    const reply = (paragraphs: number) =>
+      ({ id: `${name}-answer`, role: 'assistant', parts: [{ type: 'text', text: long('answer', paragraphs) }] }) as UIMessage
+    const history = [...Array.from({ length: 10 }, (_, index) => turn(name, index)).flat(), { id: `${name}-u-live`, role: 'user', parts: [{ type: 'text', text: 'Keep going' }] } as UIMessage]
+    useAppStore.setState({ activeThreadId: name, earlierByThread: {} })
+    pillRoom.set(from)
+    render(name, [...history, reply(12)], 'streaming', false)
+    await frames(8)
+    const list = container()
+    const atStart = view(null)
+    const leave = () => {
+      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+      list.scrollTop -= up
+    }
+    if (leavesAt === undefined) leave()
+    // Past the time in which a scroll still counts as the list's own.
+    await new Promise((done) => setTimeout(done, 200))
+    await frames(2)
+    const before = view(null)
+    pillRoom.set(to)
+    for (let index = 0; index < 40; index++) {
+      if (index === leavesAt) leave()
+      if (index === returnsAt) {
+        list.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
+        list.scrollTop = list.scrollHeight
+      }
+      await frame()
+    }
+    const settled = view(null)
+    // The reply goes on.
+    render(name, [...history, reply(16)], 'streaming', false)
+    await frames(8)
+    return { atStart, before, settled, after: view(null) }
   },
   errors: () => errors,
   unmount: () => root.unmount(),

@@ -448,7 +448,7 @@ it('never saves a download or picks a device, keeps a closed tab closed, caps ag
   await runFixture('tests/fixtures/native-tabs/guards.ts', ['run'])
 }, 40000)
 
-it('reads bounded visible page text in an isolated world without inputs or passwords, and reports pending slow navigation separately', async () => {
+it('reads bounded visible page text and what its fields hold in an isolated world, and reports pending slow navigation separately', async () => {
   const { MousseMainService } = await import('../src/mms/MousseMainService')
   const { MmsProtocolServer } = await import('../src/mms/protocol/server')
   const { createServer } = await import('node:http')
@@ -487,9 +487,12 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       <input id="pw" type="password" value="pw-secret-999">
       <input id="txt" type="text" value="text-secret-888">
       <input id="mail" type="email" value="email-secret@example.test">
-      <textarea id="note">textarea-secret-777</textarea>
-      <select id="sel"><option selected>select-secret-666</option></select>
+      <textarea id="note">textarea-secret-777
+  second  line</textarea>
+      <select id="sel"><option>Other size</option><option selected label="Shown size">select-secret-666</option></select>
       <div contenteditable="true">editable-secret-555</div>
+      <label><input type="checkbox" checked>Gift wrap</label><label><input type="checkbox">Insurance</label>
+      <input type="hidden" value="hidden-input-secret"><input class="gone" value="display-none-input-secret">
       <div class="gone">display-none-secret</div>
       <div class="inv">visibility-hidden-secret</div>
       <div class="zero">opacity-zero-secret</div>
@@ -543,13 +546,13 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       expect(page.text).toContain('Visible summary line')
       expect(page.text).toContain('Password label')
       expect(page.text).toContain('Continue')
+      expect(page.text).toContain('Password label [pw-secret-999] [text-secret-888] [email-secret@example.test] [textarea-secret-777\n  second  line] [Shown size]\neditable-secret-555\n[x] Gift wrap')
+      expect(page.text).toContain('[ ] Insurance')
       for (const secret of [
-        'pw-secret-999',
-        'text-secret-888',
-        'email-secret@example.test',
-        'textarea-secret-777',
+        'Other size',
         'select-secret-666',
-        'editable-secret-555',
+        'hidden-input-secret',
+        'display-none-input-secret',
         'display-none-secret',
         'visibility-hidden-secret',
         'opacity-zero-secret',

@@ -59,10 +59,14 @@ export const MAX_ENDED_JOBS_PER_OWNER = 100
 /** Most characters of a match expression. */
 export const MAX_MATCH_CHARS = 200
 const LATEST_CHARS = 200
+/** How long before its time runs out a job's caller is told (`JobSink.nearLimit`): a fifth of the time it has, at most this. */
+const NEAR_LIMIT_MAX_MS = 5 * 60_000
+/** A warning that would come later than this before the end is not sent: nobody could act on it in time. */
+const NEAR_LIMIT_MIN_MS = 60_000
 
 export class JobInputError extends Error {}
 
-export type JobOwner = { kind: 'thread'; threadId: string } | { kind: 'bot'; botId: string }
+export type JobOwner = { kind: 'thread'; threadId: string; setByRun?: string } | { kind: 'bot'; botId: string }
 /** A thread's monitor, background command or hold (`MonitorKind`), or a bot's background command. */
 export type JobKind = 'command' | 'url' | 'background' | 'keep_working' | 'watcher'
 /** How a job ended: a monitor's ends, and a line that matched. */
@@ -100,6 +104,8 @@ export interface JobSink {
   events?(job: JobInfo, batch: { events: string[]; dropped: number; notice: number }): void
   /** A new latest line (throttle it yourself). */
   latest?(job: JobInfo): void
+  /** Its time is nearly up: `leftMs` until it is ended, unless it is given more (`extend`). `notice` as in `events`. */
+  nearLimit?(job: JobInfo, warning: { leftMs: number; notice: number }): void
   /**
    * Once, when it ends for any reason but `closeWhere`. `final` carries what it printed since its last batch; `tag` is
    * what `stop` was given, so a caller tells its own stops apart.
@@ -180,6 +186,10 @@ interface Job extends JobInfo {
   noticeTimes: number[]
   notices: number
   timer?: { clear(): void }
+  /** Tells its caller that its time is nearly up. */
+  warning?: { clear(): void }
+  /** When its time runs out by `performance.now()`, the clock timers run on: a changed wall clock never moves it. */
+  endsAt: number
   ended: boolean
 }
 
@@ -300,6 +310,7 @@ export class BackgroundJobService {
       ...(pattern ? { match: spec.match, pattern } : {}),
       startedAt: this.now(),
       limitMs: spec.limitMs,
+      endsAt: Number.POSITIVE_INFINITY,
       events: 0,
       tail: '',
       spec,
@@ -323,8 +334,53 @@ export class BackgroundJobService {
       throw new JobInputError(`It could not start: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (job.ended) return this.info(job)
-    job.timer = (this.deps.setTimer ?? defaultTimer)(() => this.end(job, { reason: 'timeout', minutes: job.limitMs / 60_000 }), job.limitMs)
+    this.arm(job, job.limitMs)
     return this.info(job)
+  }
+
+  /** Ends the job in `ms`, telling its caller shortly before. */
+  private arm(job: Job, ms: number): void {
+    this.disarm(job)
+    job.endsAt = performance.now() + ms
+    const setTimer = this.deps.setTimer ?? defaultTimer
+    // Two timers set together: a warning that comes late never moves the end.
+    job.timer = setTimer(() => this.end(job, { reason: 'timeout', minutes: Math.round(job.limitMs / 60_000) }), ms)
+    const aheadMs = Math.min(ms / 5, NEAR_LIMIT_MAX_MS)
+    if (!job.spec.sink.nearLimit || aheadMs < NEAR_LIMIT_MIN_MS) return
+    job.warning = setTimer(() => {
+      const leftMs = job.endsAt - performance.now()
+      if (leftMs <= 0) return
+      job.notices += 1
+      try {
+        job.spec.sink.nearLimit?.(this.info(job), { leftMs, notice: job.notices })
+      } catch (error) {
+        console.warn('a background job\'s time warning could not be sent', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }, ms - aheadMs)
+  }
+
+  private disarm(job: Job): void {
+    job.timer?.clear()
+    job.warning?.clear()
+  }
+
+  /**
+   * Gives a running job of `owner` `moreMs` on top of what it has left, up to `maxMs` in all. Undefined when it is not
+   * running.
+   */
+  extend(owner: JobOwner, id: string, moreMs: number, maxMs = Number.POSITIVE_INFINITY): JobInfo | undefined {
+    const job = this.running.get(id)
+    if (!job || !sameOwner(job.owner, owner)) return undefined
+    const givenMs = Math.max(Math.min(moreMs, maxMs - job.limitMs), 0)
+    job.limitMs += givenMs
+    this.arm(job, Math.max(job.endsAt - performance.now(), 0) + givenMs)
+    return this.info(job)
+  }
+
+  /** How long a running job has left; undefined when it is not running. */
+  leftMs(id: string): number | undefined {
+    const job = this.running.get(id)
+    return job && Math.max(job.endsAt - performance.now(), 0)
   }
 
   private spawn(job: Job): void {
@@ -496,7 +552,7 @@ export class BackgroundJobService {
   private end(job: Job, end: JobEnd, tag?: string): JobFinal | undefined {
     if (job.ended) return undefined
     job.ended = true
-    job.timer?.clear()
+    this.disarm(job)
     if (job.batchTimer) clearTimeout(job.batchTimer)
     job.batchTimer = undefined
     this.running.delete(job.id)
@@ -568,7 +624,7 @@ export class BackgroundJobService {
     for (const job of [...this.running.values()]) {
       if (!which(job.owner)) continue
       job.ended = true
-      job.timer?.clear()
+      this.disarm(job)
       if (job.batchTimer) clearTimeout(job.batchTimer)
       this.running.delete(job.id)
       this.kill(job)

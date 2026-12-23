@@ -85,11 +85,9 @@ describe('switching the checkout of an empty chat that already has a workspace',
   it('refuses the project folder for a chat whose worktree was already made, and keeps the worktree', async () => {
     const w = world()
     const chat = w.thread(true)
-    // A file written from the editor makes the chat's worktree first.
-    await w.call('files.write', { threadId: chat.id, path: 'added.txt', content: 'written' })
-    const worktree = chat.manager.load()!
+    const worktree = await chat.manager.provision(chat.id, 'main', w.repo)
     expect(worktree.kind).not.toBe('project-folder')
     await expect(w.toggle(chat.id, false)).rejects.toMatchObject({ code: 'worktree_locked' })
-    expect(existsSync(join(worktree.worktreePath, 'added.txt'))).toBe(true)
+    expect(existsSync(join(worktree.worktreePath, 'tracked.txt'))).toBe(true)
   }, 90_000)
 })

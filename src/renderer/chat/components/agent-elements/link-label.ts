@@ -89,16 +89,6 @@ export function siteMarkForUrl(href: string): SiteMark | null {
   return "web";
 }
 
-/** True for an address on github.com (or a subdomain). */
-export function isGitHubUrl(href: string): boolean {
-  try {
-    const host = new URL(href).hostname.toLowerCase();
-    return host === "github.com" || host.endsWith(".github.com");
-  } catch {
-    return false;
-  }
-}
-
 /** `#123` for a pull request or issue, the short hash for a commit; otherwise null. */
 export function shortGitHubLabel(href: string): string | null {
   let url: URL;

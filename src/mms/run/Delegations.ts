@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { BOT_WORK_ROW_SQL } from './delegation/botWork'
-import { isDirectForkDelegation } from './delegation/forkedSubagent'
+import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation } from './delegation/forkedSubagent'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { isAgentAccessLevel, type AgentAccessLevel } from '../../shared/settings'
 import { json, str, type Row } from './db/rows'
@@ -186,6 +186,14 @@ export class Delegations {
   /** Oldest first. */
   listForParentThread(parentThreadId: string): DelegationRecord[] {
     return this.list('parent_thread_id', parentThreadId)
+  }
+
+  /** The threads a running task wakes when it finishes: not a bot's chat for its work, nor a thread for a review a person started from it. */
+  listWaitingParents(): string[] {
+    return this.db
+      .statement(`SELECT DISTINCT parent_thread_id FROM delegations WHERE status = 'running' AND NOT ${BOT_WORK_ROW_SQL} AND NOT ${DIRECT_FORK_ROW_SQL}`)
+      .all()
+      .map((row) => String(row.parent_thread_id))
   }
 
   /** Oldest first. */

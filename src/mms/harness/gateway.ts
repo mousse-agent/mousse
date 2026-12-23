@@ -60,7 +60,7 @@ import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { LoginSession as LoginSessionImpl } from '../providers/LoginSession'
 import { AppError } from '../../shared/errors'
 import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visibleProviderOption, type ModelNamesStore, type ModelPrefsStore } from './catalog'
-import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
+import { compareVersions, ImageRequestError, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
 import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, windowsCliFolders, type InstanceEnv } from './env'
 import { SettingsFileError } from './settingsFileIo'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
@@ -810,11 +810,13 @@ interface InstanceRecord {
   key: string
   env: InstanceEnv
   runtime: DriverRuntime
-  /** Turns running on this runtime; a replaced runtime stops once they end. */
+  /** Turns running and pictures being made on this runtime; a replaced runtime stops once they end. */
   active: number
   retired?: boolean
   /** The turns running or being admitted on this runtime, one per attempt, so a removal or disable can stop them. */
   turns: Map<string, TurnEntry>
+  /** The pictures being made on it: any bot's turn may ask for one, so they end with the instance and not with its turns. */
+  pictures: Set<AbortController>
   /** Set when the instance was removed or turned off on the device: no turn is admitted or dispatched until lifted. */
   stopped?: { reason: StopReason }
 }
@@ -1986,7 +1988,20 @@ export class Harness implements HarnessGateway {
       harnessFail('model_unavailable', `${this.displayName(record)} does not offer ${request.model} for pictures.`, record.instanceId)
     if (record.stopped) throw this.stopError(record, record.stopped.reason)
     this.admissionGate(record)
-    return runtime.generateImage({ model: request.model, prompt: request.prompt, ...(request.shape ? { shape: request.shape } : {}) }, request.signal ?? new AbortController().signal)
+    const picture = new AbortController()
+    record.pictures.add(picture)
+    record.active += 1
+    try {
+      return await runtime.generateImage({ model: request.model, prompt: request.prompt, ...(request.shape ? { shape: request.shape } : {}) }, request.signal ? AbortSignal.any([request.signal, picture.signal]) : picture.signal)
+    } catch (error) {
+      // It may have been made by then, so no other account is asked.
+      if (picture.signal.aborted && !request.signal?.aborted) throw new ImageRequestError('no_answer', `${this.displayName(record)} was turned off or removed while it made a picture.`)
+      throw error
+    } finally {
+      record.pictures.delete(picture)
+      record.active -= 1
+      this.releaseRetired()
+    }
   }
 
   /**
@@ -2224,6 +2239,7 @@ export class Harness implements HarnessGateway {
     const stops: Array<{ record: InstanceRecord; entry: TurnEntry }> = []
     for (const record of records) {
       record.stopped = { reason }
+      for (const picture of record.pictures) picture.abort()
       for (const entry of record.turns.values()) {
         // An attempt a disable already stopped is being drained by that disable.
         if (entry.cancel.signal.aborted) continue
@@ -2631,6 +2647,7 @@ export class Harness implements HarnessGateway {
       env,
       active: 0,
       turns: new Map(),
+      pictures: new Set(),
       runtime: undefined as unknown as DriverRuntime
     }
     record.runtime = driver.create({
@@ -2798,7 +2815,9 @@ export class Harness implements HarnessGateway {
       // Each model says whether and how it names threads.
       const view = this.entryView(instanceId)
       const models = visible.models.map((model) => ({ ...model, title: this.titleListingOf(instanceId, model.id, view) }))
-      const listed = { ...visible, models, instanceId }
+      const { toolControl, autoPermissionMode } = this.recordCaps(record)
+      const limits = this.permissionLimitsOf(record)
+      const listed = { ...visible, models, instanceId, caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
       // In the order the pickers have always shown: model APIs (fixed-id entries) by name, then agents.
       ;(record.driver.instanceIdFor ? apis : agents).push(listed)
     }

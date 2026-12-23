@@ -9,7 +9,6 @@ import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } fr
 import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from '../stores/appStore'
 import type { ThreadListTab } from '../stores/sidebarTabFollow'
-import { useChatsStore } from '../stores/chatsStore'
 import { orderedThreadIds, threadAfterArchive } from './threadOrder'
 import { afterNextPaint, newChatHeld, newChatReleased, startingThreadIds } from './pendingThreadRows'
 import { runWithToast } from './actionToast'
@@ -593,8 +592,7 @@ export function showArchiveBusyToast(threadId: string, blockers: readonly Archiv
 export async function archiveThread(threadId: string, options: { force?: boolean } = {}): Promise<void> {
   const { projects, threads, activeThreadId } = useAppStore.getState()
   const openRow = activeThreadId ? (openSubagentParentRow(activeThreadId, threads) ?? activeThreadId) : null
-  const excluded = new Set(useChatsStore.getState().snapshot.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
-  const next = openRow === threadId ? threadAfterArchive({ projects, threads, threadId, excluded }) : null
+  const next = openRow === threadId ? threadAfterArchive({ projects, threads, threadId }) : null
   try {
     await setThreadArchived(threadId, true, options)
   } catch (error) {
@@ -624,10 +622,9 @@ export async function openThreadFromPullRequest(input: StartPullRequestThreadInp
 /** Moves to the next (1) or previous (-1) thread in the sidebar's order, wrapping at the ends. */
 export async function selectAdjacentThread(direction: 1 | -1): Promise<void> {
   const { projects, threads, threadsSidebarView, lastThreadListView, threadFeedOrder, activeThreadId } = useAppStore.getState()
-  const excluded = new Set(useChatsStore.getState().snapshot.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
   // The sidebar on Chats (looked at from a thread, or with a bot open) goes in the order of the thread list used last.
   const view = threadsSidebarView === 'chats' ? lastThreadListView : threadsSidebarView
-  const ids = orderedThreadIds({ projects, threads, view, excluded, arranged: threadFeedOrder })
+  const ids = orderedThreadIds({ projects, threads, view, arranged: threadFeedOrder })
   if (ids.length === 0) return
   // A subagent thread has no row of its own; its parent's row is the one that is highlighted.
   const current = activeThreadId ? (openSubagentParentRow(activeThreadId, threads) ?? activeThreadId) : null

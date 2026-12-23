@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { RoutedAgentMark } from '../../../../src/shared/bridge/routed'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
-import { cleanUpBlockedDevice } from '../../../../src/mms/bridge/routed/blockCleanup'
+import { cleanUpDevice } from '../../../../src/mms/bridge/routed/deviceCleanup'
 import { normalizeQueuedMessages } from '../../../../src/mms/queue/ThreadMessageQueue'
 import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX } from '../../../../src/mms/run/mcp/appTools/agentMessage'
@@ -51,7 +51,7 @@ function standInForTurns(): void {
     handedToTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
-const mark = (extra: Partial<RoutedAgentMark> = {}): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'full', ...extra })
+const mark = (extra: Partial<RoutedAgentMark> = {}): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'full', webhookRooted: false, ...extra })
 
 /** A routed call from the caller's daemon, as its remote subagents make one. */
 const call = (method: string, params: Record<string, unknown>, idem = `idem-${++seq}`): Promise<any> =>
@@ -109,7 +109,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     // The sender's Full access, narrowed to what this computer now allows the device (Auto). The turn narrows it again to
     // the thread's own mode, as it does for every message.
     expect(request.permissionMode).toBe('auto')
-    expect(request.agent).toEqual({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread', run: 'sender-run', title: 'Planner' }, hops: 1, body: { head: expect.any(Number), tail: expect.any(Number) } })
+    expect(request.agent).toEqual({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread', run: 'sender-run', title: 'Planner', webhookRooted: false }, hops: 1, body: { head: expect.any(Number), tail: expect.any(Number) } })
     expect(request.agent).not.toHaveProperty('threadId')
     // The owner built the envelope: the sender's title and this computer's name for the device, the closing marker
     // inside the body defused, and a `/skill` in the text left as text.
@@ -285,7 +285,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
       orchestrator.remoteSenderPolicy = real
     }
     // What the device's agents left waiting on other threads goes too.
-    expect((await cleanUpBlockedDevice(t.owner, t.callerNode)).held).toBeGreaterThanOrEqual(1)
+    expect((await cleanUpDevice(t.owner, t.callerNode, { runs: true })).held).toBeGreaterThanOrEqual(1)
     expect(t.owner.runEngine.chains.getHold(other.holdId)?.status).toBe('stopped')
     expect(t.owner.orchestrator.getTurnState(id).chainHold).toBeUndefined()
   }, 120_000)

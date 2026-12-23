@@ -29,29 +29,7 @@
 
 .bug-report-done:hover { background: rgba(var(--accent-rgb), 0.22); }
 
-.bug-report-ref {
-  color: var(--text-secondary);
-  font: 400 11px/1 var(--font-sans);
-  white-space: nowrap;
-}
-
-.bug-report-ref code {
-  font: 400 11px/1 var(--font-mono);
-  color: var(--text-secondary);
-  background: none;
-  padding: 0;
-}
-
 .bot-new-report { align-self: flex-start; margin-top: 6px; }
-
-/* The row of actions an error shows: Retry, Report, and the reference. */
-.bug-report-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 8px;
-}
 
 /* ----- The dialog ----- */
 

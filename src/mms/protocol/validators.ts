@@ -1188,31 +1188,6 @@ function assertAgentAccessPatch(value: unknown): void {
     throw new Error('partial.agentAccess.computerDriver must be an absolute path')
 }
 
-export function asStringEnvMap(v: unknown, name = 'env'): Record<string, string> {
-  const o = asPlainObject(v, name)
-  const out: Record<string, string> = {}
-  const keys = Object.keys(o)
-  if (keys.length > 64) throw new Error(`${name} has too many keys`)
-  for (const key of keys) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key.length > 128) {
-      throw new Error(`${name} key invalid`)
-    }
-    if (typeof o[key] !== 'string' || (o[key] as string).length > 4096) {
-      throw new Error(`${name}.${key} must be a string ≤4096`)
-    }
-    out[key] = o[key] as string
-  }
-  return out
-}
-
-export function asOptionalStringEnvMap(
-  v: unknown,
-  name = 'env'
-): Record<string, string> | undefined {
-  if (v === undefined || v === null) return undefined
-  return asStringEnvMap(v, name)
-}
-
 export function asAnswersMap(v: unknown): Record<string, string | string[]> {
   const o = asPlainObject(v, 'answers')
   const out: Record<string, string | string[]> = {}

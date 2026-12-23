@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { filterActionsForMode } from '../src/shared/chatMode'
-import { isToolAllowedForMode } from '../src/shared/modes'
 import { findMentionQueryAtCaret, findThreadTagQueryAtCaret, isImeComposing, mentionItemReference, pickerKeyAction } from '../src/shared/composerCommands'
 import { parseChatReference } from '../src/shared/chatReferences'
 import { parseActions, stripActionBlocks, filterActionsForChatMode } from '../src/mms/orchestrator/actions'
@@ -25,7 +24,7 @@ describe('chat mode helpers', () => {
 })
 
 describe('mode-aware prompts and plan output', () => {
-  it('applies a mode’s YAML permissions and refuses tools when its rules cannot be read', async () => {
+  it('reads a mode’s YAML permissions and denies everything when its rules cannot be read', async () => {
     const projectPath = await mkdtemp(join(tmpdir(), 'mousse-modes-'))
     try {
       const root = join(projectPath, '.mousse', 'modes')
@@ -35,9 +34,8 @@ describe('mode-aware prompts and plan output', () => {
       const modes = new ModeRegistry({ includeExternalCliConfigs: false })
       const review = modes.getModeSync('review', { projectPath })
       expect(review?.prompt).toBe('Review the changes.')
-      expect(isToolAllowedForMode(review, 'read')).toBe(true)
-      expect(isToolAllowedForMode(review, 'write')).toBe(false)
-      expect(isToolAllowedForMode(modes.getModeSync('malformed', { projectPath }), 'write')).toBe(false)
+      expect(review?.permission).toEqual({ read: 'allow', edit: 'deny' })
+      expect(modes.getModeSync('malformed', { projectPath })?.permission).toMatchObject({ '*': 'deny', edit: 'deny' })
     } finally {
       await rm(projectPath, { recursive: true, force: true })
     }

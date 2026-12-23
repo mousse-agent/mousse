@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { beforeAll, expect, it } from 'vitest'
 import { productBuild } from '../../support/build'
 import { runCli, startDaemon, type Daemon } from '../../support/daemon'
@@ -11,7 +10,7 @@ beforeAll(async () => {
   entry = (await productBuild()).entry
 }, 120000)
 it.skipIf(process.platform === 'win32')(
-  'routes emitted production CLI rollback and preserves original public history across actual daemon restart',
+  'turns networking off and back on from the CLI, across a daemon restart',
   async () => {
     const temp = ownedTemp('net-rollback-daemon-'),
       root = temp.path,
@@ -61,18 +60,6 @@ it.skipIf(process.platform === 'win32')(
         'profiles',
         JSON.parse(readFileSync(join(home, 'installation.json'), 'utf8')).defaultProfileId
       )
-    const originals = () => {
-      const db = new DatabaseSync(join(profile(), 'net', 'net.db'), { readOnly: true })
-      try {
-        return db
-          .prepare(
-            'SELECT id,stream,envelope,sig,state,attempts,epoch,seq FROM net_outbox ORDER BY rowid'
-          )
-          .all()
-      } finally {
-        db.close()
-      }
-    }
     try {
       let daemon = await launch()
       expect(await ok(['net', 'status'])).toMatchObject({
@@ -81,23 +68,14 @@ it.skipIf(process.platform === 'win32')(
       expect(existsSync(join(profile(), 'net'))).toBe(false)
       await ok(['net', 'init', '--listen', '--port', '0'])
       await ok(['net', 'protect'], 'owned-rollback-daemon-passphrase')
-      const created = await ok(['spaces', 'create', 'Original rollback Space']),
-        sent = await ok(['spaces', 'post', created.channel, 'original CLI message'])
-      expect(sent).toMatchObject({ state: 'sent', position: { epoch: 1, seq: 1 } })
-      const before = originals()
       expect(await ok(['net', 'disable'])).toMatchObject({
         enabled: false,
         restartRequired: true,
         routes: []
       })
-      expect(await cli(['spaces', 'create', 'denied'])).toMatchObject({
-        code: 1,
-        data: { code: 'disabled' }
-      })
       expect(await cli(['net', 'init'])).toMatchObject({ code: 1, data: { code: 'disabled' } })
       expect(await ok(['net', 'status'])).toMatchObject({ enabled: false, restartRequired: true })
       expect(await cli(['net', 'doctor'])).toMatchObject({ code: 1, data: { code: 'disabled' } })
-      expect(originals()).toEqual(before)
       await daemon.stop()
       daemon = await launch()
       expect(await ok(['net', 'status'])).toMatchObject({
@@ -109,17 +87,10 @@ it.skipIf(process.platform === 'win32')(
         data: { code: 'disabled' }
       })
       expect(await ok(['net', 'status'])).toMatchObject({ enabled: false, routes: [] })
-      expect(await cli(['spaces', 'list'])).toMatchObject({ code: 1, data: { code: 'disabled' } })
-      expect(originals()).toEqual(before)
       await ok(['net', 'init', '--unlock'], 'owned-rollback-daemon-passphrase')
       expect(await ok(['net', 'status'])).toMatchObject({
         enabled: true
       })
-      const tail = await ok(['spaces', 'tail', created.channel])
-      expect(tail.records).toHaveLength(1)
-      expect(tail.records[0].envelope.id).toBe(sent.id)
-      expect(tail.records[0].envelope.body).toEqual({ text: 'original CLI message' })
-      expect(originals()).toEqual(before)
     } finally {
       for (const daemon of daemons.reverse()) await daemon.stop()
       await temp.close()

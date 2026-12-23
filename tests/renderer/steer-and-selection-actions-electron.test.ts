@@ -16,7 +16,7 @@ type Evidence = {
   pageErrors: string[]; rendererErrors: string[]
 }
 
-it('puts a steer\'s actions below its bubble, right-aligned, and keeps the selected text bar inside the window', async () => {
+it('keeps steers close together with every action in reach, and keeps the selected text bar inside the window', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-steer-selection-actions-'))
   let child: ChildProcess | undefined
   let exited: Promise<number | null> | undefined
@@ -38,15 +38,25 @@ it('puts a steer\'s actions below its bubble, right-aligned, and keeps the selec
 
     for (const [pane, steers] of [['900px', result.steers], ['500px', result.narrowSteers]] as const) {
       expect(steers.map((steer) => steer.id)).toEqual(['s1', 's2', 's3'])
-      for (const steer of steers) {
+      for (const [index, steer] of steers.entries()) {
         const where = `${pane} ${JSON.stringify(steer)}`
-        // Always below the bubble, right-aligned to the row, matching normal prompts.
-        expect(steer.actions.top, where).toBeGreaterThanOrEqual(steer.bubble.bottom - 0.5)
-        expect(Math.abs(steer.actions.right - steer.item.right), where).toBeLessThanOrEqual(1)
+        const next = steers[index + 1]
+        if (next) {
+          // Another message follows close under it: the actions sit beside the bubble and add no line of their own.
+          expect(steer.actions.right, where).toBeLessThanOrEqual(steer.bubble.left + 0.5)
+          expect(steer.actions.left, where).toBeGreaterThanOrEqual(steer.item.left - 0.5)
+          expect(steer.actions.top, where).toBeGreaterThanOrEqual(steer.item.top - 0.5)
+          expect(steer.actions.bottom, where).toBeLessThanOrEqual(steer.item.bottom + 0.5)
+          expect(next.message.top - steer.bubble.bottom, where).toBeLessThanOrEqual(5)
+        } else {
+          // The last of them keeps a normal prompt's place: below the bubble, right-aligned to the row.
+          expect(steer.actions.top, where).toBeGreaterThanOrEqual(steer.bubble.bottom - 0.5)
+          expect(Math.abs(steer.actions.right - steer.item.right), where).toBeLessThanOrEqual(1)
+        }
         expect(steer.bubble.width, where).toBeLessThanOrEqual(steer.item.width * 0.8 + 1)
       }
       const [, long] = steers
-      // A long steer is as wide as a prompt: the actions below take none of its width.
+      // A long steer is as wide as a prompt: its actions take none of its width.
       expect(long.bubble.width, `${pane} ${JSON.stringify(long)}`).toBeGreaterThanOrEqual(long.item.width * 0.8 - 2)
     }
 

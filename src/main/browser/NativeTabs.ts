@@ -140,18 +140,20 @@ const FOCUS_READ_MS = 1000
 /** Bounded wait for a still-loading page to finish or show visible text during observation. */
 const CONTENT_WAIT_MS = 1000
 /**
- * Reads bounded visible page text in Mousse's isolated world without raw debugger access.
- * Excludes form inputs, textareas, selects, contenteditable fields, scripts, styles, hidden
- * elements, and cross-origin frames so passwords and entered values never leave the page.
+ * Reads bounded visible page text in Mousse's isolated world without raw debugger access, with what its fields hold in
+ * brackets, passwords included. Leaves out scripts, styles, hidden elements and frames. What may hold part of a saved
+ * password Mousse typed reads as `[hidden]`: anything typed in the page it went to, until that page is loaded anew
+ * (`MARK_SIGNED_IN`), and every password field on a site it was typed on (`signInSite`).
  */
-const pageTextScript = (maxChars: number): string => `(() => {
+const pageTextScript = (maxChars: number, signInSite: boolean): string => `(() => {
   const MAX_CHARS = ${maxChars};
+  const SIGNED_IN = !!globalThis.__mousseSignedIn;
+  const SIGN_IN_SITE = ${signInSite};
   const MAX_DEPTH = 32;
   const MAX_NODES = 4000;
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'TITLE',
-    'SVG', 'MATH', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'CANVAS', 'AUDIO', 'VIDEO',
-    'INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP', 'DATALIST'
+    'SVG', 'MATH', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'CANVAS', 'AUDIO', 'VIDEO', 'DATALIST'
   ]);
   const BLOCK_TAGS = new Set([
     'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIALOG',
@@ -165,9 +167,9 @@ const pageTextScript = (maxChars: number): string => `(() => {
   let truncated = false;
   let pendingSpace = false;
   let pendingBreak = false;
-  const pushText = (raw) => {
+  const pushText = (raw, asTyped) => {
     if (truncated) return;
-    const clean = String(raw || '').replace(/\\s+/g, ' ');
+    const clean = asTyped ? raw : String(raw || '').replace(/\\s+/g, ' ');
     if (!clean) return;
     const trimmedStart = clean.startsWith(' ');
     const trimmedEnd = clean.endsWith(' ');
@@ -206,6 +208,21 @@ const pageTextScript = (maxChars: number): string => `(() => {
     }
     return false;
   };
+  const pushField = (text) => {
+    pendingSpace = len > 0;
+    pushText('[' + text + ']', true);
+    pendingSpace = true;
+  };
+  const readField = (field) => {
+    const type = field.tagName === 'INPUT' ? field.type : '';
+    if (type === 'hidden') return;
+    if (type === 'checkbox' || type === 'radio') return pushField(field.checked ? 'x' : ' ');
+    const chosen = field.tagName === 'SELECT';
+    const value = chosen ? Array.from(field.selectedOptions, (each) => each.label).join(', ') : field.value;
+    const typed = !chosen && type !== 'submit' && type !== 'button' && type !== 'reset';
+    const secret = (SIGNED_IN && typed) || (SIGN_IN_SITE && type === 'password');
+    if (value.trim()) pushField(secret ? 'hidden' : value);
+  };
   const walk = (node, depth) => {
     if (!node || truncated || depth > MAX_DEPTH || ++nodes > MAX_NODES) {
       if (nodes > MAX_NODES) truncated = true;
@@ -219,10 +236,15 @@ const pageTextScript = (maxChars: number): string => `(() => {
     if (node.nodeType === 1) {
       const tag = node.tagName;
       if (SKIP_TAGS.has(tag)) return;
-      if (node.isContentEditable) return;
-      const ce = node.getAttribute && node.getAttribute('contenteditable');
-      if (ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false') return;
       if (hidden(node)) return;
+      if ((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') && 'value' in node) {
+        readField(node);
+        return;
+      }
+      if (SIGNED_IN && node.isContentEditable) {
+        if (node.textContent.trim()) pushField('hidden');
+        return;
+      }
       const block = BLOCK_TAGS.has(tag);
       if (block && len > 0) pendingBreak = true;
       if (tag === 'BR' || tag === 'HR') return;
@@ -249,7 +271,6 @@ const pageTextScript = (maxChars: number): string => `(() => {
   if (document.body) walk(document.body, 0);
   return { text: out.join('').trimEnd(), truncated };
 })()`
-const PAGE_TEXT_SCRIPT = pageTextScript(BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
 /**
  * After a sign-in typing failed, how long until the page it went to is swept once more: typing still in that page's
  * process (its main thread was busy) lands in that time.
@@ -302,11 +323,15 @@ const FOCUS_SCRIPT = focusScript('__mousseFocus')
  */
 const FRAME_FOCUS_SCRIPT = focusScript('__mousseFrameFocus')
 
+/** Marks the page a saved password is about to be typed in, for its reads (`pageTextScript`). */
+const MARK_SIGNED_IN = 'globalThis.__mousseSignedIn = true'
+
 /**
  * Where a saved sign-in password would go: the focused field (through open shadow roots and same-origin frames), whether
  * it is a password field, and its document's origin, read in Mousse's own world so the page cannot fake them. The field
  * is kept there for `signInTyped`. A field inside a frame of another origin cannot be read from the page, so it never
  * qualifies there; a frame of another site with the keyboard runs this in its own page instead (`signInRefusal`).
+ * Marks the page too, in this one step, so the keyboard gets no more time to move before the typing.
  */
 const SIGN_IN_FIELD = `(() => {
   let element = document.activeElement;
@@ -323,6 +348,7 @@ const SIGN_IN_FIELD = `(() => {
   }
   const password = !!element && element.tagName === 'INPUT' && String(element.type).toLowerCase() === 'password';
   const doc = element && element.ownerDocument;
+  if (password) ${MARK_SIGNED_IN};
   globalThis.__mousseSignInField = password ? { field: element, before: String(element.value).length } : null;
   globalThis.__mousseSignInSweep = password
     ? { doc, fields: Array.from(doc.querySelectorAll('input, textarea'), (each) => [each, String(each.value).length]) }
@@ -409,6 +435,32 @@ function countOf(read: unknown): number | undefined {
 
 function sameFrame(a: WebFrameMain | null | undefined, b: WebFrameMain): boolean {
   return !!a && a.processId === b.processId && a.routingId === b.routingId
+}
+
+/** The site of a tab's page as the page itself names it (`location.origin`), which a sign-in is checked against. */
+const siteOf = (page: WebContents): string => {
+  try {
+    return new URL(page.getURL()).origin
+  } catch {
+    return ''
+  }
+}
+
+/** Finds `text` with any run of spaces for its own: page text is read with its spaces collapsed. */
+const spacedPattern = (text: string): string =>
+  text.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+
+/** `text` with `password` dotted out, and when the read was `cut` short, also the start of it that the text ends with. */
+function dotOut(text: string, password: string, cut: boolean): string {
+  const dots = (found: string): string => '•'.repeat(found.length)
+  const whole = password.trim()
+  if (!whole) return text
+  const shown = text.replace(new RegExp(spacedPattern(whole), 'g'), dots)
+  for (let length = whole.length - 1; cut && length > 0; length--) {
+    const start = new RegExp(`${spacedPattern(whole.slice(0, length))}$`)
+    if (start.test(shown)) return shown.replace(start, dots)
+  }
+  return shown
 }
 
 const hostOf = (origin: string): string => {
@@ -505,6 +557,8 @@ export class NativeTabs {
   private readonly inputs = new Map<Tab, AbortController>()
   private readonly hiddenSurfaces = new Set<Tab>()
   private readonly surfaces = new WeakSet<BrowserWindow>()
+  /** Saved passwords Mousse typed in any tab, by the site they were typed on; no agent sees them there (`readText`). */
+  private readonly savedTyped = new Map<string, Set<string>>()
 
   constructor(private readonly events: NativeTabEvents = {}) {}
 
@@ -848,9 +902,9 @@ export class NativeTabs {
   }
 
   /**
-   * Bounded visible page text read in Mousse's isolated world, excluding form inputs, passwords,
-   * contenteditable values, hidden nodes, scripts and styles. Undefined when unreadable or the
-   * document changed mid-read.
+   * Bounded visible page text and what its fields hold, read in Mousse's isolated world (`pageTextScript`). A saved
+   * password Mousse typed on this site, in any tab, is dotted out; the read runs past the bound by its length, so the
+   * cut never leaves part of one. Undefined when unreadable or the document changed mid-read.
    */
   async readText(id: string, signal?: AbortSignal): Promise<{ text: string; truncated: boolean } | undefined> {
     if (signal?.aborted) return undefined
@@ -864,15 +918,17 @@ export class NativeTabs {
       ? new Promise<undefined>((resolve) => { signal.addEventListener('abort', () => resolve(undefined), { once: true }) })
       : undefined
     try {
+      const saved = () => [...(this.savedTyped.get(siteOf(page)) ?? [])].sort((a, b) => b.length - a.length)
+      const before = saved()
       const result = await Promise.race([
-        page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: PAGE_TEXT_SCRIPT }]),
+        page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: pageTextScript(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + (before[0]?.length ?? 0), before.length > 0) }]),
         timeout,
         ...(aborted ? [aborted] : [])
       ]) as { text?: unknown; truncated?: unknown } | undefined
       if (!result || this.tabs.get(id) !== tab || tab.documentVersion !== version || typeof result.text !== 'string') return undefined
-      const text = result.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS
-        ? result.text.slice(0, BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
-        : result.text
+      // Looked up again: one may have been typed in another tab meanwhile.
+      const text = saved().reduce((shown, each) => dotOut(shown, each, result.truncated === true), result.text)
+        .slice(0, BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
       const truncated = result.truncated === true || result.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS
       return { text, truncated }
     } catch {
@@ -1025,7 +1081,10 @@ export class NativeTabs {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const read = await Promise.race([
-        other ? other.executeJavaScript(SIGN_IN_FIELD) : page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: SIGN_IN_FIELD }]),
+        // The page around the frame is marked too: the keyboard may go back to it before the typing.
+        other
+          ? page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: MARK_SIGNED_IN }]).then(() => other.executeJavaScript(SIGN_IN_FIELD))
+          : page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: SIGN_IN_FIELD }]),
         new Promise((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
       ]) as { password?: unknown; origin?: unknown } | undefined
       if (!read) return 'The focused field could not be checked, so the password was not typed.'
@@ -1418,6 +1477,8 @@ export class NativeTabs {
             const refusal = await Promise.race([this.signInRefusal(page, signIn, other), aborted])
             assertFresh()
             if (refusal) throw new BrowserHostTransportError('sign_in_refused', refusal)
+            // Before the typing, so no read made meanwhile shows it. The page around a frame may end up with it too.
+            for (const site of [signIn, siteOf(page)]) this.savedTyped.set(site, (this.savedTyped.get(site) ?? new Set()).add(input.text))
           }
           // Electron's `insertText` crashes the renderer while a frame of another site (another process) has the
           // keyboard: such a frame is typed into through the DevTools protocol instead.

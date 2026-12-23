@@ -43,9 +43,6 @@ function extractServer(details: string[]): string | undefined {
   return name || undefined
 }
 
-// Moved to the shared activity module; re-exported for in-flight branches.
-export { normalizeToolName }
-
 function toolState(status?: string, streaming?: boolean): string {
   if (status === 'processing' || streaming) return 'input-available'
   return 'output-available'

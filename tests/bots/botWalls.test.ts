@@ -14,7 +14,7 @@ import { BOT_ASK_DEFERRED_TEXT, BOT_CHAT_WEB_TEXT, BOT_OFFLINE_WATCH_MS, BOT_WOR
 import { isBotWallAbort } from '../../src/mms/bots/activation/dispatcher'
 import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinitionStore'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
-import { BOTS_MIGRATIONS, BotStore } from '../../src/mms/bots/store/BotStore'
+import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
@@ -72,8 +72,8 @@ const definition = (patch: Partial<BotDefinition> = {}): BotDefinition => ({
   owner: { kind: 'person', id: 'self' },
   placement: { kind: 'this_computer' },
   role: 'You keep the site tidy.',
-  main: { key: 'main', title: 'Main', agent: { instructions: 'Answer briefly.' }, model: { mode: 'auto', depth: 'normal' } },
-  context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto', depth: 'normal' }, narrow: { tools: ['read'] } }],
+  main: { key: 'main', title: 'Main', agent: { instructions: 'Answer briefly.' }, model: { mode: 'auto' } },
+  context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto' }, narrow: { tools: ['read'] } }],
   permissions: manifest(),
   triggers: { manual: true },
   ...patch
@@ -649,21 +649,6 @@ describe('round 2', () => {
 })
 
 describe('round 3', () => {
-  it('upgrading keeps the threads of bots deleted before this version: their cleanup counts as done', () => {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bots-v1-')))
-    try {
-      const v1 = new ProfileDatabase({ profileHome: home, name: 'bots' })
-      v1.migrate(BOTS_MIGRATIONS.slice(0, 1))
-      v1.statement("INSERT INTO bot_registry(bot_id, home_thread_id, created_at, deleted_at) VALUES('old-bot', 'thread:home', 'x', '2026-10-01T00:00:00.000Z')").run()
-      v1.close()
-      const upgraded = new BotStore({ profileHome: home })
-      expect(upgraded.deletedRegistry()).toEqual([])
-      upgraded.close()
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-  })
-
   it('a trash of a context thread retires it only once it has moved', async () => {
     const { activation, prepared } = await running()
     const asked = prepared.authority.consult!({ context: 'docs', question: 'one' })

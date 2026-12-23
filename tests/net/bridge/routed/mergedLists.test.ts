@@ -63,8 +63,7 @@ function snapshot(
       order: 0,
       ...thread
     })),
-    status: extra.status ?? {},
-    chats: []
+    status: extra.status ?? {}
   }
 }
 
@@ -279,7 +278,7 @@ describe('rows a bot here started there, from a launch with no bot in its record
     records.create({
       creationKey: 'thread_create:chat:c1', launcherThreadId: 'chat', launcherRunId: 'run:launch', node: h.node, computerName: 'Laptop', title: 'Started',
       remoteProjectId: null, worktree: false, hidden: true, instanceId: null, model: null, permissionMode: 'full', firstMessage: { content: 'Go.' },
-      mark: { thread: 'chat', run: 'run:launch', title: 'Alpha', hops: 1, mode: 'full' }
+      mark: { thread: 'chat', run: 'run:launch', title: 'Alpha', hops: 1, mode: 'full', webhookRooted: false }
     })
     records.update('thread_create:chat:c1', { remoteThreadId: 'r1', state: 'launched' })
     expect(records.getByRemoteThread(h.node, 'r1')?.senderBot).toBeUndefined()
@@ -591,7 +590,6 @@ describe('threads A started, read on another computer C', () => {
       threads: { listAllThreads: () => threads },
       orchestrator: { getTurnSnapshot: () => ({}) },
       threadRuntimes: { getActivitySnapshot: () => ({}) },
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },
       // The reader may not see `hiddenBot` (its Devices leave it out).
       botReach: { hiddenFor: () => (botId: string) => botId === hiddenBot }
     } as never, undefined, options).snapshot()

@@ -22,31 +22,13 @@ import { threadInFilter } from '../../src/renderer/lib/threadFilter'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-// xterm draws on a canvas jsdom lacks: a bot's terminal here keeps what it was given to show.
-const xterms = vi.hoisted(() => ({ shown: [] as Array<{ text: string; disposed: boolean }> }))
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    text = ''
-    disposed = false
-    rows = 24
-    options = {}
-    constructor() { xterms.shown.push(this) }
-    loadAddon(addon: { activate?: (terminal: unknown) => void }) { addon.activate?.(this) }
-    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
-    onData() { return { dispose() {} } }
-    focus() {}
-    refresh() {}
-    reset() { this.text = '' }
-    write(data: string) { this.text += data }
-    dispose() { this.disposed = true }
-  }
-}))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+// xterm draws on a canvas jsdom lacks.
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
+vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
+vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', async (importOriginal) => ({ ...(await importOriginal<object>()), ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -1862,7 +1844,7 @@ describe('the Terminal view of the side panel', () => {
   let killed: Array<{ ref: Ref; ptyId: string }>
   /** How the next start is answered, by the computer it names. */
   let answer: (ref: Ref) => Promise<{ ptyId: string; folder: string }>
-  let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+  let output: ((payload: { ptyId: string; data: string; sequence: number }) => void) | undefined
   /** How the next stop is refused; none: it is confirmed. */
   let refuseKill: (() => never) | undefined
 
@@ -1882,7 +1864,7 @@ describe('the Terminal view of the side panel', () => {
           kill: vi.fn(async (ref: Ref, ptyId: string) => { killed.push({ ref, ptyId }); refuseKill?.() }),
           write: vi.fn(async () => undefined),
           resize: vi.fn(async () => undefined),
-          isAlive: vi.fn(async () => true)
+          outputSince: vi.fn(async () => ({ sequence: 0, gap: false, chunks: [] }))
         }
       }
     })

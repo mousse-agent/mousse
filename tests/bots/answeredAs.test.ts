@@ -16,7 +16,7 @@ import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
-import { slotsAllOn, withSlots } from '../../src/shared/bots/personal/modelSlots'
+import { withSlots } from '../../src/shared/bots/personal/modelSlots'
 import type { NodeId } from '../../src/shared/net/ids'
 import type { Thread } from '../../src/shared/types'
 import { VendorAdapter } from '../run/appToolVendorFixture'
@@ -27,8 +27,8 @@ const bot: BotDefinition = {
   owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' },
   look: { colour: 'coral', accessory: 'none' },
   main: withSlots(
-    { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
-    { ...slotsAllOn({ instanceId: 'codex', model: 'work-model' }), talk: TALK }
+    { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } },
+    { talk: TALK, work: { instanceId: 'codex', model: 'work-model' } }
   ),
   context: [], triggers: { manual: true },
   permissions: { tools: [], appTools: [], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }

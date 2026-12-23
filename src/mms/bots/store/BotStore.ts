@@ -32,15 +32,19 @@ import { fileAccessScopeOf } from '../files/fileAccessScope'
 
 export const BOTS_MIGRATIONS: readonly Migration[] = [
   {
-    version: 1,
+    // The starting schema: a new bots.db gets it whole, then the later steps. A bots.db below it is refused before it is
+    // opened (`OLDEST_SCHEMA` in `run/db/ProfileDatabase.ts`). The memory tables are in `../memory/schema`.
+    version: 13,
     sql: `
+-- tell_json: held a removed setting; nothing reads or writes it.
 CREATE TABLE bot_registry(
   bot_id TEXT PRIMARY KEY,
   revision TEXT,
   home_thread_id TEXT,
   created_at TEXT NOT NULL,
   deleted_at TEXT
-) STRICT;
+, cleaned_at TEXT, paused_reason TEXT, paused_until TEXT, failure_streak INTEGER NOT NULL DEFAULT 0, error_json TEXT, read_seq INTEGER NOT NULL DEFAULT 0, model_json TEXT, tell_json TEXT) STRICT;
+
 CREATE TABLE bot_grants(
   grant_id INTEGER PRIMARY KEY AUTOINCREMENT,
   bot_id TEXT NOT NULL,
@@ -50,6 +54,7 @@ CREATE TABLE bot_grants(
   revoked_at TEXT
 ) STRICT;
 CREATE INDEX bot_grants_by_bot ON bot_grants(bot_id, revoked_at);
+
 CREATE TABLE bot_threads(
   thread_id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
@@ -58,6 +63,7 @@ CREATE TABLE bot_threads(
   activation_id TEXT,
   ended_at TEXT
 ) STRICT;
+
 CREATE TABLE bot_activations(
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
@@ -73,8 +79,9 @@ CREATE TABLE bot_activations(
   created_at TEXT NOT NULL,
   ended_at TEXT,
   end_reason TEXT
-) STRICT;
+, reply_status TEXT, lane TEXT NOT NULL DEFAULT 'run' CHECK(lane IN ('chat','run')), model_override_json TEXT, reload_pending INTEGER NOT NULL DEFAULT 0, selection_json TEXT) STRICT;
 CREATE INDEX bot_activations_by_bot ON bot_activations(bot_id, status, created_at);
+
 CREATE TABLE bot_dispatches(
   activation_id TEXT NOT NULL,
   n INTEGER NOT NULL,
@@ -96,10 +103,11 @@ CREATE TABLE bot_dispatches(
   exit_at INTEGER,
   ended_at TEXT,
   outcome TEXT,
-  settled_by TEXT CHECK(settled_by IN ('run','startup')),
+  settled_by TEXT CHECK(settled_by IN ('run','startup')), send_json TEXT,
   PRIMARY KEY(activation_id, n)
 ) STRICT;
 CREATE INDEX bot_dispatches_by_run ON bot_dispatches(run_id);
+
 CREATE TABLE bot_counters(
   activation_id TEXT PRIMARY KEY,
   requests INTEGER NOT NULL DEFAULT 0,
@@ -109,12 +117,14 @@ CREATE TABLE bot_counters(
   active_ms INTEGER NOT NULL DEFAULT 0,
   limits_json TEXT NOT NULL
 ) STRICT;
+
 CREATE TABLE bot_spend(
   activation_id TEXT PRIMARY KEY,
   committed_input INTEGER NOT NULL DEFAULT 0,
   committed_output INTEGER NOT NULL DEFAULT 0,
   committed_usd_micros INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+
 CREATE TABLE bot_spend_reservations(
   id TEXT PRIMARY KEY,
   activation_id TEXT NOT NULL,
@@ -127,6 +137,7 @@ CREATE TABLE bot_spend_reservations(
   settled_at TEXT
 ) STRICT;
 CREATE INDEX bot_spend_open ON bot_spend_reservations(activation_id, settled_at);
+
 CREATE TABLE bot_unknown_calls(
   activation_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
@@ -137,29 +148,8 @@ CREATE TABLE bot_unknown_calls(
   acknowledged_at TEXT,
   PRIMARY KEY(activation_id, invocation_id)
 ) STRICT;
-`
-  },
-  {
-    // 6c-2: walls and their answers, the overlays "Allow this time" adds to one activation, and the
-    // generation of each context thread ("Reset context" starts a new one).
-    version: 2,
-    sql: `
-CREATE TABLE bot_escalations(
-  id TEXT PRIMARY KEY,
-  activation_id TEXT NOT NULL,
-  dispatch_n INTEGER NOT NULL,
-  tool_call_id TEXT,
-  kind TEXT NOT NULL CHECK(kind IN ('escalate','gate','budget')),
-  permission_json TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('open','allowed_bot','allowed_once','denied','expired','cancelled')),
-  amount REAL,
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL,
-  answered_at TEXT,
-  applied_at TEXT
-) STRICT;
-CREATE INDEX bot_escalations_by_activation ON bot_escalations(activation_id, status);
+
+-- What "Allow this time" adds to one activation.
 CREATE TABLE bot_overlays(
   activation_id TEXT NOT NULL,
   escalation_id TEXT NOT NULL,
@@ -168,32 +158,18 @@ CREATE TABLE bot_overlays(
   created_at TEXT NOT NULL,
   PRIMARY KEY(activation_id, escalation_id)
 ) STRICT;
-ALTER TABLE bot_dispatches ADD COLUMN send_json TEXT;
-ALTER TABLE bot_registry ADD COLUMN cleaned_at TEXT;
--- Bots deleted before this version kept their threads on purpose: their cleanup counts as done.
-UPDATE bot_registry SET cleaned_at = deleted_at WHERE deleted_at IS NOT NULL;
+
+-- The generation of each context thread ("Reset context" starts a new one).
 CREATE TABLE bot_contexts(
   bot_id TEXT NOT NULL,
   key TEXT NOT NULL,
   gen INTEGER NOT NULL,
   PRIMARY KEY(bot_id, key)
 ) STRICT;
-`
-  },
-  {
-    // Used by the Channels feature.
-    version: 3,
-    sql: `
-ALTER TABLE bot_activations ADD COLUMN reply_status TEXT;
-`
-  },
-  {
-    // Bot Phase 1 (§5.1.2): the chat, pause and failures on the
-    // registry, lanes and model overrides on activations, and asks that never expire (one open ask
-    // per permission). Open escalations of the form editor are withdrawn. The memory tables
-    // (bot-context.md §3) are created by the same migration, so the journal starts with the chat.
-    version: 4,
-    sql: `
+
+-- The chat (docs/plans/bot-always-free.md). reply_to: the message it answers. owner_reaction: the owner's emoji on a
+-- bot's message; the bot's next chat turn is told the reactions set since its last one. question_id: the message carries
+-- that question's bubble, or is the owner's answer to it. cards_json: small cards on the message.
 CREATE TABLE bot_messages(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
@@ -208,21 +184,13 @@ CREATE TABLE bot_messages(
   activation_id TEXT,
   attachments_json TEXT,
   client_request_id TEXT UNIQUE
-) STRICT;
+, reply_to TEXT, owner_reaction TEXT, owner_reaction_at TEXT, question_id TEXT, cards_json TEXT, tell TEXT CHECK(tell IN ('now', 'soon', 'later')), tell_at TEXT CHECK(tell IS NULL OR tell_at IS NOT NULL), told_at TEXT) STRICT;
 CREATE INDEX bot_messages_bot ON bot_messages(bot_id, seq);
 CREATE INDEX bot_messages_ask ON bot_messages(ask_id);
-ALTER TABLE bot_registry ADD COLUMN paused_reason TEXT;
-ALTER TABLE bot_registry ADD COLUMN paused_until TEXT;
-ALTER TABLE bot_registry ADD COLUMN failure_streak INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE bot_registry ADD COLUMN error_json TEXT;
-ALTER TABLE bot_registry ADD COLUMN read_seq INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE bot_registry ADD COLUMN model_json TEXT;
-ALTER TABLE bot_activations ADD COLUMN lane TEXT NOT NULL DEFAULT 'run' CHECK(lane IN ('chat','run'));
-ALTER TABLE bot_activations ADD COLUMN model_override_json TEXT;
-ALTER TABLE bot_activations ADD COLUMN reload_pending INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE bot_activations ADD COLUMN selection_json TEXT;
 CREATE INDEX bot_activations_by_lane ON bot_activations(bot_id, lane, status, created_at);
-CREATE TABLE bot_escalations_v4(
+
+-- Walls and asks, and their answers. An ask never expires, with one open ask per permission.
+CREATE TABLE "bot_escalations"(
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
   activation_id TEXT NOT NULL,
@@ -244,27 +212,13 @@ CREATE TABLE bot_escalations_v4(
   message_id TEXT,
   cooldown_until TEXT
 ) STRICT;
-INSERT INTO bot_escalations_v4(id, bot_id, activation_id, dispatch_n, tool_call_id, kind, permission_json, reason, status, amount, created_at, expires_at, answered_at, applied_at, mode, fingerprint)
-  SELECT e.id, COALESCE(a.bot_id, ''), e.activation_id, e.dispatch_n, e.tool_call_id, e.kind, e.permission_json, e.reason,
-    CASE WHEN e.status = 'open' THEN 'withdrawn' ELSE e.status END, e.amount, e.created_at, e.expires_at,
-    CASE WHEN e.status = 'open' THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE e.answered_at END, e.applied_at, 'wall', e.permission_json
-  FROM bot_escalations e LEFT JOIN bot_activations a ON a.id = e.activation_id;
-DROP TABLE bot_escalations;
-ALTER TABLE bot_escalations_v4 RENAME TO bot_escalations;
 CREATE INDEX bot_escalations_by_activation ON bot_escalations(activation_id, status);
 CREATE INDEX bot_escalations_by_bot ON bot_escalations(bot_id, status);
 CREATE UNIQUE INDEX bot_escalations_open ON bot_escalations(bot_id, fingerprint) WHERE status = 'open';
--- An activation that waited on a withdrawn wall would wait forever: it ends with the upgrade.
-UPDATE bot_activations SET status = 'cancelled', end_reason = 'bots_upgraded', ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'waiting_grant';
-${BOT_MEMORY_SCHEMA_SQL}
-`
-  },
-  {
-    // A bot that stays free while it works (docs/plans/bot-always-free.md): a message names the message it answers,
-    // and a bot keeps one-off reminders of its own (repeating ones stay schedules in the shared store).
-    version: 6,
-    sql: `
-ALTER TABLE bot_messages ADD COLUMN reply_to TEXT;
+
+-- A bot's one-off reminders (repeating ones are schedules in the shared store) and its wakes: a reminder that starts a
+-- chat turn of the bot's own (wake), maybe once an event happens (event_json, with due_at as the time it gives up),
+-- what happened (fired_json) and how many wakes in a row led to it (chain).
 CREATE TABLE bot_reminders(
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
@@ -278,9 +232,10 @@ CREATE TABLE bot_reminders(
   delivered_at TEXT,
   message_id TEXT,
   activation_id TEXT
-) STRICT;
+, wake INTEGER NOT NULL DEFAULT 0, event_json TEXT, fired_json TEXT, chain INTEGER NOT NULL DEFAULT 0, snoozed_from TEXT, owner_set INTEGER CHECK(owner_set IN (0, 1)), work_id TEXT) STRICT;
 CREATE INDEX bot_reminders_due ON bot_reminders(status, due_at);
 CREATE INDEX bot_reminders_bot ON bot_reminders(bot_id, status);
+
 CREATE TABLE bot_work_notes(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   activation_id TEXT NOT NULL,
@@ -291,25 +246,10 @@ CREATE TABLE bot_work_notes(
   from_message TEXT
 ) STRICT;
 CREATE INDEX bot_work_notes_pending ON bot_work_notes(activation_id, applied_at);
-`
-  },
-  {
-    // The owner's reaction on a bot's message (one per message, an emoji) and when it was set: the bot's next chat turn
-    // is told the reactions set since its last one. An older build refuses this bots.db (downgrade_unsupported).
-    version: 7,
-    sql: `
-ALTER TABLE bot_messages ADD COLUMN owner_reaction TEXT;
-ALTER TABLE bot_messages ADD COLUMN owner_reaction_at TEXT;
 CREATE INDEX bot_messages_reactions ON bot_messages(bot_id, owner_reaction_at) WHERE owner_reaction IS NOT NULL;
-`
-  },
-  {
-    // A bot's questions to its owner, with answers to tap (issue #1123): their own table, apart from permission asks,
-    // since a question grants nothing. `follow_json`, `next_at`, `nudges` and `read_at` are for follow-ups and work that
-    // waits on an answer; `cards_json` is for small cards on a message. A message carries a question's bubble, or is the
-    // owner's answer to one (`question_id`). An older build refuses this bots.db (downgrade_unsupported).
-    version: 8,
-    sql: `
+
+-- A bot's questions to its owner, with answers to tap (issue #1123): apart from permission asks, since a question grants
+-- nothing. follow_json, next_at, nudges and read_at are for follow-ups and work that waits on an answer.
 CREATE TABLE bot_questions(
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
@@ -331,42 +271,11 @@ CREATE TABLE bot_questions(
 CREATE INDEX bot_questions_due ON bot_questions(status, next_at);
 CREATE INDEX bot_questions_bot ON bot_questions(bot_id, status);
 CREATE INDEX bot_questions_activation ON bot_questions(activation_id);
-ALTER TABLE bot_messages ADD COLUMN question_id TEXT;
-ALTER TABLE bot_messages ADD COLUMN cards_json TEXT;
 CREATE INDEX bot_messages_question ON bot_messages(question_id);
-`
-  },
-  {
-    // Wakes (a bot's follow-ups to itself): a reminder that starts a chat turn of the bot's own (`wake`), maybe once an
-    // event happens (`event_json`, with `due_at` as the time it gives up), what happened (`fired_json`) and how many wakes
-    // in a row led to it (`chain`). An older build refuses this bots.db (downgrade_unsupported).
-    version: 9,
-    sql: `
-ALTER TABLE bot_reminders ADD COLUMN wake INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE bot_reminders ADD COLUMN event_json TEXT;
-ALTER TABLE bot_reminders ADD COLUMN fired_json TEXT;
-ALTER TABLE bot_reminders ADD COLUMN chain INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX bot_reminders_wakes ON bot_reminders(bot_id, wake, created_at);
-`
-  },
-  {
-    // All columns for always-on bots phase 1. Behavior is added by later items; old rows keep their meaning.
-    // bot_registry.tell_json held the removed Tells you setting; nothing reads or writes it any more.
-    version: 10,
-    sql: `
-ALTER TABLE bot_reminders ADD COLUMN snoozed_from TEXT;
-ALTER TABLE bot_reminders ADD COLUMN owner_set INTEGER CHECK(owner_set IN (0, 1));
-ALTER TABLE bot_messages ADD COLUMN tell TEXT CHECK(tell IN ('now', 'soon', 'later'));
-ALTER TABLE bot_messages ADD COLUMN tell_at TEXT CHECK(tell IS NULL OR tell_at IS NOT NULL);
-ALTER TABLE bot_messages ADD COLUMN told_at TEXT;
 CREATE INDEX bot_messages_tell_due ON bot_messages(bot_id, tell_at) WHERE tell IS NOT NULL AND told_at IS NULL;
-ALTER TABLE bot_registry ADD COLUMN tell_json TEXT;
-`
-  },
-  {
-    // Storage for always-on bots phases 2 and 3; later items supply the writers.
-    version: 11,
-    sql: `
+
+-- Held calls and fetched secrets, each with its approval and result.
 CREATE TABLE bot_actions(
   id TEXT PRIMARY KEY,
   call_key TEXT NOT NULL UNIQUE,
@@ -397,15 +306,10 @@ CREATE TABLE bot_actions(
 CREATE INDEX bot_actions_due ON bot_actions(status, next_at);
 CREATE INDEX bot_actions_bot ON bot_actions(bot_id, status);
 CREATE INDEX bot_actions_activation ON bot_actions(activation_id);
-ALTER TABLE bot_reminders ADD COLUMN work_id TEXT;
-`
-  },
-  {
-    // What each main turn of a bot cost and carried (docs/plans/bot-context.md, phase 0): one row per dispatch, which
-    // its runtime's usage reports add to. `context_gen` names the runtime context the turn ran in; `started_by` what
-    // started it; `fresh_context` whether it began from a cleared context. Measurements only: nothing reads it to decide.
-    version: 12,
-    sql: `
+
+-- What each main turn of a bot cost and carried (docs/plans/bot-context.md, phase 0): one row per dispatch, which its
+-- runtime's usage reports add to. context_gen names the runtime context the turn ran in; started_by what started it;
+-- fresh_context whether it began from a cleared context. Measurements only: nothing reads it to decide.
 CREATE TABLE bot_turn_usage(
   activation_id TEXT NOT NULL,
   dispatch_n INTEGER NOT NULL,
@@ -437,13 +341,9 @@ CREATE TABLE bot_turn_usage(
   PRIMARY KEY(activation_id, dispatch_n)
 ) STRICT;
 CREATE INDEX bot_turn_usage_by_bot ON bot_turn_usage(bot_id, lane, started_at);
-`
-  },
-  {
-    // The ledger (docs/plans/bot-context.md §16): one row per job a bot handed to one of its owner's threads, with the
-    // request that caused it, who asked, how it stands and a one-line result. `notices`: how many notices the bot had.
-    version: 13,
-    sql: `
+
+-- The ledger (docs/plans/bot-context.md §16): one row per job a bot handed to one of its owner's threads, with the
+-- request that caused it, who asked, how it stands and a one-line result. notices: how many notices the bot had.
 CREATE TABLE bot_jobs(
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
@@ -462,7 +362,7 @@ CREATE TABLE bot_jobs(
 ) STRICT;
 CREATE INDEX bot_jobs_by_bot ON bot_jobs(bot_id, updated_at);
 CREATE INDEX bot_jobs_open ON bot_jobs(thread_id) WHERE ended_at IS NULL;
-`
+${BOT_MEMORY_SCHEMA_SQL}`
   },
   {
     // What started each activation (`BotActivationProvenance`), written with the row. An older row keeps NULL and reads
@@ -1129,7 +1029,7 @@ export interface BotActivationRow {
   endReason: string | null
   /** `chat`: the owner's chat on the home thread; `run`: a run on its own thread. */
   lane: BotLane
-  /** `set_depth`/`use_model` for this activation only (internal). */
+  /** This activation's own model (internal). */
   modelOverride: BotModelOverride | null
   /** The model changed for this activation: its next dispatch resolves it again. */
   reloadPending: boolean
@@ -1383,13 +1283,17 @@ function jobOf(row: Row): BotJob {
 }
 type Param = string | number | null
 
+/** The `bot_messages` rows that are no chat Group's: neither a mention nor what its turn said (`isGroupTurnKey`). */
+export const NOT_OF_GROUP = String.raw`id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE '\'
+  AND NOT EXISTS (SELECT 1 FROM bot_activations mention WHERE mention.id = bot_messages.activation_id AND mention.idempotency_key LIKE 'botmsg:group-%')`
+
 /**
  * The chat rows the owner sees: every one but an event's line (`outOfSightRow`): a thread's message to the bot, kept
  * for its guard, and the lines older versions posted for a wake-up or a thread's notice. Those events are the bot's to
  * act on, not the owner's to read; only what the bot says shows. A message held while the owner types (`held`) shows
- * once it posts.
+ * once it posts. What a chat Group's turn was asked and said stays in that Group (`NOT_OF_GROUP`).
  */
-const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL`
+const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND ${NOT_OF_GROUP}`
 
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
@@ -1835,6 +1739,24 @@ export class BotStore {
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
   }
 
+  /**
+   * That a Group turn used its memory, and every choice of its owner's that let it: kept as long as the turn itself, through a
+   * restart and a cleared history (`cursor:`, which `BotMemoryStore.wipe` keeps), and never moved with the bot.
+   */
+  markGroupMemory(botId: string, activationId: string, choice: string): void {
+    const marked = this.groupMemoryMarks(botId, activationId)
+    if (marked.includes(choice)) return
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', botId, `cursor:group-memory:${activationId}`, JSON.stringify([...marked, choice]))
+  }
+
+  /** Throws when what was kept can't be read. */
+  groupMemoryMarks(botId: string, activationId: string): string[] {
+    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `cursor:group-memory:${activationId}`)
+    const marks: unknown = row ? JSON.parse(String(row.value)) : []
+    if (!Array.isArray(marks) || marks.some((mark) => typeof mark !== 'string')) throw new Error('Unreadable Group memory mark')
+    return marks
+  }
+
   // -- Grants ----------------------------------------------------------------------------------
 
   /** The bot's active grant: the latest approval not revoked since. */
@@ -2067,7 +1989,7 @@ export class BotStore {
     this.run('UPDATE bot_activations SET selection_json = ?, reload_pending = 0 WHERE id = ?', selection ? JSON.stringify(selection) : null, id)
   }
 
-  /** `set_depth`/`use_model` with scope `now`: this activation's next dispatch runs on the new choice. */
+  /** `use_model` with scope `now`: this activation's next dispatch runs on the new choice. */
   setModelOverride(id: string, choice: BotModelOverride): void {
     this.run('UPDATE bot_activations SET model_override_json = ?, reload_pending = 1 WHERE id = ?', JSON.stringify(choice), id)
   }

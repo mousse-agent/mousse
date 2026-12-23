@@ -2,7 +2,7 @@ import { botEyeColourOf, botKindOf, type BotEyes, type KnownBotLook } from '../.
 import type { BotFaceState } from './BotFace'
 import { EYE_HALF_HEIGHT, EYE_RADIUS, EYE_SCALE, eyeFit, eyeShapeOf, eyeSpread, faceUniforms, LENS, stillPose, type FacePose } from './facePoses'
 
-export { eyeShapeOf, eyeSpread } from './facePoses'
+export { eyeShapeOf } from './facePoses'
 
 /**
  * Where the flat eyes of a hybrid face go (`HybridFace.tsx`): the shader's own eye positions, put

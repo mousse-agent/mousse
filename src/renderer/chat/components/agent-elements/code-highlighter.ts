@@ -120,10 +120,6 @@ export function highlightResultBytes(result: HighlightResult): number {
 
 const resultCache = new ByteLruCache<string, HighlightResult>(HIGHLIGHT_CACHE_BYTES);
 
-/** The highlighted-code cache, for the profiler and tests. */
-export const highlightCache: Pick<ByteLruCache<string, HighlightResult>, "bytes" | "size" | "hits" | "misses" | "budgetBytes" | "clear"> =
-  resultCache;
-
 /** The cache key of `code` highlighted as `language` (a grammar id) with the light and dark themes named. */
 export function highlightCacheKey(language: string, themes: readonly [string, string], code: string): string {
   return `${language}\0${themes[0]}\0${themes[1]}\0${code}`;

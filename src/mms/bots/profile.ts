@@ -1,6 +1,5 @@
 import { botEyeColourOf, botEyesOf, botKindOf, botLookWords, type KnownBotLook } from '../../shared/bots/personal/look'
-import type { BotDepth, BotModelPick, BotModelSlots, BotWorkLevel } from '../../shared/bots/personal/definition'
-import { pickSourceOf } from '../../shared/bots/personal/modelSlots'
+import type { BotModelPick, BotModelSlots } from '../../shared/bots/personal/definition'
 import type { BotDeviceAccess } from '../../shared/bots/personal/deviceAccess'
 import type { BotAllowed } from './instructions'
 
@@ -20,9 +19,7 @@ export interface BotProfileFacts {
   facePicture?: BotFacePicture
   filesFolder: string
   rows: BotModelSlots
-  /** Its standing level: work that names none runs at it. */
-  depth: BotDepth
-  /** The Images row, or null when the owner picked none. */
+  /** The Images row, or null when the owner picked none and Mousse chooses. */
   image: BotModelPick | null
   custom: Array<{ name: string; description?: string }>
   /** Undefined where the devices can't be read. */
@@ -67,18 +64,13 @@ const whoYouAre: SectionBuilder = (facts) => {
   }
 }
 
-const WORK_LEVELS: readonly BotWorkLevel[] = ['light', 'medium', 'hard']
-
 const howYouRun: SectionBuilder = (facts, name) => {
-  // A Work row left unpicked runs on the row it borrows from (Medium work's, else Talk's model).
-  const work = (level: BotWorkLevel) => name(facts.rows[pickSourceOf(facts.rows, level) ?? level])
   return {
     title: 'How you run',
     lines: [
-      `Talking (this chat): ${name(facts.rows.talk)}`,
-      `Work: ${WORK_LEVELS.map((level) => `${level} ${work(level)}`).join('; ')}`,
-      `Usual level: ${facts.depth} (set_depth changes it)`,
-      `Pictures (make_image): ${facts.image ? name(facts.image) : 'none: your owner picked no image model in Runs on'}`,
+      `Model: ${name(facts.rows.talk)}`,
+      ...(facts.rows.work ? [`Model for work: ${name(facts.rows.work)}`] : []),
+      `Pictures (make_image): ${facts.image ? name(facts.image) : 'on an account your owner has that can make them'}`,
       ...(facts.custom.length ? [`Custom slots: ${facts.custom.map((slot) => (slot.description ? `${slot.name} (${slot.description})` : slot.name)).join(', ')}`] : []),
       'Your owner changes these in About → Runs on.'
     ]
@@ -116,7 +108,6 @@ const whatYouMayDo: SectionBuilder = (facts) => {
     ["use your owner's threads", allowed.threads, off.threads],
     ['use apps on this computer', allowed.computer === true, off.computer],
     ["use your owner's skills", !off.skills, off.skills],
-    ['make pictures', allowed.images === true],
     ...(allowed.automation.length || off.automation ? [['use the automation tools', allowed.automation.length > 0, off.automation] as [string, boolean, boolean?]] : [])
   ]
   const yes = powers.filter(([, has, isOff]) => has && !isOff).map(([what]) => what)

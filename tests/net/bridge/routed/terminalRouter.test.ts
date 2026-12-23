@@ -162,9 +162,9 @@ describe('with the terminal switch on', () => {
     // A chat where no work started opens its terminal in the project's own folder; its checkout stays free.
     expect(realpathSync(shell.options.cwd)).toBe(realpathSync(t.owner.projects.getProject(thread.projectId!)!.path))
 
-    // A folder, command, arguments or variables go with a window's call (`terminals.test.ts` checks what the owner does
-    // with them); a project path or a source never.
-    for (const extra of [{ projectPath: '/' }, { source: 'bot' }])
+    // A folder and a size go with a window's call (`terminals.test.ts` checks what the owner does with the folder); what
+    // the shell runs, a project path or a source never.
+    for (const extra of [{ projectPath: '/' }, { source: 'bot' }, { command: 'x' }, { shellArgs: ['-c', 'x'] }, { env: { A: '1' } }])
       expect(
         await t.refused(
           t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId, ...extra })
