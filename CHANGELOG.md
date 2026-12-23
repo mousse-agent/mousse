@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.
+- On the Devices page, "You can use it" now works for a computer from your own Mousse ID. If that computer already lets you in it just turns on, and if the switch can't be used the page says why.
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
@@ -20,8 +21,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
 - A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
+- A message you send from your phone after a Stop now runs right away, and what waited in the queue follows. Before, it only joined the waiting messages, and nothing ran.
 - When you stop a thread, work it started on another computer that is offline is still stopped once that computer is back, also when a message sent there in the meantime was refused.
-- A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
 - A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
 - When you stop a bot in a Group, it no longer answers that same message again after Mousse restarts.
 - On Linux, a Mousse you start from another app's terminal now opens itself. Before, when that app was an AppImage, that app could open instead.
