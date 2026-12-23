@@ -270,6 +270,28 @@ describe('version skew, leases and ids', () => {
     expect(accepts.call(server, session('cli-1', 'test'), remote)).toBe(false)
     expect(accepts.call(server, session('cli-2', 'cli'), { ...remote, threadId: 'abc' })).toBe(true)
   })
+
+  it("gives out a turn's changed rows of a thread on another computer without reading that thread here", () => {
+    const proto = MmsProtocolServer.prototype as unknown as Loose
+    const event = { type: 'thread.messages', threadId: t.qualified('abc'), profileId: 'p', sequence: 7, data: { messages: [{ id: 'm' }], partial: true } }
+    // This computer has no such thread: reading it throws, which ended the stream the event came on.
+    const getMessages = vi.fn(() => { throw new Error('Invalid lifecycle identity') })
+    const session = (id: string, clientType: string, subscribeState: string) =>
+      ({ id, clientType, subscribeState, authenticated: true, binding: { profileId: 'p' }, capabilities: new Set<string>(), eventBuffer: [] })
+    // A window's browser connection (no events asked for), then a command line with the thread in view.
+    const sessions = [session('browser', 'gui', 'none'), session('cli-1', 'cli', 'active')]
+    const sent: unknown[] = []
+    const server = Object.assign(Object.create(MmsProtocolServer.prototype) as Loose, {
+      opts: { mms: { profileId: 'p' } },
+      clients: new Map(sessions.map((each) => [each.id, each])),
+      wholePageForms: new WeakMap(),
+      servicesByProfile: new Map([['p', { orchestrator: { getMessages }, threadRouter: { inViewOf: () => true } }]]),
+      deliverEventToClient: (client: Loose, given: Loose) => sent.push([client.id, given.data])
+    })
+    expect(() => proto.broadcastEvent.call(server, event)).not.toThrow()
+    expect(sent).toEqual([['cli-1', event.data]])
+    expect(getMessages).not.toHaveBeenCalled()
+  })
 })
 
 describe('attached threads, with fakes', () => {
