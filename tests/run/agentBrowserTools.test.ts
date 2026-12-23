@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBrowser, AgentBrowserError } from '../../src/mms/browser/AgentBrowser'
 import { BrowserHostTransport } from '../../src/mms/browser/BrowserHostTransport'
+import { MmsWorkflowBrowser } from '../../src/mms/platform/MmsWorkflowBrowser'
 import { botBrowserControl, botBrowserView, type BotBrowserSource } from '../../src/mms/bridge/remote/botBrowser'
 import { parseBrowserHostControlParams, type BrowserHostDownstreamMessage, type BrowserHostInput, type BrowserHostLiveTab } from '../../src/shared/browserHostTransport'
 import type { BrowserThreadFacts } from '../../src/shared/nativeBrowser'
@@ -406,6 +407,24 @@ describe('agent browser tools', () => {
       const fifth = await ok('parent', 'browser_open', { url: 'https://site5.example/', newTab: true })
       expect(fifth).toMatchObject({ tab: { id: 'tab-2', url: 'https://site5.example/' }, note: expect.stringMatching(/place of your oldest page/) })
       expect(host.tabs).toHaveLength(4)
+    })
+
+    it('every session of a workflow keeps the page its later steps name, past four too, and is refused when the browser is full', async () => {
+      const { browser, host } = await setup()
+      const { adapter } = new MmsWorkflowBrowser(() => browser)
+      const step = async (nodeType: string, input: Record<string, unknown>) => (await adapter.invoke({
+        nodeType, input, config: {}, context: { profileId: 'p1', threadId: 'parent', runId: 'workflow' } as never, policy: {} as never,
+        signal: new AbortController().signal, idempotencyKey: 'step'
+      })).output as Record<string, any>
+      const session = (n: number) => step('browser-session', { url: `https://site${n}.example/` })
+      for (let n = 1; n <= 5; n++) expect(await session(n)).toMatchObject({ tabId: `tab-${n}`, url: `https://site${n}.example/` })
+      expect(await step('browser-observe', { tabId: 'tab-1' })).toMatchObject({ actionable: true, tab: { id: 'tab-1', url: 'https://site1.example/' } })
+      await step('browser-action', { tabId: 'tab-1', action: 'click', x: 1, y: 1 })
+      expect(host.inputs).toEqual([expect.objectContaining({ tabId: 'tab-1', documentVersion: 1 })])
+
+      for (let n = 6; n <= 12; n++) await session(n)
+      await expect(session(13)).rejects.toThrow(/12 tabs are open/)
+      expect(host.tabs.map((tab) => tab.url)).toEqual(Array.from({ length: 12 }, (_, n) => `https://site${n + 1}.example/`))
     })
 
     it("opens sent together go one after another, each over the last one's page", async () => {

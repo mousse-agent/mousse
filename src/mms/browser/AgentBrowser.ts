@@ -147,6 +147,8 @@ interface RunState {
 export interface AgentOpenOptions {
   /** Keep the current page and bring this one up beside it. */
   newTab?: boolean
+  /** With `newTab`: past `TABS_PER_RUN` too, because the caller goes back to each page by its tab. */
+  keepAll?: boolean
   maySeeImages?: boolean
   signal: AbortSignal
 }
@@ -276,7 +278,7 @@ export class AgentBrowser {
       const beside = options.newTab || !url
       let tab = beside ? undefined : own.find((entry) => entry.id === current?.id)
       let left = tab || beside ? undefined : current
-      tab ??= url && own.length >= TABS_PER_RUN ? own[0] : undefined
+      tab ??= url && !options.keepAll && own.length >= TABS_PER_RUN ? own[0] : undefined
       const again = tab?.url === url
       if (tab && url && !(await this.leave(caller, run, tab, url, signal))) {
         left = tab
