@@ -249,6 +249,33 @@ describe('OrchestratorService over the Run Engine', () => {
     ).rejects.toThrow('client_request_id_conflict')
   }, 30_000)
 
+  /** The run's end can't be saved the first time: another write holds the database, or the drive is full for a moment. */
+  function failFirstEnd(): void {
+    vi.spyOn(engine, 'markTerminal').mockImplementationOnce(() => { throw new Error('database is locked') })
+  }
+
+  it('records a stopped run as stopped though its end could not be saved the first time', async () => {
+    const thread = store.createThread('stopped')
+    orch.getOrCreateSession(thread.id).projectCwd = projectRepo
+    const sent = orch.send('first', false, { threadId: thread.id, clientRequestId: 'send-1' })
+    await waitFor(() => chatCalls === 1, 10_000, 'first provider call')
+    failFirstEnd()
+    await orch.abortRun(engine.listRuns(thread.id)[0].runId, 'stop-1')
+    const { runId } = await sent
+    expect(engine.getRun(runId!)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'user', stopRequested: true } })
+  }, 30_000)
+
+  it('records a failed run as failed, with why, though its end could not be saved the first time', async () => {
+    orch.setHarness(testHarness({ adapters: [piAdapter(async () => { throw new Error('The model is gone.') })], profileHome: home }))
+    const thread = store.createThread('failed')
+    orch.getOrCreateSession(thread.id).projectCwd = projectRepo
+    failFirstEnd()
+    const { runId } = await orch.send('first', false, { threadId: thread.id, clientRequestId: 'send-1' })
+    const run = engine.getRun(runId!)
+    expect(run?.status).toBe('failed')
+    expect(run?.outcome?.error).toContain('orchestrator_turn_failed')
+  }, 30_000)
+
   it('answers a send whose turn failed after it started with its run, and a retry runs nothing', async () => {
     const thread = store.createThread('failed-after-start')
     orch.getOrCreateSession(thread.id).projectCwd = projectRepo

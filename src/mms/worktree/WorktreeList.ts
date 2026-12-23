@@ -62,7 +62,8 @@ export type WorktreeOwner = LiveWorktreeOwner | DeletedThreadOwner | FolderOwner
 export interface WorktreeSave { ref: string; commit: string; branch: string }
 
 /**
- * A worktree's one state. `live`: its folder is there. `trimmed`: there, with its dependency and build folders deleted.
+ * A worktree's one state. `live`: its folder is there. `trimmed`: there, with its dependency and build folders deleted,
+ * and not used since.
  * `sweeping`: saved, and its folder is being deleted against the save from `aside`, where it was renamed to. `saved`:
  * its folder is gone and Git no longer registers it; the save holds its files and brings it back when it is used. Both
  * name the repository's common folder, where the save is.
@@ -524,8 +525,13 @@ export class WorktreeList {
     return this.startCheck
   }
 
+  /** A trimmed worktree that is used is live again: what works in it installs its packages and builds anew. */
   private async stamp(id: string, now: number): Promise<void> {
-    await this.update(id, (latest) => now - Date.parse(latest.lastUsedAt) < TOUCH_EVERY_MS ? undefined : { ...latest, lastUsedAt: new Date(now).toISOString() })
+    await this.update(id, (latest) => {
+      const lastUsedAt = new Date(now).toISOString()
+      if (latest.state.kind === 'trimmed') return { ...latest, lastUsedAt, state: { kind: 'live' } }
+      return now - Date.parse(latest.lastUsedAt) < TOUCH_EVERY_MS ? undefined : { ...latest, lastUsedAt }
+    })
   }
 
   /**
