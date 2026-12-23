@@ -2,6 +2,8 @@ import type { FileAsset } from '../../shared/types'
 import { botActionRefusal } from '../../shared/bots/personal/actionRefusal'
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import { mayAnswerCard } from '../../shared/spokenWords'
+import { withDraftAppended } from '../hooks/useThreadQueue'
 import { BOT_TYPING_SIGNAL_MS, waitsOnOwner, type BotChatMessage, type BotChatQuote, type BotChip, type BotDetail, type BotSummary } from '../../shared/bots/personal/chat'
 import { presenceBusy, summaryPresence, type BotPresenceState } from '../../shared/bots/personal/presence'
 import type { BotTalkUsage } from '../../shared/bots/personal/talkUsage'
@@ -337,7 +339,7 @@ interface BotsState {
   removeReference(botId: string, referenceId: string): void
   /** Reply to a message (null: not any more). */
   setReplyingTo(botId: string, quote: BotChatQuote | null): void
-  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: { spoken?: true }): Promise<void>
+  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: { spoken?: true; requestId?: string }): Promise<void>
   /**
    * Retry on the bot's failed message `messageId`: the owner's words and files of the turn that failed are sent again
    * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
@@ -1343,7 +1345,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const typed = remote ? typedText : tagTypedBots(typedText, get().reach[botId]?.bots ?? [])
       const attachments = get().attachments[botId] ?? []
       const references = remote ? [] : get().references[botId] ?? []
-      const replyTo = get().replyingTo[botId]
+      // Words said in voice chat are no answer to a card (`mayAnswerCard`): its "Answering" line stays in the composer.
+      const quoted = get().replyingTo[botId]
+      const replyTo = quoted && !mayAnswerCard(options) && get().chats[botId]?.open.some((message) => message.id === quoted.id) ? undefined : quoted
       // Each thread pill goes as its link on a line of its own: the chat shows it as the thread's chip, and the bot reads
       // the thread by reference.
       const text = [typed, references.flatMap((reference) => (reference.threadId ? [threadLink(reference.threadId)] : [])).join('\n')].filter(Boolean).join('\n\n')
@@ -1366,7 +1370,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const previous = failedSends.get(botId)
       const admission = previous?.text === text && previous.replyToId === replyTo?.id
         ? previous
-        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: crypto.randomUUID() }
+        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: options?.requestId ?? crypto.randomUUID() }
       failedSends.delete(botId)
       const shown: BotChatMessage = {
         seq: Number.MAX_SAFE_INTEGER, id: pendingId(admission.clientRequestId), at: new Date().toISOString(), author: 'owner', kind: 'text',
@@ -1378,7 +1382,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         drafts: spokenText === undefined ? { ...state.drafts, [botId]: '' } : state.drafts,
         attachments: { ...state.attachments, [botId]: [] },
         references: { ...state.references, [botId]: [] },
-        replyingTo: withoutKey(state.replyingTo, botId),
+        replyingTo: replyTo ? withoutKey(state.replyingTo, botId) : state.replyingTo,
         pending: { ...state.pending, [botId]: [...(state.pending[botId] ?? []), shown] }
       }))
       const previews = attachments.flatMap((attached) => (attached.previewUrl ? [attached.previewUrl] : []))
@@ -1407,7 +1411,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         set((state) => ({
           error: errorText(cause),
           errorBotId: botId,
-          drafts: spokenText === undefined ? { ...state.drafts, [botId]: state.drafts[botId] || typed } : state.drafts,
+          drafts: { ...state.drafts, [botId]: spokenText === undefined ? state.drafts[botId] || typed : withDraftAppended(state.drafts[botId] ?? '', typed) },
           // The unsent threads come back, before any pasted while it was sending.
           references: { ...state.references, [botId]: [...references, ...(state.references[botId] ?? []).filter((entry) => !references.some((sent) => sent.id === entry.id))] },
           attachments: { ...state.attachments, [botId]: state.attachments[botId]?.length ? state.attachments[botId]! : attachments },

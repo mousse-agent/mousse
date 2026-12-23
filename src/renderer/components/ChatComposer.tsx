@@ -2475,7 +2475,8 @@ export function ChatComposer({
           data-voice-words={voiceActive && voiceChat.snapshot?.partial ? '' : undefined}
           aria-label={ariaLabel}
           placeholder={
-            voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted' : 'Speak · Esc ends voice chat')
+            voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted'
+              : voiceState === 'needs-you' ? 'Answer above to go on · Esc ends voice chat' : 'Speak · Esc ends voice chat')
             : connecting ? CONNECTING_TEXT : placeholder ?? (loading
               ? sendMode === 'steer'
                 ? `Steer the reply · ${formatBinding(STEER_BINDING, platform)} queues`

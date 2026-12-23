@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { ResourceLifecycleCoordinator, type ResourceLifecycleHooks } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
@@ -54,15 +55,15 @@ describe('reversible lifecycle moves and recovery', () => {
     expect(store.require('task').operations).toEqual([])
   })
 
-  it('does not carry unsettled lock files or clear thread data on a failed move', async () => {
+  it('does not move a thread something still holds, or clear thread data on a failed move', async () => {
     const { location, store, coordinator } = fixture()
     atomicWriteJsonSync(join(location, 'messages.json'), [{ id: 'user-input' }])
-    writeFileSync(join(location, 'execution.lease'), 'unsettled')
-    await expect(coordinator.trash({ taskId: 'task', operationId: 'move' })).rejects.toThrow('not settled')
+    const lease = tryAcquireExecutionLease(location)!
+    await expect(coordinator.trash({ taskId: 'task', operationId: 'move' })).rejects.toThrow('still holds the thread')
     expect(existsSync(location)).toBe(true)
     expect(JSON.parse(readFileSync(join(location, 'messages.json'), 'utf8'))).toEqual([{ id: 'user-input' }])
     expect(store.require('task').operations.at(-1)?.phase).toBe('drained')
-    rmSync(join(location, 'execution.lease'))
+    releaseExecutionLeaseHandle(lease)
     expect((await coordinator.recover('task')).state).toBe('trashed')
   })
 

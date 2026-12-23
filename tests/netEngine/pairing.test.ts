@@ -351,6 +351,7 @@ describe('removal rows', () => {
       kept = row('kept')
     const now = Date.now()
     ensurePresenceTable(db, ENGINE_PRESENCE_TABLE)
+    db.database.exec('CREATE TABLE IF NOT EXISTS net_bridge_artifacts(caller TEXT NOT NULL,rpc TEXT NOT NULL,method TEXT NOT NULL,stream TEXT NOT NULL UNIQUE,PRIMARY KEY(caller,rpc,method)) STRICT')
     const presence = new PeerPresence(db, { now: () => now }, ENGINE_PRESENCE_TABLE)
     for (const node of [gone.localId, kept.localId]) {
       presence.info(node, { v: 1, version: '0.9.0', platform: 'linux', arch: 'x64', protoMinor: 0 })
@@ -370,7 +371,8 @@ describe('removal rows', () => {
           "INSERT INTO net_generations(id,stream,state,epoch,through_seq,projection) VALUES(?,?,'active',1,0,0)"
         )
         .run(`gen-${stream}`, stream)
-      peers.bind(stream, node)
+      // The one stream a pairing has here: a request or answer too large for a message.
+      db.database.prepare("INSERT INTO net_bridge_artifacts VALUES(?,?,'tasks.create',?)").run(node, `rpc-${node}`, stream)
     }
     peers.update(gone.localId, { state: 'removing' })
     peers.prune(gone.localId)
@@ -379,7 +381,7 @@ describe('removal rows', () => {
       0
     )
     expect(
-      count(db, 'SELECT COUNT(*) AS n FROM net_engine_streams WHERE peer_local_id=?', gone.localId)
+      count(db, 'SELECT COUNT(*) AS n FROM net_bridge_artifacts WHERE caller=?', gone.localId)
     ).toBe(0)
     expect(count(db, 'SELECT COUNT(*) AS n FROM net_streams')).toBe(1)
     // What it said of its version goes with it; the other pairing's stays.

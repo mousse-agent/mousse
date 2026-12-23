@@ -66,14 +66,14 @@ describe('late-turn steer/send during finalizing', () => {
 
       // The first turn is past the provider and shows finished while it records its checkpoint: the steer and the send
       // land in that exact window, before the final response is written and the turn settles.
-      let steered: ReturnType<OrchestratorService['steerThreadOrEnqueueExternal']> | undefined
+      let steered: ReturnType<OrchestratorService['steerThreadOrEnqueue']> | undefined
       let late: ReturnType<OrchestratorService['send']> | undefined
       const realSetTurnPhase = (orch as any).setTurnPhase.bind(orch)
       ;(orch as any).setTurnPhase = (threadId: string, phase: string, ...rest: unknown[]) => {
         realSetTurnPhase(threadId, phase, ...rest)
         if (phase === 'completed' && !late) {
           // The composer's steer, as the app sends it.
-          steered = orch.steerThreadOrEnqueueExternal(thread.id, 'late steer', { source: 'gui-steer' })
+          steered = orch.steerThreadOrEnqueue(thread.id, 'late steer', { source: 'gui-steer' })
           late = orch.send('second', false, { threadId: thread.id })
         }
       }

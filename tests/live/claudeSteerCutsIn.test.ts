@@ -231,7 +231,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
       if (kind && requests.some((request) => request.steer)) waitsSeen.push(kind)
     }, 50)
     const steeredAt = Date.now()
-    if (entry === 'composer') expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, STEER)).toMatchObject({ steered: true })
+    if (entry === 'composer') expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, STEER)).toMatchObject({ steered: true })
     else {
       const queued = await w.send(STEER)
       expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toMatchObject({ ok: true })

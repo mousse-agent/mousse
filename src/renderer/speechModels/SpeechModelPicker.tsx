@@ -1,10 +1,11 @@
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { localModelBytes, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from '../../shared/localModels'
-import type { LlmProviderOption } from '../../shared/settings'
+import type { VoiceAbility } from '../../shared/voiceModels'
 import { Check, Download, Loader2, Trash2, X } from '../lib/icons'
 import { onProviderListingsChanged } from '../lib/providerSnapshots'
 import '../styles/read-aloud.css'
 import { errorText } from '../lib/errorText'
+import { onlineVoiceModels } from './onlineVoiceModels'
 
 /**
  * Model choices shared by read aloud (text-to-speech) and dictation (speech-to-text): provider
@@ -45,8 +46,8 @@ export interface LocalModelApi {
   onStatus: (listener: (status: LocalModelStatus) => void) => () => void
 }
 
-/** Provider models of the configured providers; null until the first load finishes. */
-export function useProviderSpeechModels(select: (providers: readonly LlmProviderOption[]) => SpeechProviderModel[]): SpeechProviderModel[] | null {
+/** The configured providers' models that can do `what`; null until the first load finishes. */
+export function useProviderSpeechModels(what: keyof VoiceAbility): SpeechProviderModel[] | null {
   const [models, setModels] = useState<SpeechProviderModel[] | null>(null)
   useEffect(() => {
     let disposed = false
@@ -54,10 +55,9 @@ export function useProviderSpeechModels(select: (providers: readonly LlmProvider
     let latest = 0
     const load = (): void => {
       const request = ++latest
-      window.mousse.settings
-        .getOptions()
-        .then((options) => {
-          if (!disposed && request === latest) setModels(select(options.llmProviders))
+      onlineVoiceModels(what)
+        .then((listed) => {
+          if (!disposed && request === latest) setModels(listed)
         })
         .catch(() => {
           if (!disposed) setModels((current) => current ?? [])
@@ -69,7 +69,7 @@ export function useProviderSpeechModels(select: (providers: readonly LlmProvider
       disposed = true
       unsubscribe()
     }
-  }, [select])
+  }, [what])
   return models
 }
 

@@ -8,7 +8,7 @@ import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../..
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
-import { isUnreachedCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import {
   BOT_FILE_PICTURES_VERSION,
@@ -226,17 +226,16 @@ async function fileValue(file: BotChatAttachment, size: number): Promise<SendVal
 
 /**
  * A listed bot of another computer as a window's Bots list has it: its summary, and where it lives, with this computer's
- * bot level there (`full` sets it up from here), or why that level could not be read there.
+ * bot level there (`full` sets it up from here).
  */
-function windowRow(row: RemoteBotRow, level: BotLevel | undefined, levelProblem: ComputerFailureKind | 'unknown' | undefined, here: BotIdsHere): BotSummary {
+function windowRow(row: RemoteBotRow, level: BotLevel | undefined, here: BotIdsHere): BotSummary {
   // What the feed adds for telling and reading is the viewing computer's own business, not the window's.
   const { botId: _botId, node, computerName, offline, readSeq: _readSeq, telling: _telling, activity: _activity, id, ...summary } = row
   const lives = {
     node,
     name: computerName,
     ...(level === 'full' ? { level: 'full' as const } : {}),
-    ...(offline ? { offline } : {}),
-    ...(levelProblem ? { levelProblem } : {})
+    ...(offline ? { offline } : {})
   }
   return { ...(qualifyBotResult(node, summary, here) as Omit<BotSummary, 'id'>), id, lives }
 }
@@ -251,8 +250,8 @@ export interface BotRouterOptions {
   client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
-    Partial<Pick<RemoteBotRegistry, 'displayRows' | 'computers' | 'levelOn' | 'levelProblemOn' | 'levelRefused'>> & {
-      chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> & Partial<Pick<RemoteBotRegistry['chats'], 'observe'>>
+    Partial<Pick<RemoteBotRegistry, 'displayRows' | 'computers' | 'levelOn' | 'levelRefused'>> & {
+      chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages' | 'live' | 'writing'> & Partial<Pick<RemoteBotRegistry['chats'], 'observe'>>
     }
   /** The copies here of the files those bots' chats show. Absent: none show, and none are kept of what is sent. */
   files?: Pick<RemoteBotFiles, 'fetch' | 'fetchWeb' | 'seed'>
@@ -331,11 +330,6 @@ export class BotRouter implements BotRouterPort {
   constructor(private readonly options: BotRouterOptions) {
     this.attached = new AttachedBots({
       chats: options.registry.chats,
-      openable: (node, botId) => {
-        const row = options.registry.row(node, botId)
-        return !!row && !row.offline && options.online(node) && options.enabled()
-      },
-      onChange: (listener) => options.registry.onChange(listener),
       emit: options.emit,
       here: () => this.here()
     })
@@ -376,7 +370,7 @@ export class BotRouter implements BotRouterPort {
     const registry = this.options.registry
     const here = this.here()
     const rows = registry.displayRows?.() ?? registry.rows()
-    return rows.map((row) => windowRow(row, registry.levelOn?.(row.node), registry.levelProblemOn?.(row.node), here))
+    return rows.map((row) => windowRow(row, registry.levelOn?.(row.node), here))
   }
 
   /**
@@ -1058,9 +1052,9 @@ export class BotRouter implements BotRouterPort {
 
   /** Why the chat's grant can't stay open now, if it can't: the first of blocked, removed and offline that holds. */
   private grantEndReason(node: NodeId, botId: string): BotChatGrantEnd | undefined {
-    if (!this.options.enabled() || this.options.blocked?.(node)) return 'blocked'
+    if (this.options.blocked?.(node)) return 'blocked'
     if (!this.options.registry.row(node, botId)) return 'removed'
-    if (!this.options.online(node)) return 'offline'
+    if (!this.options.enabled() || !this.options.online(node)) return 'offline'
     return undefined
   }
 
@@ -1092,37 +1086,29 @@ export class BotRouter implements BotRouterPort {
     // An end that comes in while this waits (End access, pressed after Allow) wins: nothing opens after it.
     const ends = this.grants.ends(node, botId)
     if ((await this.sendVersion(node, 'bots.chat.send')) < BOT_GRANT_SEND_VERSION) throw grantRefused('grant_unsupported')
-    // Its own hold on the chat's stream: the stream ending, or a new snapshot (a connection that dropped and came back,
-    // either computer restarted), ends the grant. The window's stream is open, so nothing is waited for here.
-    // Why it ended is read from what holds now (a block or a removal closes the stream first); a bot its computer
-    // stopped offering here (`stream_unknown`) is removed; anything else is the connection.
-    let grant: ChatGrant | undefined
-    const end = (code?: string): void => {
-      if (!grant || this.grants.get(node, botId) !== grant) return
-      this.grants.end(node, botId, this.grantEndReason(node, botId) ?? (code === 'stream_unknown' || code === 'forbidden' ? 'removed' : 'offline'))
-    }
-    const stream = await this.options.registry.chats.open(node, botId, { snapshot: () => end(), restarted: () => end(), ended: (code) => end(code) })
     // Checked again after the wait, with nothing awaited from here to the grant: what changed meanwhile wins.
-    try {
-      if (this.grants.ends(node, botId) !== ends) {
-        stream.close()
-        return { grant: this.grantView(node, botId, window) }
-      }
-      if (!this.options.enabled() || this.options.blocked?.(node) || !this.options.registry.row(node, botId)) throw grantRefused('sender_blocked')
-      if (!this.options.online(node)) throw grantRefused('grant_offline')
-      const now = this.grants.get(node, botId)
-      if (now && now.window !== window) throw grantRefused('grant_elsewhere')
-      if (!this.attached.shows(window, node, botId)) throw grantRefused('grant_not_shown')
-      for (const id of input.recipients) {
-        const state = local.offerRecipientState(id)
-        if (state === 'gone') throw grantRefused('recipient_gone')
-        if (state === 'closed') throw grantRefused('recipient_closed')
-      }
-      grant = this.grants.start({ node, botId, window, recipients: input.recipients, stream })
-    } catch (error) {
-      stream.close()
-      throw error
+    if (this.grants.ends(node, botId) !== ends) return { grant: this.grantView(node, botId, window) }
+    if (!this.options.enabled() || this.options.blocked?.(node) || !this.options.registry.row(node, botId)) throw grantRefused('sender_blocked')
+    if (!this.options.online(node)) throw grantRefused('grant_offline')
+    const now = this.grants.get(node, botId)
+    if (now && now.window !== window) throw grantRefused('grant_elsewhere')
+    if (!this.attached.shows(window, node, botId)) throw grantRefused('grant_not_shown')
+    for (const id of input.recipients) {
+      const state = local.offerRecipientState(id)
+      if (state === 'gone') throw grantRefused('recipient_gone')
+      if (state === 'closed') throw grantRefused('recipient_closed')
     }
+    // Its own hold on the chat, which is live now: the moment it is not (a connection that dropped, a restart of either
+    // computer, the bot lost) the grant ends. Why is read from what holds then (a block or a removal comes first); a
+    // chat its computer no longer shows this one is removed; anything else is the connection.
+    let grant: ChatGrant | undefined
+    const stream = this.options.registry.chats.open(node, botId, {
+      state: (state) => {
+        if (state === 'live' || !grant || this.grants.get(node, botId) !== grant) return
+        this.grants.end(node, botId, this.grantEndReason(node, botId) ?? (state === 'refused' ? 'removed' : 'offline'))
+      }
+    })
+    grant = this.grants.start({ node, botId, window, recipients: input.recipients, stream })
     return { grant: this.grantView(node, botId, window) }
   }
 
@@ -1566,7 +1552,7 @@ export class BotRouter implements BotRouterPort {
         lifetime.addEventListener('abort', () => this.attached.dropLeases(lease), { once: true })
       }
     }
-    await this.attached.focus(lease, node, ref.id)
+    this.attached.focus(lease, node, ref.id)
     return { routed: true, focused: true }
   }
 

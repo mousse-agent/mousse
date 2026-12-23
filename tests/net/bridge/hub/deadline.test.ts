@@ -23,13 +23,11 @@ function makeFakeClient(overrides: Partial<BridgeClient>): BridgeClient {
     rpc: vi.fn(),
     rpcResult: vi.fn(),
     rpcCancel: vi.fn(),
-    subscribe: vi.fn(),
     getBlob: vi.fn(),
     append: vi.fn(),
     putBlob: vi.fn(),
     state: () => 'open',
     onClosed: () => () => undefined,
-    onEphemeral: () => () => undefined,
     ...overrides
   }
 }
@@ -195,7 +193,7 @@ describe('BridgeHub single call deadline and routed reply reads', () => {
       })
     })
     helloFirst(link.outbound)
-    const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+    const session = new EngineClient(link.outbound, {})
     const started = Date.now()
     try {
       await expect(session.getHeldReply('trickle', 1000, { deadlineMs: 130, idle: false })).rejects.toMatchObject({

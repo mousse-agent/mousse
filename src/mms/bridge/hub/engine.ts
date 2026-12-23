@@ -280,21 +280,3 @@ export async function routedResult(
   if (!reply.ok) throw refusal(reply)
   return reply.result
 }
-
-/** Opens the thread's private stream on an engine pairing (`routed.stream.open`), as a Hub attachment opens it. */
-export async function openPrivateThread(
-  client: BridgeClient,
-  threadId: string
-): Promise<{ descriptor: unknown; head: { epoch: number; seq: number } }> {
-  const opened = (await routedResult(
-    await client.rpc(
-      routedNetMethod('stream.open'),
-      { kind: 'thread', threadId },
-      { id: newId('rpc'), deadlineMs: engineLimits().hubRoutedDeadlineMs }
-    ),
-    client
-  )) as { descriptor?: unknown; head?: { epoch: number; seq: number }; kind?: unknown } | null
-  if (!opened || opened.kind !== 'thread' || !opened.head)
-    throw new NetError('forbidden')
-  return { descriptor: opened.descriptor, head: opened.head }
-}

@@ -361,9 +361,8 @@ async function withClient(ctx, fn) {
 async function waitForOwnedReady({ homeDir, protocol }, timeoutMs = 20_000) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
-    const runtime = protocol.readRuntimeRecord(homeDir)
     const owner = protocol.readOwnerRecord(homeDir)
-    if (runtime && owner?.endpoint && runtime.pid === owner.pid && runtime.token === owner.token) {
+    if (owner?.endpoint) {
       return { pid: owner.pid, waitedMs: Date.now() - started }
     }
     await sleep(150)

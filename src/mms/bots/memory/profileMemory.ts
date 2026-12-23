@@ -14,10 +14,10 @@ export function createProfileBotMemory(options: {
    * The bot activations: a chat turn's pack leaves out what another chat turn still answers (`chatRowAnsweredElsewhere`),
    * as the owner's turns and notice turns run side by side.
    */
-  activations?: Parameters<typeof chatRowAnsweredElsewhere>[0] & Pick<BotStore, 'dispatchByRun' | 'markReadOutside'>
+  activations?: Parameters<typeof chatRowAnsweredElsewhere>[0] & Pick<BotStore, 'dispatchByRun' | 'markReadOutside'> & Partial<Pick<BotStore, 'cutGroupWords'>>
 }) {
   // Named, not left unset: a bot's tool results are written in its zone only when one is known (`localizeIsoTimes`).
-  const memory = new BotMemoryStore({ ...options.memory, timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone })
+  const memory = new BotMemoryStore({ ...options.memory, ...(options.activations?.cutGroupWords ? { cutGroupWords: (botId: string, cut: (text: string) => string) => options.activations!.cutGroupWords!(botId, cut) } : {}), timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone })
   const activations = options.activations
   const inGroup = (activationId: string | null | undefined) => !!activationId && isGroupTurnKey(activations?.activation(activationId)?.idempotencyKey ?? '')
   const journal = createBotJournal({
@@ -25,7 +25,7 @@ export function createProfileBotMemory(options: {
     store: memory,
     ...(activations ? { groupTurn: ({ runId, activationId }) => inGroup((runId && activations.dispatchByRun(runId)?.activationId) || activationId) } : {})
   })
-  const answeredElsewhere = activations ? { answeredElsewhere: (_botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, readerId, row) } : {}
+  const answeredElsewhere = activations ? { answeredElsewhere: (botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, botId, readerId, row) } : {}
   const rowsHanded = activations ? { rowsHanded: (readerId: string, rows: readonly BotJournalRow[]) => { if (rows.some((row) => chatRowFromOutside(activations, row))) activations.markReadOutside(readerId) } } : {}
   // A Group mention's turn runs in an isolated context (issue #3287, D5).
   const scoped = activations

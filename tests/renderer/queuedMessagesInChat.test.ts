@@ -271,6 +271,20 @@ describe('queued messages in the conversation', () => {
     expect(reply()).toEqual(['three'])
   })
 
+  it("keeps agents' waiting messages apart from the person's: one row, each still removable, their places kept when the person reorders theirs", async () => {
+    const agent = { origin: { kind: 'agent' as const, threadId: 'writer', title: 'Changelog writer' } }
+    await show([queued('a', 'one'), queued('x', 'from an agent', agent), queued('b', 'two'), queued('y', 'from it again', agent)])
+    // The person's messages are all their list holds, so agents' ones take none of the room it shows them in.
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
+    expect(row('x').closest('.queued-messages-list')).toBeNull()
+    expect(row('x').closest('details')).toBe(row('y').closest('details'))
+    expect(row('x').closest('details')?.open).toBe(false)
+    await key(row('b').querySelector<HTMLElement>('.queued-message-grip')!, { key: 'ArrowUp', altKey: true })
+    expect(api.reorder).toHaveBeenCalledWith('t1', ['b', 'x', 'a', 'y'])
+    await click(button('y', 'Remove'))
+    expect(api.remove).toHaveBeenCalledWith('t1', 'y')
+  })
+
   it('a double click on Send now sends only the clicked message', async () => {
     await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
     await click(button('c', 'Send'))

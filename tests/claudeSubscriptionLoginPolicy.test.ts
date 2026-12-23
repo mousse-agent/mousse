@@ -5,6 +5,7 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionProviderService, claudeSubscriptionEnvironment } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
+import { saveClaudeSession, savedClaudeSession } from './support/claudeSessions'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 
 const homes: string[] = []
@@ -24,6 +25,8 @@ function profile(options: {
   settings?: Record<string, unknown>
   /** Written verbatim instead of the generated settings JSON. */
   rawSettings?: string
+  /** The saved Claude session of thread `t`. */
+  session?: object
   cli?: AuthReply
   binary?: boolean
   query?: (input: { options: Options; prompt: unknown }) => Query
@@ -47,6 +50,7 @@ function profile(options: {
         ...options.settings
       })
   )
+  if (options.session) saveClaudeSession(directory, 't', options.session)
   const calls: AuthCall[] = []
   const runAuth = vi.fn(async (_binary: string, args: string[], env: NodeJS.ProcessEnv) => {
     calls.push({ args, env })
@@ -73,6 +77,7 @@ function profile(options: {
     query,
     calls,
     settingsPath,
+    session: () => savedClaudeSession(directory, 't'),
     stored: () => JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>
   }
 }
@@ -123,32 +128,33 @@ describe('Claude Code launch environment', () => {
 describe('Claude terminal sign-in migration', () => {
   const session = { sessionId: 's', cwd: '/' }
   it.each([
-    { name: 'no stored sign-in choice', settings: { sessions: { t: session } } },
-    { name: 'an older profile-private sign-in', settings: { signedIn: true, sessions: { t: session } } },
+    { name: 'no stored sign-in choice', settings: {} },
+    { name: 'an older profile-private sign-in', settings: { signedIn: true } },
     {
       name: 'a stored separate sign-in',
-      settings: { loginPolicy: 'isolated', signedIn: true, sessions: { t: session } }
+      settings: { loginPolicy: 'isolated', signedIn: true }
     }
   ])('$name switches to the terminal sign-in and drops its sessions', async ({ settings }) => {
-    const { service, stored, calls } = profile({ settings })
+    const { service, stored, calls, session: saved } = profile({ settings, session })
     await expect(service.status()).resolves.toMatchObject({ state: 'connected' })
     expect(service.configured()).toBe(true)
-    expect(stored()).toMatchObject({ loginPolicy: 'cli', sessions: {} })
+    expect(stored()).toMatchObject({ loginPolicy: 'cli' })
+    expect(saved()).toBeUndefined()
     expect(stored()).not.toHaveProperty('signedIn')
     // The check ran against the terminal config, never a profile-private one.
     expect(calls.every((call) => call.env.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR)).toBe(true)
   })
 
   it('keeps the sessions of a profile already on the terminal sign-in', async () => {
-    const { service, stored } = profile({ settings: { loginPolicy: 'cli', sessions: { t: session } } })
+    const { service, session: saved } = profile({ settings: { loginPolicy: 'cli' }, session })
     await service.status()
-    expect(stored().sessions).toEqual({ t: session })
+    expect(saved()).toEqual(session)
   })
 })
 
 describe('Claude disconnect', () => {
   it('never runs claude auth logout, and signing in again reconnects', async () => {
-    const { service, calls, stored, home, setSignedOut } = profile({})
+    const { service, calls, stored, session, home, setSignedOut } = profile({ settings: { loginPolicy: 'cli' }, session: { sessionId: 's', cwd: '/' } })
     await service.status()
     expect(service.configured()).toBe(true)
     // The gateway sets the flag, then the service drops its sessions.
@@ -157,7 +163,8 @@ describe('Claude disconnect', () => {
     expect(calls.some((call) => call.args.includes('logout'))).toBe(false)
     expect(service.configured()).toBe(false)
     await expect(service.status()).resolves.toMatchObject({ state: 'disconnected' })
-    expect(stored()).toMatchObject({ loginPolicy: 'cli', sessions: {} })
+    expect(stored()).toMatchObject({ loginPolicy: 'cli' })
+    expect(session()).toBeUndefined()
 
     setSignedOut(false)
     await expect(service.login(new LoginSession('login'), home)).resolves.toMatchObject({ success: true })

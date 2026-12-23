@@ -15,7 +15,8 @@ describe('MMS dev restart probe against a daemon with several profiles', () => {
   async function withProfilesDaemon(activeIn: Record<string, string | undefined>, run: (home: string) => Promise<void>, serverVersion = MMS_PROTOCOL_VERSION) {
     const home = mkdtempSync(join(tmpdir(), 'mousse-dev-probe-profiles-'))
     const endpoint = resolveLocalEndpoint(home).path
-    const lease = acquireMmsOwnerLease(home, { kind: 'test', endpoint })
+    const lease = await acquireMmsOwnerLease(home, { kind: 'test' })
+    lease.setEndpoint(endpoint)
     const server = createServer((socket) => {
       const decoder = new FrameDecoder()
       let bound: string | undefined

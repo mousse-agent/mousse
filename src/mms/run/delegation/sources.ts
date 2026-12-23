@@ -10,7 +10,7 @@
  *   `provider-continuation`, `resume` and `resume_now` (the continue turn after a
  *   usage-limit pause: the task is the paused run's), `restart` (the turn that carries on work a restart cut off), `goal` (a turn Mousse starts for the thread's goal), `steer-late` and `steer-followup` (a steer that
  *   missed its turn), `lease-race`, `queue` (a legacy queue item without a source), `schedule`,
- *   `workflow-observer`, `protocol`, `cli-steer`, `protocol-steer` and local actions (undo, restore).
+ *   `workflow-observer`, `protocol`, `protocol-steer` and local actions (undo, restore).
  */
 export const FOLLOW_UP_SOURCES: ReadonlySet<string> = new Set(['gui', 'cli', 'remote', 'internal'])
 
@@ -40,6 +40,14 @@ export const FENCED_SOURCES: ReadonlySet<string> = new Set([
   'goal',
   'restart'
 ])
+
+/**
+ * Sources of turns that only carry on the thread's earlier work, so whoever that work is for, the turn is theirs: a
+ * notice, a provider's own continuation, and the turn after a usage-limit pause or a restart. Narrower than
+ * `FENCED_SOURCES`: a `goal` is a person's own (only a person sets one), and a `steer-late` can be a person's words. A
+ * source that is not named here says nothing about whose work it is.
+ */
+export const CARRIES_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation', 'resume', 'resume_now', 'restart'])
 
 /** Whether work with this `source` is subject to the Stop fence. */
 export function isFencedSource(source: string | null | undefined): boolean {

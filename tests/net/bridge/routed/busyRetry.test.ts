@@ -34,8 +34,6 @@ function computer(busy: () => boolean) {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     rpc: {
       dispatch: async (method: string) => {
         if (method === 'net.info') return { routed: versions, bots: {} }
@@ -51,7 +49,7 @@ function computer(busy: () => boolean) {
     }
   } as never)
   helloFirst(link.outbound)
-  const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const session = new EngineClient(link.outbound, {})
   const waits: number[] = []
   const routed = new RoutedClient({
     session: () => session,

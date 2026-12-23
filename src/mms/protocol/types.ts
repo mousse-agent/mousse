@@ -148,12 +148,11 @@ export interface ProtocolEvent {
 export type DaemonProtocolEvent = ProtocolEvent & { type: ProtocolEventType }
 
 /**
- * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
+ * What a connection event can carry: MCP sign-in, the live output of the Git action this socket started,
  * and extension panel traffic for the one window holding a panel's attachment lease (`extension.panelCommand` opens,
  * focuses or closes a panel; `extension.panelEvent` carries a live event from the extension's MCP server to the attached panel).
  */
 export type ProtocolConnectionEventType =
-  | 'bridge.hub.thread'
   | 'mcp.auth-url'
   | 'git.operation'
   | 'speech.remote.progress'
@@ -162,7 +161,6 @@ export type ProtocolConnectionEventType =
   | 'groups.watch'
   | 'browser.host.message'
 export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = [
-  'bridge.hub.thread',
   'mcp.auth-url',
   'git.operation',
   'speech.remote.progress',

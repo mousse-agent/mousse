@@ -17,7 +17,7 @@ export async function lifecycleHarness(options: { prepareProfile?: (profileHome:
   const previousHome = process.env.MOUSSE_HOME
   const root = mkdtempSync(join(tmpdir(), 'resource-lifecycle-acceptance-'))
   const home = join(root, 'home')
-  const main = await fixturePhase('lifecycle', 'create', () => MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false, headless: true }))
+  const main = await fixturePhase('lifecycle', 'create', () => MousseMainService.create({ homeDir: home, repoRoot: root, headless: true }))
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Lifecycle Alice', slug: 'lifecycle-alice' })
   const bob = host.manager.create({ displayName: 'Lifecycle Bob', slug: 'lifecycle-bob' })
@@ -39,7 +39,7 @@ export async function lifecycleHarness(options: { prepareProfile?: (profileHome:
     return client
   }
   const rpc = await connect()
-  return { root, home, main, alice, bob, services, bobServices, rpc, connect,
+  return { root, home, main, server, alice, bob, services, bobServices, rpc, connect,
     async close() {
       await fixturePhase('lifecycle', 'close-clients', () => Promise.all(clients.map((client) => client.close())))
       try { await fixturePhase('lifecycle', 'stop-server', () => server.stop()) }

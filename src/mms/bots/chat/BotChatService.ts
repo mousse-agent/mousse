@@ -6,6 +6,7 @@ import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotCarriedMessage, BotOutboxItem, BotOutboxOutcome, BotReachView } from '../../../shared/bots/personal/botOutbox'
 import { PageChecks } from '../pageChecks'
 import { showChatOnly } from '../../../shared/chatOnly'
+import { mayAnswerCard } from '../../../shared/spokenWords'
 import { qualifyId } from '../../../shared/threadRef'
 import { botScheduleProblem } from '../../scheduled/botJobs'
 import { BOT_SETUP_REFUSALS, customSlotName, MODEL_UNAVAILABLE_TEXT, type BotSetupRefusal } from '../setupRefusals'
@@ -24,7 +25,7 @@ import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBot
 /** Most extensions New bot connects at once. */
 const MAX_NEW_BOT_EXTENSIONS = 64
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
-import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
+import { isGroupTurnKey, type BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
@@ -392,7 +393,66 @@ export class BotChatService {
     pictureThumbs?: PictureThumbs
     /** Which bots take offered messages (issue #2490). Absent: none does. */
     offerAccess?: Pick<BotOfferAccessStore, 'open'>
-  }) {}
+  }) {
+    engine.events.on('changed', (event: { botId?: string }) => this.releaseSpokenSoon(event.botId))
+  }
+
+  /** The bots whose waiting words are looked at next; the first look after a start is at every bot's. */
+  private releasing: Set<string> | undefined
+  private lookedAtAll = false
+
+  /** Something about `botId` changed: what was said to it and waits (`BotStore.holdSpoken`) may go now. */
+  private releaseSpokenSoon(botId: string | undefined): void {
+    if (this.releasing) {
+      if (botId) this.releasing.add(botId)
+      return
+    }
+    this.releasing = new Set(botId ? [botId] : [])
+    queueMicrotask(() => {
+      const bots = this.releasing!
+      this.releasing = undefined
+      try {
+        if (!this.lookedAtAll) for (const id of this.store.botsWithSpokenWaits()) bots.add(id)
+        this.lookedAtAll = true
+        for (const id of bots) this.releaseSpoken(id)
+      } catch (error) {
+        console.warn('words said to a bot still wait', { error: error instanceof Error ? error.message : String(error) })
+      }
+    })
+  }
+
+  /**
+   * Whether a question the bot's chat waits on still holds what was said to it: it is open, or its answer has a turn
+   * that has not started, which the words follow. A thread's question it showed, and one its work asked, hold nothing.
+   */
+  private spokenHeldBack(botId: string): boolean {
+    // A chat Group's question is asked there, not on this chat's screen.
+    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')) ||
+      this.store.laneActivations(botId, 'chat', ['queued']).some((row) => row.idempotencyKey.startsWith('answer:') || row.idempotencyKey.startsWith('question:'))
+  }
+
+  /** Queues the turns of the words that waited for a question, once however it closed, and starts them. */
+  private releaseSpoken(botId: string): void {
+    if (!this.store.spokenWaits(botId).length || this.engine.transfer.isTransferring(botId)) return
+    const queued: Array<{ activationId: string; refused?: BotEngineError; messages: string[] }> = []
+    this.store.db.transaction(() => {
+      if (this.spokenHeldBack(botId)) return
+      for (const wait of this.store.spokenWaits(botId)) {
+        this.store.dropSpokenWaits(botId, wait.activationId)
+        const said = wait.messages.flatMap((id) => this.store.message(id) ?? []).filter((row) => !this.store.messageForgotten(botId, row.id))
+        if (!said.length) continue
+        const prompt = said.map((row) => messageInput({ ...row, questionId: undefined }, (id) => this.store.message(id))).join('\n\n')
+        const refused = this.engine.queueChatInTx(botId, wait.key, prompt, wait.activationId, wait.owner, { spoken: true })
+        queued.push({ activationId: wait.activationId, ...(refused ? { refused } : {}), messages: said.map((row) => row.id) })
+      }
+    })
+    for (const { activationId, refused, messages } of queued) {
+      for (const id of messages) this.engine.chat.republish(id)
+      void this.startAfterSend(botId, activationId, refused).catch((error: unknown) => {
+        console.warn('a turn for words said to a bot did not start', { botId, error: error instanceof Error ? error.message : String(error) })
+      })
+    }
+  }
 
   private get store(): BotStore {
     return this.options.store
@@ -577,6 +637,7 @@ export class BotChatService {
 
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */
   list(): { bots: BotSummary[] } {
+    if (!this.lookedAtAll) this.releaseSpokenSoon(undefined)
     return { bots: this.engine.botIds().map((botId) => this.summaryOf(botId)) }
   }
 
@@ -1325,7 +1386,8 @@ export class BotChatService {
     // A reply on the bubble of a question the bot's work waits on (or on a nudge of it) is the owner's answer to that work,
     // in their words; after the work went on with its default, their late answer to it while it still runs. Once that
     // question is no longer open (answered elsewhere), or its work ended, the reply is an ordinary message to the chat.
-    const onWork = !tap && input.replyTo ? this.store.message(input.replyTo) : undefined
+    // Words said in voice chat answer nothing (`mayAnswerCard`).
+    const onWork = !tap && input.replyTo && mayAnswerCard(input) ? this.store.message(input.replyTo) : undefined
     const workQuestion = onWork?.botId === input.botId && onWork.author === 'bot' ? this.repliedQuestion(onWork, input.questionId) : undefined
     const workMode = workQuestion ? this.workAnswerMode(workQuestion) : undefined
     // The files are copied into the bot's files folder first: the bot reads its copies, so its grant needs nothing more.
@@ -1365,17 +1427,31 @@ export class BotChatService {
     // The same request saved meanwhile: two sends of it (a device sending again before the first was answered) both
     // passed the check above while this one copied its files. It is answered with that row, and does nothing again.
     let repeat: BotMessageRow | undefined
+    let held = false
     try {
       messageId = this.store.db.transaction(() => {
         repeat = this.store.messageByRequest(input.clientRequestId)
         if (repeat) return repeat.id
+        // Said while a question is open, or behind words that wait for one: kept now, and read once it is gone.
+        const waits = mayAnswerCard(input) ? [] : this.store.spokenWaits(input.botId)
+        if (!mayAnswerCard(input) && (waits.length > 0 || this.spokenHeldBack(input.botId))) {
+          held = true
+          const behind = waits.find((wait) => wait.owner.node === owner.node && wait.owner.limit === owner.limit)
+          const wait = behind ?? { activationId: ownTurn, key, owner: { ...(owner.limit ? { limit: owner.limit } : {}), ...(owner.node ? { node: owner.node } : {}) }, messages: [] }
+          const posted = this.engine.chat.post({
+            botId: input.botId, author: 'owner', kind: 'text', text, ...(saved.length ? { attachments: saved } : {}),
+            clientRequestId: input.clientRequestId, activationId: wait.activationId, lane: 'chat', ...(replyTo ? { replyTo: replyTo.id } : {})
+          })
+          this.store.holdSpoken(input.botId, { ...wait, messages: [...wait.messages, posted.id] })
+          return posted.id
+        }
         // Read in the transaction, so the turn is still running (or waiting) when the message joins it: one that ended
         // meanwhile is not joined, and the message starts a turn of its own.
         joined = tap ? undefined : this.engine.chatTurnToJoinInTx(input.botId, owner)
         const activationId = joined ?? ownTurn
         // The question this message answers: the one tapped, or the one its reply names (its bubble, or a nudge of it),
         // when a tap could still answer it. Read in the transaction, so a tap on another device is never answered twice.
-        const asked = tap ? this.store.question(tap.questionId) : replyTo?.author === 'bot' ? this.repliedQuestion(replyTo, input.questionId) : undefined
+        const asked = tap ? this.store.question(tap.questionId) : replyTo?.author === 'bot' && mayAnswerCard(input) ? this.repliedQuestion(replyTo, input.questionId) : undefined
         // A card of a thread's questions is answered only by its answers sent together, never by a reply in words or a
         // single tap; nor are those answers anything else's.
         const card = tap && 'card' in tap ? tap.card : undefined
@@ -1439,6 +1515,10 @@ export class BotChatService {
     // The bubbles of the questions it answered or moved past show it, in every window.
     for (const question of touched) for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.engine.chat.republish(row.id)
     const message = this.engine.chat.toMessage(this.store.message(messageId)!)
+    if (held) {
+      this.releaseSpokenSoon(input.botId)
+      return { message, started: Promise.resolve() }
+    }
     // A turn that runs now takes it as it answers: nothing else starts.
     if (joined && this.store.activation(joined)?.status !== 'queued') return { message, started: Promise.resolve() }
     return { message, started: this.startAfterSend(input.botId, joined ?? ownTurn, refused) }
@@ -1465,7 +1545,14 @@ export class BotChatService {
    */
   async withdrawQueued(lost: (botId: string, node: string) => boolean): Promise<number> {
     const cancellations: Promise<boolean>[] = []
-    for (const botId of this.engine.botIds())
+    let dropped = 0
+    for (const botId of this.engine.botIds()) {
+      for (const { owner, activationId } of this.store.spokenWaits(botId)) {
+        if (!owner.node || !lost(botId, owner.node)) continue
+        this.store.dropSpokenWaits(botId, activationId)
+        this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId, lane: 'chat', id: `bm_${activationId}_withdrawn` })
+        dropped++
+      }
       for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) {
         if (row.trigger.kind !== 'manual') continue
         const ownerNode = memoryLaneOf(row) === 'chat' ? row.trigger.owner?.node : undefined
@@ -1478,7 +1565,8 @@ export class BotChatService {
           return true
         }))
       }
-    return (await Promise.all(cancellations)).filter(Boolean).length
+    }
+    return dropped + (await Promise.all(cancellations)).filter(Boolean).length
   }
 
   /** `bots.chat.stop`: the chat lane's activation stops; with `activationId`, the turn the chat shows (`BotEngine.stopChat`). */
@@ -1489,6 +1577,8 @@ export class BotChatService {
 
   /** `bots.chat.clear` (`/clear`): the chat's messages are deleted; memory and the journal stay. */
   async chatClear(botId: string): Promise<Record<string, never>> {
+    // What still waits goes with the chat: closing its question must not start it.
+    this.store.dropSpokenWaits(botId)
     await this.engine.clearChat(botId)
     return {}
   }
@@ -1499,12 +1589,14 @@ export class BotChatService {
    */
   async memoryWipe(botId: string, keep?: 'saved'): Promise<{ forgotten: number }> {
     this.memoryFor(botId)
+    if (keep === 'saved') this.store.dropSpokenWaits(botId)
     return { forgotten: await this.engine.wipeMemory(botId, keep) }
   }
 
   /** `bots.reset` (`/reset`): a fresh start; the bot's name, look, permissions and models stay. */
   async reset(botId: string): Promise<{ bot: BotSummary }> {
     this.memoryFor(botId)
+    this.store.dropSpokenWaits(botId)
     await this.engine.resetBot(botId)
     return { bot: this.summaryOf(botId) }
   }

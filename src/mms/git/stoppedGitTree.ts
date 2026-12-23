@@ -1,7 +1,7 @@
 /**
  * POSIX Git cancellation kills the command's own process group and watches survivors. Windows Git cancellation
- * uses the command's Job Object in gitSpawn.ts. Windows still uses the process inventory here for lease
- * diagnostics and process trees started outside the Git launcher.
+ * uses the command's Job Object in gitSpawn.ts. Windows still uses the process inventory here for process trees
+ * started outside the Git launcher.
  *
  * The command is known by its pid and when it was created, which must fall within {@link SPAWN_ANCHOR_SLACK_MS} of when
  * Mousse started it (the anchor): a pid the system gave to another program since is never taken for it. A creation time
@@ -89,22 +89,6 @@ export function readProcessEntries(timeoutMs = PROCESS_LIST_TIMEOUT_MS): Promise
     readTable(timeoutMs).catch(() => undefined),
     new Promise<undefined>((done) => { setTimeout(() => done(undefined), timeoutMs).unref() })
   ])
-}
-
-/**
- * When process `pid` was created, in ms since the epoch, read without blocking: `CreationDate` on Windows, `ps`
- * `lstart` elsewhere (to the second). Null when it is not running or cannot be read.
- */
-export function readProcessStart(pid: number): Promise<number | null> {
-  const [file, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}'; if ($p -and $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`]]
-    : ['ps', ['-o', 'lstart=', '-p', String(Math.trunc(pid))]]
-  return new Promise((done) => {
-    execFile(file, args as string[], { windowsHide: true, timeout: 10_000, encoding: 'utf8', ...(process.platform === 'win32' ? {} : { env: PS_ENV }) }, (error, stdout) => {
-      const at = error ? Number.NaN : Date.parse(stdout.trim())
-      done(Number.isFinite(at) ? at : null)
-    })
-  })
 }
 
 /** Kill the process group once, while Git still leads it. */

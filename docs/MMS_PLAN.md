@@ -136,7 +136,7 @@ export async function startupStatus(): Promise<{ installed: boolean; detail: str
   (fallback: HKCU `Software\Microsoft\Windows\CurrentVersion\Run`).
 - **Linux (Debian & Fedora — both systemd)**: write systemd *user* unit
   `~/.config/systemd/user/mousse-mms.service` (`ExecStart=<cliPath> service run`,
-  `Restart=on-failure`, `WantedBy=default.target`), then `systemctl --user daemon-reload &&
+  `Restart=on-failure`, `RestartPreventExitStatus=75`, `WantedBy=default.target`), then `systemctl --user daemon-reload &&
   systemctl --user enable --now mousse-mms`. Document `loginctl enable-linger $USER` for
   boot-without-login servers.
 - **macOS**: `~/Library/LaunchAgents/com.ryspa.mousse.mms.plist` + `launchctl bootstrap gui/$UID`.
