@@ -175,10 +175,6 @@ export const MAX_BOT_CUSTOM_SLOTS = 1000
 /** The longest custom slot description. */
 export const MAX_BOT_CUSTOM_SLOT_DESCRIPTION = 200
 
-/** At most this many images a bot makes in a day (the owner's local day), counted by the service (#1088). */
-export const BOT_IMAGES_PER_DAY = 20
-/** At most this many images one activation (a chat turn with its continuations, or one piece of work) makes. */
-export const BOT_IMAGES_PER_TURN = 4
 /** The largest image file a bot saves; a bigger one is refused and nothing is saved. */
 export const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024
 /** The longest description `make_image` sends. */
@@ -375,8 +371,8 @@ export type BotActivationTrigger =
    * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    * `threadMessageNodes`: every device whose access a tagged thread message depended on. Losing any of them while
-   * queued withdraws the message. `webhookRooted`: another bot's message sent, or a wake set, on a chain a webhook request
-   * started (`BotEngine.webhookRooted`): this turn is held as that chain is. `ownerBot`: Mousse identified the sender as one of
+   * queued withdraws the message. `webhookRooted`: a turn on a chain a webhook request started led to this one, which is
+   * held as that chain is (`BotEngine.webhookRooted`, which lists the ways). `ownerBot`: Mousse identified the sender as one of
    * the owner's own bots (`BotOwnerBotMark`), never the model: while that still holds (`BotEngine.ownerBotTrusted`,
    * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
    * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.

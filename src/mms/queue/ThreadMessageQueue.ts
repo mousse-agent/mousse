@@ -47,6 +47,7 @@ export interface EnqueueMessageInput {
   settleNotice?: SettleNoticeItem[]
   settleHops?: number
   settleChain?: string
+  settleRuns?: string[]
   heldNotice?: boolean
   stopGeneration?: number
   permissionMode?: PermissionMode
@@ -270,7 +271,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
-      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title }, ...hops, ...words, ...(bot ? { bot } : {}) }
+      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title, ...(typeof from.webhookRooted === 'boolean' ? { webhookRooted: from.webhookRooted } : {}) }, ...hops, ...words, ...(bot ? { bot } : {}) }
     }
     if (typeof agent.threadId !== 'string' || !agent.threadId || typeof agent.runId !== 'string' || !agent.runId) return undefined
     return {
@@ -359,6 +360,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(settleNotice ? { settleNotice } : {}),
       ...(typeof item.settleHops === 'number' && Number.isSafeInteger(item.settleHops) && item.settleHops >= 0 ? { settleHops: item.settleHops } : {}),
       ...(typeof item.settleChain === 'string' && item.settleChain ? { settleChain: item.settleChain } : {}),
+      ...(Array.isArray(item.settleRuns) && item.settleRuns.every((run) => typeof run === 'string') ? { settleRuns: item.settleRuns } : {}),
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
@@ -449,7 +451,7 @@ export function enqueueMessage(
     ...(input.continuationOfRunId ? { continuationOfRunId: input.continuationOfRunId } : {}),
     ...(input.inboxIds?.length ? { inboxIds: input.inboxIds } : {}),
     ...(input.subagentNotice?.length ? { subagentNotice: input.subagentNotice } : {}),
-    ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}) } : {}),
+    ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}), ...(input.settleRuns ? { settleRuns: input.settleRuns } : {}) } : {}),
     ...(input.settleNotice?.length && input.heldNotice ? { heldNotice: true as const } : {}),
     ...(input.stopGeneration !== undefined ? { stopGeneration: input.stopGeneration } : {}),
     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
@@ -806,6 +808,8 @@ export interface SettleNoticeInput {
   hops: number
   /** The chain of the message sent with notify. */
   chain?: string
+  /** The run that sent it. */
+  runId?: string
   mode?: ChatMode
   /** It must not start a turn by itself (`QueuedMessage.heldNotice`). */
   held: boolean
@@ -843,6 +847,7 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
       settleNotice: [input.item],
       settleHops: input.hops,
       ...(input.chain ? { settleChain: input.chain } : {}),
+      ...(input.runId ? { settleRuns: [input.runId] } : {}),
       heldNotice: input.held
     })
     return { ...made, changed: true }
@@ -854,8 +859,9 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
     internal: true,
     settleNotice: [...(waiting.settleNotice ?? []), input.item],
     settleHops: Math.max(waiting.settleHops ?? 0, input.hops),
-    // Notices that meet run as one turn, in the chain of the first.
+    // Notices that meet run as one turn, in the chain of the first, which carries on every run they come from.
     ...(waiting.settleChain ?? input.chain ? { settleChain: waiting.settleChain ?? input.chain } : {}),
+    ...(input.runId ? { settleRuns: [...new Set([...(waiting.settleRuns ?? []), input.runId])] } : {}),
     ...(waiting.heldNotice && input.held ? { heldNotice: true as const } : {})
   }
   return { items: items.map((entry) => (entry.id === waiting.id ? joined : entry)), item: joined, changed: true }
