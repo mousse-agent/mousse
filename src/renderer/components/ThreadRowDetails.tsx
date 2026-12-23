@@ -4,7 +4,7 @@ import { answeredAsLine, answeredAsTag } from '../lib/answeredAs'
 import { ProviderIcon } from '../lib/providerIcons'
 import { computerKey, projectScope, scopeKey, snapshotInstanceInfo, useProviderSnapshotsStore } from '../lib/providerSnapshots'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
-import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputer } from '../lib/computers'
+import { THIS_COMPUTER_NAME, UNKNOWN_COMPUTER_NAME, computerOfTurns, offlineLabel, threadComputerState, useComputer } from '../lib/computers'
 import { ThreadComputerBadge } from './ComputerBadge'
 import { useThreadBranch } from '../hooks/useThreadBranch'
 import { useAppStore } from '../stores/appStore'
@@ -16,11 +16,12 @@ import type { InstanceSnapshot } from '../../shared/harness/status'
 import type { ThreadPullRequestSummary } from '../../shared/pullRequests'
 import type { Project, Thread } from '../../shared/types'
 
-type ModelThread = Pick<Thread, 'modelOverride'> & Partial<Pick<Thread, 'node' | 'projectId'>>
+type ModelThread = Pick<Thread, 'modelOverride'> & Partial<Pick<Thread, 'node' | 'projectId' | 'runsOn'>>
 
 /**
  * The model a thread runs on, as a row shows it: the one picked for it, else the profile's default agent (whose model
- * the list does not know, so it has no name). When two instances share a logo, carries the badge and instance name.
+ * the list does not know, so it has no name). Null for a subagent on another computer until that computer said which
+ * model it runs on: a default from here would be a guess. When two instances share a logo, carries the badge and instance name.
  */
 export function threadModelOf(
   thread: ModelThread,
@@ -28,6 +29,7 @@ export function threadModelOf(
   snapshots?: readonly InstanceSnapshot[]
 ): { providerId: string; name?: string; badge?: string; instanceLabel?: string } | null {
   const picked = thread.modelOverride
+  if (!picked && thread.runsOn) return null
   const providerId = picked ? picked.instanceId : defaultProvider
   if (!providerId) return null
   const info = snapshots ? snapshotInstanceInfo(snapshots).get(providerId) : undefined
@@ -63,7 +65,7 @@ export function ThreadModelIcon({ thread, fallback = null }: { thread: ModelThre
   )
 }
 
-type LineThread = Pick<Thread, 'projectId' | 'node' | 'offline' | 'notShared' | 'worktreeEnabled' | 'modelOverride'> & Partial<Pick<Thread, 'startedByBot' | 'answeredAs'>>
+type LineThread = Pick<Thread, 'projectId' | 'node' | 'runsOn' | 'offline' | 'notShared' | 'worktreeEnabled' | 'modelOverride'> & Partial<Pick<Thread, 'startedByBot' | 'answeredAs'>>
 
 /** The " · " between the computer and the bots' faces after it. */
 function FacesSep() {
@@ -74,15 +76,15 @@ function FacesSep() {
 export type ThreadLineShows = 'branch' | 'device' | 'both'
 
 /** The computer a thread runs on, by name: another computer's badge, or this computer's name. */
-function ThreadDevice({ thread }: { thread: Pick<Thread, 'node' | 'offline' | 'notShared'> }) {
+function ThreadDevice({ thread }: { thread: Pick<Thread, 'node' | 'runsOn' | 'offline' | 'notShared'> }) {
   const deviceName = useAppStore((s) => s.appInfo?.deviceName)
-  if (thread.node) return <ThreadComputerBadge thread={thread} withName tooltip={false} className="threads-sidebar-card-device" />
+  if (computerOfTurns(thread).node) return <ThreadComputerBadge thread={thread} withName tooltip={false} className="threads-sidebar-card-device" />
   return (
     <span className="computer-badge threads-sidebar-card-device" data-state="online">
       <span className="computer-badge-icon">
         <Monitor size={11} strokeWidth={2} aria-hidden="true" />
       </span>
-      <span className="computer-badge-name">{deviceName || 'This computer'}</span>
+      <span className="computer-badge-name">{deviceName || THIS_COMPUTER_NAME}</span>
     </span>
   )
 }
@@ -131,7 +133,7 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
       </span>
     )
   }
-  const withComputer = shows === 'branch' && !!thread.node
+  const withComputer = shows === 'branch' && !!computerOfTurns(thread).node
   const single = !wordy && !withComputer && !(shows === 'branch' && faces) && pullRequests.length === 0
   const branchLine = single && hideEmpty ? null : (
     <span className={className} data-single={single || undefined}>
@@ -160,19 +162,20 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
  * title, its project, the computer it runs on, its branch and its model. It only shows; the pointer passes through it.
  */
 export function ThreadHoverCard({ thread, project, anchorRef }: {
-  thread: Pick<Thread, 'id' | 'name' | 'projectId' | 'node' | 'offline' | 'notShared' | 'worktreeEnabled' | 'modelOverride'>
+  thread: Pick<Thread, 'id' | 'name' | 'projectId' | 'node' | 'runsOn' | 'offline' | 'notShared' | 'worktreeEnabled' | 'modelOverride'>
   project?: Project
   anchorRef: RefObject<HTMLElement | null>
 }) {
   const content = useRef<HTMLDivElement>(null)
   const style = useFloatingPosition({ open: true, anchorRef, contentRef: content, placement: 'right-start', gap: 10 })
-  const computer = useComputer(thread.node)
+  const on = computerOfTurns(thread)
+  const computer = useComputer(on.node)
   const deviceName = useAppStore((s) => s.appInfo?.deviceName)
   const branch = useThreadBranch(thread, thread.id)
   const model = useThreadModel(thread)
-  const computerName = thread.node ? computer?.name ?? UNKNOWN_COMPUTER_NAME : deviceName || 'This computer'
+  const computerName = on.node ? computer?.name ?? on.name ?? UNKNOWN_COMPUTER_NAME : deviceName || THIS_COMPUTER_NAME
   // The row's computer badge has no tooltip of its own: a computer it cannot reach says why here.
-  const computerState = thread.node ? threadComputerState(thread, computer) : 'online'
+  const computerState = on.node ? threadComputerState(thread, computer) : 'online'
   const computerNote = computerState === 'not-shared' ? 'not sharing' : computerState === 'offline' ? offlineLabel(computer, Date.now()) : null
   return (
     <FloatingPortal>
@@ -183,7 +186,7 @@ export function ThreadHoverCard({ thread, project, anchorRef }: {
           {project?.name ?? 'No project'}
         </span>
         <span className="threads-sidebar-hover-card-item">
-          {thread.node ? <Server size={14} strokeWidth={1.8} /> : <Monitor size={14} strokeWidth={1.8} />}
+          {on.node ? <Server size={14} strokeWidth={1.8} /> : <Monitor size={14} strokeWidth={1.8} />}
           {computerName}
           {computerNote && <span className="threads-sidebar-hover-card-note">{computerNote}</span>}
         </span>

@@ -418,7 +418,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // never answered idle.
   'runs.wait': read('thread', ['threadId', 'runId', 'timeoutMs'], { keys: 'routed', result: { text: ['resultText'] } }, { owned: { runId: 'run' } }),
   'activity.get': read('thread', ['threadId'], KEYS),
-  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'] } }),
+  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'], computers: ['subagents[].computer', 'removed[].computer'] } }),
   'threads.backgroundWork': read('thread', ['threadId'], KEYS),
   'agents.list': read('thread', ['threadId'], KEYS),
   'tasks.list': read('thread', ['threadId'], KEYS),

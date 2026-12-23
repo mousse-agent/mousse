@@ -213,6 +213,10 @@ export class MmsThreadSource implements ThreadSourcePort {
       on(s.questions, name, (payload: { threadId: string }) =>
         subagents(subagentAncestorsOf(s.runEngine.delegations, payload.threadId))
       )
+    // What a subagent on another computer does there changed (it started, paused, waits on an answer, its computer went away).
+    on(s.orchestrator, 'subagent-changed', (payload: { threadId: string }) =>
+      subagents(subagentAncestorsOf(s.runEngine.delegations, payload.threadId))
+    )
     on(s.threads, 'updated', (thread: { id?: string; lineage?: { parentThreadId: string; relationship: string } }) => {
       if (thread.lineage?.relationship !== 'subagent') return
       subagents([thread.lineage.parentThreadId, ...(thread.id ? subagentAncestorsOf(s.runEngine.delegations, thread.id) : [])])

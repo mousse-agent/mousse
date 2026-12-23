@@ -1,4 +1,5 @@
 import type { MonitorEnd, MonitorKind } from './backgroundWork'
+import type { ComputerId } from './ref'
 import type { AnsweredQuestion } from './types'
 
 /**
@@ -288,8 +289,12 @@ export interface SubagentComputer {
   lastError?: string
   /** A Stop has not reached that computer yet; it is sent when that computer answers. */
   stopRequested?: true
+  /** Its public id, which names it on every computer (`ThreadRunsOn.computer`). */
+  computer?: ComputerId
   /** True when the subagent runs on the computer currently viewing the parent thread (`ref` is its plain local thread id). */
   local?: true
+  /** The computer viewing the parent thread is not connected to the one the subagent runs on, so there is no `ref`. */
+  unpaired?: true
 }
 
 /**

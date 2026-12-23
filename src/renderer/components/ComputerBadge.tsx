@@ -1,6 +1,6 @@
 import type { Thread } from '../../shared/types'
 import { Server } from '../lib/icons'
-import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputer, type ComputerState } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, computerOfTurns, offlineLabel, threadComputerState, useComputer, type ComputerState } from '../lib/computers'
 import '../styles/computers.css'
 
 /** What a badge is on: a thread, a project that is on the computer, or a bot that lives there. */
@@ -75,9 +75,10 @@ export function AlsoOnBadge({ computers, className }: { computers: readonly Also
 }
 
 /** The badge of a thread row; nothing for a thread of this computer. */
-export function ThreadComputerBadge({ thread, withName, of, tooltip, className }: { thread: Pick<Thread, 'node' | 'offline' | 'notShared'>; withName?: boolean; of?: BadgeOf; tooltip?: boolean; className?: string }) {
-  const computer = useComputer(thread.node)
-  if (!thread.node) return null
+export function ThreadComputerBadge({ thread, withName, of, tooltip, className }: { thread: Pick<Thread, 'node' | 'offline' | 'notShared' | 'runsOn'>; withName?: boolean; of?: BadgeOf; tooltip?: boolean; className?: string }) {
+  const on = computerOfTurns(thread)
+  const computer = useComputer(on.node)
+  if (!on.node) return null
   let state = threadComputerState(thread, computer)
   if (of === 'project' && computer) {
     // A current connection status wins over a cached project's offline flag.
@@ -86,7 +87,7 @@ export function ThreadComputerBadge({ thread, withName, of, tooltip, className }
   }
   return (
     <ComputerBadgeView
-      name={computer?.name ?? UNKNOWN_COMPUTER_NAME}
+      name={computer?.name ?? on.name ?? UNKNOWN_COMPUTER_NAME}
       state={state}
       withName={withName}
       offline={offlineLabel(computer, Date.now())}
