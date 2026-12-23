@@ -202,7 +202,8 @@ const REMOTE_FORK_COMMAND = 'remote_thread_fork'
 import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
 import { RunTimeLimits } from './RunTimeLimits'
-import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingThreadName } from '../../shared/bridge/routedIds'
 import { isRunningSubagent, isWorkingSubagent, SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type BackgroundTaskNoticeItem, type RunStanding, type SubagentForkRefusalCode, type SubagentForkRequest, type SubagentForkResult, type SubagentHoldReason, type SubagentNoticeItem, type SubagentSummary, type SubagentTakeawayCancelRequest, type SubagentTakeawayCancelResult, type SubagentTakeawayRequest, type SubagentTakeawayResult } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationFork, DelegationRequest, SubagentRunsOn, ThreadCreation } from '../run/RunEngine'
@@ -11486,8 +11487,8 @@ export class OrchestratorService extends EventEmitter {
     const permissionMode = narrowPermissionMode(this.requestedPermissionMode(parentThreadId), this.runPermissionMode(parentRunId))
     const remoteModel = input.model?.trim() || undefined
     const title = input.title?.trim() || undefined
-    // That computer names the parent thread by this computer's node and its id here, for the subagent to read it.
-    const selfNode = this.remoteComputers?.self?.()
+    // The parent thread by an id that opens on that computer, for the subagent to read it.
+    const parentRef = outgoingThreadName(parentThreadId, outgoingTo(this.remoteComputers, computer.node))
     let accepted: Awaited<ReturnType<RunEngine['requestDelegation']>>
     try {
       accepted = await engine.requestDelegation({
@@ -11506,7 +11507,7 @@ export class OrchestratorService extends EventEmitter {
         accessLevel: policy.accessLevel,
         remote: {
           node: computer.node,
-          prompt: `${remoteSubagentPreamble(this.titleOf(parentThreadId), selfNode ? qualifyId(selfNode, parentThreadId) : undefined)}\n\n${input.prompt}`,
+          prompt: `${remoteSubagentPreamble(this.titleOf(parentThreadId), parentRef)}\n\n${input.prompt}`,
           permissionMode,
           // One that may edit gets a worktree there, never that computer's project folder, which is nobody's own folder
           // here. A read-only one reads that folder, held read-only there (`threads.create` `readOnly`).

@@ -158,7 +158,31 @@ async function personRun(farThreadId: string, mode: 'accept_edits' | 'auto' | 'f
   return person.runId
 }
 
+const NETWORKINGS = ['new', 'old'] as const
+/**
+ * What the owner knows this computer by: its node on the old networking, which links them here. On the new one (stood in
+ * for by a proven pairing) the owner names it by an id of its own, so only its computer id says which one it is.
+ */
+function selfThere(networking: (typeof NETWORKINGS)[number]): string {
+  if (networking === 'old') return t.callerNode
+  const engine = t.caller.netEngine
+  const real = engine.computers.bind(engine)
+  vi.spyOn(engine, 'computers').mockImplementation((() => ({ ...real(), computerOf: (node: string) => (node === t.node ? `cmp_${'b'.repeat(26)}` : undefined) })) as never)
+  return t.caller.computer.id()!
+}
+
 describe('the thread tools on a thread launched on another computer (issue #1160)', () => {
+  it.each(NETWORKINGS)('a message names a thread here so that its link opens there, and leaves an id no thread has (%s networking)', async (networking) => {
+    standInForTurns()
+    const self = selfThere(networking)
+    const { thread, tool, launch } = await launcher()
+    const { id } = await launch()
+    const sent = await tool('thread_send', { threadId: id, content: `See mousse://thread/${thread.id}. Links look like mousse://thread/some-id.` })
+    expect(sent.isError, sent.text).toBeUndefined()
+    await vi.waitFor(() => expect(turns.length).toBeGreaterThan(0))
+    expect(turns.at(-1)!.input.content).toContain(`See mousse://thread/${self}:${thread.id}. Links look like mousse://thread/some-id.`)
+  }, 120_000)
+
   it('a bot\'s retry under the same request id finds its first message after the bot was renamed (#2010)', async () => {
     standInForTurns()
     const { thread, runId, launch } = await launcher()
@@ -529,6 +553,14 @@ describe('what the other computer records of a webhook request that started the 
 
 describe('archiving a subagent that runs on another computer, and a thread there by its qualified id', () => {
   const archivedThere = (farThreadId: string): boolean => Boolean(t.owner.threads.getThread(farThreadId)?.archivedAt)
+
+  it.each(NETWORKINGS)('a subagent there is told to read its parent by an id that opens there (%s networking)', async (networking) => {
+    standInForTurns()
+    const self = selfThere(networking)
+    const { thread, tool } = await launcher()
+    await farSubagent(tool)
+    expect(JSON.stringify(turns.at(-1)!.input)).toContain(`(thread_read ${self}:${thread.id})`)
+  }, 120_000)
 
   /** The task ends here and the passes take its Stop there, as they do once its run there is over. */
   async function finish(sub: Awaited<ReturnType<typeof farSubagent>>): Promise<void> {
