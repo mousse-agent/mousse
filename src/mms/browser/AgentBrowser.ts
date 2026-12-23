@@ -211,7 +211,7 @@ export class AgentBrowser {
   }
 
   private personClosedTab(event: { threadId: string; tabId: string; runId: string | null }): void {
-    const { tabId, runId } = event
+    const { threadId, tabId, runId } = event
     this.downloadsTold.delete(tabId)
     const targeted = [...this.targets].filter(([, target]) => target === tabId).map(([thread]) => thread)
     for (const thread of targeted) this.setTarget(thread, null)
@@ -222,6 +222,7 @@ export class AgentBrowser {
       const using = run.claimed.delete(tabId) || run.seen.delete(tabId)
       if (using || id === runId || targeted.includes(run.threadId)) notified.set(run.threadId, id)
     }
+    if (notified.size === 0 && runId !== null) notified.set(threadId, runId)
     // A thread's agent that waits on a person there is told by the end of its request.
     const parked = this.parkedAsks.get(tabId)
     if (parked && !this.botThread?.(parked.threadId)) notified.delete(parked.threadId)
