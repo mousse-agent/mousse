@@ -858,8 +858,9 @@ export class EngineHelper {
     event: Record<string, unknown>,
     waiting: Record<string, unknown>[] | undefined
   ): Record<string, unknown> {
-    if (event.dir !== 'in' || readGrant(event.grant) !== undefined) return event
     const identity = String(event.identity)
+    const named = readGrant(event.grant)
+    if (event.dir !== 'in' || (named !== undefined && this.options.peers.byIdentity(identity, named))) return event
     for (const stream of waiting ?? []) {
       const grant = readGrant(stream.grant)
       if (grant === undefined || !this.options.peers.byIdentity(identity, grant)) continue
@@ -1101,8 +1102,9 @@ export class EngineHelper {
         typeof event.conn === 'number' && !connection ? this.unclaimed.get(event.conn) : undefined
       if (pending?.dir === 'in') {
         const conn = event.conn as number
-        if (readGrant(pending.grant) === undefined) {
-          const streamGrant = readGrant(event.grant)
+        const streamGrant = readGrant(event.grant)
+        // Paired again on this connection, it came up under the grant it held before: the stream names the one it has now.
+        if (readGrant(pending.grant) === undefined || (streamGrant !== undefined && streamGrant !== readGrant(pending.grant))) {
           if (
             streamGrant === undefined ||
             typeof label !== 'string' ||
