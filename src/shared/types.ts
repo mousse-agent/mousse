@@ -1,5 +1,6 @@
 import type { AgentActivityItem } from './agentActivity'
 import type { AppletReference } from './applets'
+import type { CloneProgress } from './cloneProgress'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
@@ -2726,9 +2727,9 @@ export type GitUpstreamCheck =
   | { state: 'unreachable'; branch: string; head: string; reason: 'signed-out' | 'offline' | 'gone'; checkedAt: number }
   | { state: 'none' }
 
-export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout'
+export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout' | 'clone'
 
-export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'done' | 'failed' | 'cancelled'
+export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'progress' | 'done' | 'failed' | 'cancelled'
 
 /**
  * What a long Git action reports while it runs. Sent only to the client that started it,
@@ -2747,6 +2748,8 @@ export interface GitOperationEvent {
   lines?: string[]
   /** On `hook`: a hook has started, or has ended with `exitCode`. */
   hook?: { name: string; exitCode?: number }
+  /** On `progress`: where a clone is. */
+  progress?: CloneProgress
   /** On `failed`: Git's message, redacted. */
   message?: string
   /** On `failed`: the error code the request rejects with. */

@@ -205,8 +205,6 @@ import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turn
 import type {
   GitHubApi,
   GitHubAvailability,
-  GitHubCloneRepositoryInput,
-  GitHubCloneRepositoryResult,
   GitHubCreateRepositoryInput,
   GitHubCreateRepositoryResult
 } from '../shared/github'
@@ -807,9 +805,7 @@ const api = {
     createRepository: (input: GitHubCreateRepositoryInput): Promise<GitHubCreateRepositoryResult> =>
       invoke('github:createRepository', input),
     chooseCloneDestination: (): Promise<string | null> =>
-      invoke('github:chooseCloneDestination'),
-    cloneRepository: (input: GitHubCloneRepositoryInput): Promise<GitHubCloneRepositoryResult> =>
-      invoke('github:cloneRepository', input)
+      invoke('github:chooseCloneDestination')
   } satisfies GitHubApi,
   git: {
     // Reads name their folder by scope, like the mutations: the thread when it is the thread's own worktree, else the project.

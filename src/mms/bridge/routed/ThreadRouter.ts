@@ -76,7 +76,8 @@ const GIT_PROGRESS = new Set([
   'git.pull',
   'git.createBranch',
   'git.renameBranch',
-  'git.deleteBranch'
+  'git.deleteBranch',
+  'sourceControl.clone'
 ])
 /** Methods a person uses to send a message: the thread they are sent in moves to the front. */
 const SENDS = new Set(['orchestrator.send', 'queue.enqueue'])
@@ -315,7 +316,7 @@ export class ThreadRouter implements ThreadRouterPort {
       // The connection's id is the lease its `threads.focus` holds: a read right after a failed hold takes its failure.
       return { result: await this.attached.snapshot(node, threadId, qualified, ctx.connection.id) }
     }
-    if (method === 'git.cancelOperation') return { result: this.cancelGit(ctx, owner, node, method) }
+    if (method === 'git.cancelOperation' || method === 'sourceControl.cancelClone') return { result: this.cancelGit(ctx, owner, node, method) }
     // Input and resizes are numbered and go one at a time, in the window's order (see `AttachedTerminals.input`).
     if (row.sequenced)
       return {
@@ -337,8 +338,8 @@ export class ThreadRouter implements ThreadRouterPort {
     try {
       raw = await this.client.call(node, method, owner, {
         idem: this.idemOf(method, params),
-        // The window that asked going away (or switching profile) ends the call.
-        ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
+        // The window that asked going away (or switching profile) ends the call; a clone goes on, as one here does.
+        ...(ctx.connection?.lifetime && method !== 'sourceControl.clone' ? { signal: ctx.connection.lifetime } : {})
       })
     } catch (error) {
       progress?.end()

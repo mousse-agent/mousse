@@ -18,7 +18,14 @@ export const THIS_COMPUTER = ''
 const request = <T>(method: SourceControlMethod, computer: string, params: Record<string, unknown> = {}) =>
   window.mousse.platformRequest.request<T>(method, computer ? { ...params, node: computer } : params)
 
-/** What a clone on another computer answers: the project there, and the branch it checked out when asked for one. */
+export interface CloneInput {
+  repository: string
+  path: string
+  branch?: string
+  checkoutLink?: ProjectCheckoutLink
+}
+
+/** What a clone answers: the project, and the branch it checked out when asked for one. */
 export interface RemoteClone {
   project: Project
   branch?: string
@@ -43,8 +50,10 @@ export const sourceControlClient = {
   signOut: (provider: SourceControlProviderId) => request<SourceControlProviderStatus>('sourceControl.signOut', THIS_COMPUTER, { provider }),
   repositories: (provider: SourceControlProviderId, refresh = false, computer = THIS_COMPUTER) =>
     request<SourceRepositoryList>('sourceControl.repositories', computer, refresh ? { provider, refresh: true } : { provider }),
-  clone: (computer: string, input: { repository: string; path: string; branch?: string; checkoutLink?: ProjectCheckoutLink }) =>
+  /** `operationId` names it for its progress (`git.onOperation`) and for `cancelClone`; dialogs call `cloneOn`. */
+  clone: (computer: string, input: CloneInput & { operationId?: string }) =>
     request<RemoteClone>('sourceControl.clone', computer, { provider: 'github', ...input }),
+  cancelClone: (computer: string, operationId: string) => request<{ cancelled: boolean }>('sourceControl.cancelClone', computer, { operationId }),
   /**
    * A project's GitHub repository and branch, for a clone on another computer: read where the project is, so another
    * computer's project (a qualified id) is read there.
