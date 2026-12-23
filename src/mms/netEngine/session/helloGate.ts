@@ -24,6 +24,9 @@ export const HELD_BYTES = 4 * 1024 * 1024
 /** What one waiting stream may hold before it is paused: the caller gets no more room to send on it until the gate opens. */
 export const HELD_STREAM_BYTES = 256 * 1024
 
+/** What a stream on a connection whose hello failed or never came is refused with: it says why, so a person can act on it. */
+export const notGreeted = (): NetError => new NetError('forbidden', undefined, { details: { reason: 'not_greeted' } })
+
 /** What the gate needs from the host: the caller check, the hello's side effects and its reply. */
 export interface HelloGatePort {
   /** The caller behind the connection now; throws when it is not served. */
@@ -33,6 +36,8 @@ export interface HelloGatePort {
   calledBy(caller: EngineCaller, header: EngineMessage['header']): void
   /** Today's hello reply, for the role the stream was served under. */
   reply(role: string | undefined): EngineMessage['header']
+  /** The gate opened: the connection serves its caller. */
+  opened?(): void
   /** The gate closed for good: the connection serves nothing more (the host refuses every stream). */
   closed(reason: string): void
 }
@@ -125,7 +130,7 @@ export class HelloGate {
   /** A message on a `mousse.hello` channel. `refuse` answers that channel alone. */
   message(channel: Channel, role: string | undefined, message: EngineMessage, refuse: (error: unknown) => void): void {
     const h = message.header
-    if (this.state === 'closed') return refuse(new NetError('forbidden'))
+    if (this.state === 'closed') return refuse(notGreeted())
     // The caller ends the hello's stream once it is answered: this side ends too, which frees its control place.
     if (h.t === 'hello') channel.onEnd(() => channel.end())
     if (h.t === 'hello' && this.state !== 'open') {
@@ -285,6 +290,21 @@ export class HelloGate {
       this.fail(channel, 'hello_failed', new NetError('internal'))
       return false
     }
+    this.release()
+    return true
+  }
+
+  /**
+   * Opens the gate of a relay connection's bulk companion, which never says hello: the caller's helper dials it by
+   * itself, and its app is not told. `EngineSessions` calls this once the connection it belongs to is open, made by the
+   * same endpoint under the same grant, so the hello done there stands for both. Nothing is recorded again.
+   */
+  follow(): void {
+    if (this.state === 'waiting') this.release()
+  }
+
+  /** The gate is open: every held stream runs, in the order it came. */
+  private release(): void {
     this.state = 'open'
     this.handshake = undefined
     clearTimeout(this.timer)
@@ -298,7 +318,11 @@ export class HelloGate {
         /* Independent streams. */
       }
     }
-    return true
+    try {
+      this.port.opened?.()
+    } catch {
+      /* The connection's own listeners. */
+    }
   }
 
   /** What the caller said of itself (`calledBy`); false when recording it failed. */
@@ -361,7 +385,7 @@ export class HelloGate {
     this.heldBytes = 0
     for (const stream of held) {
       try {
-        stream.fail(new NetError('forbidden'))
+        stream.fail(notGreeted())
       } catch {
         /* Independent streams. */
       }
