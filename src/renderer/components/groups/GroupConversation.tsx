@@ -17,6 +17,7 @@ import { BotFace } from '../bots/face/BotFace'
 import type { PlainMentionConfig } from '../ChatComposer'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
+import { useToastObstruction } from '../ui/Toast'
 import { parseWireBotLook } from './groupBotLooks'
 import { answerKey, GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import {
@@ -350,6 +351,8 @@ function GroupChatComposer({
   composerArea: RefObject<HTMLDivElement | null>
 }) {
   const { channel, group } = view
+  // Toasts sit above the composer instead of over what you type.
+  useToastObstruction(composerArea)
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const sendMentions = useGroupsStore((s) => s.sendMentions)
   const [sentNotice, setSentNotice] = useState<string | null>(null)
