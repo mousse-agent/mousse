@@ -179,19 +179,15 @@ describe('access under a Plus account grant', () => {
     expect(policy(returning)).toMatchObject({ blocked: false, bots: 'use', maxPermissionMode: 'accept_edits', work: true })
   }, 120_000)
 
-  /**
-   * The owner and a phone whose grant there the account holds; then the helper lets it in again as `grant`, at the
-   * role it held (a role edit would close its connections, which is not what this checks).
-   */
+  /** The owner and a phone paired by hand, which the account lets in as well, as `grant`. */
   async function letInAgain(name: string, grant: number) {
     const owner = await computer(`${name}-owner`),
       phone = await computer(`${name}-phone`)
     const { ownerOnCaller } = await fabric.pair(owner, phone)
     const held = fabric.network.grantsAt(owner.endpoint).find((item) => item.caller === phone.endpoint)!
-    fabric.network.accountGrants.add(String(held.grant))
     fabric.network.accountGrants.add(String(grant))
     fabric.network.grant(owner.endpoint, phone.endpoint, grant, held.role)
-    return { owner, phone, ownerOnCaller }
+    return { owner, phone, ownerOnCaller, own: String(held.grant) }
   }
 
   it('a phone turned off here that signs out and is allowed again on another computer stays off with its settings; Allow here lets it in', async ({ onTestFinished }) => {
@@ -223,20 +219,19 @@ describe('access under a Plus account grant', () => {
     expect(rt.policy.get(third)).toMatchObject({ ...accessPreset('work').fields, blocked: false })
   }, 120_000)
 
-  it.each(['pairing', 'account'] as const)('two pairings of one device merged while its %s one is blocked: it stays blocked, with that one\'s settings', async (blocked) => {
-    const { owner, phone } = await letInAgain(`merge-${blocked}`, blocked === 'pairing' ? 9311 : 9312)
+  it('a device paired by hand and blocked stays blocked with its settings, whatever the account gives it', async () => {
+    const { owner, phone, own } = await letInAgain('both-blocked', 9311)
     const { policy } = owner.mms.net.runtime()
-    const { peers } = (owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started
     const { port } = (owner.mms.netEngine as unknown as { plus: { account: { port: AccountPort } } }).plus.account
     const custom = { ...accessPreset('work').fields, terminal: true, agentReach: 'all' as const }
     const node = rowFor(owner, phone)!.localId
-    // The level the account's Allow on another computer left for it, under the id reserved until the merge.
+    // The level the account's Allow on another computer brings.
     port.saveLevel(phone.endpoint, { ...accessPreset('full').fields }, true)
-    const reserved = peers.reserved(accountReservation(phone.endpoint))!
-    policy.set(blocked === 'pairing' ? node : reserved, { ...custom, blocked: true })
+    policy.set(node, { ...custom, blocked: true })
     owner.fake!.emit({ ev: 'account' })
-    await eventually(() => expect(rowFor(owner, phone)!.grant).toBe(blocked === 'pairing' ? '9311' : '9312'))
-    expect(rowFor(owner, phone)!.localId).toBe(node)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(rowFor(owner, phone)).toMatchObject({ localId: node, grant: own })
+    expect(owner.mms.netEngine.status().devices).toHaveLength(1)
     expect(policy.isBlocked(node)).toBe(true)
     expect(policy.saved(node)).toMatchObject({ ...custom, blocked: true })
     expect(policy.get(node)).toMatchObject({ work: false, terminal: false, bots: 'off', agentReach: 'none' })
@@ -244,30 +239,13 @@ describe('access under a Plus account grant', () => {
     expect(policy.get(node)).toMatchObject({ ...custom, blocked: false })
   }, 120_000)
 
-  it('serves a connection after the account projects its explicit grant', async () => {
-    const { owner, phone, ownerOnCaller } = await letInAgain('next-conn', 9301)
-    const release = owner.fake!.hold('grants.list')
-    owner.fake!.emit({ ev: 'account' })
-    try {
-      await fabric.restartHelper(phone)
-      await eventually(() => expect(owner.fake!.requests.some((request) => request.op === 'grants.list')).toBe(true))
-      expect(rowFor(owner, phone)!.grant).not.toBe('9301')
-    } finally {
-      release()
-    }
-    await eventually(() => expect(rowFor(owner, phone)!.grant).toBe('9301'))
-    await fabric.connect(phone, ownerOnCaller)
-    const project = await eventually(() => phone.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() }))
-    expect((project.project ?? project).id).toBeTruthy()
-  }, 120_000)
-
   it('reached only through the Mousse relay, it is served and keeps getting answers past ten seconds', async () => {
-    const { owner, phone, ownerOnCaller } = await letInAgain('relay', 9304)
+    const { owner, phone, ownerOnCaller, own } = await letInAgain('relay', 9304)
     // From here the phone reaches the computer only through the Mousse relay, as an account phone does.
     fabric.network.relayed.set(owner.endpoint, 'relay://relay-eu1.mousse.work:443')
     owner.fake!.emit({ ev: 'account' })
     await fabric.restartHelper(phone)
-    await eventually(() => expect(rowFor(owner, phone)!.grant).toBe('9304'))
+    expect(rowFor(owner, phone)!.grant).toBe(own)
     await eventually(() => expect(phone.mms.netEngine.online(ownerOnCaller)).toBe(true), 30_000)
     const node = rowFor(owner, phone)!.localId
     expect(owner.mms.netEngine.status().devices.find((row) => row.node === node)?.route).toBe('relay')
@@ -298,12 +276,6 @@ describe('access under a Plus account grant', () => {
     await eventually(() => expect(phone.mms.netEngine.online(ownerOnCaller)).toBe(true), 30_000)
     const project = await eventually(() => phone.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() }))
     expect((project.project ?? project).id).toBeTruthy()
-  }, 120_000)
-
-  it('takes the new grant when the account list arrives, before the phone connects again', async () => {
-    const { owner, phone } = await letInAgain('list', 9302)
-    owner.fake!.emit({ ev: 'account' })
-    await eventually(() => expect(rowFor(owner, phone)!.grant).toBe('9302'))
   }, 120_000)
 })
 
@@ -341,6 +313,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       peers,
       helper: () => currentHelper,
       sessions: {} as never,
+      listed: { read: async () => undefined, of: () => undefined, known: () => false } as never,
       teardown: (node) => tornDown.push(node),
       changed: () => {},
       automaticComputers: () => true,
@@ -520,7 +493,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     expect(statusCalls).toBe(2)
   })
 
-  it('keeps the row when a renewal restores the same sequence with a later notAfter after empty reads', async ({
+  it('keeps the row when a renewal signs the same sequence again after empty reads', async ({
     onTestFinished
   }) => {
     const s = setup()
@@ -531,8 +504,8 @@ describe('account-computer row stability across reconcileGrants', () => {
         grants: [],
         status: () =>
           ++statusCalls === 1
-            ? { state: 'active', account: 'ab', epoch: 1, sequence: 5, notAfter: 1000 }
-            : { state: 'active', account: 'ab', epoch: 1, sequence: 5, notAfter: 2000 },
+            ? { state: 'active', account: 'ab', epoch: 1, sequence: 5, issuedAt: 1000 }
+            : { state: 'active', account: 'ab', epoch: 1, sequence: 5, issuedAt: 2000 },
         members: []
       })
     )

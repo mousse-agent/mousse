@@ -10,7 +10,7 @@ import type { NetEnginePlus } from '../../src/shared/netEngine/local'
 import { button, click, daemon, flush, mount, part, render, text, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { mousseRelayLine, planLine } = await import('../../src/renderer/components/netEngine/plusRows')
+const { accountKeptLine, mousseRelayLine, planLine } = await import('../../src/renderer/components/netEngine/plusRows')
 
 const page = () => createElement(EngineDevicesSection)
 const card = () => part('Mousse ID')!
@@ -121,6 +121,17 @@ describe('signed in', () => {
     expect(d.called('netEngine.plus.signOut')).toEqual([])
     await click([...card().querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === 'Sign out'))
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
+  })
+})
+
+describe('while Mousse’s servers don’t answer', () => {
+  const NOW = 1_800_000_000_000
+  const kept = (days: number) => accountKeptLine({ state: 'kept', phones: [], keptSince: NOW - days * 86_400_000 }, NOW)
+
+  it('says nothing for a month, then since when the devices stand as they were', () => {
+    expect(kept(29)).toBeUndefined()
+    expect(kept(31)).toMatch(/^Its devices are as of .+\. Mousse can’t be reached since\.$/)
+    expect(accountKeptLine({ state: 'active', phones: [] }, NOW)).toBeUndefined()
   })
 })
 

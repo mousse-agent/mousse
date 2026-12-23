@@ -39,7 +39,7 @@ describe('before the helper answers hello', () => {
       ]
       for (const [method, params] of calls)
         await expect(caller.dispatch(method, params, true), method).rejects.toThrow(/Networking is starting/)
-      for (const op of ['routes.available', 'join.check', 'join.probe', 'path.preference', 'path.try'])
+      for (const op of ['routes.available', 'join.check', 'join.probe', 'peer.route.choose', 'path.try'])
         expect(helper!.requests.filter((request) => request.op === op), op).toEqual([])
     } finally {
       fabric.network.onHelper = undefined

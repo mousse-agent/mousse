@@ -302,6 +302,7 @@ describe('the row an allowed phone gets (pairing)', () => {
     const order: string[] = []
     const peers = {
       holdsGrant: (grant: string) => rows.some((row) => row.grant === grant),
+      inState: () => [],
       byEndpoint: (endpoint: string) => rows.find((row) => row.endpoint === endpoint),
       serving: (node: string) => rows.find((row) => row.localId === node),
       rowsOfDevice: () => [],

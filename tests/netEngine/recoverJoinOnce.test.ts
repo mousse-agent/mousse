@@ -11,18 +11,18 @@ describe('a Connect made while a start’s recovery waits on the helper', () => 
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 60_000)
 
-  // `grants.list`: the recovery waits on its grants, before it lists what to resume. `join.status`: on its Pair with
-  // IP outcomes, after it listed them.
-  it.each(['grants.list', 'join.status'])('sends its join once when the recovery waits on %s', async (op) => {
-    const owner = await fabric.computer(`once-owner-${op}`)
-    const caller = await fabric.computer(`once-caller-${op}`)
+  // It waits on its Pair with IP outcomes, after it listed what to resume. (No Connect is taken before the helper's
+  // lists were read.)
+  it('sends its join once', async () => {
+    const owner = await fabric.computer('once-owner')
+    const caller = await fabric.computer('once-caller')
     let helper: FakeHelper | undefined
     let releaseRecovery = (): void => undefined
     let releaseJoin = (): void => undefined
     fabric.network.onHelper = (made) => {
       if (made.identity !== caller.endpoint) return
       helper = made
-      releaseRecovery = made.hold(op)
+      releaseRecovery = made.hold('join.status')
       releaseJoin = made.hold('join')
     }
     try {

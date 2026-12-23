@@ -4,7 +4,7 @@
  * app credit, keeps FIN behind a stream's data, and reports `conn.up`, `conn.down`, `stream.incoming` and
  * `stream.reset` as the real helper does. It pairs as the helper does too: `invite.create`, `join` (the host's app
  * hears `approval`, answers it, hears `enrolled`; the joiner's connection comes up before the join's reply),
- * `grant.add` and `peer.add`; and it may pause networking (`hello.paused`, `net.paused`, `net.resumed`). A helper
+ * `grant.add` and `peer.add`; what it keeps of each device is in `fakeRecords.ts`; and it may pause networking (`hello.paused`, `net.paused`, `net.resumed`). A helper
  * can be killed (its app sees the pipe close and its peers see `conn.down`) and a new one started for the same
  * identity.
  *
@@ -27,25 +27,8 @@ import {
   type EngineMessage
 } from '../../src/mms/netEngine/session/frame'
 import { decodeTicket, encodeTicket, ticketHash, type TicketFields } from './ticketCbor'
-import {
-  automaticRoute,
-  isLoopbackIp,
-  parseRoute,
-  routeClass,
-  type RouteClass
-} from '../../src/shared/netEngine/routes'
-
-/** What a 1.1 helper keeps for one peer: the hints it heard (ticket, `peer.add`), the owner's addresses, approvals. */
-interface Known {
-  hints: string[]
-  owner: string[]
-  /** Destinations approved for this peer (`join {approved}` and the owner's addresses). */
-  approved: Set<string>
-  /** Destinations the owner removed (`peer.route.remove`): tombstones, listed by `approvals.list` as `removed`. */
-  removed: Set<string>
-  /** The owner's SSH routes (`{route_id, selector, shell}`). */
-  ssh: Array<Record<string, unknown>>
-}
+import { FakeRecords, FAKE_WAYS, fakePrivate, nowSecs, refusal, type FakeRecord } from './fakeRecords'
+import { isLoopbackIp, parseRoute, relayDestination, routeClass, type RouteClass } from '../../src/shared/netEngine/routes'
 
 /** A helper's routes as `routes.config` keeps them (§1.5). */
 export interface FakeReach {
@@ -60,21 +43,16 @@ export interface FakeReach {
 const STREAM_CREDIT = 256 * 1024
 /** A role name (wire.md §7): 1 to 32 bytes of `[a-z0-9-]`. */
 const ROLE = /^[a-z0-9-]{1,32}$/
-/** The ways a grant may let its caller in over, in the helper's order. */
-export const FAKE_GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
 /** The ways an invitation may name (`invite.create {way}`). */
 const INVITE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'relay']
-/** `ways` as `grant.add` and `grant.set_ways` take it: known ways, each once, at least one. */
-const grantWaysOk = (ways: unknown): ways is string[] =>
-  Array.isArray(ways) &&
-  ways.length > 0 &&
-  new Set(ways).size === ways.length &&
-  ways.every((way) => (FAKE_GRANT_WAYS as readonly unknown[]).includes(way))
+/** The ways a list names, each known and once; an empty one is every way off. */
+const waysOk = (ways: unknown): ways is string[] =>
+  Array.isArray(ways) && new Set(ways).size === ways.length && ways.every((way) => (FAKE_WAYS as readonly unknown[]).includes(way))
 /** The way a connection came over, as a grant names it. */
 const wayOfRoute = (route: Conn['route']): string =>
   !route ? 'lan' : route.kind === 'quic' ? 'quic' : route.kind === 'relay' || route.class.startsWith('relay') ? 'relay' : route.class
 /**
- * What every helper this app runs with does, whatever its minor: the real helper speaks 1.2 only and lists none of
+ * What every helper this app runs with does, whatever its minor: the real helper speaks 1.4 only and lists none of
  * these. The app never checks for them; the fake answers their operations at any minor.
  */
 const ALWAYS_LISTED = new Set([
@@ -89,7 +67,6 @@ const ALWAYS_LISTED = new Set([
   'pair-with-ip',
   'pair-with-ip-names',
   'direct-status',
-  'path-choice',
   'path-callback',
   'managed-tunnel'
 ])
@@ -206,10 +183,15 @@ export class FakeNetwork {
   /** Grants the account made (a Plus phone's), as the helper lists them (`source: 'account'`); it never removes one. */
   readonly computerBindings = new Map<string, string>()
   readonly accountGrants = new Set<string>()
+  /** Grants the account made that stand beside a pairing's: for each host identity, by caller. */
+  private readonly accountHeld = new Map<string, Map<string, number | string>>()
+  /** The device records of each helper, kept across its restarts. */
+  readonly records = new FakeRecords(() => this.classMap)
+  /** For each identity, the pairings it ended whose device doesn't know yet (`peers.list`'s `ended`). */
+  readonly ended = new Map<string, Map<string, { name: string; at: number }>>()
   /**
    * As the helper does: a scanned code whose invitation still pairs runs a full ceremony with a computer let in already
-   * (its owner is asked, and the new grant takes the old one's place), and a grant lets its device in over its ways
-   * only. Off, such a join is answered `already`, and any way reaches.
+   * (its owner is asked, and the new grant takes the old one's place). Off, such a join is answered `already`.
    */
   strict = false
   /** By helper identity: an op fails (`busy`, a helper still starting) this many more times before it answers. */
@@ -230,9 +212,7 @@ export class FakeNetwork {
   >()
   /** Each grant's role and revision (§8), by grant number; absent: `owner` at revision 1. */
   readonly roles = new Map<string, { role: string; revision: number }>()
-  /** Each grant's ways, by grant number; absent: every way (a grant this fake made without naming them). */
-  readonly grantWays = new Map<string, string[]>()
-  /** Every `grant.add` and `grant.set_ways` request, by the host's identity, in order. */
+  /** Every `grant.add` request, by the host's identity, in order. */
   readonly grantRequests: Array<{ host: string; op: string; fields: Record<string, unknown> }> = []
   /** By helper identity: this many more `grant.set_role` saves fail (`store_failed`) before one goes through. */
   readonly setRoleFailing = new Map<string, number>()
@@ -294,7 +274,7 @@ export class FakeNetwork {
    * With `version-refusals`: each helper's last refusal for version per device (`version_refusal` on its
    * `peers.list` and `grants.list` rows), by the helper's identity, then the device's.
    */
-  readonly versionRefusals = new Map<string, Map<string, { peer_minor: number; local_minor: number; since: number }>>()
+  readonly versionRefusals = new Map<string, Map<string, { peer_minor: number | null; local_minor: number; since: number }>>()
   /**
    * Identities still on an older protocol minor (the value): with `version-refusals`, a dial to one fails with
    * `unsupported_version {peer_minor}` and is recorded; a dial that connects clears the dialler's refusal.
@@ -316,6 +296,8 @@ export class FakeNetwork {
    * out its proof window first); after it nothing dials until the app does.
    */
   keeper?: { told(): Promise<void> }
+  /** Identities that can't be told of an end by a call to them, though they can be dialled. */
+  readonly unheard = new Set<string>()
   /** Identities no one can dial (a computer that only dials out, behind its firewall); they still dial others. */
   readonly outboundOnly = new Set<string>()
   /** What each identity's helper listens on besides what it advertises (its loopback listener, say). */
@@ -338,8 +320,6 @@ export class FakeNetwork {
   readonly sshRoutes = new Map<string, { hostname: string; user: string; pinned: boolean }>()
   /** A setup session whose reply is lost on the way back (the session dropped): answers true to lose it. */
   sshLose?: (request: Record<string, unknown>) => boolean
-  /** What each identity's helper keeps for each peer (it survives the helper's restarts, as `peers.json` does). */
-  private readonly known = new Map<string, Map<string, Known>>()
   /** Identities reached only through a relay (Phase 3): dials to one come up on that relay's destination. */
   readonly relayed = new Map<string, string>()
   /** Each identity's relays (Phase 3), kept across its helper's restarts; none means its helper has no relays. */
@@ -347,34 +327,9 @@ export class FakeNetwork {
   /** Each identity's Plus (Phase 4), kept across its helper's restarts; none means its helper has no Plus. */
   readonly plus = new Map<string, FakePlus>()
 
-  /** @internal Every peer `self` keeps something for. */
-  knownPeers(self: string): Array<[string, Known]> {
-    return [...(this.known.get(self) ?? [])]
-  }
-
-  /** @internal What `self` keeps for `peer`. */
-  knownFor(self: string, peer: string): Known {
-    let mine = this.known.get(self)
-    if (!mine) this.known.set(self, (mine = new Map()))
-    let entry = mine.get(peer)
-    if (!entry) mine.set(peer, (entry = { hints: [], owner: [], approved: new Set(), removed: new Set(), ssh: [] }))
-    return entry
-  }
-
-  /** Whether a 1.1 helper dials `route` without approval: private literals, and loopback unless a class map is set. */
-  automatic(route: string): boolean {
-    return automaticRoute(route, !this.classMap)
-  }
-
-  /** The class `conn.up.route` reports for `route`. */
-  classOf(route: string): RouteClass {
-    const mapped = this.classMap?.[route]
-    if (mapped) return mapped
-    const parsed = parseRoute(route)
-    if (!parsed) return 'public'
-    if (parsed.literal && isLoopbackIp(parsed.host)) return 'lan'
-    const cls = routeClass(parsed)
-    return cls === 'forbidden' ? 'public' : cls
+  /** What `self`'s helper keeps of `peer`. */
+  record(self: string, peer: string): FakeRecord {
+    return this.records.of(self, peer)
   }
 
   /** What `identity`'s helper answers on: what it advertises and what it listens on besides. */
@@ -382,19 +337,116 @@ export class FakeNetwork {
     return [...(this.routes.get(identity) ?? []), ...(this.listening.get(identity) ?? [])]
   }
 
-  /** @internal The routes `from` may dial `to` on, in order: the owner's addresses, then the hints it approved. */
+  /** @internal The routes `from` may dial `to` on, in order: the owner's choice, then the others in use. */
   candidates(from: string, to: string): string[] {
-    const known = this.knownFor(from, to)
-    const out: string[] = []
-    for (const route of [...known.owner, ...known.hints, ...(this.ofAccount(from, to) ? this.listensOn(to) : [])])
-      if (!out.includes(route) && (this.automatic(route) || known.approved.has(route))) out.push(route)
+    const out = this.records.dialled(from, to).map((route) => route.destination)
+    // The account's other computers are dialled where the network finds them, with no route kept.
+    if (this.ofAccount(from, to))
+      for (const route of this.listensOn(to))
+        if (!out.includes(route) && this.records.automatic(route) && this.usable(from, to, route)) out.push(route)
     return out
   }
 
-  /** The account's other computers are dialled with no peer stored, where the network finds them. */
-  private ofAccount(from: string, to: string): boolean {
-    const own = String(this.grants.get(from)?.get(to))
-    return this.accountGrants.has(own) && this.computerBindings.has(own)
+  /** Whether `from` may still dial `route` to `to`: not removed, and its way on. */
+  private usable(from: string, to: string, route: string): boolean {
+    const record = this.records.of(from, to)
+    return record.ways.includes(this.records.wayOf(route)) && !record.routes.some((held) => held.destination === route && held.status !== 'active')
+  }
+
+  /** The account's other computers are dialled with no pairing. */
+  ofAccount(from: string, to: string): boolean {
+    const own = String(this.accountHeld.get(from)?.get(to))
+    return this.accountGrants.has(own) && this.computerBindings.has(own) && !this.records.of(from, to).blocked
+  }
+
+  /** Whether `self` pairs `peer` by hand: it dials it, or lets it in. */
+  private byHand(self: string, peer: string): boolean {
+    return !!this.peers.get(self)?.has(peer) || !!this.grants.get(self)?.has(peer)
+  }
+
+  /** The grants the account gives at `host`: none for a device blocked there, though the account still lists it. */
+  private accountGrantsAt(host: string): Array<[string, number | string]> {
+    return [...(this.accountHeld.get(host) ?? [])].filter(([caller]) => !this.records.of(host, caller).blocked)
+  }
+
+  /** The devices `self` lists: every one something links. */
+  devicesOf(self: string): string[] {
+    return [...new Set([...(this.peers.get(self) ?? []), ...(this.grants.get(self)?.keys() ?? []), ...this.accountGrantsAt(self).map(([caller]) => caller)])]
+  }
+
+  /**
+   * `self` ends its pairing with `peer` in both directions: its connections close, its grant goes, and the device is
+   * told at once, or when either is back. Under the account the two stay linked, unless it is blocked; one that only
+   * the account linked is not told.
+   */
+  endPairing(self: string, peer: string, block = false): boolean {
+    const known = this.byHand(self, peer) || this.accountHeld.get(self)?.has(peer) === true
+    if (!known && !block) return false
+    const paired = this.byHand(self, peer)
+    const account = !block && this.accountHeld.get(self)?.has(peer)
+    const name = this.records.of(self, peer).name
+    this.dropPairing(self, peer, block, account ? undefined : 'grant_revoked')
+    if (paired) this.tellLater(self, peer, name)
+    return known
+  }
+
+  /** A device lost what linked it (its grant went, and nothing else pairs the two): that ends the pairing. */
+  settle(self: string, peer: string): void {
+    if (this.byHand(self, peer) || this.records.of(self, peer).over) return
+    const name = this.records.of(self, peer).name
+    this.dropPairing(self, peer, false, this.accountHeld.get(self)?.has(peer) ? undefined : 'grant_revoked')
+    this.tellLater(self, peer, name)
+  }
+
+  private dropPairing(self: string, peer: string, block: boolean, close?: string): void {
+    const grant = this.grants.get(self)?.get(peer)
+    this.peers.get(self)?.delete(peer)
+    this.peerRoles.delete(`${self} ${peer}`)
+    if (grant !== undefined) this.revoke(self, grant)
+    this.records.ended(self, peer, block)
+    if (close)
+      for (const conn of [...this.conns])
+        if ((conn.a.identity === self && conn.b.identity === peer) || (conn.a.identity === peer && conn.b.identity === self)) this.down(conn, close)
+  }
+
+  /** The device hears of the end now if it can be called, else when it calls or either helper is back (`tell`). */
+  private tellLater(self: string, peer: string, name: string): void {
+    let mine = this.ended.get(self)
+    if (!mine) this.ended.set(self, (mine = new Map()))
+    mine.set(peer, { name, at: nowSecs() })
+    this.tell(self, peer)
+  }
+
+  /** Tells `peer` that `self` ended their pairing; answers whether it knows now. `called`: it is calling `self`. */
+  tell(self: string, peer: string, called = false): boolean {
+    const note = this.ended.get(self)?.get(peer)
+    if (!note) return true
+    const mine = this.helpers.get(self),
+      other = this.helpers.get(peer)
+    if (!mine?.ready || !other?.ready || (!called && (this.outboundOnly.has(peer) || this.unheard.has(peer)))) return false
+    this.ended.get(self)!.delete(peer)
+    if (this.byHand(peer, self)) {
+      const name = this.records.of(peer, self).name
+      this.dropPairing(peer, self, false, this.accountHeld.get(peer)?.has(self) ? undefined : 'grant_revoked')
+      this.records.of(peer, self).over = false
+      other.emit({ ev: 'peer.ended', identity: self, name, by: 'device', why: 'not_paired' })
+    }
+    mine.emit({ ev: 'peer.ended', identity: peer, name: note.name, by: 'here' })
+    return true
+  }
+
+  /** @internal A helper is up: what either side still has to hear is said. */
+  helperUp(identity: string): void {
+    for (const self of [...this.ended.keys()])
+      for (const peer of [...this.ended.get(self)!.keys()]) if (self === identity || peer === identity) this.tell(self, peer)
+  }
+
+  /** @internal `self` completed a pairing with `peer` (`back`: with `peer.add`, a part of the one it answers). */
+  paired(self: string, peer: string, options: { name?: string; back?: boolean; over?: string } = {}): FakeRecord {
+    this.ended.get(self)?.delete(peer)
+    const record = this.records.paired(self, peer, options)
+    if (options.name) record.name = options.name
+    return record
   }
 
   /**
@@ -405,19 +457,19 @@ export class FakeNetwork {
     host: string,
     caller: string,
     grant?: number | string,
-    role?: string,
-    ways?: string[]
+    role?: string
   ): { grant: number | string; already: boolean } {
-    let held = this.grants.get(host)
-    if (!held) this.grants.set(host, (held = new Map()))
+    // The account's grant stands beside a pairing's.
+    const table = grant !== undefined && this.accountGrants.has(String(grant)) ? this.accountHeld : this.grants
+    let held = table.get(host)
+    if (!held) table.set(host, (held = new Map()))
     const had = held.get(caller)
     if (grant === undefined && had !== undefined) return { grant: had, already: true }
     const given = grant ?? this.nextGrant++
     held.set(caller, given)
     if (role && role !== 'owner') this.roles.set(String(given), { role, revision: 1 })
-    if (ways) this.grantWays.set(String(given), [...ways])
     // As `PAIRED`: the caller records the role it was given, and keeps it until its app says another.
-    this.peer(caller, host, role ?? 'owner')
+    if (table === this.grants) this.peer(caller, host, role ?? 'owner')
     return { grant: given, already: false }
   }
 
@@ -428,15 +480,14 @@ export class FakeNetwork {
   grantConnected(
     host: FakeHelper,
     conn: Conn,
-    role?: string,
-    ways?: string[]
+    role?: string
   ): { grant: number | string; already: boolean } | undefined {
     if (!conn.up || !this.conns.has(conn)) return undefined
     const peer = conn.a === host ? conn.b.identity : conn.a.identity
     let held = this.grants.get(host.identity)
     if (conn.b === host) {
       // Inbound: the peer is live only under a served grant of this computer.
-      const served = held?.get(peer)
+      const served = this.served(host.identity, peer)
       return served === undefined ? undefined : { grant: served, already: true }
     }
     if (!held) this.grants.set(host.identity, (held = new Map()))
@@ -445,20 +496,18 @@ export class FakeNetwork {
     const given = this.nextGrant++
     held.set(peer, given)
     if (role && role !== 'owner') this.roles.set(String(given), { role, revision: 1 })
-    // Unnamed: the way this connection came over.
-    this.grantWays.set(String(given), ways ?? [wayOfRoute(conn.route)])
     return { grant: given, already: false }
   }
 
-  /**
-   * `caller` holds an `owner` grant at `host` already, written with no peer record (an Allow whose row write was
-   * lost, or an older build's grant); answers it.
-   */
   /** A new grant number, not given to anyone yet (a provisional grant's). */
   mintGrant(): number {
     return this.nextGrant++
   }
 
+  /**
+   * `caller` holds an `owner` grant at `host` already, written with no peer record (an Allow whose row write was
+   * lost, say); answers it.
+   */
   heldAlready(host: string, caller: string): number {
     let held = this.grants.get(host)
     if (!held) this.grants.set(host, (held = new Map()))
@@ -469,12 +518,25 @@ export class FakeNetwork {
 
   /** Whether `caller` holds a live grant at `host`. */
   holds(host: string, caller: string): boolean {
-    return this.grants.get(host)?.has(caller) ?? false
+    return this.served(host, caller) !== undefined
+  }
+
+  /** The grant `host` serves `caller` under: its pairing's, else the account's; none while it is blocked. */
+  served(host: string, caller: string): number | string | undefined {
+    if (this.records.of(host, caller).blocked) return undefined
+    return this.grants.get(host)?.get(caller) ?? this.accountHeld.get(host)?.get(caller)
   }
 
   /** The identities `from` may dial (its pins). */
   peersOf(from: string): string[] {
     return [...(this.peers.get(from) ?? [])]
+  }
+
+  /** `self`'s helper starts with no devices, as one does on an endpoint from before it kept a record per device. */
+  startWithNone(self: string): void {
+    this.records.startWithNone(self)
+    this.grants.delete(self)
+    this.peers.delete(self)
   }
 
   /** @internal A joiner's flow records (in its helper's memory only under `joiner-records-in-memory`). */
@@ -485,9 +547,9 @@ export class FakeNetwork {
     return held
   }
 
-  /** The grants callers hold at `host`, as `grants.list` answers. */
+  /** The grants callers hold at `host`, as `grants.list` answers: two for a device the account links as well. */
   grantsAt(host: string): Array<{ caller: string; grant: number | string; role: string; revision: number }> {
-    return [...(this.grants.get(host) ?? [])].map(([caller, grant]) => ({ caller, grant, ...this.roleOf(grant) }))
+    return [...(this.grants.get(host) ?? []), ...this.accountGrantsAt(host)].map(([caller, grant]) => ({ caller, grant, ...this.roleOf(grant) }))
   }
 
   /** A grant's role and revision. */
@@ -495,35 +557,20 @@ export class FakeNetwork {
     return this.roles.get(String(grant)) ?? { role: 'owner', revision: 1 }
   }
 
-  /** A grant's ways, in the helper's order. */
-  waysOf(grant: number | string): string[] {
-    return this.grantWays.get(String(grant)) ?? [...FAKE_GRANT_WAYS]
-  }
-
-  /**
-   * `grant.set_ways` at `host`: the grant keeps its number and role and takes `ways` at the next revision; the
-   * caller's connections over a way turned off close (`route_not_allowed`). The others stay, but the calls open on them
-   * end, as the helper this app ships with does.
-   */
-  setWays(host: string, grant: number, expected: number, ways: string[]): Record<string, unknown> {
-    const found = this.grantsAt(host).find((item) => Number(item.grant) === grant)
-    if (!found) return { error: 'no_grant', reason: 'no such grant' }
-    if (found.revision !== expected) return { error: 'revision_conflict', reason: 'stale revision' }
-    const next = FAKE_GRANT_WAYS.filter((way) => ways.includes(way))
-    if (this.waysOf(grant).join() === next.join()) return { grant, ways: next, revision: found.revision, changed: false }
-    const revision = found.revision + 1
-    this.roles.set(String(found.grant), { role: found.role, revision })
-    this.grantWays.set(String(found.grant), next)
+  /** `self`'s one list of ways for `peer` changed: what runs over one that is off now closes, whoever opened it. */
+  closeWaysOff(self: string, peer: string): void {
+    const { ways } = this.records.of(self, peer)
     for (const conn of [...this.conns])
-      if (conn.a.identity === found.caller && conn.b.identity === host && !next.includes(wayOfRoute(conn.route)))
+      if (
+        ((conn.a.identity === self && conn.b.identity === peer) || (conn.a.identity === peer && conn.b.identity === self)) &&
+        !ways.includes(wayOfRoute(conn.route))
+      )
         this.down(conn, 'route_not_allowed')
-    this.cutCalls(host, found.caller)
-    return { grant, ways: next, revision, changed: true }
   }
 
   /**
-   * `grant.set_role` at `host`: the grant keeps its number and takes `role` at the next revision, and every connection
-   * between `host` and its caller closes (`cancelled`), as the helper's edit does (§8.3).
+   * `grant.set_role` at `host`: the grant keeps its number and takes `role` at the next revision. Its connections stay
+   * up; ending what the new level doesn't allow is the app's.
    */
   setRole(host: string, grant: number, expected: number, role: string): Record<string, unknown> {
     const found = this.grantsAt(host).find((item) => Number(item.grant) === grant)
@@ -537,12 +584,6 @@ export class FakeNetwork {
     }
     const revision = found.revision + 1
     this.roles.set(String(found.grant), { role, revision })
-    for (const conn of [...this.conns])
-      if (
-        (conn.a.identity === found.caller && conn.b.identity === host) ||
-        (conn.a.identity === host && conn.b.identity === found.caller)
-      )
-        this.down(conn, 'cancelled')
     return { grant, role, revision, changed: true }
   }
 
@@ -551,13 +592,12 @@ export class FakeNetwork {
    * that caller stays, and so do the connections it dialled. Answers the caller, if any.
    */
   revoke(host: string, grant: unknown): string | undefined {
-    const held = this.grants.get(host)
+    const held = this.accountGrants.has(String(grant)) ? this.accountHeld.get(host) : this.grants.get(host)
     for (const [caller, given] of held ?? [])
       if (String(given) === String(grant)) {
         held!.delete(caller)
         this.receipts.delete(String(given))
         this.roles.delete(String(given))
-        this.grantWays.delete(String(given))
         for (const conn of [...this.conns])
           if (conn.a.identity === caller && conn.b.identity === host) this.down(conn, 'grant_revoked')
         return caller
@@ -568,6 +608,7 @@ export class FakeNetwork {
   /** `from` forgets `to` as a peer; answers whether it knew it. */
   forget(from: string, to: string): boolean {
     this.peerRoles.delete(`${from} ${to}`)
+    for (const conn of [...this.conns]) if (conn.a.identity === from && conn.b.identity === to) this.down(conn, 'cancelled')
     return !!this.peers.get(from)?.delete(to)
   }
 
@@ -603,45 +644,77 @@ export class FakeNetwork {
   }
 
   /**
-   * @internal The route a 1.1 dial from `from` to `identity` comes up on: the first of `candidates` (by default
-   * what `from` keeps for it) the other helper answers on. Undefined in 1.0; `unreachable` when none answers.
+   * @internal The route a dial from `from` to `identity` comes up on: the first of `candidates` (by default the routes
+   * `from` has in use for it) the other helper answers on, and takes from it. Undefined in 1.0, which has no routes.
    */
   route(from: string, identity: string, candidates?: string[]): Conn['route'] {
     const relay = this.relayed.get(identity)
     // As the helper names it (§7): a Mousse relay by its opaque key, whose `relay_kind` says so.
-    if (relay)
+    if (relay) {
+      if (!this.usable(from, identity, relay)) throw refusal('no_routes', 'there is no route to try', { missing: [] })
       return { kind: 'relay', class: 'relay', destination: relay, relay_kind: relay.startsWith('mousse-relay:') ? 'mousse' : 'other' }
+    }
     if (this.minor < 1) return undefined
     const listens = this.listensOn(identity)
-    const route = (candidates ?? this.candidates(from, identity)).find((candidate) =>
-      listens.includes(candidate)
-    )
+    const known = this.records.of(from, identity)
+    const tried = candidates ?? this.candidates(from, identity)
+    let refused = false
+    const answers = (way: string): boolean => {
+      const taken = this.records.of(identity, from).ways.includes(way)
+      if (!taken) refused = true
+      return taken
+    }
+    const route = tried.find((candidate) => listens.includes(candidate) && answers(this.records.wayOf(candidate)))
+    for (const held of known.routes)
+      if (held.destination === route) held.last_error = null
+      else if (tried.indexOf(held.destination) !== -1 && (route === undefined || tried.indexOf(held.destination) < tried.indexOf(route))) {
+        const off = listens.includes(held.destination)
+        held.last_error = { code: off ? 'route_not_allowed' : 'unreachable', reason: off ? 'this way is off there' : 'nothing answered', at: nowSecs() }
+      }
     if (!route) {
-      // The SSH tier, last (§1.4): an owner SSH route whose server pipes to that identity's helper.
-      const viaSsh = this.knownFor(from, identity).ssh.some((entry) => {
-        const ssh = this.sshRoutes.get(String(entry.route_id))
-        return !!ssh && !!this.sshServers.get(ssh.hostname)?.owns(identity)
+      // The SSH tier, last (§1.4): an SSH route whose server pipes to that identity's helper.
+      const viaSsh = !candidates && this.records.dialled(from, identity).some((entry) => {
+        const ssh = entry.ssh && this.sshRoutes.get(String(entry.ssh.route_id))
+        return !!ssh && !!this.sshServers.get(ssh.hostname)?.owns(identity) && answers('ssh')
       })
-      if (viaSsh && !candidates) return { kind: 'ssh', class: 'ssh' }
-      throw Object.assign(new Error('no route answered'), { code: 'unreachable' })
+      if (viaSsh) return { kind: 'ssh', class: 'ssh' }
+      if (refused) throw refusal('route_not_allowed', 'every way that answers is off there')
+      if (!tried.length && !candidates) throw refusal('no_routes', 'there is no route to try', { missing: [] })
+      throw refusal('unreachable', 'no route answered')
     }
     // `conn.up.route.kind` names the pipe: `wss` and `ws` are both `ws`.
     const kind = parseRoute(route)?.kind ?? 'tcp'
-    return { kind: kind === 'wss' ? 'ws' : kind, class: this.classOf(route) }
+    return { kind: kind === 'wss' ? 'ws' : kind, class: this.records.classOf(route), destination: route }
   }
 
   /** @internal */
   dial(from: FakeHelper, identity: string, candidates?: string[]): number {
-    if (!this.ofAccount(from.identity, identity) && !this.peers.get(from.identity)?.has(identity))
-      throw Object.assign(new Error('not paired with that identity'), { code: 'no_peer' })
+    const record = this.records.of(from.identity, identity)
+    if (record.blocked || (!this.ofAccount(from.identity, identity) && !this.peers.get(from.identity)?.has(identity)))
+      throw refusal('no_peer', 'not paired with that identity')
+    if (!record.ways.length) throw refusal('ways_off', 'every way is off for this device')
     const to = this.helpers.get(identity)
-    if (!to || !to.alive || this.outboundOnly.has(identity))
-      throw Object.assign(new Error('unreachable'), { code: 'unreachable' })
-    const grant = this.grants.get(identity)?.get(from.identity)
-    if (grant === undefined) throw Object.assign(new Error('not allowed'), { code: 'not_authorized' })
+    if (!to || !to.alive || this.outboundOnly.has(identity)) throw refusal('unreachable', 'no route answered')
+    const grant = this.served(identity, from.identity)
+    if (grant === undefined) {
+      // Only a device whose pairing ended there hears so; any other is just not let in.
+      if (this.records.of(identity, from.identity).over && !this.byHand(identity, from.identity)) {
+        if (this.ended.get(identity)?.has(from.identity)) this.tell(identity, from.identity, true)
+        else if (this.byHand(from.identity, identity)) {
+          this.dropPairing(from.identity, identity, false)
+          this.records.of(from.identity, identity).over = false
+          from.emit({ ev: 'peer.ended', identity, name: record.name, by: 'device', why: 'not_paired' })
+        }
+        throw refusal('not_paired', 'the device ended the pairing')
+      }
+      record.refused = { code: 'not_authorized', reason: 'the device does not let this computer in', at: nowSecs() }
+      throw refusal('not_authorized', 'the device does not let this computer in')
+    }
     const route = this.route(from.identity, identity, candidates)
-    if (this.strict && route && !this.waysOf(grant).includes(wayOfRoute(route)))
-      throw Object.assign(new Error('not allowed over this way'), { code: 'not_authorized' })
+    const way = wayOfRoute(route)
+    if (!record.ways.includes(way) || !this.records.of(identity, from.identity).ways.includes(way))
+      throw refusal('route_not_allowed', 'this way is off')
+    record.refused = undefined
     const conn: Conn = {
       id: { [from.identity]: this.next++, [identity]: this.next++ },
       a: from,
@@ -679,6 +752,11 @@ export class FakeNetwork {
       if (conn.a.identity === from && conn.b.identity === to) this.down(conn, 'path_lost')
   }
 
+  /** @internal One connection closes, as a side of it decided. */
+  close(conn: Conn, reason: string): void {
+    this.down(conn, reason)
+  }
+
   private down(conn: Conn, reason: string): void {
     if (!conn.up) return
     conn.up = false
@@ -698,7 +776,7 @@ export class FakeNetwork {
       } catch (error) {
         const why = (error as { code?: string }).code
         if (why === 'not_authorized')
-          void keeper.told().then(() => from.emit({ ev: 'dial.failed', identity: to, why, reason: 'closed by the peer', retry_ms: null }))
+          void keeper.told().then(() => from.emit({ ev: 'dial.failed', identity: to, why, reason: 'closed by the peer', routes_tried: [], retry_ms: null }))
       }
     }, 1)
   }
@@ -726,7 +804,7 @@ export class FakeNetwork {
     conn.ends.add(theirs)
     if (conn.a === to) {
       // The dialled side calls its dialler: served under the dialler's own live grant for it, else refused.
-      const grant = this.grants.get(to.identity)?.get(from.identity)
+      const grant = this.served(to.identity, from.identity)
       if (grant === undefined) {
         setImmediate(() => this.reset(theirs, 'refused'))
         return mine
@@ -738,7 +816,7 @@ export class FakeNetwork {
     // network plays helpers that do not name it). Its first stream commits a provisional grant (`provisionalUnnamed`).
     const commits = this.provisionalUnnamed !== undefined && this.provisional.get(to.identity)?.has(from.identity)
     if (commits && this.provisionalUnnamed === 'commit-first') to.directCommit(from)
-    const grant = this.grants.get(to.identity)?.get(from.identity)
+    const grant = this.served(to.identity, from.identity)
     to.incoming(
       theirs,
       conn.id[to.identity]!,
@@ -860,12 +938,13 @@ function pipePair(): { app: AppPipe; helper: AppPipe } {
 
 /**
  * A helper's relays (Phase 3 §B.9, §B.11), when it has them: its own relays as `relay.list` answers, each peer's
- * `peers.list[].relay`, each caller's `grants.list[].relay`, and the refusal `relay.enroll` answers next.
+ * relays and `peers.list[].relay`, each caller's `grants.list[].relay`, and the refusal `relay.enroll` answers next.
  */
 export interface FakeRelays {
   available: boolean
   relays: Array<Record<string, any>>
-  peers: Map<string, Record<string, any>>
+  /** What each device names: its relays, and until when they hold. */
+  peers: Map<string, { routes: Array<{ destination: string; relay_kind?: string }>; manifest?: Record<string, unknown> | null }>
   grants: Map<string, string>
   enrollError?: string
   /** `relay.list` fails this many more times (a helper still starting) before it answers. */
@@ -880,17 +959,18 @@ export interface FakePlus {
 }
 
 export class FakeHelper {
-  delayNextPreferenceRead = false
   rttMs?: number
   alive = true
   /** Every request its app sent, in order. */
   readonly requests: Array<Record<string, any>> = []
   /** Ops whose request this helper takes up only after this many ms (a slow answer). */
   readonly slow = new Map<string, number>()
-  /** Ways (`path.try {way}`) the other computer refuses this one, as its grant's ways leave them out. */
-  readonly refusedWays = new Set<string>()
-  /** A `path.try` probe of a route other than the same network answers this round trip instead of `busy`. */
-  probeMs?: number
+  /** What each route that answers measures (`peer.routes.refresh`, a choice, an add). */
+  probeMs = 4
+  /** The devices whose routes were measured without the owner asking: within the gap they aren't again. */
+  private readonly refreshed = new Set<string>()
+  /** The connection the app chose for each device (`peer.active.select`). */
+  private readonly selected = new Map<string, number>()
   /** Requests held, by op, until a test lets them through (`hold`). */
   private readonly gates = new Map<string, Array<Record<string, any>>>()
   /**
@@ -907,8 +987,9 @@ export class FakeHelper {
       for (const message of waiting.splice(0)) if (this.alive) this.request(message)
     }
   }
-  held(op: string): number {
-    return this.gates.get(op)?.length ?? 0
+  /** How many `op` requests are held now, or only those `which` takes. */
+  held(op: string, which: (message: Record<string, any>) => boolean = () => true): number {
+    return (this.gates.get(op) ?? []).filter(which).length
   }
   /** Ops whose next request is answered with this error and not taken up (a request that never went through). */
   private readonly refusals = new Map<string, { error: string; reason: string }>()
@@ -962,8 +1043,6 @@ export class FakeHelper {
   dropped = 0
   /** It neither answers `shutdown` nor exits for it (a helper that hangs). */
   ignoreShutdown = false
-  /** The addresses the app set for each peer (`peer.addresses.set`), by identity. */
-  readonly addresses = new Map<string, string[]>()
   /** The next Send link `PAIRED` is lost: the confirmation is sent and this helper exits before answering. */
   losePaired = false
   /** @internal Flow records under `joiner-records-in-memory`. */
@@ -1036,6 +1115,11 @@ export class FakeHelper {
   resume(): void {
     this.paused = undefined
     this.event({ ev: 'net.resumed' })
+  }
+
+  /** It answered its app's `hello` and is not paused: it takes calls. */
+  get ready(): boolean {
+    return this.alive && this.helloed && !this.paused
   }
 
   /** @internal A joiner asks this host's app to approve it; `answer` ends the join. */
@@ -1113,6 +1197,7 @@ export class FakeHelper {
     const repair = this.network.holds(this.identity, joiner.identity)
     // A first-time device's pairing connection runs under the provisional grant; a known one's under its old grant.
     if (!repair) this.network.grant(this.identity, joiner.identity, grant, role)
+    this.network.paired(this.identity, joiner.identity, { name: joiner.hello?.name })
     this.directProvisional.set(joiner.identity, { grant, invitation: direct.invitation, role, repair })
     this.network.directs.delete(direct.address)
     // As the helper sends them (`direct_host.rs`): the request ends, then the enrollment, then the others go.
@@ -1139,11 +1224,9 @@ export class FakeHelper {
     kept.push(done)
     this.network.directDone.set(joiner.identity, kept)
     this.network.peer(joiner.identity, this.identity)
-    // The typed address is kept as the host's owner address.
+    // The typed address is a route of the host, as the owner's.
     const route = `tcp://${direct.address}`
-    const known = this.network.knownFor(joiner.identity, this.identity)
-    if (!known.owner.includes(route)) known.owner.push(route)
-    known.approved.add(route)
+    this.network.records.name(this.network.paired(joiner.identity, this.identity, { name, over: route }), route, 'owner', 'active')
     const conn = this.network.dial(joiner, this.identity, [route])
     request.reply({ flow: request.flow, ...done, already: false, conn })
     if (!this.network.holdCommits && !this.network.provisionalUnnamed) setImmediate(() => this.directCommit(joiner))
@@ -1473,7 +1556,7 @@ export class FakeHelper {
     if (this.network.minor >= 1) {
       const approved = new Set((Array.isArray(message.approved) ? message.approved : []).map(String))
       candidates = fields.routes.filter(
-        (route) => this.network.automatic(route) || approved.has(route)
+        (route) => this.network.records.automatic(route) || approved.has(route)
       )
       try {
         this.network.route(this.identity, host.identity, candidates)
@@ -1481,13 +1564,10 @@ export class FakeHelper {
         reply({ error: 'unreachable', reason: 'no route answered' })
         return false
       }
-      const known = this.network.knownFor(this.identity, host.identity)
-      for (const route of fields.routes) if (!known.hints.includes(route)) known.hints.push(route)
-      for (const route of candidates) known.approved.add(route)
     }
     // The confirmation was sent before a crash: the outcome is learnt now, even after expiry.
     if (flow?.pending) {
-      this.linkDone(host, flow, reply, candidates)
+      this.linkDone(host, flow, reply, fields.routes, candidates)
       return false
     }
     // Existing access: the host lets this computer in already, whatever the proof (AUTHORIZED live).
@@ -1601,9 +1681,9 @@ export class FakeHelper {
       host.identity,
       this.identity,
       undefined,
-      invite.role,
-      invite.way ? [invite.way] : undefined
+      invite.role
     )
+    this.network.paired(host.identity, this.identity, { name: this.hello?.name })
     // The enrollment receipt names the invitation, as the helper's `grants.list` says.
     if (!already) this.network.receipts.set(String(grant), invite.invitation)
     invite.ended = 'used'
@@ -1623,21 +1703,185 @@ export class FakeHelper {
       setImmediate(() => this.kill())
       return
     }
-    this.linkDone(host, record, reply, candidates)
+    this.linkDone(host, record, reply, invite.routes, candidates)
+  }
+
+  /** This computer's record of a host it joined: the ticket's routes, those it may dial in use and the others offered. */
+  private joinedOver(host: string, name: string, routes: string[], candidates?: string[]): void {
+    let over: string | undefined
+    try {
+      over = this.network.route(this.identity, host, candidates)?.destination
+    } catch {
+      over = undefined
+    }
+    const record = this.network.paired(this.identity, host, { name, over })
+    for (const route of routes)
+      this.network.records.name(record, route, 'ticket', !candidates || candidates.includes(route) || this.network.records.automatic(route) ? 'active' : 'offered')
   }
 
   private linkDone(
     host: FakeHelper,
     record: FakeFlow,
     reply: (fields: Record<string, unknown>) => void,
+    routes: string[],
     candidates?: string[]
   ): void {
     const name = host.hello?.name ?? host.identity
     record.pending = false
     record.done = { identity: host.identity, name, role: 'owner' }
     this.network.peer(this.identity, host.identity)
+    this.joinedOver(host.identity, name, routes, candidates)
     const conn = this.network.dial(this, host.identity, candidates)
     reply({ identity: host.identity, name, role: 'owner', already: false, conn })
+  }
+
+  /** The device a request names, which must be listed (`no_peer`). */
+  private listed(message: Record<string, any>): string {
+    const device = String(message.identity)
+    if (!this.network.devicesOf(this.identity).includes(device)) throw refusal('no_peer', 'not paired with that identity')
+    return device
+  }
+  /** The device a request names, which this computer must dial. */
+  private dialled(message: Record<string, any>): string {
+    const device = this.listed(message)
+    if (!this.dials(device)) throw refusal('no_peer', 'not paired with that identity')
+    return device
+  }
+  private dials(device: string): boolean {
+    return this.network.peersOf(this.identity).includes(device) || this.network.ofAccount(this.identity, device)
+  }
+
+  /** As the helper: a request with a field it doesn't take is refused. */
+  private unknownField(message: Record<string, any>, fields: string[]): Record<string, unknown> | undefined {
+    const other = Object.keys(message).find((key) => key !== 'op' && key !== 'id' && !fields.includes(key))
+    return other === undefined ? undefined : { error: 'bad_request', reason: `${message.op} does not take ${other}` }
+  }
+
+  /** What `peer.route.add` names, as the helper writes it. */
+  private target(device: string, text: string): string {
+    if (text === 'quic' || text === 'quic://direct') return 'quic://direct'
+    if (relayDestination(text)) {
+      if (!this.relaysOf(device).some((route) => route.destination === text)) throw refusal('bad_route', 'this device does not use that relay')
+      return text
+    }
+    const parsed = parseRoute(text)
+    if (!parsed || parsed.kind === 'ssh') throw refusal('bad_route', 'not a route')
+    if (routeClass(parsed) === 'forbidden' && !(parsed.literal && isLoopbackIp(parsed.host)))
+      throw refusal('forbidden_address', `${text} is an address that is never dialled`)
+    return parsed.canonical ?? text
+  }
+
+  /** Whether the profile behind an SSH route is that device's. */
+  private reachSsh(device: string, ssh: { route_id: string }): void {
+    const route = this.network.sshRoutes.get(String(ssh.route_id))
+    if (!route) throw refusal('bad_request', 'unknown route')
+    if (!route.pinned) throw refusal('host_key_unknown', 'no pin')
+    const server = this.network.sshServers.get(route.hostname)
+    if (!server) throw refusal('unreachable', 'no server')
+    if (!server.owns(device)) throw refusal('pin_mismatch', 'another device answered there')
+  }
+
+  /** Reaches a device on one route, `lan` or a destination, and measures it. */
+  private reach(device: string, destination: string): { route: NonNullable<Conn['route']>; ms: number } {
+    const record = this.network.record(this.identity, device)
+    const way = destination === 'lan' ? 'lan' : this.network.records.wayOf(destination)
+    const known = [...this.network.candidates(this.identity, device), ...this.relaysOf(device).map((route) => route.destination)]
+    const held = record.routes.find((route) => route.destination === destination)
+    if (destination !== 'lan' && !known.includes(destination) && !held) throw refusal('bad_route', 'this device has no such route')
+    if (!record.ways.includes(way)) throw refusal('route_not_allowed', `${way} is turned off for this device`)
+    if (held && held.status !== 'active') throw refusal('bad_route', 'this device has no such route')
+    const on = destination === 'lan' ? known.filter((route) => this.network.records.wayOf(route) === 'lan') : [destination]
+    if (way === 'relay' || way === 'ssh') return { route: { kind: way, class: way, destination }, ms: this.probeMs }
+    if (!on.some((address) => this.network.listensOn(device).includes(address))) throw refusal('unreachable', 'nothing answered there')
+    const route = this.network.route(this.identity, device, on)
+    if (held) held.ms = this.probeMs
+    return { route: route ?? { kind: 'tcp', class: 'lan' }, ms: this.probeMs }
+  }
+
+  /** The relays a device names, each with what the owner made of it, then Direct QUIC through them. */
+  private relaysOf(device: string): FakeRecord['routes'] {
+    const { routes } = this.network.record(this.identity, device)
+    const named = this.relays?.peers.get(device)?.routes ?? []
+    const row = (destination: string, way: string, more: Record<string, unknown> = {}): FakeRecord['routes'][number] => ({
+      ...(routes.find((held) => held.destination === destination) ?? { destination, way, source: 'device', status: 'active', ms: null, last_error: null }),
+      ...more
+    })
+    const relays = named.map(({ destination, relay_kind }) => row(destination, 'relay', { relay_kind: relay_kind ?? 'other' }))
+    return relays.length ? [...relays, row('quic://direct', 'quic')] : []
+  }
+
+  /** The connections in use with a device: `out`, which this computer's calls go over, and `in`, which it opened. */
+  private active(device: string): Record<string, unknown> {
+    const mine = [...this.conns].filter(([, conn]) => conn.up && (conn.a === this ? conn.b : conn.a).identity === device)
+    const shown = ([id, conn]: [number, Conn]): Record<string, unknown> => ({
+      conn: id,
+      way: wayOfRoute(conn.route),
+      address: conn.route?.destination ?? null,
+      ms: this.rttMs ?? null,
+      ...(conn.route?.relay_kind ? { relay_kind: conn.route.relay_kind } : {})
+    })
+    const chosen = mine.find(([id]) => id === this.selected.get(device))
+    const out = chosen ?? mine.filter(([, conn]) => conn.a === this).at(-1)
+    const inward = mine.filter(([, conn]) => conn.b === this).at(-1)
+    return {
+      ...(out ? { out: { ...shown(out), selected: !!chosen, reversed: out[1].b === this } } : {}),
+      ...(inward ? { in: shown(inward) } : {})
+    }
+  }
+
+  /** A device's row in `peers.list`. */
+  private peerRow(identity: string): Record<string, unknown> {
+    const record = this.network.record(this.identity, identity)
+    const grant = this.network.grantsAt(this.identity).find((held) => held.caller === identity && !this.network.accountGrants.has(String(held.grant)))
+    const account = this.network.grantsAt(this.identity).some((held) => held.caller === identity && this.network.accountGrants.has(String(held.grant)))
+    const paired = this.network.peersOf(this.identity).includes(identity)
+    const dials = this.dials(identity) && !record.blocked
+    const active = this.active(identity)
+    const live = [...this.conns].find(([, conn]) => conn.up && conn.a === this && conn.b.identity === identity)
+    const { refused } = record
+    const dial = !record.ways.length
+      ? { state: 'parked', why: 'ways_off', reason: 'every way is off for this device' }
+      : live
+        ? { state: 'connected', conn: live[0] }
+        : refused
+          ? { state: 'parked', why: refused.code, reason: refused.reason, since: refused.at }
+          : { state: 'waiting', retry_ms: 0 }
+    const named = this.relaysOf(identity)
+    const relays = this.relays?.peers.get(identity)
+    return {
+      identity,
+      name: record.name,
+      sources: [...(paired || grant ? ['local'] : []), ...(account ? ['account'] : [])],
+      paired,
+      paired_at: null,
+      grant: grant?.grant ?? null,
+      role: dials ? this.network.peerRole(this.identity, identity) : null,
+      ways: record.ways,
+      blocked: record.blocked,
+      dial_state: dials ? dial : null,
+      active,
+      preferred: record.preferred,
+      last_route: null,
+      routes: [...record.routes.filter((route) => !named.some((held) => held.destination === route.destination)), ...named],
+      peer_gen: record.peerGen,
+      route_gen: record.routeGen,
+      policy_gen: record.policyGen,
+      relay: relays ? { manifest: relays.manifest ?? null } : null,
+      version_refusal: null,
+      ...this.versionRefusal(identity)
+    }
+  }
+
+  /** What still names a device that goes: joins under way are void, and its completion records go. */
+  private endJoins(device: string): void {
+    this.voidJoins(device)
+    // Unless `replay-after-removal`: a replay then brings it back.
+    if (this.network.defects.has('replay-after-removal')) return
+    for (const flow of this.network.flowsOf(this).values())
+      if (flow.done?.identity === device) {
+        delete flow.done
+        flow.pending = false
+      }
   }
 
   private request(message: Record<string, any>): void {
@@ -1651,7 +1895,7 @@ export class FakeHelper {
         this.refusals.delete(op)
         return reply(refusal)
       }
-      if (this.helloed && (op.startsWith('relay.') || op.startsWith('peer.relay.'))) {
+      if (this.helloed && op.startsWith('relay.')) {
         if (!this.relays) return reply({ error: 'unknown_op', reason: op })
         const answer = relayAnswer(message, this.relays)
         // As the network does once a computer has a relay: every dial to it goes through that relay.
@@ -1692,6 +1936,7 @@ export class FakeHelper {
               reason: 'this endpoint belongs to another profile'
             })
           this.helloed = true
+          setImmediate(() => this.alive && this.network.helperUp(this.identity))
           this.hello = { name: message.name, profile: message.profile }
           const minor = Math.min(this.network.minor, Number(proto[1]) || 0)
           const reach = this.reachNow()
@@ -1754,7 +1999,7 @@ export class FakeHelper {
             hints: open.routes.map((route) => ({
               route,
               way: 'lan',
-              eligibility: this.network.automatic(route) ? 'automatic' : 'approval_required',
+              eligibility: this.network.records.automatic(route) ? 'automatic' : 'approval_required',
               local: 'unknown'
             }))
           })
@@ -1769,7 +2014,7 @@ export class FakeHelper {
           }
           const answer = (): void => {
             if (!this.probes.delete(String(re))) return
-            const automatic = open.routes.filter((route) => this.network.automatic(route))
+            const automatic = open.routes.filter((route) => this.network.records.automatic(route))
             try {
               if (!automatic.length) throw new Error('nothing to dial unapproved')
               this.network.route(this.identity, open.host, automatic)
@@ -1798,11 +2043,12 @@ export class FakeHelper {
         case 'grant.revoke_local': {
           if (!this.lists('grant-revoke-local'))
             return reply({ error: 'unknown_op', reason: 'grant.revoke_local' })
-          // As the helper: only the grant goes; its peer record, approvals and completion stay.
+          // As the helper: only the grant goes; what this computer calls the device by stays.
+          if (this.network.accountGrants.has(String(message.grant)))
+            return reply({ error: 'managed_by_account', reason: 'the account manages this grant' })
           const caller = this.network.revoke(this.identity, message.grant)
-          return caller === undefined
-            ? reply({ error: 'not_found', reason: 'no such grant' })
-            : reply({ removed: true })
+          if (caller !== undefined) this.network.settle(this.identity, caller)
+          return reply({ removed: caller !== undefined })
         }
         case 'config.set':
           // As the helper: the name joins and approvals send from now on.
@@ -1812,25 +2058,19 @@ export class FakeHelper {
           if (this.ignoreShutdown) return
           reply()
           return void setImmediate(() => this.kill())
-        case 'path.preference':
-          if (this.delayNextPreferenceRead && !('preference' in message)) {
-            this.delayNextPreferenceRead = false
-            return reply({ error: 'no_peer' })
-          }
-          return reply({ preference: null })
         case 'path.try': {
-          // As the helper: an address it dials is in its canonical form (an SSH route's needs no port).
-          const parsed = typeof message.address === 'string' ? parseRoute(message.address) : undefined
-          if (parsed && parsed.kind !== 'ssh' && parsed.canonical !== message.address)
-            return reply({ error: 'bad_route', reason: 'use the canonical route address' })
-          if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
-          if (message.activate) return reply({ error: 'timeout' })
-          if (message.way === 'lan') return reply({ ms: 4 })
-          return this.probeMs === undefined ? reply({ error: 'busy' }) : reply({ ms: this.probeMs })
+          const { route, ms } = this.reach(this.dialled(message), String(message.destination))
+          return reply({ destination: message.destination, route, ms })
+        }
+        case 'account.unblock': {
+          const record = this.network.record(this.identity, String(message.identity))
+          const lifted = record.blocked
+          record.blocked = false
+          reply({ unblocked: lifted })
+          return this.event({ ev: 'account' })
         }
         case 'conn.rtt': {
-          if (!this.lists('direct-status') || typeof this.rttMs !== 'number')
-            return reply({ error: 'unknown_op', reason: 'conn.rtt' })
+          if (typeof this.rttMs !== 'number') return reply({ error: 'timeout', reason: 'no answer' })
           const conn = this.conns.get(Number(message.conn))
           if (!conn || !conn.up) return reply({ error: 'peer_offline' })
           return reply({ ms: this.rttMs })
@@ -1854,10 +2094,10 @@ export class FakeHelper {
           try {
             return reply({ conn: this.network.dial(this, target), already: false })
           } catch (error) {
-            // As the helper: a refused dial is `unreachable`, and `why` says who ended it.
-            const why = (error as { code?: string }).code
-            if (why !== 'not_authorized') throw error
-            return reply({ error: 'unreachable', why, reason: 'the host does not know this device (NOT_AUTHORIZED)' })
+            // As the helper: a dial that failed is `unreachable`, and `why` says how.
+            const { code: why, message: reason, more } = error as Error & { code?: string; more?: Record<string, unknown> }
+            if (why === 'no_peer') throw error
+            return reply({ error: 'unreachable', why, reason, routes_tried: [], ...more })
           }
         }
         case 'routes.config': {
@@ -1949,19 +2189,6 @@ export class FakeHelper {
           return this.network.listensOn(this.identity).includes(String(message.route))
             ? reply({ ok: true, ms: 1 })
             : reply({ ok: false, reason: 'unreachable' })
-        }
-        case 'approvals.list': {
-          const entries: Array<Record<string, unknown>> = []
-          for (const [peer, known] of this.network.knownPeers(this.identity))
-            for (const destination of known.approved)
-              entries.push({
-                identity: peer,
-                destination,
-                source: known.owner.includes(destination) ? 'owner' : 'ticket'
-              })
-          for (const [peer, known] of this.network.knownPeers(this.identity))
-            for (const destination of known.removed) entries.push({ identity: peer, destination, source: 'removed' })
-          return reply({ approvals: entries })
         }
         case 'invite.create': {
           // Every invitation names the one way its device may come in over.
@@ -2081,16 +2308,8 @@ export class FakeHelper {
         }
         case 'peers.list':
           return reply({
-            peers: this.network
-              .peersOf(this.identity)
-              .map((identity) => ({
-                identity,
-                name: '',
-                role: this.network.peerRole(this.identity, identity),
-                // With relays (Phase 3): what this helper keeps about the peer's relays.
-                ...(this.relays ? { relay: this.relays.peers.get(identity) ?? null } : {}),
-                ...this.versionRefusal(identity)
-              }))
+            peers: this.network.devicesOf(this.identity).map((identity) => this.peerRow(identity)),
+            ended: [...(this.network.ended.get(this.identity) ?? [])].map(([identity, { name, at }]) => ({ identity, name, at }))
           })
         case 'join': {
           if (this.paused) return reply({ error: 'paused', reason: this.paused })
@@ -2112,6 +2331,8 @@ export class FakeHelper {
           const host = open && this.network.helperOf(open.host)
           if (!open) return reply({ error: 'bad_ticket', reason: 'no such invitation' })
           if (!host?.alive) return reply({ error: 'unreachable', reason: 'no route answered' })
+          // A computer does not pair with itself.
+          if (host === this) return reply({ error: 'pairing_failed', reason: 'the pairing exchange failed' })
           // As a 1.1 helper: the ticket's private hints, and those in both the ticket and `approved` (§1.3).
           let candidates: string[] | undefined
           if (this.network.minor >= 1) {
@@ -2119,7 +2340,7 @@ export class FakeHelper {
               (Array.isArray(message.approved) ? message.approved : []).map(String)
             )
             candidates = open.routes.filter(
-              (route) => this.network.automatic(route) || approved.has(route)
+              (route) => this.network.records.automatic(route) || approved.has(route)
             )
             try {
               this.network.route(this.identity, open.host, candidates)
@@ -2132,9 +2353,6 @@ export class FakeHelper {
                 return reply({ error: 'unreachable', reason: 'no route answered' })
               }
             }
-            const known = this.network.knownFor(this.identity, open.host)
-            for (const route of open.routes) if (!known.hints.includes(route)) known.hints.push(route)
-            for (const route of candidates ?? []) known.approved.add(route)
           }
           this.event({
             ev: 'join.progress',
@@ -2147,6 +2365,7 @@ export class FakeHelper {
           if (this.network.holds(open.host, this.identity) && !this.network.strict) {
             // The join names the host: its peer record is kept again, as the link path's answer does.
             this.network.peer(this.identity, open.host)
+            this.joinedOver(open.host, host.hello?.name ?? open.host, open.routes, candidates)
             const conn = this.network.dial(this, open.host, candidates)
             return reply({ identity: open.host, name: host.hello?.name ?? open.host, role: 'owner', already: true, conn })
           }
@@ -2155,6 +2374,7 @@ export class FakeHelper {
             if (fields.error) return reply(fields)
             if (this.voided.get(open.host) !== voids)
               return reply({ error: 'forgotten', reason: 'the host was removed while this device was joining it' })
+            this.joinedOver(open.host, host.hello?.name ?? open.host, open.routes, candidates)
             // As the helper: the connection comes up before the join's reply.
             const conn = this.network.dial(this, open.host, candidates)
             reply({
@@ -2223,12 +2443,9 @@ export class FakeHelper {
             return waiting.answer({ error: 'declined', reason: 'the host declined' })
           }
           let role = typeof message.role === 'string' ? message.role : undefined
-          // The invitation's grant lets its device in over the invitation's way.
-          let way: string | undefined
           for (const [uri, open] of this.network.invitations)
             if (open.invitation === waiting.invitation) {
               role ??= open.role
-              way = open.way
               this.network.invitations.delete(uri)
             }
           const older = this.network.strict
@@ -2239,9 +2456,9 @@ export class FakeHelper {
             this.identity,
             waiting.joiner.identity,
             undefined,
-            role,
-            way ? [way] : undefined
+            role
           )
+          this.network.paired(this.identity, waiting.joiner.identity, { name: waiting.joiner.hello?.name })
           if (!already) this.network.receipts.set(String(grant), waiting.invitation)
           reply()
           this.event({
@@ -2256,31 +2473,21 @@ export class FakeHelper {
         }
         case 'grant.add': {
           this.network.grantRequests.push({ host: this.identity, op: 'grant.add', fields: { ...message } })
+          const bad = this.unknownField(message, ['identity', 'name', 'receipt', 'role'])
+          if (bad) return reply(bad)
           if (message.role !== undefined && !ROLE.test(String(message.role)))
             return reply({ error: 'bad_request', reason: 'role' })
-          if (!grantWaysOk(message.ways)) return reply({ error: 'bad_request', reason: 'ways' })
           const role = typeof message.role === 'string' ? message.role : undefined
-          const added = this.network.grant(this.identity, String(message.identity), undefined, role, message.ways)
+          const device = String(message.identity)
+          const added = this.network.grant(this.identity, device, undefined, role)
           if (!added.already && typeof message.receipt === 'string')
             this.network.receipts.set(String(added.grant), message.receipt)
-          return reply({
-            ...added,
-            role: this.network.roleOf(added.grant).role,
-            ways: this.network.waysOf(added.grant)
-          })
-        }
-        case 'grant.set_ways': {
-          this.network.grantRequests.push({ host: this.identity, op: 'grant.set_ways', fields: { ...message } })
-          const fields = Object.keys(message).filter((key) => key !== 'op' && key !== 'id')
-          if (
-            fields.some((key) => !['grant', 'expected_revision', 'ways'].includes(key)) ||
-            !Number.isSafeInteger(message.grant) ||
-            !Number.isSafeInteger(message.expected_revision) ||
-            !grantWaysOk(message.ways)
-          )
-            return reply({ error: 'bad_request', reason: 'fields' })
-          if (this.paused) return reply({ error: 'paused', reason: this.paused })
-          return reply(this.network.setWays(this.identity, message.grant, message.expected_revision, message.ways))
+          const record = this.network.record(this.identity, device)
+          if (typeof message.name === 'string') record.name = message.name
+          record.over = false
+          record.blocked = false
+          this.network.ended.get(this.identity)?.delete(device)
+          return reply({ ...added, role: this.network.roleOf(added.grant).role, ways: record.ways })
         }
         case 'grant.set_role': {
           const fields = Object.keys(message).filter((key) => key !== 'op' && key !== 'id')
@@ -2306,26 +2513,29 @@ export class FakeHelper {
           const fields = Object.keys(message).filter((key) => key !== 'op' && key !== 'id')
           const name = message.name
           if (
-            fields.some((key) => !['conn', 'name', 'role', 'ways'].includes(key)) ||
+            fields.some((key) => !['conn', 'name', 'role'].includes(key)) ||
             !Number.isSafeInteger(message.conn) ||
             typeof name !== 'string' ||
             !name ||
             Buffer.byteLength(name) > 128 ||
             typeof message.role !== 'string' ||
-            !ROLE.test(message.role) ||
-            (message.ways !== undefined && !grantWaysOk(message.ways))
+            !ROLE.test(message.role)
           )
             return reply({ error: 'bad_request', reason: 'fields' })
           if (this.paused) return reply({ error: 'paused', reason: this.paused })
           const conn = this.conns.get(Number(message.conn))
-          const added = conn && this.network.grantConnected(this, conn, message.role, message.ways)
+          const added = conn && this.network.grantConnected(this, conn, message.role)
           if (!added) return reply({ error: 'no_conn', reason: 'not live' })
           const failing = this.network.storeFailing.get(this.identity) ?? 0
           if (failing > 0) {
             this.network.storeFailing.set(this.identity, failing - 1)
             return reply({ error: 'store_failed', reason: 'disk' })
           }
-          return reply({ ...added, role: this.network.roleOf(added.grant).role, ways: this.network.waysOf(added.grant) })
+          const device = (conn.a === this ? conn.b : conn.a).identity
+          const record = this.network.record(this.identity, device)
+          record.name = name
+          record.over = false
+          return reply({ ...added, role: this.network.roleOf(added.grant).role, ways: record.ways })
         }
         case 'grants.list':
           return reply({
@@ -2336,14 +2546,14 @@ export class FakeHelper {
               .map(({ caller, grant, role, revision }) => ({
               grant,
               identity: caller,
-              name: '',
+              name: this.network.record(this.identity, caller).name,
               role,
               revision,
-              ways: this.network.waysOf(grant),
+              ways: this.network.record(this.identity, caller).ways,
               expires_at: null,
               receipt: this.network.receipts.get(String(grant)) ?? null,
               computer_binding: this.network.computerBindings.get(String(grant)),
-              ...(this.network.accountGrants.has(String(grant)) ? { source: 'account' } : {}),
+              source: this.network.accountGrants.has(String(grant)) ? 'account' : 'local',
               ...(this.relays ? { relay: this.relays.grants.get(caller) ?? 'no_key' } : {}),
               ...this.versionRefusal(caller)
             }))
@@ -2362,7 +2572,7 @@ export class FakeHelper {
           const caller = this.network.revoke(this.identity, message.grant)
           if (caller !== undefined) {
             this.voidJoins(caller)
-            this.network.knownFor(this.identity, caller).approved.clear()
+            this.network.settle(this.identity, caller)
           }
           reply({ removed: caller !== undefined })
           if (caller !== undefined)
@@ -2370,35 +2580,48 @@ export class FakeHelper {
           return
         }
         case 'peer.add': {
-          const routes = ((message.routes as unknown[] | undefined) ?? []).map(String)
-          // As the helper: the record takes the role given, `owner` when none is.
-          const role = typeof message.role === 'string' ? message.role : 'owner'
-          if (this.network.minor >= 1) {
-            // As a 1.1 helper: every route is kept; only the automatic ones are dialled without approval.
-            if (routes.some((route) => !parseRoute(route)))
-              return reply({ error: 'bad_route', reason: 'not a route' })
-            const known = this.network.knownFor(this.identity, String(message.identity))
-            for (const route of routes) if (!known.hints.includes(route)) known.hints.push(route)
-            this.peerAdds.push(routes)
-            return reply({ already: this.network.peer(this.identity, String(message.identity), role) })
-          }
+          const bad = this.unknownField(message, ['identity', 'name', 'role', 'routes', 'offered', 'ssh'])
+          if (bad) return reply(bad)
+          const device = String(message.identity)
+          const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : [])
+          const routes = list(message.routes),
+            offered = list(message.offered)
           // As the helper: the whole list is refused for one address outside a private range.
-          const bad = routes.find((route) => !fakePrivate(route))
-          if (bad)
-            return reply({ error: 'bad_route', reason: `${bad} is not a private-range address` })
+          const far = routes.find((route) => !fakePrivate(route) && !this.network.records.automatic(route))
+          if (far) return reply({ error: 'bad_route', reason: `${far} is not a private-range address` })
+          if (offered.some((route) => !parseRoute(route))) return reply({ error: 'bad_route', reason: 'not a route' })
+          const { records } = this.network
+          const before = this.network.record(this.identity, device)
+          if (before.blocked && !message.ssh) return reply({ error: 'blocked', reason: 'the device is blocked' })
+          let ssh: { route_id: string } | undefined
+          if (message.ssh) {
+            ssh = message.ssh as { route_id: string }
+            this.reachSsh(device, ssh)
+          }
+          // The record takes the role given, `owner` when none is.
+          const already = this.network.peer(this.identity, device, typeof message.role === 'string' ? message.role : 'owner')
+          const destination = ssh && `ssh://mousse-${ssh.route_id}`
+          const record = already && !ssh ? before : this.network.paired(this.identity, device, { back: !ssh, over: destination })
+          record.name = String(message.name)
+          for (const route of routes) records.name(record, route, 'pairback_offered', 'active')
+          for (const route of offered) records.name(record, route, 'pairback_offered', 'offered')
+          if (destination) records.name(record, destination, 'owner', 'active', { ssh, ms: this.probeMs })
           this.peerAdds.push(routes)
-          return reply({ already: this.network.peer(this.identity, String(message.identity), role) })
+          return reply({ already, ...(ssh ? { ms: this.probeMs } : {}) })
+        }
+        case 'peer.unpair':
+        case 'peer.replace': {
+          const replaces = message.op === 'peer.replace'
+          const bad = this.unknownField(message, replaces ? ['old', 'new'] : ['identity', 'block'])
+          if (bad) return reply(bad)
+          const device = String(replaces ? message.old : message.identity)
+          this.endJoins(device)
+          const known = this.network.endPairing(this.identity, device, message.block === true)
+          if (replaces) return reply({ replaced: known })
+          return reply({ unpaired: known, state: this.network.ended.get(this.identity)?.has(device) ? 'waiting' : 'done' })
         }
         case 'peer.forget': {
-          this.voidJoins(String(message.identity))
-          // As the helper: the host's completion records go with it, and their pending marks settle, so no replay
-          // brings it back (unless `replay-after-removal`).
-          if (!this.network.defects.has('replay-after-removal'))
-            for (const flow of this.network.flowsOf(this).values())
-              if (flow.done?.identity === String(message.identity)) {
-                delete flow.done
-                flow.pending = false
-              }
+          this.endJoins(String(message.identity))
           return reply({ forgotten: this.network.forget(this.identity, String(message.identity)) })
         }
         case 'join.cancel': {
@@ -2407,74 +2630,128 @@ export class FakeHelper {
           waiting?.reply({ error: 'cancelled', reason: 'cancelled' })
           return reply()
         }
-        case 'peer.addresses.set': {
-          if (!this.network.peersOf(this.identity).includes(String(message.identity))) return reply({ error: 'no_peer' })
-          if (this.network.minor >= 1) {
-            // As a 1.1 helper: every owner kind, each an `owner` approval; those no longer listed lose theirs.
-            const entries = message.routes as unknown[]
-            // Kept as the helper writes them: a tunnel's default port written out.
-            const routes = entries
-              .filter((entry): entry is string => typeof entry === 'string')
-              .map((route) => parseRoute(route)?.canonical ?? route)
-            const ssh = entries.filter(
-              (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object'
-            )
-            // Direct QUIC needs a relay route to find public addresses, as the helper checks.
-            const quic = routes.some((route) => route === 'quic' || route === 'quic://direct')
-            const relayed = (this.network.relays.get(this.identity)?.peers.get(String(message.identity))?.routes ?? []).some(
-              (route) => route.approved
-            )
-            if (quic && !relayed)
-              return reply({
-                error: 'needs_relay',
-                reason: 'Direct QUIC needs a relay route to find public addresses; add a relay route too'
-              })
-            for (const route of routes) {
-              // Direct QUIC: a way with no address, as the helper writes it.
-              if (route === 'quic://direct' || route === 'quic') continue
-              const parsed = parseRoute(route)
-              const loopback = parsed?.literal && isLoopbackIp(parsed.host)
-              if (!parsed || parsed.kind === 'ssh' || (routeClass(parsed) === 'forbidden' && !loopback))
-                return reply({ error: 'bad_route', reason: `${route} cannot be dialled` })
-            }
-            const identity = String(message.identity)
-            const known = this.network.knownFor(this.identity, identity)
-            for (const route of known.owner) if (!routes.includes(route)) known.approved.delete(route)
-            known.owner = routes
-            known.ssh = ssh
-            for (const route of routes) known.approved.add(route)
-            // Setting a route again lifts its tombstone.
-            for (const route of routes) known.removed.delete(route)
-            this.addresses.set(identity, routes)
-            return reply({ routes })
+        case 'peer.route.add': {
+          const bad = this.unknownField(message, ['identity', 'target', 'op_id', 'peer_gen', 'route_gen', 'allow_offline'])
+          if (bad) return reply(bad)
+          const device = this.listed(message)
+          const record = this.network.record(this.identity, device)
+          const added = (destination: string, already: boolean) =>
+            reply({
+              destination,
+              way: this.network.records.wayOf(destination),
+              ms: record.routes.find((route) => route.destination === destination)?.ms ?? null,
+              already,
+              peer_gen: record.peerGen,
+              route_gen: record.routeGen,
+              policy_gen: record.policyGen
+            })
+          const done = record.ops.get(String(message.op_id))
+          if (done) return added(done, false)
+          const ssh = message.target && typeof message.target === 'object' ? (message.target as { route_id: string }) : undefined
+          const destination = ssh ? `ssh://mousse-${ssh.route_id}` : this.target(device, String(message.target))
+          if (record.peerGen !== message.peer_gen || record.routeGen !== message.route_gen)
+            return reply({ error: 'stale_route', reason: "the device's routes changed meanwhile" })
+          const way = this.network.records.wayOf(destination)
+          if (!record.ways.includes(way))
+            return reply({ error: 'route_not_allowed', way, reason: `${way} is turned off for this device` })
+          if (way === 'quic' && !this.relaysOf(device).some((route) => route.status === 'active'))
+            return reply({ error: 'needs_relay', reason: 'direct QUIC needs a relay both computers can use first' })
+          const already = record.routes.some((route) => route.destination === destination && route.status === 'active')
+          let more: Partial<FakeRecord['routes'][number]> = {}
+          if (ssh) {
+            this.reachSsh(device, ssh)
+            more = { ssh, ms: this.probeMs }
+          } else if (way !== 'quic' && way !== 'relay') {
+            // Tried first, and kept only if the device answered there, unless the owner said to keep it all the same.
+            if (this.network.listensOn(device).includes(destination)) more = { ms: this.probeMs }
+            else if (message.allow_offline !== true)
+              return reply({ error: 'unreachable', reason: 'nothing answered there', can_save_offline: true })
+            else more = { last_error: { code: 'unreachable', reason: 'nothing answered there', at: nowSecs() } }
           }
-          // As the helper: private ranges only (RFC 1918, link-local, ULA).
-          const routes = (message.routes as unknown[]).map(String)
-          const bad = routes.find((route) => !fakePrivate(route))
-          if (bad)
-            return reply({ error: 'bad_route', reason: `${bad} is not a private-range address` })
-          this.addresses.set(String(message.identity), routes)
-          return reply({ routes })
+          this.network.records.add(record, destination, String(message.op_id), more)
+          added(destination, already)
+          return this.event({ ev: 'peer.routes.changed', identity: device })
+        }
+        case 'peer.route.use_offered': {
+          const device = this.listed(message)
+          const record = this.network.record(this.identity, device)
+          const route = record.routes.find((held) => held.destination === message.destination)
+          if (route?.status !== 'offered') return reply({ error: 'stale_route', reason: 'offered route does not exist' })
+          route.status = 'active'
+          record.routeGen += 1
+          reply({ destination: route.destination, way: route.way, ms: null, already: false, peer_gen: record.peerGen, route_gen: record.routeGen, policy_gen: record.policyGen })
+          return this.event({ ev: 'peer.routes.changed', identity: device })
         }
         case 'peer.route.remove': {
-          // As the helper: the route goes, with its approvals, and stays gone (a tombstone).
-          const identity = String(message.identity)
+          const device = this.listed(message)
           const destination = String(message.destination)
-          const known = this.network.knownFor(this.identity, identity)
-          known.owner = known.owner.filter((route) => route !== destination)
-          known.approved.delete(destination)
-          known.removed.add(destination)
-          // A relay route removed is no longer approved either.
-          for (const route of this.network.relays.get(this.identity)?.peers.get(identity)?.routes ?? [])
-            if (route.destination === destination) {
-              route.approved = false
-              route.source = null
-            }
-          this.addresses.set(
-            identity,
-            (this.addresses.get(identity) ?? []).filter((route) => route !== destination)
-          )
-          return reply({ removed: destination })
+          if (!parseRoute(destination) && !relayDestination(destination) && destination !== 'quic://direct')
+            return reply({ error: 'bad_route', reason: 'not a route' })
+          const removed = this.network.records.remove(this.network.record(this.identity, device), destination)
+          for (const conn of [...this.network.conns])
+            if (conn.a === this && conn.b.identity === device && conn.route?.destination === destination) this.network.close(conn, 'cancelled')
+          reply({ removed })
+          return this.event({ ev: 'peer.routes.changed', identity: device })
+        }
+        case 'peer.route.choose': {
+          const device = this.dialled(message)
+          const record = this.network.record(this.identity, device)
+          if (message.destination === null) {
+            record.preferred = null
+            reply({ preferred: null })
+          } else {
+            const destination = String(message.destination)
+            const { route, ms } = this.reach(device, destination)
+            record.preferred = destination
+            const conn = this.network.dial(this, device, route.destination ? [route.destination] : undefined)
+            reply({ preferred: destination, conn, route, ms })
+          }
+          return this.event({ ev: 'peer.routes.changed', identity: device })
+        }
+        case 'peer.routes.device': {
+          const routes = Array.isArray(message.routes) ? message.routes.map(String) : undefined
+          if (!routes || routes.length > 32) return reply({ error: 'bad_request', reason: 'routes' })
+          if (routes.some((route) => !/^(tcp|wss):/.test(route) || !parseRoute(route))) return reply({ error: 'bad_route', reason: 'not a route' })
+          const device = this.listed(message)
+          const record = this.network.record(this.identity, device)
+          const changed = this.network.records.said(record, routes)
+          reply({ changed, route_gen: record.routeGen })
+          if (changed) this.event({ ev: 'peer.routes.changed', identity: device })
+          return
+        }
+        case 'peer.routes.refresh': {
+          const device = this.dialled(message)
+          if (message.asked !== true && this.refreshed.has(device)) return reply({ routes: [] })
+          this.refreshed.add(device)
+          const listens = this.network.listensOn(device)
+          const measured = this.network.records.dialled(this.identity, device).filter((route) => message.asked === true || route.way !== 'ssh')
+          reply({ routes: measured.map((route) => route.destination) })
+          for (const route of measured) {
+            const answers = listens.includes(route.destination) || route.way === 'ssh' || route.way === 'relay' || route.way === 'quic'
+            route.ms = answers ? this.probeMs : route.ms
+            route.last_error = answers ? null : { code: 'unreachable', reason: 'nothing answered there', at: nowSecs() }
+          }
+          return this.event({ ev: 'peer.routes.changed', identity: device })
+        }
+        case 'peer.set_ways': {
+          const bad = this.unknownField(message, ['identity', 'ways', 'policy_gen'])
+          if (bad) return reply(bad)
+          if (!waysOk(message.ways)) return reply({ error: 'bad_request', reason: 'ways' })
+          const device = this.listed(message)
+          const record = this.network.record(this.identity, device)
+          if (typeof message.policy_gen === 'number' && message.policy_gen !== record.policyGen)
+            return reply({ error: 'stale_route', reason: 'the ways changed meanwhile' })
+          const changed = this.network.records.setWays(record, message.ways)
+          this.network.closeWaysOff(this.identity, device)
+          reply({ ways: record.ways, policy_gen: record.policyGen, changed })
+          return this.event({ ev: 'peer.routes.changed', identity: device })
+        }
+        case 'peer.active.select': {
+          const conn = this.conns.get(Number(message.conn))
+          const device = this.listed(message)
+          if (!conn?.up || (conn.a === this ? conn.b : conn.a).identity !== device) return reply({ error: 'no_conn', reason: 'no such connection with this device' })
+          this.selected.set(device, Number(message.conn))
+          return reply({ active: this.active(device) })
         }
         case 'stream.open': {
           const conn = this.conns.get(Number(message.conn))
@@ -2502,7 +2779,8 @@ export class FakeHelper {
           return reply({ error: 'unknown_op', reason: String(message.op) })
       }
     } catch (error) {
-      reply({ error: (error as { code?: string }).code ?? 'internal' })
+      const { code, message: reason, more } = error as Error & { code?: string; more?: Record<string, unknown> }
+      reply({ error: code ?? 'internal', reason, ...more })
     }
   }
 }
@@ -2569,24 +2847,9 @@ function relayAnswer(message: Record<string, any>, relays: FakeRelays): Record<s
       Object.assign(relay, { rotated_at: now, new_key_pending: true })
       return { relay }
     }
-    case 'peer.relay.allow':
-    case 'peer.relay.disallow': {
-      const allow = message.op === 'peer.relay.allow'
-      const route = (relays.peers.get(String(message.identity))?.routes ?? []).find(
-        (item: Record<string, unknown>) => item.destination === message.destination
-      )
-      const changed = !!route && route.approved !== allow
-      if (route) Object.assign(route, { approved: allow, source: allow ? 'manifest' : null })
-      return { changed }
-    }
     default:
       return { error: 'unknown_op', reason: String(message.op) }
   }
-}
-
-/** As the helper reads a route: private ranges only (RFC 1918, link-local, ULA). */
-function fakePrivate(route: string): boolean {
-  return /^tcp:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[f[cd])/i.test(route)
 }
 
 /** A computer's short device id, as the helper derives it: the first 8 bytes of its key's SHA-256, in hex. */

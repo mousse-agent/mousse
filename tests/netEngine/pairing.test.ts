@@ -444,6 +444,9 @@ describe('removal racing the pairing', () => {
             return { grants: [...grants].map(([grant, identity]) => ({ grant, identity, role: 'owner' })) }
           case 'grant.remove':
             return { removed: grants.delete(Number(fields.grant)) }
+          case 'peer.unpair':
+            grants.clear()
+            return { unpaired: true, state: 'done' }
           default:
             return {}
         }
@@ -453,6 +456,7 @@ describe('removal racing the pairing', () => {
       peers,
       sessions: { online: () => false } as never,
       helper: () => helper as never,
+      listed: { of: () => undefined, read: async () => undefined } as never,
       teardown: () => undefined,
       changed: () => undefined
     })
@@ -477,7 +481,7 @@ describe('removal racing the pairing', () => {
 })
 
 describe('an SSH login only the owner can fix (1b §1.4)', () => {
-  it('parks the pairing on dial.failed with no retry, and only the owner unparks it', async () => {
+  it('is not dialled at a start, as the helper has it parked, until the owner clears it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'engine-park-'))
     const db = new NetDatabase({ profileDir: dir })
     cleanups.push(
@@ -495,30 +499,28 @@ describe('an SSH login only the owner can fix (1b §1.4)', () => {
       pairedAt: Date.now()
     })
     const dials: string[] = []
+    // How the helper lists its dial.
+    let dial: { state: string; why?: string } = { state: 'waiting', why: 'auth_denied' }
     const pairing = new EnginePairing({
       peers,
       sessions: { online: () => false } as never,
       helper: () => ({ info: {}, claim: () => undefined, dial: async (id: string) => void dials.push(id), request: async () => ({}) }) as never,
+      listed: { of: () => ({ grants: [], peer: { dial } }) } as never,
       teardown: () => undefined,
       changed: () => undefined
     })
     cleanups.push(() => pairing.stop())
-    const failed = (why: string, retry: number | null) =>
-      pairing.event({ ev: 'dial.failed', identity: endpoint, why, reason: 'text', retry_ms: retry })
-
-    // A failure the helper retries itself does not park.
-    failed('auth_denied', 1_000)
-    failed('timeout', null)
+    // One it still tries, and one parked for something else.
     expect(pairing.sshParked(row.localId)).toBeUndefined()
-    for (const why of ['auth_denied', 'host_key_changed', 'host_key_unknown'] as const) {
-      failed(why, null)
+    dial = { state: 'parked', why: 'version_refused' }
+    expect(pairing.sshParked(row.localId)).toBeUndefined()
+    for (const why of ['auth_denied', 'host_key_changed', 'host_key_unknown']) {
+      dial = { state: 'parked', why }
       expect(pairing.sshParked(row.localId)).toBe(why)
+      await pairing.recover()
     }
-    // Recovery dials every pairing but the parked one.
-    await pairing.recover()
     expect(dials).toEqual([])
-    pairing.unpark(row.localId)
-    expect(pairing.sshParked(row.localId)).toBeUndefined()
+    dial = { state: 'waiting' }
     await pairing.recover()
     expect(dials).toEqual([endpoint])
   })

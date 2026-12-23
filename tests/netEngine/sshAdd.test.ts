@@ -40,7 +40,6 @@ function a(answers: {
   /** What the journal held when `prepare` went out. */
   const atPrepare: string[] = []
   let dials = 0
-  const parked: string[] = []
   const helper = {
     ready: () => true,
     claim: () => undefined,
@@ -74,14 +73,13 @@ function a(answers: {
     limits: () => ({ deadlineMs: 5_000, maxAgeSecs: 86_400 }),
     changed: () => undefined,
     now: () => now,
-    park: (_node, why) => void parked.push(why)
+    addRoute: async () => undefined
   })
   return {
     ssh,
     peers,
     asked,
     atPrepare,
-    parked,
     dials: () => dials,
     later: (secs: number) => (now += secs)
   }
@@ -99,10 +97,10 @@ describe('Add over SSH (A)', () => {
     const prepare = s.asked.find(([op, fields]) => op === 'ssh.run' && fields.request.op === 'prepare')![1]
     expect(prepare.request).toMatchObject({ request_id: row.ssh!.requestId, selector: SELECTOR, joiner: 'aa'.repeat(32), joiner_name: 'A' })
     expect(row.ssh!.requestId).toMatch(/^[0-9a-f]{32}$/)
-    expect(s.asked.find(([op]) => op === 'peer.add')![1]).toEqual({ identity: B, name: 'B', routes: [] })
-    expect(s.asked.find(([op]) => op === 'peer.addresses.set')![1]).toEqual({
+    expect(s.asked.find(([op]) => op === 'peer.add')![1]).toEqual({
       identity: B,
-      routes: [{ route_id: 'r1', selector: SELECTOR, shell: 'sh' }]
+      name: 'B',
+      ssh: { route_id: 'r1', selector: SELECTOR, shell: 'sh' }
     })
     s.ssh.connected(s.peers.get(row.localId)!)
     expect(s.peers.get(row.localId)).toMatchObject({ state: 'connected', ssh: { everConnected: true } })
@@ -222,13 +220,11 @@ describe('Add over SSH (A)', () => {
       await s.ssh.connect(choice)
       await wait()
       expect(s.dials()).toBe(1)
-      expect(s.parked).toEqual([why])
     }
     const t = a({ prepare: () => reply, dial: refused('timeout') })
     await t.ssh.connect(choice)
     await wait()
     expect(t.dials()).toBeGreaterThan(1)
-    expect(t.parked).toEqual([])
     t.ssh.dispose()
     const after = t.dials()
     await wait()
@@ -281,9 +277,7 @@ describe('Add over SSH (A)', () => {
       expect((await s.ssh.profiles('r1', 'b', 'me')).shell).toBe(shell)
       const row = await s.ssh.connect(choice)
       expect(row.ssh!.shell).toBe(shell)
-      expect(s.asked.find(([op]) => op === 'peer.addresses.set')![1].routes).toEqual([
-        { route_id: 'r1', selector: SELECTOR, shell }
-      ])
+      expect(s.asked.find(([op]) => op === 'peer.add')![1].ssh).toEqual({ route_id: 'r1', selector: SELECTOR, shell })
     }
     // No shell in the answer (an older helper) is sh.
     const t = a({ prepare: () => reply })

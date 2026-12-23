@@ -30,10 +30,6 @@ afterEach(() => {
 const CALLER_ENDPOINT = 'a'.repeat(64)
 const OWNER_ENDPOINT = 'b'.repeat(64)
 
-/** The table as the build before enrollments made it. */
-const OLD_TABLE =
-  'CREATE TABLE net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT,phone_bots TEXT) STRICT'
-
 interface Computer {
   dir: string
   identity: ComputerIdentity
@@ -45,25 +41,15 @@ interface Computer {
 }
 
 /** One computer: its profile, key, store with a connected row for the other computer, and the proof port. */
-function computer(options: { own: string; other: string; upgraded?: boolean; copyOf?: string; automatic?: boolean }): Computer {
+function computer(options: { own: string; other: string; copyOf?: string; automatic?: boolean }): Computer {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hello-proof-')))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
   // A copied profile is the same computer: its key comes along.
   if (options.copyOf) cpSync(join(options.copyOf, 'computer-identity'), join(dir, 'computer-identity'), { recursive: true })
   const db = new NetDatabase({ profileDir: dir })
   cleanup.push(() => db.close())
-  let row: NodeId
-  if (options.upgraded) {
-    // A pairing made by a build from before enrollments and proofs.
-    row = 'nod_0000000000000000000000000a' as NodeId
-    db.database.exec(OLD_TABLE)
-    db.database
-      .prepare("INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,paired_at) VALUES(?,?,'f','1','other','connected',1)")
-      .run(row, options.other)
-  }
   const peers = new EnginePeerStore(db)
-  if (!options.upgraded)
-    row = peers.add({ ...(options.automatic ? { source: 'account' as const, computerBinding: 'a'.repeat(64) } : {}), endpoint: options.other, fingerprint: 'f', grant: '1', name: 'other', state: 'connected', pairedAt: 1 }).localId
+  const row = peers.add({ ...(options.automatic ? { source: 'account' as const, computerBinding: 'a'.repeat(64) } : {}), endpoint: options.other, fingerprint: 'f', grant: '1', name: 'other', state: 'connected', pairedAt: 1 }).localId
   const identity = new ComputerIdentity({ profileDir: dir })
   return {
     dir,
@@ -71,7 +57,7 @@ function computer(options: { own: string; other: string; upgraded?: boolean; cop
     peers,
     computers: new EngineComputers(peers),
     proof: helloProofPort({ identity, peers, endpoint: () => options.own }),
-    row: row!
+    row
   }
 }
 
@@ -124,7 +110,7 @@ function connect(caller: Computer, owner: Computer, options: { ownerEndpoint?: s
   return { link, crossed, ...served }
 }
 
-function pair(options: { upgraded?: boolean; automatic?: boolean } = {}) {
+function pair(options: { automatic?: boolean } = {}) {
   const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT, ...options })
   const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT, ...options })
   return { caller, owner }
@@ -223,17 +209,6 @@ describe('a proven hello', () => {
     expect(owner.computers.computerOf(owner.row)).toBe(caller.identity.id())
     await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
     expect(dispatched).toEqual(['pullRequests.list'])
-  })
-
-  it('an existing pairing from before enrollments gets one at upgrade and proves', async () => {
-    const { caller, owner } = pair({ upgraded: true })
-    expect(Buffer.from(caller.peers.get(caller.row)!.ownEnrollment, 'base64url').byteLength).toBe(32)
-    const { link } = connect(caller, owner)
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
-    await client.hello('Caller')
-    expect(caller.computers.computerOf(caller.row)).toBe(owner.identity.id())
-    expect(owner.computers.computerOf(owner.row)).toBe(caller.identity.id())
-    await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
   })
 })
 

@@ -106,6 +106,34 @@ describe('before the first device', () => {
   })
 })
 
+describe('the first start after the update', () => {
+  const ended = (node: string, name: string, why = 'updated') => ({ node, name, why, at: 1 }) as never
+
+  it('says it once for every device, with what to do, and OK takes it off for all of them', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })], ended: [ended('o1', 'Desk'), ended('o2', 'Laptop')] })
+    await page()
+    expect(text()).toContain('Desk and Laptop need pairing once more')
+    expect(text()).toContain('This update asks for it once. Their settings are kept.')
+    // Nothing of the old records is left on the page.
+    expect(pill('Desk')).toBeUndefined()
+    await click(button('OK'))
+    expect(d.called('netEngine.ended.dismiss')).toEqual([{ node: 'o1' }])
+  })
+
+  it('names the one sign-in to Mousse ID too, and signs out of what is left first', async () => {
+    const asked: string[] = []
+    daemon(
+      { devices: [], ended: [ended('o1', 'Desk')], plus: { configured: true, state: 'connected' }, account: { state: 'error', phones: [], signInAgain: true } },
+      { 'netEngine.plus.signOut': () => (asked.push('sign out'), {}), 'netEngine.plus.signIn': () => (asked.push('sign in'), { userCode: 'A', verifyUrl: '', expiresAt: 0 }) }
+    )
+    await page()
+    expect(text()).toContain('Desk needs pairing once more')
+    expect(text()).toContain('and for one sign-in to Mousse ID')
+    await click(button('Sign in', part('Mousse ID')))
+    expect(asked).toEqual(['sign out', 'sign in'])
+  })
+})
+
 describe('Remove', () => {
   const plan = (hosts: unknown[]) => ({ 'netEngine.removeEverywhere.plan': () => ({ hosts }) })
 
@@ -192,7 +220,14 @@ describe('the ways to a device', () => {
   it('an address that went stale is changed in place, and one the device gives itself is not', async () => {
     const old = 'tcp://203.0.113.7:47100'
     const devices = [
-      device({ node: 'n1', route: 'lan', addresses: [old, 'tcp://100.101.7.2:47100'], reach: { addresses: ['tcp://100.101.7.2:47100'], off: [] } } as never)
+      device({
+        node: 'n1',
+        route: 'lan',
+        routes: [
+          { key: old, way: 'public', status: 'active', from: 'owner' },
+          { key: 'tcp://100.101.7.2:47100', way: 'tailnet', status: 'active', from: 'device' }
+        ]
+      })
     ]
     const d = daemon({ devices })
     await page()
@@ -208,9 +243,40 @@ describe('the ways to a device', () => {
     expect(d.called('netEngine.address.add')).toEqual([{ node: 'n1', address: '203.0.113.8:47100', replaces: old }])
   })
 
+  it('an address nothing answers at is kept only when the owner says so', async () => {
+    const answers: Record<string, (params: any) => unknown> = {
+      'netEngine.address.add': ({ offline }: { offline?: boolean }) => {
+        if (offline) return undefined
+        throw Object.assign(new Error('Studio didn’t answer there.'), { code: 'route_unreachable', details: { reason: 'unreachable', canSave: true } })
+      }
+    }
+    const d = daemon({ devices: [device({ node: 'n1', route: 'lan' })] }, answers)
+    await page()
+    await click(button('Add a way'))
+    await click([...document.querySelectorAll<HTMLElement>('button')].find((item) => /Needs its public address/.test(item.textContent ?? '')))
+    await type(document.querySelector<HTMLInputElement>('.dp-box input'), '203.0.113.8:47100')
+    expect(button('Save anyway')).toBeUndefined()
+    await act(async () => document.querySelector<HTMLInputElement>('.dp-box input')!.form!.requestSubmit())
+    await flush()
+    expect(text()).toContain('Studio didn’t answer there.')
+    await click(button('Save anyway'))
+    expect(d.called('netEngine.address.add')).toEqual([
+      { node: 'n1', address: '203.0.113.8:47100' },
+      { node: 'n1', address: '203.0.113.8:47100', offline: true }
+    ])
+  })
+
   it('one of several is turned off for both directions at once, and can be turned on again', async () => {
     const devices = (waysOff?: string[]) => [
-      device({ node: 'n1', route: 'lan', addresses: ['tcp://192.168.1.20:47100'], relay: { allowed: [relay], offered: [], kinds: { [relay]: 'own' } }, ...(waysOff ? { waysOff } : {}) } as never)
+      device({
+        node: 'n1',
+        route: 'lan',
+        routes: [
+          { key: 'tcp://192.168.1.20:47100', way: 'lan', status: 'active' },
+          { key: relay, way: 'relay', status: 'active', from: 'device', relayKind: 'own' }
+        ],
+        ...(waysOff ? { waysOff } : {})
+      } as never)
     ]
     const d = daemon({ devices: devices() })
     await page()

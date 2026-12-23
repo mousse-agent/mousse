@@ -169,8 +169,8 @@ describe('asking for the other direction of a one-way pairing', () => {
     if (!REAL_HELPER) {
       const address = 'tcp://100.101.7.9:47100'
       expect(fabric.network.peersOf(owner.endpoint)).toContain(caller.endpoint)
-      await owner.dispatch('netEngine.address.add', { node: callerOnOwner, address }, true)
-      expect(device(owner, callerOnOwner)?.addresses).toEqual([address])
+      await owner.dispatch('netEngine.address.add', { node: callerOnOwner, address, offline: true }, true)
+      expect(device(owner, callerOnOwner)?.routes?.map((route) => route.key)).toContain(address)
     }
 
     // Either direction is still removed on its own: the owner stops using the caller, the caller still uses it.

@@ -175,7 +175,7 @@ describe('net-engine through a profile\'s local methods', () => {
     await executeNetEngineCommand({ kind: 'addresses', device: row!.node, routes: ['tcp://192.168.7.9:47100'] }, cli(owner), set.io)
     expect(set.emitted[0]!.value.addresses).toEqual(['tcp://192.168.7.9:47100'])
     await executeNetEngineCommand({ kind: 'addresses', device: row!.node, routes: ['tcp://192.168.7.10:47100'] }, cli(owner), terminal().io)
-    expect((await owner.dispatch('netEngine.status', {}, true)).devices.find((device: { node: string }) => device.node === row!.node).addresses).toEqual(['tcp://192.168.7.10:47100'])
+    expect((await owner.dispatch('netEngine.status', {}, true)).devices.find((device: { node: string }) => device.node === row!.node).routes.filter((route: { from?: string }) => route.from === 'owner')).toMatchObject([{ key: 'tcp://192.168.7.10:47100' }])
     const cleared = terminal()
     await executeNetEngineCommand({ kind: 'addresses', device: row!.node, routes: [] }, cli(owner), cleared.io)
     expect(cleared.emitted[0]!.text).toMatch(/local network only/)

@@ -7,6 +7,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import { readVersionRefusal } from '../../src/mms/netEngine/versionRefusals'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import { eventually, Fabric, REAL_HELPER, type Computer } from './checks/harness'
 
@@ -104,4 +105,27 @@ describe.skipIf(REAL_HELPER)('a device cut off for its version', () => {
     refusalsOnA().delete(b.endpoint)
     await updated()
   }, 60_000)
+  it('shows one refused before it said its version, and says an update may be needed on either computer', async () => {
+    // As the helper: the connection ended before the device named its minor version, so `peer_minor` is empty.
+    refusalsOnA().set(b.endpoint, { peer_minor: null, local_minor: 4, since: 60 })
+    a.fake!.emit({ ev: 'peer.incompatible', identity: b.endpoint, peer_minor: null })
+    await eventually(() => expect(device()?.needsUpdate).toEqual({ who: 'either', since: 60_000 }), 5_000)
+    expect(a.mms.netEngine.online(bOnA)).toBe(false)
+    refusalsOnA().delete(b.endpoint)
+    await updated()
+  }, 60_000)
+})
+
+describe('a refusal as the helper lists it', () => {
+  it.each([
+    [{ peer_minor: 2, local_minor: 4, since: 5 }, { peerMinor: 2, localMinor: 4, since: 5000 }],
+    // Empty, or not there at all: the device said none.
+    [{ peer_minor: null, local_minor: 4, since: 5 }, { localMinor: 4, since: 5000 }],
+    [{ local_minor: 4, since: 5 }, { localMinor: 4, since: 5000 }],
+    [{ peer_minor: 'two', local_minor: 4, since: 5 }, undefined],
+    [{ peer_minor: 2, local_minor: null, since: 5 }, undefined],
+    [null, undefined]
+  ])('%j reads as %j', (listed, read) => {
+    expect(readVersionRefusal(listed)).toEqual(read)
+  })
 })

@@ -44,9 +44,11 @@ describe('the review of #3232', () => {
   async function ownerForgets(owner: Computer, caller: Computer): Promise<NodeId> {
     const onCaller = rowFor(caller, owner)!.localId
     // What the owner says of it is lost.
+    fabric.network.unheard.add(caller.endpoint)
     fabric.decide = (row) => (row.from === owner.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
     await owner.dispatch('netEngine.remove', { node: rowFor(owner, caller)!.localId }, true)
     fabric.decide = undefined
+    fabric.network.unheard.delete(caller.endpoint)
     expect(rowFor(caller, owner)?.localId).toBe(onCaller)
     return onCaller
   }
