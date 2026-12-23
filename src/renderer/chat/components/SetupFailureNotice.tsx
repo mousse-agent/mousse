@@ -3,7 +3,7 @@ import { useAppStore } from '../../stores/appStore'
 import { useComposerNotice, type ComposerNoticeAction, type ComposerNoticeProps } from '../../components/ComposerNotice'
 import { Check, Copy } from '../../lib/icons'
 import { ipcErrorMessage } from '../../utils/voiceErrors'
-import { DUBIOUS_OWNERSHIP_REASON, setupFailureFix } from '../../../shared/setupFailure'
+import { DUBIOUS_OWNERSHIP_REASON, filesInTheWay, setupFailureFix } from '../../../shared/setupFailure'
 import type { ThreadSetupFailure } from '../../../shared/types'
 
 export type SetupFailureCopyState = 'idle' | 'copied' | 'failed'
@@ -37,7 +37,9 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
   // A failure recorded before Mousse knew this case has the generic reason; the detail still says what it is.
   const reason = fix ? DUBIOUS_OWNERSHIP_REASON : failure.reason
   // The command is what the person needs, so the line before it stays short enough to leave it room.
-  const line = fix ? "Git doesn't trust this project's folder" : reason
+  // The files in the way are what the person has to look at: they are named on the line, whole.
+  const files = fix ? undefined : filesInTheWay(failure.detail)
+  const line = fix ? "Git doesn't trust this project's folder" : files ? `Couldn't set up this thread's worktree. In the way: ${[...files.names, ...(files.more ? [`and ${files.more} more`] : [])].join(', ')}` : reason
   const tooltip = [
     again ? 'Retry failed the same way: fix the cause first, then Retry.' : '',
     reason,
@@ -59,7 +61,7 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
     label: "This thread's message didn't start",
     title: error ?? (again ? `Failed again. ${line}` : line),
     // Without Git's words, the reason is all there is: which folder it is and what to do about it.
-    ...(fix ? { detail: fix.command } : failure.detail ? { detail: failure.detail } : { wrap: true }),
+    ...(fix ? { detail: fix.command } : files ? { wrap: true } : failure.detail ? { detail: failure.detail } : { wrap: true }),
     tooltip: error ? `${error}\n${tooltip}` : tooltip,
     actions,
     ...(error ? { onDismiss: onDismissError } : {})
