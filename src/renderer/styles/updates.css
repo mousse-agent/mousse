@@ -68,6 +68,7 @@
 }
 .update-everywhere .rollout-row-name { font-size: 13.5px; line-height: 1.45; overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .update-everywhere .rollout-row-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px var(--space-8, 8px); line-height: 1.45; }
+.update-everywhere .rollout-row-reason { grid-column: 1 / -1; margin-top: -10px; color: var(--text-secondary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .update-everywhere .rollout-row-status [role='timer'] { white-space: nowrap; }
 .update-everywhere .update-prompt-line { font-size: 12.5px; }
 /* The control tokens live on page scopes; a dialog sits outside them, so each falls back to the same value. */

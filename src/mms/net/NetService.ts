@@ -3966,7 +3966,7 @@ export class NetService {
                 { rollback: p.rollback === true }
               )
             case 'update.status':
-              return updates.status(caller.node, p.job!)
+              return updates.status(p.job!)
             case 'update.install':
               return updates.install(caller.node, p.job!, p.runningTurns!)
             case 'update.cancel':

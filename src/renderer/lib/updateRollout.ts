@@ -128,12 +128,13 @@ export function rowStatus(row: RolloutRow): string {
       return 'Ready'
     case 'installing':
       if (row.step === 'restarting') return 'Restarting'
+      if (row.updatingTo) return 'Updating'
       if (row.step === 'installing') return 'Installing'
       return row.node === SELF_NODE ? 'Restarting' : 'Installing'
     case 'updated':
       return 'Updated'
     case 'failed':
-      return row.error === 'Cancelled' ? 'Cancelled' : 'Failed'
+      return row.error === 'Cancelled' ? 'Cancelled' : row.updatingTo ? 'Not updated' : 'Failed'
     case 'unverified':
       return "Couldn't verify"
     case 'offline':
@@ -147,7 +148,7 @@ export type RowTone = 'ok' | 'bad' | 'warn' | 'muted' | undefined
 
 export function rowTone(row: RolloutRow): RowTone {
   if (row.phase === 'updated') return 'ok'
-  if (row.phase === 'failed') return 'bad'
+  if (row.phase === 'failed') return row.updatingTo ? 'warn' : 'bad'
   if (row.phase === 'unverified') return 'warn'
   if (row.phase === 'offline' || row.phase === 'manual') return 'muted'
   return undefined
