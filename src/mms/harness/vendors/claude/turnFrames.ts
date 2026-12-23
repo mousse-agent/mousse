@@ -50,9 +50,10 @@ export interface TurnFrameSink {
   onRetry?: (retry: { attempt: number; maxAttempts?: number; delayMs?: number; noResponse?: boolean; cause?: string }) => void
   /**
    * Claude Code compacts the session inside the turn: `start` at its `compacting` status, `complete` at its compact
-   * boundary (the conversation before it is now a summary).
+   * boundary (the conversation before it is now a summary), `unchanged` when it found too little to compact, `failed`
+   * when it gave up; after either it goes on with the full history.
    */
-  onCompaction?: (phase: 'start' | 'complete') => void
+  onCompaction?: (phase: 'start' | 'complete' | 'unchanged' | 'failed') => void
 }
 
 /**
@@ -111,6 +112,8 @@ export class TurnFrames {
   readonly rateLimits = new RejectedWindows()
   /** A frame of this turn arrived. */
   private heard = false
+  /** Claude Code compacts the session now. */
+  private compacting = false
   /**
    * The retries Claude Code made of the turn's current request (`api_retry`), until the provider answers it: a result
    * that fails after them failed after that many retries.
@@ -172,6 +175,32 @@ export class TurnFrames {
       if (this.parents.get(callId) || this.contexts.get(callId)?.kind === 'subagent' || name === 'Agent' || name === 'Task') return true
     }
     return false
+  }
+
+  /**
+   * One `start` and one end for each compaction. Claude Code says `compacting`, then clears the status with a
+   * `compact_result`; its boundary follows a success. A model reply or a result with neither means it is over too:
+   * nothing may wait for a compaction that ended unseen.
+   */
+  private observeCompaction(message: SDKMessage): void {
+    const frame = message as { type: string; subtype?: unknown; status?: unknown; compact_result?: unknown; compact_error?: unknown; parent_tool_use_id?: unknown; event?: { type?: unknown } }
+    if (frame.type === 'system' && frame.subtype === 'status' && frame.status === 'compacting') {
+      if (this.compacting) return
+      this.compacting = true
+      this.sink.onCompaction?.('start')
+      return
+    }
+    if (frame.type === 'system' && frame.subtype === 'compact_boundary') {
+      this.compacting = false
+      this.sink.onCompaction?.('complete')
+      return
+    }
+    if (!this.compacting) return
+    const failed = frame.type === 'system' && frame.subtype === 'status' && frame.compact_result === 'failed'
+    const wentOn = frame.type === 'result' || (frame.type === 'stream_event' && frame.parent_tool_use_id == null && frame.event?.type === 'message_start')
+    if (!failed && !wentOn) return
+    this.compacting = false
+    this.sink.onCompaction?.(failed && frame.compact_error === 'too_few_groups' ? 'unchanged' : 'failed')
   }
 
   private isSubagent(callId: string): boolean {
@@ -277,11 +306,7 @@ export class TurnFrames {
     // The provider answered: the retries before were of a request that went through.
     if (message.type === 'stream_event' && !message.parent_tool_use_id) this.retries = undefined
     if (message.type === 'system' && (message as { subtype?: unknown }).subtype === 'api_retry') this.observeRetry(message as unknown as Record<string, unknown>)
-    if (message.type === 'system') {
-      const subtype = (message as { subtype?: unknown }).subtype
-      if (subtype === 'status' && (message as { status?: unknown }).status === 'compacting') this.sink.onCompaction?.('start')
-      else if (subtype === 'compact_boundary') this.sink.onCompaction?.('complete')
-    }
+    this.observeCompaction(message)
     if (message.type === 'stream_event') {
       const event = message.event
       if (event.type === 'content_block_delta' && !message.parent_tool_use_id) {

@@ -33,6 +33,16 @@
   cursor: default;
 }
 
+/* Shown only when the wait lasts: a message on its way goes in within moments. */
+.steer-hold-wait.is-late {
+  animation: steer-late 0s linear 1s both;
+}
+
+@keyframes steer-late {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
+
 .steer-hold-send {
   height: 20px;
   padding: 0 6px;

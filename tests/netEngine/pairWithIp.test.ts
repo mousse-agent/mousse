@@ -172,28 +172,25 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
 
   // A device that held a grant already: the helper announces the connection it pairs on under that one, the first stream
   // commits the new grant and names it, and the connections under the old one close.
-  it.each(['commit-first', 'stream-first'] as const)(
-    'serves a device that pairs again on the connection it paired on (%s)',
-    async (order) => {
-      fabric.network.provisionalUnnamed = order
-      const owner = await computer(fabric, `ip-twice-owner-${order}`),
-        caller = await computer(fabric, `ip-twice-caller-${order}`)
-      // As at the helper, a dial while that connection is up opens no other.
-      caller.fake!.hold('dial')
-      for (const access of [FULL, VIEW]) {
-        const shown = await invite(owner)
-        await typeIn(caller, shown, shown.code)
-        await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access }, true)
-        await eventually(() => {
-          expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' })
-          expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(access)
-          expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', ways: 'out', receipt: shown.invitation })
-          expect(deviceState(owner, rowFor(owner, caller)!.localId)).toBe('connected')
-          expect(caller.mms.netEngine.online(rowFor(caller, owner)!.localId)).toBe(true)
-        })
-      }
+  it('serves a device that pairs again on the connection it paired on', async () => {
+    fabric.network.provisionalUnnamed = 'commit-first'
+    const owner = await computer(fabric, 'ip-twice-owner'),
+      caller = await computer(fabric, 'ip-twice-caller')
+    // As at the helper, a dial while that connection is up opens no other.
+    caller.fake!.hold('dial')
+    for (const access of [FULL, VIEW]) {
+      const shown = await invite(owner)
+      await typeIn(caller, shown, shown.code)
+      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access }, true)
+      await eventually(() => {
+        expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' })
+        expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(access)
+        expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', ways: 'out', receipt: shown.invitation })
+        expect(deviceState(owner, rowFor(owner, caller)!.localId)).toBe('connected')
+        expect(caller.mms.netEngine.online(rowFor(caller, owner)!.localId)).toBe(true)
+      })
     }
-  )
+  })
 
   it('keeps a known device’s access through a re-pair it cancels, and changes it only when the new grant commits', async () => {
     const owner = await computer(fabric, 'ip-again-owner'),

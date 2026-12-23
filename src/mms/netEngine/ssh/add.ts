@@ -553,11 +553,18 @@ export class SshAdd {
     return saved
   }
 
-  /** The row of a computer with none here: the request's own, or, when that computer ended the last pairing, that one's. */
+  /**
+   * The row of a computer with none here: the request's own, or, when that computer ended the last pairing, that one's.
+   * Either has the access its owner chose for that computer before.
+   */
   private recordNew(row: EnginePeerRow, identity: string, name: string, journal: EngineSshJournal): EnginePeerRow {
     const { peers } = this.port
-    if (!peers.endedRow(identity))
+    if (!peers.endedRow(identity)) {
+      // Before the row is that computer's: a stop in between leaves the level kept, and the add takes it up again.
+      const earlier = peers.earlierAccess(identity)
+      if (earlier) peers.carryAccess(earlier, row.localId, true)
       return peers.advance(row.localId, ['ssh_requested'], { endpoint: identity, name, state: 'ssh_granted', ssh: journal })!
+    }
     const { localId, ownEnrollment: _own, ...asked } = row
     const back = peers.add({ ...asked, endpoint: identity, name, state: 'ssh_granted', ssh: journal })
     peers.prune(localId)

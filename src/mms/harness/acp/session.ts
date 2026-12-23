@@ -2576,6 +2576,8 @@ export class AcpSessions {
           reply = active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId,
             prompt: [...blocks.map((block) => ({ type: 'text' as const, text: block })), ...attachments] })
         }
+        // The agent works on what this prompt carries from here on.
+        for (const entry of carried) input.delivery?.taken(entry.token)
         const request: Promise<unknown> = reply
         active.prompting ??= request.then(() => undefined, () => undefined)
         let outcome: unknown

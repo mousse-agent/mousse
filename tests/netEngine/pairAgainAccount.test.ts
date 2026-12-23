@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { accessPreset, type AccessPresetFields } from '../../src/shared/net/accessPresets'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
+import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { computer, device, fabricOf, sleep } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -65,8 +66,8 @@ function signOut(on: Computer, other: Computer): void {
   on.fake!.emit({ ev: 'account' })
 }
 
-/** `joiner` types `host`'s address and code, and `host`'s owner allows it at `access`. */
-async function pairByAddress(host: Computer, joiner: Computer, access: AccessPresetFields = WORK): Promise<NodeId> {
+/** `joiner` types `host`'s address and code, and `host`'s owner allows it at `access` (null: picks none). */
+async function pairByAddress(host: Computer, joiner: Computer, access: AccessPresetFields | null = WORK): Promise<NodeId> {
   const shown = await host.dispatch('netEngine.invite', { kind: 'direct', way: 'lan' }, true) as { address: string; code: string }
   const { join } = await joiner.dispatch('netEngine.join.direct', { address: shown.address, code: shown.code }, true) as { join: string }
   let request = ''
@@ -74,7 +75,7 @@ async function pairByAddress(host: Computer, joiner: Computer, access: AccessPre
     request = host.mms.netEngine.status().approvals.find((item) => item.identity === joiner.endpoint)?.request ?? ''
     expect(request).not.toBe('')
   })
-  await host.dispatch('netEngine.approve', { request, yes: true, access }, true)
+  await host.dispatch('netEngine.approve', { request, yes: true, ...(access ? { access } : {}) }, true)
   let node: NodeId | undefined
   await eventually(() => {
     node = joiner.mms.netEngine.status().directJoins?.find((item) => item.join === join)?.done?.node
@@ -85,6 +86,7 @@ async function pairByAddress(host: Computer, joiner: Computer, access: AccessPre
 
 const nodeOf = (on: Computer, other: Computer) => rowFor(on, other)!.localId
 const opens = (from: Computer, on: Computer) => from.dispatch('projects.open', { node: nodeOf(from, on), path: fabric.folder() })
+const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 const levelOf = (on: Computer, other: Computer) => on.mms.net.runtime().policy.get(nodeOf(on, other))
 
 /** Each uses the other: one entry on each side, both ways, and real calls work in both directions. */
@@ -187,6 +189,64 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     expect(grantOf(desk, attic)).toBeUndefined()
     expect(rowFor(desk, attic)).toMatchObject({ ways: 'out', grant: '' })
   })
+
+  it('the access its owner chose is kept, and never lets it back in by itself', async () => {
+    const { desk, attic } = await linked('kept-level')
+    const chosen = { ...WORK, terminal: true }
+    await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...chosen }, true)
+    await pairByAddress(attic, desk)
+    await bothWork(desk, attic)
+    await signOutEnds(desk, attic)
+    // The desk pairs with it once more, just to use it: the new entry takes the level along, and lets nothing in.
+    const before = nodeOf(desk, attic)
+    await pairByAddress(attic, desk)
+    await eventually(() => expect(nodeOf(desk, attic)).not.toBe(before))
+    await onlyUses(desk, attic)
+    // Nor does the account, signed in to again.
+    signIn(desk, attic)
+    desk.fake!.emit({ ev: 'account' })
+    await sleep(500)
+    await onlyUses(desk, attic)
+    await expect(opens(attic, desk)).rejects.toBeDefined()
+    expect(peersOf(desk).savedAccess(nodeOf(desk, attic))).toMatchObject(chosen)
+    // Its owner lets it in now, with nothing picked: it has the level it was given.
+    await pairByAddress(desk, attic, null)
+    await bothWork(desk, attic)
+    expect(levelOf(desk, attic)).toMatchObject(chosen)
+  })
+
+  it('the default nobody chose is never kept as a level', async () => {
+    const { desk, attic } = await linked('no-level')
+    await pairByAddress(attic, desk)
+    await bothWork(desk, attic)
+    expect(peersOf(desk).hasAccess(nodeOf(desk, attic))).toBe(false)
+    await signOutEnds(desk, attic)
+    await pairByAddress(attic, desk)
+    await onlyUses(desk, attic)
+    expect(peersOf(desk).hasAccess(nodeOf(desk, attic))).toBe(false)
+    expect(peersOf(desk).earlierAccess(attic.endpoint)).toBeUndefined()
+  })
+
+  it.each([['the account ends it', true], ['its owner removes it', false]] as const)(
+    'when this computer uses it no more and %s, it is let in no more (chosen level kept: %s)',
+    async (how, kept) => {
+      const { desk, attic } = await linked(kept ? 'left' : 'removed')
+      await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...WORK, terminal: true }, true)
+      await pairByAddress(attic, desk)
+      await bothWork(desk, attic)
+      await desk.dispatch('netEngine.remove', { node: nodeOf(desk, attic), direction: 'out' }, true)
+      await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ ways: 'in' }))
+      if (kept) signOut(desk, attic)
+      else await desk.dispatch('netEngine.remove', { node: nodeOf(desk, attic) }, true)
+      await eventually(() => {
+        expect(rowFor(desk, attic)).toBeUndefined()
+        expect(grantOf(desk, attic)).toBeUndefined()
+      })
+      const earlier = peersOf(desk).earlierAccess(attic.endpoint)
+      if (kept) expect(peersOf(desk).savedAccess(earlier!)).toMatchObject({ ...WORK, terminal: true })
+      else expect(earlier).toBeUndefined()
+    }
+  )
 
   it('“My computers connect by themselves” turned off here ends it as well', async () => {
     const { desk, attic } = await linked('auto-off')

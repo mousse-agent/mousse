@@ -763,9 +763,9 @@ export class FakeNetwork {
     }
     // The dialler calls: served under the grant the dialled side holds for it, named with its role (unless the
     // network plays helpers that do not name it). Its first stream commits a provisional grant (`provisionalUnnamed`).
-    const commits = this.provisionalUnnamed !== undefined && this.provisional.get(to.identity)?.has(from.identity)
+    const commits = this.provisionalUnnamed === undefined ? undefined : this.provisional.get(to.identity)?.get(from.identity)
     if (commits && this.provisionalUnnamed === 'commit-first') to.directCommit(from)
-    const grant = this.grants.get(to.identity)?.get(from.identity)
+    const grant = commits?.grant ?? this.grants.get(to.identity)?.get(from.identity)
     to.incoming(
       theirs,
       conn.id[to.identity]!,

@@ -381,8 +381,9 @@ export class RemoteLaunchedThreads {
 
   /** A result named as this computer names things: that computer's threads qualified, this computer's own plain. */
   private named(node: string, method: string, value: unknown): unknown {
-    const self = this.deps.port()?.self?.()
-    return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}) }), self)
+    const port = this.deps.port()
+    const self = port?.self?.()
+    return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}), placeOf: (computer) => port?.placeOf?.(computer) }), self)
   }
 
   private async read(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'record'>, method: string, params: Record<string, unknown>, what: string, options: { signal?: AbortSignal; known?: boolean } = {}): Promise<{ value: unknown }> {
