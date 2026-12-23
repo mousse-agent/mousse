@@ -149,7 +149,8 @@ function mockBridge(options: { computerAudio?: SystemAudioAvailability; before?:
       onThreadMessageUpdated: () => () => undefined,
       onTurnState: () => () => undefined,
       onQuestionsPending: () => () => undefined,
-      onQuestionsCleared: () => () => undefined
+      onQuestionsCleared: () => () => undefined,
+      onOpenQuestionsChanged: () => () => undefined
     },
     profiles: { status: vi.fn(async () => ({ defaultProfileId: PROFILE, activeCount: 1, binding: { profileId: PROFILE, epoch: 1 } })) },
     settings: { get: vi.fn(async () => settings), set: vi.fn(async () => settings), onChanged: () => () => undefined },

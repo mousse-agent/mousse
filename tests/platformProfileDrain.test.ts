@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProfileServices } from '../src/mms/MmsProfileServices'
+import { dispatchMethod } from '../src/mms/protocol/handlers'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
+import { OwnedWorkBarrier } from '../src/mms/execution/OwnedWorkBarrier'
 
 function deferred() {
   let resolve!: () => void
@@ -251,6 +253,46 @@ describe('profile drain and durable scheduler ownership', () => {
       await expect(original.runOwnedRequest('fixture-stale', () => undefined)).rejects.toMatchObject({ code: 'profile_draining' })
     } finally { release.resolve(); await Promise.allSettled([work, archive]); await main.stop() }
   }, 20_000)
+
+  it('opens a profile again by itself after its archive was refused, once the work that held it ends', async () => {
+    vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: false })
+    const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
+    const original = await host.getProfileServices(bob.id), release = deferred()
+    // The archive gives up after a moment instead of 30 seconds.
+    const waitForIdle = OwnedWorkBarrier.prototype.waitForIdle
+    vi.spyOn(OwnedWorkBarrier.prototype, 'waitForIdle').mockImplementation(function (this: OwnedWorkBarrier, _timeoutMs, include) { return waitForIdle.call(this, 50, include) })
+    const work = original.runOwnedRequest('fixture-held', () => release.promise)
+    try {
+      await expect(host.archive(bob.id, bob.revision)).rejects.toMatchObject({ code: 'profile_busy' })
+      expect(host.manager.get(bob.id).status).toBe('active')
+      // Its runtime is closing and still has the work: nothing opens a second one beside it.
+      await expect(host.getProfileServices(bob.id)).rejects.toMatchObject({ code: 'profile_draining' })
+      release.resolve(); await work
+      const again = await vi.waitFor(() => host.getProfileServices(bob.id), { timeout: 8_000, interval: 50 })
+      expect(again).not.toBe(original)
+      await expect(again.runOwnedRequest('fixture-read', () => again.projects.listProjects())).resolves.toEqual([])
+      await expect(host.archive(bob.id, bob.revision)).resolves.toMatchObject({ status: 'archived' })
+    } finally { release.resolve(); await Promise.allSettled([work]); await main.stop() }
+  }, 20_000)
+
+  it('archives a profile while another computer waits on one of its runs', async () => {
+    vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+    const root = ownedRoot(), main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: false })
+    const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
+    const services = await host.getProfileServices(bob.id)
+    const thread = services.threads.createThread('Held')
+    const sent = await services.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'r-1', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    const { runId } = sent
+    const wait = services.runOwnedRequest('runs.wait', () => dispatchMethod({ mms: services } as never, 'runs.wait', { threadId: thread.id, runId }))
+    try {
+      const started = Date.now()
+      await expect(host.archive(bob.id, bob.revision)).resolves.toMatchObject({ status: 'archived' })
+      expect(Date.now() - started).toBeLessThan(10_000)
+      expect(await wait).toMatchObject({ status: 'timeout', run: { runId } })
+    } finally { await Promise.allSettled([wait]); await main.stop() }
+  }, 40_000)
 
   it('retains the installation lease through an already-admitted profile lifecycle action', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
