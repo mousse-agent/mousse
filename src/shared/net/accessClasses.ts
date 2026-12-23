@@ -1,4 +1,5 @@
 import { botMethodAccess } from '../bots/personal/methodTable'
+import { ACCESS_LOWER_METHOD } from './local'
 
 /**
  * What a call or stream from another device of the user's list does on this computer, as the receiver's per-device
@@ -41,6 +42,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'net.direct.endpoints': 'view',
   // What this computer lets the caller do here: the caller's own access, read back.
   'bridge.access.mine': 'view',
+  // The caller takes away some of that access itself (`DevicesHost.lower`).
+  [ACCESS_LOWER_METHOD]: 'view',
   // What the account's authority recorded each device of the account is (a phone or a computer).
   'net.nodeKinds': 'view',
   // Moving the keeper role: signed by the user's own keys, and never a thread's or a bot's.

@@ -219,6 +219,11 @@ export interface BridgeAccessMine {
   /** For a device paired by the network engine. */
   reach?: BridgeReach
 }
+/**
+ * `bridge.access.lower {level, running?}`: the caller takes away some of what it may do on the computer that answers.
+ * Applied only when it leaves less in every setting; only that computer's owner gives more again.
+ */
+export const ACCESS_LOWER_METHOD = 'bridge.access.lower'
 /** How the caller may dial the computer that answers, now. */
 export interface BridgeReach {
   /** Its own addresses for the ways that need one: Tailscale, a public address, a tunnel. */

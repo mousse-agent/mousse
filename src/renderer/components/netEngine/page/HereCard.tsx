@@ -122,9 +122,8 @@ function HomePage({
   const page = usePage()
   const { name, phone, policy, node } = view
   const on = view.inside === 'on'
-  const other = view.engine?.other
   const here = place?.name ?? 'this computer'
-  const cannotLet = view.inside === 'never' && (other?.offer !== 'let' || !!other.blocked)
+  const cannotLet = view.inside === 'never' && view.engine?.access.here.change !== 'now'
   const flip = (next: boolean) => {
     if (view.inside === 'never') {
       void page.change(`${name} can use ${here}`, { method: 'netEngine.access.let', params: { node, access: answerFields('work') } })
@@ -155,10 +154,9 @@ function HomePage({
           </IconButton>
         </ThisHead>
       )}
-      <Line big label={<Fade text={`${name} can use it`} />} title={cannotLet ? (other?.blocked ?? `${name} needs to be connected first.`) : `${name} can use ${here}`}>
+      <Line big label={<Fade text={`${name} can use it`} />} title={cannotLet ? `${name} needs to be connected first.` : `${name} can use ${here}`}>
         <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
       </Line>
-      {on && view.engine?.inUnused && <p className="dp-muted">{`“You can use it” is off on ${name}, so it doesn’t use ${here} now.`}</p>}
       {on && policy ? (
         <>
           {onWorksOnThreads && (

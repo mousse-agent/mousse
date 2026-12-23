@@ -205,8 +205,9 @@ export class PeerDirectory {
 
   /**
    * The other computers whose threads are listed: v1 devices of the roster that are not this one, not revoked,
-   * connected here, not blocked and not phones; then the engine pairings that serve, are not blocked and are used from
-   * here (a pairing made one way the other way round is `not_used`: nothing of it can be used from this computer).
+   * connected here and not phones; then the engine pairings that serve and are used from here (a pairing made one way
+   * the other way round is `not_used`: nothing of it can be used from this computer). What each may do on this
+   * computer (`blocked` included) says nothing about what this one may do there, so it is not read here.
    * `notUsed` keeps those too, for an agent that names one to be told why. `undefined` when v1 is the only source and
    * its roster cannot be read.
    */
@@ -214,9 +215,8 @@ export class PeerDirectory {
     const engine = this.engine()
     const v1 = this.options.net.v1On() ? v1Computers(this.options.net) : []
     if (!v1 && !engine) return undefined
-    const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && (options.notUsed || !this.notUsed(row.node)))
+      .filter((row) => row.kind !== 'phone' && (options.notUsed || !this.notUsed(row.node)))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return [...(v1 ?? []), ...paired].map((row) => this.named(row))
   }
@@ -234,9 +234,8 @@ export class PeerDirectory {
     const engine = this.engine()
     const v1 = this.options.net.v1On() ? v1Computers(this.options.net, { away: true }) : []
     if (!v1 && !engine) return undefined
-    const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false && !this.notUsed(row.node))
+      .filter((row) => row.kind !== 'phone' && engine!.accepted?.(row.node) !== false && !this.notUsed(row.node))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return { computers: [...(v1 ?? []), ...paired].map((row) => this.named(row)), v1Unknown: !v1 }
   }
@@ -394,7 +393,6 @@ function v1Computers(net: Pick<NetService, 'runtime'>, options: { away?: boolean
             (row) => row.subject === found.subject && row.throughKeyEpoch >= found.keyEpoch
           ) &&
           (options.away || rt.connections.connected(found.subject as NodeId)) &&
-          !rt.policy.get(found.subject as NodeId).blocked &&
           isListedComputer(rt.enrollment.nodeKind(found.subject as NodeId), found.caps)
       )
       .map((found) => ({ node: found.subject as NodeId, name: found.name || 'the other computer' }))

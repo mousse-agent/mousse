@@ -1,3 +1,5 @@
+import type { AccessPresetId } from '../net/accessPresets'
+import type { DeviceAccess } from './deviceAccess'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
@@ -68,9 +70,11 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.relay.allow',
   'netEngine.relay.disallow',
   'netEngine.relay.dismiss',
-  // The other direction of a one-way pairing: ask for it, cancel that, answer a request, or let it in from here
+  // What this computer may do on another one: ask its owner for a level, take that back, or lower it here. What
+  // another one may do here: answer what it asks for, or set it (letting it in first when it was only used)
   'netEngine.access.ask',
   'netEngine.access.cancel',
+  'netEngine.access.lower',
   'netEngine.access.answer',
   'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
@@ -85,7 +89,6 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.account.unblock',
   // "Accept phone approvals from your other computers" (account trust §16), on or off
   'netEngine.account.acceptShared',
-  'netEngine.account.automaticComputers',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -338,6 +341,8 @@ export interface NetEngineDevice {
   fromAccount?: true
   /** A two-way link authorized by the current Mousse ID account. */
   automaticComputer?: true
+  /** Paired by hand and on the Mousse ID too: Remove ends the pairing made by hand, and the account's link stays. */
+  onAccount?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
@@ -366,8 +371,6 @@ export interface NetEngineDevice {
   certificateWindow?: boolean
   /** Why its threads and projects cannot be read now (an error code such as `conflict`), while they cannot. */
   listsError?: string
-  /** How often it said, since this service started, that what it lets this computer do there changed: a page that shows it asks again. */
-  accessSaid?: number
   /**
    * Its SSH login failed in a way only the owner can fix (§1.4): nothing logs in again until the owner checks it
    * and presses Retry.
@@ -439,13 +442,6 @@ export interface NetEngineDevice {
    * uses this computer. Unset: both ways.
    */
   direction?: 'out' | 'in'
-  /**
-   * With `direction` `in`: why this computer doesn't use it. `here`: this computer's owner stopped using it; `there`: it
-   * stopped letting this computer in. Unset: this computer never used it.
-   */
-  outEnded?: 'here' | 'there'
-  /** It may use this computer and says it doesn't now: nothing is wrong, and its access here is kept. */
-  inUnused?: true
   /** The ways turned off for it on this computer (`netEngine.way.set`), which can be turned on again. */
   waysOff?: DeviceWay[]
   /**
@@ -459,8 +455,8 @@ export interface NetEngineDevice {
   linkValid?: boolean
   /** Its relays (Phase 3), when anything about them needs showing. */
   relay?: NetEngineDeviceRelay
-  /** The missing direction of a pairing made one way, when its row may offer it. */
-  other?: NetEngineOtherWay
+  /** What each of the two computers may do on the other, and what this one asked for: the whole of it. */
+  access: DeviceAccess
   /** Its last connection was refused for version: one of the two computers needs a Mousse update. */
   needsUpdate?: NetEngineNeedsUpdate
 }
@@ -488,23 +484,14 @@ export interface NetEngineNeedsUpdate {
 }
 
 /**
- * The other direction of a one-way pairing on its row. `ask` (it uses this computer): "Use <name> from here…" asks
- * it, and its owner answers there. `let` (this computer uses it): "Let <name> use this computer…" is this owner's own
- * decision, made here at once. Offered only while both apps and this helper can, over the live connection.
+ * Another computer asks this owner for `level` here (`netEngine.access.answer {node, request, yes, access?, running?}`):
+ * one that does nothing here yet, or one that wants more. Its owner may give another level.
  */
-export interface NetEngineOtherWay {
-  offer: 'ask' | 'let'
-  /** Why it can't be done just now; the menu item is disabled with this. */
-  blocked?: string
-  /** This computer asked: waiting for its owner, declined (Not now), no answer in time, or it could not be reached. */
-  asked?: 'waiting' | 'declined' | 'expired' | 'away'
-}
-
-/** Another computer asks to use this one (`netEngine.access.answer {node, request, yes, access?}`). */
 export interface NetEngineAccessAsk {
   node: string
   request: string
   name: string
+  level: AccessPresetId
 }
 
 /**
@@ -1094,8 +1081,6 @@ export interface NetEngineStatus {
   account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
-  /** Whether to link other signed-in computers automatically. */
-  automaticComputers?: boolean
   /** Mousse ID is switched off in this build's environment (`MOUSSE_NET_ENGINE_PLUS=0`): no Sign in anywhere. */
   plusOff?: true
   /** "Remove on all my hosts": what was sent, and the questions waiting. */

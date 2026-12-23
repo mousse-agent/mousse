@@ -10,7 +10,7 @@ import '../../styles/devices.css'
 import './engine.css'
 
 /**
- * A computer this one uses asks to use this one too (the other direction of a one-way pairing): the Allow prompt,
+ * Another computer of this owner asks for a level here: the Allow prompt, with that level picked first,
  * wherever this window is. Closed without an answer, it is set aside here and the request ends there on its own.
  */
 export function AccessAskHost() {
@@ -50,6 +50,7 @@ export function AccessAskHost() {
         <AllowPrompt
           key={ask.request}
           approval={device}
+          level={ask.level}
           busy={busy}
           line={`Connects over ${engineWay(device)}, already in use.`}
           onAnswer={(yes, access) => void answer(yes, access)}

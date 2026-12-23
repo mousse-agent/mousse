@@ -243,32 +243,19 @@ export interface EngineLimits {
   /** How many times the Plus state and the removals are asked for at hello before the app waits for an event. */
   plusReadTries: number
   /**
-   * How long a request to use the other computer of a one-way pairing waits for its owner to press Allow or Not now
-   * ("Use <name> from here…"); past it the row says it expired and the other computer's prompt closes.
+   * How long an ask for more access on another computer waits for its owner to answer: long enough to walk there.
+   * Past it both computers say it expired and the prompt closes.
    */
   accessAskMs: number
   /** How long an end here (Remove, Stop) waits for the other computer to say it heard, before the connection closes. */
   accessHeardMs: number
   /** How often a removed device that was offline is tried again, to tell it that it was removed. */
   tellRemovedMs: number
-  /** The least time between two such requests from this computer to one other computer. */
-  accessAskGapMs: number
   /**
-   * The least time between two Allow prompts one other computer can raise here by asking: a request sooner than this
-   * after the last one is dropped without a prompt.
+   * The least time between two prompts one other computer can raise here by asking: an ask sooner than this after
+   * the last prompt is shown when the time is up.
    */
   accessPromptGapMs: number
-  /**
-   * How long a request id another computer sent is remembered, so a repeat of it never prompts again. Far longer
-   * than a request lives (`accessAskMs`); a request is never repeated after it ends.
-   */
-  accessSeenMs: number
-  /**
-   * The most request ids remembered per other computer within `accessSeenMs`: while that many are held, a new
-   * request is dropped without a prompt, so none is forgotten early. Above what one computer asking no sooner than
-   * `accessAskGapMs` can send in that time.
-   */
-  accessSeenIds: number
   /** Most `grant.set_role` tries in one go when the grant changed in between (`revision_conflict`). */
   roleEditTries: number
 }
@@ -370,13 +357,10 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   relayReadTries: 5,
   plusReadRetryMs: 1_000,
   plusReadTries: 5,
-  accessAskMs: 2 * 60_000,
+  accessAskMs: 10 * 60_000,
   accessHeardMs: 1_000,
   tellRemovedMs: 60_000,
-  accessAskGapMs: 30_000,
   accessPromptGapMs: 20_000,
-  accessSeenMs: 60 * 60_000,
-  accessSeenIds: 256,
   roleEditTries: 3
 })
 
@@ -466,10 +450,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   accessAskMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_MS',
   accessHeardMs: 'MOUSSE_NET_ENGINE_ACCESS_HEARD_MS',
   tellRemovedMs: 'MOUSSE_NET_ENGINE_TELL_REMOVED_MS',
-  accessAskGapMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS',
   accessPromptGapMs: 'MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS',
-  accessSeenMs: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_MS',
-  accessSeenIds: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS',
   roleEditTries: 'MOUSSE_NET_ENGINE_ROLE_EDIT_TRIES'
 })
 

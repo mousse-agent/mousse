@@ -16,10 +16,13 @@ import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeCapability, type NodeId } from '../../shared/net'
-import type { BridgeAccessThere, BridgeNodePolicy, BridgeReach } from '../../shared/net/local'
+import { ACCESS_LOWER_METHOD, type BridgeAccessThere, type BridgeNodePolicy, type BridgeReach } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
-import { THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
+import { THREAD_VIEW_STREAM_METHOD, type RoutedReply } from '../../shared/bridge/routed'
+import type { Running } from '../../shared/bridge/workRunning'
+import { deviceAccess, heardCovers, type AccessLevel } from '../../shared/netEngine/deviceAccess'
+import { linkState } from '../../shared/netEngine/deviceState'
 import {
   GRANT_WAYS,
   grantWays as readGrantWays,
@@ -50,6 +53,7 @@ import {
 } from '../../shared/netEngine/routes'
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
+import { refusalError } from '../bridge/routed/computerErrors'
 import { askAccessThere } from '../net/askAccessThere'
 import { checkNodePolicy } from '../net/checkNodePolicy'
 import type { EngineCaller, RpcMethod } from '../net/contracts'
@@ -109,6 +113,7 @@ import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
 import { EngineAccess } from './access'
+import { HeardAccess } from './accessHeard'
 import { dropOwnerRoles, grantRole } from './roles'
 import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
 import { TunnelError } from '../net/editor/tunnel'
@@ -141,6 +146,9 @@ import type { SshRequestStore } from './ssh/requests'
 
 export const NON_KEEPER_MESSAGE =
   "This computer joined another computer's network, and its connection to it is off. Turn Networking off and on again to reconnect."
+
+/** How long the other computer has to take away some of this one's access there (it may stop turns first). */
+const LOWER_DEADLINE_MS = 30_000
 
 /** Turning networking on for Groups, on a profile whose network belongs to another computer: Bridge stays as it is. */
 export const NEEDS_BRIDGE_MESSAGE =
@@ -585,48 +593,10 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.restartHelper()
   }
 
-  private get automaticComputersPath(): string {
-    return join(this.directory, 'automatic-computers.json')
-  }
-
-  // An unreadable choice must never be taken as permission to reconnect.
-  private automaticComputers(): boolean {
-    if (!this.options.computer) return false
-    try {
-      return JSON.parse(readFileSync(this.automaticComputersPath, 'utf8'))?.on === true
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ENOENT'
-    }
-  }
-
-  setAutomaticComputers(on: boolean): Promise<void> {
-    const save = this.plusSettingsSaves.then(async () => {
-      if (on === this.automaticComputers()) return
-      atomicWriteJsonSync(this.automaticComputersPath, { on })
-      // Fence existing sessions synchronously. A pending list also rechecks the setting at projection.
-      const started = this.started
-      // Turned on again: every computer of the account is asked for, those removed earlier too.
-      if (on) started?.peers.clearKeptOut()
-      if (!on && started) {
-        for (const row of started.peers.all()) {
-          if (!isServingState(row.state)) continue
-          if (row.accountGrant && row.accountGrant !== ACCOUNT_PHONE) started.pairing.accountLeft(row)
-          if (!row.computerBinding) continue
-          this.teardown(row.localId)
-          started.peers.prune(row.localId)
-        }
-      }
-      this.changed()
-      await this.restartHelper()
-    })
-    this.plusSettingsSaves = save.catch(() => undefined)
-    return save
-  }
-
   /** The environment this profile's helper starts with: the service's, with its Plus address (`helperEnv`). */
   helperEnvironment(): NodeJS.ProcessEnv {
     const env = helperEnv(process.env, this.plusSetting())
-    env.MOUSSE_NET_ACCOUNT_COMPUTERS = this.automaticComputers() ? '1' : '0'
+    env.MOUSSE_NET_ACCOUNT_COMPUTERS = this.options.computer ? '1' : '0'
     return env
   }
 
@@ -741,7 +711,6 @@ export class NetEngineService implements EngineDirectoryPort {
         : {}),
       devices: this.devices(),
       ...(this.endedPairings().length ? { ended: this.endedPairings() } : {}),
-      ...(this.helper?.has('account-computers') ? { automaticComputers: this.automaticComputers() } : {}),
       ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
       ...this.resetLoses(),
       approvals: [...(this.started?.pairing.pendingApprovals() ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
@@ -2423,11 +2392,13 @@ export class NetEngineService implements EngineDirectoryPort {
         // A pairing made one way has the direction its row keeps.
         const ssh = row.source === 'ssh'
         const direction = directionOf(row)
+        // The Mousse ID links it, and it lets this computer in no more: linked still, with no access there.
+        const refused = row.source === 'account' && !!row.notAccepted && !online
         // An SSH add whose answer was lost: only a person, or the next start, asks again.
         const sshOpen = row.state === 'ssh_requested' && !this.sshFlow?.preparing(node)
         // One it says it doesn't use this computer in now asks for nothing: only this computer's own use counts.
         const up =
-          direction === 'out' || (row.inUnused && !direction) ? online : direction === 'in' ? serving : online && serving
+          direction === 'out' || (row.inUnused && !direction) ? online : direction === 'in' || refused ? serving : online && serving
         // Connected only with both directions up: this computer's client to it, and its client here.
         const state =
           row.state === 'removing'
@@ -2453,7 +2424,7 @@ export class NetEngineService implements EngineDirectoryPort {
           held(`${node} finishing`, state === 'finishing' && !started.pairing.linkJoining(node)) >=
           stuckMs
         // One direction down for the bound while the other works.
-        const paired = row.state === 'connected' && !direction
+        const paired = row.state === 'connected' && !direction && !refused
         const outDown = held(`${node} out`, paired && !online) >= stuckMs
         const inDown = held(`${node} in`, paired && !serving && !row.inUnused) >= stuckMs
         const unreachable = outDown && serving ? 'out' : inDown && online ? 'in' : undefined
@@ -2485,7 +2456,6 @@ export class NetEngineService implements EngineDirectoryPort {
           : undefined
         const waysOff = this.deviceWays.off(row)
         const sshRoute = !!row.ssh && !row.ssh.removed && !waysOff.includes('ssh')
-        const other = started.access.other(row)
         // The ticket's approved hints beyond the same network (LAN ones are found automatically anyway).
         const approvedAddresses = (row.approved ?? []).filter((address) => {
           const parsed = parseRoute(address)
@@ -2499,7 +2469,7 @@ export class NetEngineService implements EngineDirectoryPort {
         const nickname = this.options.nickname?.(node)
         // How it may reach this computer: its grant's ways, apart from the routes this computer dials it on.
         const inbound = row.grant ? this.inbound(node, row.grant) : undefined
-        return {
+        const device: Omit<NetEngineDevice, 'access'> = {
           node,
           deviceId: DeviceRegistry.deviceKey(row),
           ...(shared.has(node) ? { routePolicy: policyView(started.rt.policy.saved(node)) } : {}),
@@ -2508,17 +2478,14 @@ export class NetEngineService implements EngineDirectoryPort {
           // None before it is known which computer it is (an add over SSH under way).
           shortId: /^[0-9a-f]+$/i.test(row.endpoint) ? shortDeviceId(row.endpoint) : '',
           ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
-          ...(started.pairing.accepted(node) && !row.ssh?.removed ? {} : { notAccepted: true }),
+          ...((started.pairing.accepted(node) || row.source === 'account') && !row.ssh?.removed ? {} : { notAccepted: true }),
           ...(direction ? { direction } : {}),
-          ...(direction === 'in' && (row.stoppedUsing || row.outEnded)
-            ? { outEnded: row.stoppedUsing ? ('here' as const) : ('there' as const) }
-            : {}),
-          ...(row.inUnused && row.grant ? { inUnused: true as const } : {}),
           ...(waysOff.length ? { waysOff } : {}),
           state,
           online,
           ...(row.source === 'account' ? { fromAccount: true as const } : {}),
           ...(row.computerBinding ? { automaticComputer: true as const } : {}),
+          ...(row.source !== 'account' && row.accountGrant && row.accountGrant !== ACCOUNT_PHONE ? { onAccount: true as const } : {}),
           ...(row.deviceKind
             ? { deviceKind: 'phone' as const, ...(row.invitation ? { phoneInvitation: row.invitation } : {}) }
             : {}),
@@ -2526,7 +2493,6 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(unreachable ? { unreachable } : {}),
           ...(started.pairing.certificateWindow(node) ? { certificateWindow: true } : {}),
           ...(listsError ? { listsError } : {}),
-          ...(this.accessSaid.has(node) ? { accessSaid: this.accessSaid.get(node) } : {}),
           ...(started.pairing.sshParked(node) ? { sshParked: started.pairing.sshParked(node) } : {}),
           ...(row.addresses?.length ? { addresses: row.addresses } : {}),
           ...(approvedAddresses.length ? { approvedAddresses } : {}),
@@ -2553,10 +2519,24 @@ export class NetEngineService implements EngineDirectoryPort {
               }
             : {}),
           ...(relay ? { relay } : {}),
-          ...(other ? { other } : {}),
           ...(cutOff ? { needsUpdate: cutOff } : {}),
           ...(inbound ? { inbound } : {})
         }
+        const heard = this.accessHeard.of(node)
+        const ask = started.access.ask(node)
+        const access = deviceAccess({
+          link: linkState(device).kind,
+          ssh,
+          uses: direction !== 'in' && !refused,
+          online,
+          open: started.access.open(node),
+          ...(heard ? { heard } : {}),
+          ...(ask ? { ask } : {}),
+          granted: !!row.grant || !!row.regrant,
+          policy: started.rt.policy.saved(node),
+          phone: !!row.deviceKind
+        })
+        return { ...device, access }
       })
     const eligible = new Set<NodeId>()
     if (this.helper?.ready()) {
@@ -2564,7 +2544,7 @@ export class NetEngineService implements EngineDirectoryPort {
         const node = device.node as NodeId
         const row = started.peers.serving(node)
         if (!row || device.direction === 'in' || row.deviceKind || !started.pairing.accepted(node) ||
-            started.rt.policy.get(node).blocked || this.cutOff(node)) continue
+            this.cutOff(node)) continue
         eligible.add(node)
         const targets = this.routeTargets(device)
         const cached = this.routeChecks.get(node)
@@ -2896,7 +2876,7 @@ export class NetEngineService implements EngineDirectoryPort {
           const path = sessions.inUse(node)
           if (row && path?.reversed && this.helper?.ready() &&
               (!isDirectClient(path) || this.routeChecks.get(node)?.view.preferred) &&
-              row.ways !== 'in' && !row.deviceKind && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
+              row.ways !== 'in' && !row.deviceKind && pairing.accepted(node) && !this.cutOff(node)) {
             void this.helper.dial(row.endpoint, node, 'automatic').catch(() => undefined)
           }
           if (row?.source === 'ssh' && row.state === 'ssh_granted') this.sshAdd().connected(row)
@@ -2904,6 +2884,7 @@ export class NetEngineService implements EngineDirectoryPort {
         },
         onClientClosed: (node) => {
           this.notePeer((presence) => presence.seen(node))
+          if (!sessions.online(node)) this.accessHeard.closed(node)
           this.changed()
         },
         onServingChanged: (node) => {
@@ -2982,26 +2963,16 @@ export class NetEngineService implements EngineDirectoryPort {
       endServing: (node) => this.endInbound(node),
       stopServing: (node) => this.stopServing(node),
       told: (node, ended) => access.told(node, ended),
-      askToUse: (node) => {
-        try {
-          access.ask(node)
-        } catch {
-          // Asked a moment ago, or not now: its page says so.
-        }
-      },
       // The access the owner picked in Allow, saved under the id its row takes before its grant exists.
-      applyAccess: (node, access: AccessPresetFields, returning) => {
+      applyAccess: (node, access, returning) => {
         // A computer blocked when it comes back stays so, with the settings it had.
         if (returning && rt.policy.isBlocked(node)) return
         rt.policy.set(node, access)
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
-      // A Mousse ID computer is the account's too, but Remove keeps it out here (`keptOut`).
-      fromAccount: (row) => row.source === 'account' && !row.computerBinding,
       unblock: (node) => this.unblock(node),
       // A row that became a Plus computer's: its managed relay may now be allowed without asking.
       grantsReconciled: () => this.autoAllowRelays(),
-      automaticComputers: () => this.automaticComputers(),
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
         // A pairing blocked here keeps its settings with its block; only its own switch changes them.
@@ -3086,9 +3057,9 @@ export class NetEngineService implements EngineDirectoryPort {
       peers,
       sessions,
       helper: () => this.helper,
-      callerSays: (node, feature) => pairing.callerSays(node, feature),
+      policy: (node) => rt.policy.saved(node),
       applyAccess: (node, fields) => {
-        rt.policy.set(node, fields)
+        rt.policy.set(node, { ...fields, blocked: false })
       },
       granted: (node) => this.granted(node),
       // Over the other computer's own connection: this computer holds no address of it.
@@ -3113,11 +3084,9 @@ export class NetEngineService implements EngineDirectoryPort {
         if (row) this.helper?.dropCallBack(row.endpoint)
         sessions.closeClients(node, 'peer_forgotten')
       },
-      leave: (node) => pairing.leave(node),
       changedThere: (node) => {
-        this.accessSaid.set(node, (this.accessSaid.get(node) ?? 0) + 1)
         // Its answer says where it can be reached now.
-        void this.accessThere(node)
+        void this.accessHeard.changedThere(node)
         // Turned off and on there, the connection stayed up: nothing else says that its threads can be read again.
         this.options.bridge()?.accessThereChanged(node)
         this.changed()
@@ -3394,6 +3363,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.since.clear()
     // Networking is off: no computer has a status (each is told so).
     this.statuses.clear()
+    this.accessHeard.clear()
     this.helper?.close()
     this.helper = undefined
     this.relayView = undefined
@@ -3514,13 +3484,12 @@ export class NetEngineService implements EngineDirectoryPort {
           // A joiner's connection waits until `join` answered and `joined` is written (§5.1 step 4).
           if (!row || row.state === 'consented' || (grant !== undefined && grant !== row.grant)) return undefined
           // A computer only let in is not used from here: no client of it rides its connections.
-          const unused = !!row.deviceKind || (row.ways === 'in' && !started.access.calling(row.localId))
+          const unused = !!row.deviceKind || row.ways === 'in'
           return {
             node: row.localId,
             grant: row.grant,
             endpoint: row.endpoint,
-            ...(unused ? { uses: false } : {}),
-            ...(unused && row.computerBinding && row.state === 'connected' ? { idle: true } : {})
+            ...(unused ? { uses: false } : {})
           }
         }
       },
@@ -3743,7 +3712,7 @@ export class NetEngineService implements EngineDirectoryPort {
   private async checkRoutes(node: NodeId, entry: RouteCheck, targets: Map<string, RouteTarget>): Promise<void> {
     const { helper, identity, view } = entry
     const current = () => this.helper === helper && this.routeChecks.get(node) === entry &&
-      this.started?.peers.serving(node)?.endpoint === identity && !this.started.rt.policy.get(node).blocked
+      this.started?.peers.serving(node)?.endpoint === identity
     try {
       const { preference } = await helper.request('path.preference', { identity })
       entry.failures = 0
@@ -3887,6 +3856,7 @@ export class NetEngineService implements EngineDirectoryPort {
     // Its editor tunnels end and what the endpoint started for it stops (its row is removing, or its grant gone).
     started.editor.reconcile()
     this.options.bridge()?.releaseNode(node)
+    this.accessHeard.forget(node)
   }
 
   /**
@@ -4035,19 +4005,46 @@ export class NetEngineService implements EngineDirectoryPort {
   async updateThere(params: UpdateThereParams): Promise<unknown> {
     return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
   }
-  /** How often each pairing said that what it lets this computer do there changed (`access.changed`). */
-  private readonly accessSaid = new Map<NodeId, number>()
+  /** What each other computer lets this one do there, as it last said. */
+  private readonly accessHeard = new HeardAccess({
+    ask: async (node) => {
+      const started = this.started
+      const there = await askAccessThere(async (method, params, options) => {
+        if (!started) throw new NetError('peer_offline')
+        return started.sessions.client(node).rpc(method, params, options)
+      })
+      const reach = there.state === 'known' ? there.access.reach : undefined
+      // One that can't be taken in now is taken in with the next answer.
+      if (reach && this.started === started) void this.deviceWays.learn(node, reach).catch(() => undefined)
+      return there
+    },
+    online: (node) => !!this.started?.sessions.online(node),
+    changed: (node, heard) => {
+      const access = this.started?.access
+      const ask = access?.ask(node)
+      if (ask && heard.fresh && heardCovers(heard, ask.level)) access?.cancel(node)
+      this.changed()
+    }
+  })
   /** `bridge.access.there` for a pairing: what that computer lets this one do there now, over the connection that is up. */
-  async accessThere(node: NodeId): Promise<BridgeAccessThere> {
-    const started = this.started
-    const there = await askAccessThere(async (method, params, options) => {
-      if (!started) throw new NetError('peer_offline')
-      return started.sessions.client(node).rpc(method, params, options)
-    })
-    const reach = there.state === 'known' ? there.access.reach : undefined
-    // One that can't be taken in now is taken in with the next answer.
-    if (reach && this.started === started) void this.deviceWays.learn(node, reach).catch(() => undefined)
-    return there
+  accessThere(node: NodeId): Promise<BridgeAccessThere> {
+    return this.accessHeard.read(node)
+  }
+  /**
+   * This computer takes away some of what it may do on `node`; only that computer's owner gives it back. Done there, a
+   * request for more is taken back with it.
+   */
+  async lowerAccess(node: NodeId, level: AccessLevel, running?: Running): Promise<void> {
+    const started = this.require()
+    this.refuseCutOff(node)
+    if (!started.peers.serving(node)) throw new NetError('bad_request', 'Unknown device.')
+    const id = newId('rpc')
+    const reply = (await started.sessions
+      .client(node)
+      .rpc(ACCESS_LOWER_METHOD, { level, ...(running ? { running } : {}) }, { id, idem: id, deadlineMs: LOWER_DEADLINE_MS })) as RoutedReply
+    if (!reply.ok) throw refusalError(reply.error)
+    started.access.cancel(node)
+    await this.accessThere(node)
   }
   /**
    * The one status gate of a call to a pairing (`RoutedClient.reach`/`explain`), for what this service sends itself.
