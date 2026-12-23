@@ -1044,7 +1044,7 @@ export class MmsProfileServices {
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
-        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
+        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true, ...(ownership?.unwritten ? { unwritten: true } : {}) }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
         // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
@@ -4270,6 +4270,7 @@ export class MmsProfileServices {
       }
     )
     this.groupBotBridge = bridge
+    store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
       void runner.start()
