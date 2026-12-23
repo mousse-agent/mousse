@@ -149,4 +149,24 @@ describe('Remove and Stop finish whatever happens', () => {
     expect(device(owner, again.callerOnOwner)?.state).toBe('connected')
     expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
   }, 60_000)
+
+  it('settles two Removes that cross, with nothing left to tell and no notice on either side', async () => {
+    const owner = await computer(fabric, 'cross-owner'),
+      caller = await computer(fabric, 'cross-caller')
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
+    for (const on of [owner, caller]) fabric.network.unheard.add(on.endpoint)
+    fabric.decide = (row) => (row.header.t === 'access.state' ? 'drop' : undefined)
+    await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    await caller.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
+    fabric.decide = undefined
+    for (const on of [owner, caller]) fabric.network.unheard.delete(on.endpoint)
+    fabric.network.tell(owner.endpoint, caller.endpoint)
+    for (const on of [owner, caller]) {
+      expect(fabric.network.ended.get(on.endpoint)?.size ?? 0).toBe(0)
+      expect(on.mms.netEngine.status().devices).toEqual([])
+      expect(on.mms.netEngine.status().ended ?? []).toEqual([])
+    }
+    await fabric.pair(owner, caller)
+    for (const on of [owner, caller]) expect(on.mms.netEngine.status().devices).toHaveLength(1)
+  }, 60_000)
 })

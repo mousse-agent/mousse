@@ -100,7 +100,9 @@ describe('Add over SSH (A)', () => {
     expect(s.asked.find(([op]) => op === 'peer.add')![1]).toEqual({
       identity: B,
       name: 'B',
-      ssh: { route_id: 'r1', selector: SELECTOR, shell: 'sh' }
+      ssh: { route_id: 'r1', selector: SELECTOR, shell: 'sh' },
+      // The one B gave its `grant.add`.
+      receipt: row.ssh!.requestId
     })
     s.ssh.connected(s.peers.get(row.localId)!)
     expect(s.peers.get(row.localId)).toMatchObject({ state: 'connected', ssh: { everConnected: true } })
@@ -135,6 +137,7 @@ describe('Add over SSH (A)', () => {
     expect(row.state).toBe('ssh_requested')
     await s.ssh.prepare(row)
     expect(ids[0]).toBe(ids[1])
+    expect(s.asked.filter(([op]) => op === 'peer.add').map(([, fields]) => fields.receipt)).toEqual([ids[0]])
     expect(s.peers.all()).toHaveLength(1)
   })
 
@@ -171,7 +174,20 @@ describe('Add over SSH (A)', () => {
     await expect(s.ssh.connect(choice)).rejects.toBeTruthy()
     expect((await s.ssh.connect(choice)).state).toBe('ssh_granted')
     expect(new Set(ids).size).toBe(2)
+    expect(s.asked.filter(([op]) => op === 'peer.add').map(([, fields]) => fields.receipt)).toEqual([ids[2]])
     expect(s.peers.all().filter((row) => row.state !== 'removed')).toHaveLength(1)
+  })
+
+  it('says in words that B ended the pairing before the last step, and leaves no row', async () => {
+    const s = a({
+      prepare: () => reply,
+      refuse: (op) =>
+        op === 'peer.add'
+          ? new NetError('peer_offline', 'pair again (NOT_PAIRED)', { details: { reason: 'not_paired', helper: 'not_paired' } })
+          : undefined
+    })
+    await expect(s.ssh.connect(choice)).rejects.toMatchObject({ message: sshErrorText('removed', 'b'), details: { reason: 'not_paired' } })
+    expect(s.peers.all().filter((row) => row.state !== 'removed')).toEqual([])
   })
 
   it('stops repeating once B removed it, once it has connected, and past the maximum age', async () => {

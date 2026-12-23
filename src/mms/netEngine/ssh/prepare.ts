@@ -30,6 +30,8 @@ export interface PrepareRow {
   /** The request that wrote it (an SSH row of this or another request). */
   requestId?: string
   grant?: string
+  /** Linked by the Mousse ID, which made its grant. */
+  account?: boolean
 }
 
 /** One profile's engine as the steps use it. */
@@ -186,14 +188,17 @@ async function prepareLocked(port: PreparePort, request: PrepareRequest): Promis
         throw new NetError('conflict', 'Busy; try again.', { details: { reason: 'busy' } })
       }
       if (row && row.requestId !== request.requestId && row.grant && (await engine.grantLive(row.grant))) {
-        // Any other live row is never overwritten: it is kept, with its grant.
-        await engine.allowSsh?.(row.key)
-        record = port.requests.update(request.requestId, {
-          row: 'existing',
-          rowKey: row.key,
-          ...(row.grant ? { grantId: row.grant } : {})
-        })
-        return done(port, engine, record, selector, true)
+        // Any other live row is never overwritten: it is kept, with its grant. The helper hears of this add too: A may
+        // have ended the pairing before it, and says so only now.
+        const grant = row.account ? row.grant : await engine.grantAdd(request)
+        current()
+        if (grant === row.grant) {
+          await engine.allowSsh?.(row.key)
+          record = port.requests.update(request.requestId, { row: 'existing', rowKey: row.key, grantId: grant })
+          return done(port, engine, record, selector, true)
+        }
+        // The pairing ended just before that, so this grant is a new one: the row takes it below.
+        record = port.requests.update(request.requestId, { grantId: grant })
       }
       // One row per computer: a row of A without a grant that serves (this computer only used it) takes this one's.
       if (row) key = row.key

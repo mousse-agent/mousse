@@ -232,8 +232,6 @@ const EVENTS: ReadonlySet<unknown> = new Set([
  */
 export class HelperDevices {
   private devices?: Map<string, HelperDevice>
-  /** Whether a device is still to be told that its pairing ended: the helper calls it over the routes it had. */
-  private telling = false
   private timer?: ReturnType<typeof setTimeout>
   private reading?: { helper: EngineHelper; done: Promise<void> }
   private again = false
@@ -267,9 +265,9 @@ export class HelperDevices {
     return this.of(identity)?.grants[0]
   }
 
-  /** Whether the helper may still call over an SSH route: a device has it, or a removal is still to be told. */
+  /** Whether a device has this SSH route. One a removal is still to be told over is the helper's own to keep. */
   needsSsh(routeId: string): boolean {
-    return this.telling || this.all().some(({ peer }) => peer?.routes.some(({ ssh }) => ssh?.routeId === routeId))
+    return this.all().some(({ peer }) => peer?.routes.some(({ ssh }) => ssh?.routeId === routeId))
   }
 
   /** The helper went away: what it said goes with it. */
@@ -277,7 +275,6 @@ export class HelperDevices {
     clearTimeout(this.timer)
     this.timer = undefined
     this.devices = undefined
-    this.telling = false
     this.reading = undefined
     this.again = false
     this.readAt = 0
@@ -336,7 +333,6 @@ export class HelperDevices {
     const next = readDevices(peers, grants)
     const same = !!this.devices && JSON.stringify([...next]) === JSON.stringify([...this.devices])
     this.devices = next
-    this.telling = items(peers.ended).length > 0
     this.readAt = Date.now()
     if (!same) this.port.changed()
   }

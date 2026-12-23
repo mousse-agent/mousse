@@ -180,6 +180,37 @@ describe('prepare (B, §3.4 step 4)', () => {
     expect(await prepare(s.port, request())).toMatchObject({ existing: true, already: true })
   })
 
+  it('tells the helper of an add to a pairing that stands, again after a crash, and not for one of the account', async () => {
+    const s = b()
+    s.rows.set('old', { key: 'old', state: 'connected', grant: '7', joiner: A, profile: 'prof1' })
+    s.grants.set('7', { identity: A })
+    s.crashAt('grant')
+    await expect(prepare(s.port, request())).rejects.toThrow('crash at grant')
+    s.grants.set('7', { identity: A })
+    expect(await prepare(s.port, request())).toMatchObject({ existing: true, grant_id: '7' })
+    expect(s.grants.get('7')).toEqual({ identity: A, receipt: request().requestId })
+    const t = b()
+    t.rows.set('old', { key: 'old', state: 'connected', grant: '7', account: true, joiner: A, profile: 'prof1' })
+    t.grants.set('7', { identity: A })
+    expect(await prepare(t.port, request())).toMatchObject({ existing: true, grant_id: '7' })
+    expect(t.grants.get('7')).toEqual({ identity: A })
+  })
+
+  it('gives the row the new grant when the pairing ends just before the helper hears of the add', async () => {
+    const s = b()
+    s.rows.set('old', { key: 'old', state: 'connected', grant: '7', joiner: A, profile: 'prof1' })
+    s.grants.set('7', { identity: A })
+    let open = () => {}
+    s.gates.grant = new Promise((resolve) => (open = resolve))
+    const reply = prepare(s.port, request())
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    s.grants.clear()
+    open()
+    expect(await reply).toMatchObject({ existing: false, grant_id: '1' })
+    expect([...s.rows.values()]).toMatchObject([{ key: 'old', state: 'connected', grant: '1' }])
+    expect(await prepare(s.port, request())).toMatchObject({ grant_id: '1', already: true })
+  })
+
   it('lets A in on a row that had no grant of it, or one that is gone, and makes no second row', async () => {
     for (const grant of [undefined, '7']) {
       const s = b()

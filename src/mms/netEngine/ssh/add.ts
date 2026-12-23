@@ -73,7 +73,7 @@ export interface SshAddPort {
   /** The owner adds a computer blocked earlier: the block ends. */
   unblock?(node: EnginePeerRow['localId']): void
   isBlocked?(node: EnginePeerRow['localId']): boolean
-  /** Whether a device, or a removal its device is still to hear of, needs the helper's SSH route. */
+  /** Whether a device has the helper's SSH route. */
   routeNeeded?(routeId: string): Promise<boolean>
   /** A device paired already took the SSH route (`row`): it may be dialled again now. */
   joined?(row: EnginePeerRow): void
@@ -96,6 +96,7 @@ export function sshErrorText(reason: string, host = 'the other computer', user =
     case 'remote_no_endpoint':
       return `That profile is gone on ${host}.`
     case 'removed':
+    case 'not_paired':
       return `${host} removed this computer's access.`
     case 'ssh_proxy_unsupported':
       return "Jump hosts aren't supported yet."
@@ -129,6 +130,7 @@ const SSH_REASONS = new Set([
   'remote_not_running',
   'remote_no_endpoint',
   'removed',
+  'not_paired',
   'ssh_proxy_unsupported',
   'windows_remote_unsupported',
   'unreachable',
@@ -531,7 +533,7 @@ export class SshAdd {
       const ssh = { route_id: journal.routeId!, selector: journal.selector ?? '', shell: journal.shell ?? 'sh' }
       // One the Mousse ID links stays that: it only gets the route.
       if (known?.computerBinding) await this.port.addRoute(known.localId, ssh)
-      else await this.reached(row.localId, () => helper.request('peer.add', { identity, name: known?.name ?? name, ssh }, this.port.limits().deadlineMs), journal)
+      else await this.reached(row.localId, () => helper.request('peer.add', { identity, name: known?.name ?? name, ssh, receipt: journal.requestId }, this.port.limits().deadlineMs), journal)
       if (peers.get(row.localId)?.state !== 'ssh_requested') {
         // Removed meanwhile: the pairing goes again, unless another live row still uses it.
         if (!peers.byEndpoint(identity)) await helper.request('peer.unpair', { identity }).catch(() => undefined)

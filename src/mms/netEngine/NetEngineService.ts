@@ -1483,7 +1483,8 @@ export class NetEngineService implements EngineDirectoryPort {
           key: row.localId,
           state: row.state,
           ...(row.source === 'ssh' && row.ssh?.requestId ? { requestId: row.ssh.requestId } : {}),
-          ...(row.grant ? { grant: row.grant } : {})
+          ...(row.grant ? { grant: row.grant } : {}),
+          ...(row.computerBinding ? { account: true } : {})
         }
       },
       writeOwnRow: (request) => {

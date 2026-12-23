@@ -43,6 +43,8 @@ export interface FakeReach {
 const STREAM_CREDIT = 256 * 1024
 /** A role name (wire.md §7): 1 to 32 bytes of `[a-z0-9-]`. */
 const ROLE = /^[a-z0-9-]{1,32}$/
+/** An invitation id, or the receipt of an SSH add: 16 bytes in hex. */
+const RECEIPT = /^[0-9a-f]{32}$/i
 /** The ways an invitation may name (`invite.create {way}`). */
 const INVITE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'relay']
 /** The ways a list names, each known and once; an empty one is every way off. */
@@ -189,6 +191,8 @@ export class FakeNetwork {
   readonly records = new FakeRecords(() => this.classMap)
   /** For each identity, the pairings it ended whose device doesn't know yet (`peers.list`'s `ended`). */
   readonly ended = new Map<string, Map<string, { name: string; at: number }>>()
+  /** `<host> <device>`: the host let the device in once more (`grant.add` with a receipt), which hasn't added it yet. */
+  private readonly adding = new Set<string>()
   /**
    * As the helper does: a scanned code whose invitation still pairs runs a full ceremony with a computer let in already
    * (its owner is asked, and the new grant takes the old one's place). Off, such a join is answered `already`.
@@ -417,13 +421,18 @@ export class FakeNetwork {
     this.tell(self, peer)
   }
 
-  /** Tells `peer` that `self` ended their pairing; answers whether it knows now. `called`: it is calling `self`. */
+  /**
+   * Tells `peer` that `self` ended their pairing; answers whether it knows now. `called`: it is calling `self`. When
+   * `peer` ended it too, both know with that.
+   */
   tell(self: string, peer: string, called = false): boolean {
     const note = this.ended.get(self)?.get(peer)
     if (!note) return true
     const mine = this.helpers.get(self),
       other = this.helpers.get(peer)
     if (!mine?.ready || !other?.ready || (!called && (this.outboundOnly.has(peer) || this.unheard.has(peer)))) return false
+    // It is being added again there: said now, this would end the new pairing.
+    if (!called && this.adding.has(`${peer} ${self}`)) return false
     this.ended.get(self)!.delete(peer)
     if (this.byHand(peer, self)) {
       const name = this.records.of(peer, self).name
@@ -432,6 +441,11 @@ export class FakeNetwork {
       other.emit({ ev: 'peer.ended', identity: self, name, by: 'device', why: 'not_paired' })
     }
     mine.emit({ ev: 'peer.ended', identity: peer, name: note.name, by: 'here' })
+    const theirs = this.ended.get(peer)?.get(self)
+    if (theirs) {
+      this.ended.get(peer)!.delete(self)
+      other.emit({ ev: 'peer.ended', identity: self, name: theirs.name, by: 'here' })
+    }
     return true
   }
 
@@ -444,9 +458,15 @@ export class FakeNetwork {
   /** @internal `self` completed a pairing with `peer` (`back`: with `peer.add`, a part of the one it answers). */
   paired(self: string, peer: string, options: { name?: string; back?: boolean; over?: string } = {}): FakeRecord {
     this.ended.get(self)?.delete(peer)
+    this.adding.delete(`${peer} ${self}`)
     const record = this.records.paired(self, peer, options)
     if (options.name) record.name = options.name
     return record
+  }
+
+  /** @internal `host` let `device` in with the receipt of an add, while their pairing stood. */
+  addedAgain(host: string, device: string): void {
+    this.adding.add(`${host} ${device}`)
   }
 
   /**
@@ -700,9 +720,10 @@ export class FakeNetwork {
     if (!to || !to.alive || this.outboundOnly.has(identity)) throw refusal('unreachable', 'no route answered')
     const grant = this.served(identity, from.identity)
     if (grant === undefined) {
-      // Only a device whose pairing ended there hears so; any other is just not let in.
-      if (this.records.of(identity, from.identity).over && !this.byHand(identity, from.identity)) {
-        if (this.ended.get(identity)?.has(from.identity)) this.tell(identity, from.identity, true)
+      // Only a device whose pairing ended there hears so, a blocked one until it knows; any other is just not let in.
+      const untold = this.ended.get(identity)?.has(from.identity)
+      if ((untold || this.records.of(identity, from.identity).over) && !this.byHand(identity, from.identity)) {
+        if (untold) this.tell(identity, from.identity, true)
         else if (this.byHand(from.identity, identity)) {
           this.dropPairing(from.identity, identity, false)
           this.records.of(from.identity, identity).over = false
@@ -2487,11 +2508,15 @@ export class FakeHelper {
           if (bad) return reply(bad)
           if (message.role !== undefined && !ROLE.test(String(message.role)))
             return reply({ error: 'bad_request', reason: 'role' })
+          if (message.receipt !== undefined && !RECEIPT.test(String(message.receipt)))
+            return reply({ error: 'bad_request', reason: 'receipt is an invitation id (hex)' })
           const role = typeof message.role === 'string' ? message.role : undefined
           const device = String(message.identity)
           const added = this.network.grant(this.identity, device, undefined, role)
-          if (!added.already && typeof message.receipt === 'string')
-            this.network.receipts.set(String(added.grant), message.receipt)
+          if (typeof message.receipt === 'string') {
+            if (added.already) this.network.addedAgain(this.identity, device)
+            else this.network.receipts.set(String(added.grant), message.receipt)
+          }
           const record = this.network.record(this.identity, device)
           if (typeof message.name === 'string') record.name = message.name
           record.over = false
@@ -2590,8 +2615,10 @@ export class FakeHelper {
           return
         }
         case 'peer.add': {
-          const bad = this.unknownField(message, ['identity', 'name', 'role', 'routes', 'offered', 'ssh'])
+          const bad = this.unknownField(message, ['identity', 'name', 'role', 'routes', 'offered', 'ssh', 'receipt'])
           if (bad) return reply(bad)
+          if (message.receipt !== undefined && !RECEIPT.test(String(message.receipt)))
+            return reply({ error: 'bad_request', reason: 'receipt is 16 bytes in hex' })
           const device = String(message.identity)
           const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : [])
           const routes = list(message.routes),
