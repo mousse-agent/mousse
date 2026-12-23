@@ -2,7 +2,6 @@ import type { NodeCapability } from './capabilities'
 import type { BotId, NodeId, RpcId, SpaceId, StreamId, UserId } from './ids'
 
 export const STREAM_KINDS = [
-  'node.thread',
   'node.artifact',
   'space.meta',
   'space.channel',

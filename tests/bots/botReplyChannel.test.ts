@@ -113,7 +113,7 @@ function rowsOf(from: Computer, to: Computer): RemoteBotRow[] {
 
 function join(from: Computer, to: Computer): OtherComputersBotsPort {
   return otherComputersBots({
-    registry: { rows: () => rowsOf(from, to), reach: () => [{ node: to.node, name: to.name, feed: { kind: 'live' }, bots: rowsOf(from, to).length }] },
+    registry: { rows: () => rowsOf(from, to), reach: () => [{ node: to.node, name: to.name, state: 'live' as const, bots: rowsOf(from, to).length }] },
     // The Mac mini never calls animatrix-k: a bot there reaches only what animatrix-k shares with it, and Loki isn't.
     callBot: async (_node, method, params) => callBot(from, to, method, params),
     offers: async () => true,

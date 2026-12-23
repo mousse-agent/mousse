@@ -11,13 +11,12 @@ import { FileBlobStore } from '../../../../src/mms/net/store/blobs'
 import { SqliteExecutionLedger } from '../../../../src/mms/net/store/executions'
 import { DurableRpcDispatcher } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NetSyncSession } from '../../../../src/mms/net/sync/session'
-import { NodeStreamAuthority } from '../../../../src/mms/net/sync/nodeAuthority'
 import { openSecureChannel } from '../../../../src/mms/net/link/secureChannel'
 import { fingerprint } from '../../../../src/mms/net/link/selfSignedCert'
-import type { Clock, StreamStore } from '../../../../src/mms/net/contracts'
 import { systemClock } from '../../../../src/mms/net/clock'
-import { RemoteApi, MmsRemoteBackend, ThreadStreamAdapter, type ThreadSourcePort } from '../../../../src/mms/bridge/remote'
+import { RemoteApi, MmsRemoteBackend } from '../../../../src/mms/bridge/remote'
 import { NetError, newId, type NodeDelegation, type WireMessage } from '../../../../src/shared/net'
+import { REFUSES_STREAMS } from '../../streamAuthority'
 import { memoryPair } from '../../harness/MemoryTransport'
 import { PeerDirectory } from '../../../../src/mms/bridge/peers'
 
@@ -84,11 +83,7 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
     api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
   api.register(dispatcher)
   resources.push(() => api.close())
-  async function connect(
-    store: StreamStore = aStore,
-    presence = false,
-    latestDeltas?: ConstructorParameters<typeof NetSyncSession>[0]['latestDeltas']
-  ) {
+  async function connect() {
     const transport = memoryPair(),
       [aChannel, bChannel] = await Promise.all([
         openSecureChannel(transport.b, {
@@ -108,23 +103,16 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
     const a = new NetSyncSession({
         channel: aChannel,
         identity: aIdentity,
-        store,
-        authority: new NodeStreamAuthority(aIdentity, store, aBlobs, systemClock),
+        store: aStore,
+        authority: REFUSES_STREAMS,
         blobs: aBlobs,
-        rpc: dispatcher,
-        capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1', 'presence.v1'],
-        ...(latestDeltas ? { latestDeltas } : {})
+        rpc: dispatcher
       }),
       b = new NetSyncSession({
         channel: bChannel,
         identity: bIdentity,
         store: bStore,
-        capabilities: [
-          'streams.v1',
-          'rpc.v1',
-          'blobs.v1',
-          ...(presence ? ['presence.v1' as const] : [])
-        ]
+        capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1']
       })
     resources.push(
       () => a.close(),

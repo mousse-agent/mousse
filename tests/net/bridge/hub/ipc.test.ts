@@ -4,7 +4,7 @@ import { parseEnvelope } from '../../../../src/mms/protocol/validators'
 it('bounds and allowlists the connection lane independently of ordinary event envelopes', () => {
   const valid = {
     kind: 'connection_event',
-    type: 'bridge.hub.thread',
+    type: 'git.operation',
     profileId: 'profile',
     profileEpoch: 1,
     data: {}

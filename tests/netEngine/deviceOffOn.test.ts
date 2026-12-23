@@ -8,8 +8,10 @@ import { newId, type NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import { qualifyId } from '../../src/shared/threadRef'
 import type { BotsForDeviceView } from '../../src/shared/bots/personal/deviceAccess'
+import type { LiveSubject } from '../../src/shared/bridge/live'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, eventually, type Computer } from './checks/harness'
+import { readView } from './watchedView'
 
 describe('a device turned off and on again', () => {
   const fabric = new Fabric()
@@ -48,13 +50,16 @@ describe('a device turned off and on again', () => {
     /** The code a call is refused with, or `answered`. */
     const answer = (method: string, params?: Record<string, unknown>) =>
       call(method, params).then(() => 'answered', (error: { code?: string }) => String(error.code))
+    /** The same of a live view. */
+    const reads = (subject: LiveSubject) =>
+      readView(laptop.mms.netEngine.client(host), subject).then(() => 'answered', (error: { code?: string }) => String(error.code))
     const bothSides = async () => ({
       stored: owner.mms.net.runtime().policy.saved(node),
       applies: owner.mms.net.runtime().policy.get(node),
       row: ((await owner.dispatch('bridge.nodes', {}, true)) as { nodes: Array<{ node: NodeId; policy: unknown }> }).nodes.find((row) => row.node === node)?.policy,
       bots: ((await owner.dispatch('bots.forDevice.get', { node }, true)) as BotsForDeviceView).bots.map((bot) => bot.on),
       there: await call('bridge.access.mine'),
-      opens: await Promise.all(bots.map((botId) => answer('bridge.bot.open', { botId }))),
+      opens: await Promise.all(bots.map((botId) => reads({ kind: 'bot', botId }))),
       threads: await answer('routed.threads.list')
     })
     await fabric.connect(laptop, host)
@@ -70,8 +75,6 @@ describe('a device turned off and on again', () => {
       await fabric.connect(laptop, host)
       expect(await call('bridge.access.mine')).toMatchObject({ blocked: true, threads: false, work: false, terminal: false, editor: false, bots: 'off', maxPermissionMode: 'ask', agentReach: 'none' })
       for (const [method, params] of [
-        ['bridge.bot.open', { botId: bots[1] }],
-        ['bridge.lists.open', {}],
         ['bots.get', { botId: bots[1] }],
         ['bots.chat.send', { botId: bots[1], text: 'Hello', clientRequestId: 'while-off' }],
         ['routed.threads.list', {}],
@@ -80,6 +83,8 @@ describe('a device turned off and on again', () => {
         ['routed.editor.folder', { threadId: thread }],
         ['devices.read', {}]
       ] as const) expect(['forbidden', 'policy_denied'], method).toContain(await answer(method, params))
+      for (const subject of [{ kind: 'bots' }, { kind: 'bot', botId: bots[1] }, { kind: 'lists' }, { kind: 'thread', threadId: thread }] as const)
+        expect(['forbidden', 'policy_denied'], subject.kind).toContain(await reads(subject))
     }
     await refusesAll()
     // Only the block is saved: the page still knows what it had.

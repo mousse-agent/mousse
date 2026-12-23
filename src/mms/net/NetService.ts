@@ -43,11 +43,6 @@ import {
   newId,
   isId
 } from '../../shared/net'
-import {
-  needsWork,
-  ROUTED_STREAM_ACCESS,
-  STREAM_ACCESS
-} from '../../shared/net/accessClasses'
 import type {
   NetAddonActionResult,
   NetAddonRecords,
@@ -70,7 +65,7 @@ import type {
 } from '../../shared/net/local'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { BOT_FILE_BLOB_VERSION } from '../../shared/bots/personal/remoteFiles'
-import { ROUTED_REPLY_BLOB_VERSION, isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
+import { ROUTED_REPLY_BLOB_VERSION, routedVersions } from '../../shared/bridge/routed'
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
 import { threadFilesInfo } from '../../shared/bridge/threadFiles'
@@ -164,7 +159,6 @@ import { openSecureChannel } from './link/secureChannel'
 import { fingerprint } from './link/selfSignedCert'
 import { decodeBase64 } from './identity/crypto'
 import { NetSyncSession, type SyncSessionOptions } from './sync/session'
-import { NodeStreamAuthority } from './sync/nodeAuthority'
 import { SyncSupervisor } from './sync/supervisor'
 import { DurableRpcDispatcher } from './sync/rpcDispatcher'
 import { canonicalJson, parseProtocolJson } from './sync/codec'
@@ -338,33 +332,16 @@ export interface NetRuntime {
   /** What the account's authority last told this computer each device is (`net_authority_node_kinds`). */
   nodeKinds: AuthorityNodeKinds
 }
-/**
- * Display streams that one computer of the user reads and no other (see `bridge/remote/privateStreams.ts`).
- * The network layer asks which stream is one, and ends them when their reader may no longer have them.
- */
-export interface PrivateStreamsControl {
-  access(stream: StreamId): { reader: NodeId; kind: PrivateStreamKind; open: boolean } | undefined
-  /** Stops serving private streams (of one reader, of one kind, or all); returns the ones that were open. */
-  close(filter?: { reader?: NodeId; kind?: PrivateStreamKind }): StreamId[]
-  /**
-   * Lets go of everything held for computers that may no longer work on threads here: their private
-   * streams, the results waiting to be fetched in pages and the values they staged. `granted` says
-   * which computers may; with none, every computer is let go of (the owner switch is off). Bot streams
-   * stand apart from thread sharing and are kept: their bot level and each bot's Devices decide them.
-   */
-  release(granted?: (node: NodeId) => boolean): StreamId[]
-}
-
 export interface NetDomainComposition {
   store?: StreamStore
   authority?: StreamAuthority
-  privateStreams?: PrivateStreamsControl
-  /** The latest delta of each reply in progress on a stream, sent to a reader once it caught up. */
-  latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
+  /**
+   * Lets go of everything held for computers that may no longer work on threads here: the results waiting to be
+   * fetched in pages, the values they staged and the terminals they opened. `granted` says which computers may; with
+   * none, every computer is let go of (the owner switch is off).
+   */
+  releaseHeld?(granted?: (node: NodeId) => boolean): void
   session?: Pick<SyncSessionOptions, 'canReceive' | 'verifyRecord' | 'capabilities'>
-  onSessionOpened?(session: SyncSession): void
-  /** A session ended (it may never have opened); the peer's other sessions, if any, are still in `session()`. */
-  onSessionClosed?(session: SyncSession): void
   /** Starts bounded domain recovery after routes and unlocked identity are ready. */
   onActivated?(): void
   /** Synchronously fences admission and starts owned cancellation; does not close stores. */
@@ -372,6 +349,18 @@ export interface NetDomainComposition {
   close?(): void | Promise<void>
   activeCount?(): number
 }
+/** Without a composition that answers for streams, no peer reads or writes one. */
+const NO_STREAMS: StreamAuthority = {
+  canRead: () => false,
+  canFetchBlob: () => false,
+  append: () => {
+    throw new NetError('forbidden')
+  },
+  acceptBlob: () => {
+    throw new NetError('forbidden')
+  }
+}
+
 const defaults = (): NetConfiguration => ({
   v: 1,
   enabled: false,
@@ -875,11 +864,6 @@ export class NetService {
           this.saveConfig()
         }
         if (event.after.blocked && !event.before.blocked) this.endBlockedNode(event.node)
-        // Terminal output is for a device whose terminal switch is on; switching it off ends the stream at once.
-        else if (event.before.terminal && !event.after.terminal)
-          this.endPrivateServing(
-            this.domain?.privateStreams?.close({ reader: event.node, kind: 'terminal' }) ?? []
-          )
       })
       // Connecting or disconnecting takes effect on the open sessions, with no redial.
       this.connectionsListener = connections.onChange((events) => this.connectionsChanged(events))
@@ -889,15 +873,13 @@ export class NetService {
         // A computer that lost "Works on threads" (or was revoked) keeps no editor tunnel either.
         this.tunnels?.reconcile()
         // A computer that lost "Works on threads" (or was revoked) keeps nothing open for it, as a block does.
-        this.endPrivateServing(
-          this.domain?.privateStreams?.release((node) => {
-            try {
-              return this.currentNode(node).caps.includes('settings')
-            } catch {
-              return false
-            }
-          }) ?? []
-        )
+        this.domain?.releaseHeld?.((node) => {
+          try {
+            return this.currentNode(node).caps.includes('settings')
+          } catch {
+            return false
+          }
+        })
         if (user === identity.self()?.user) {
           // The keeper's exception follows the role: a pair that lost it keeps nothing it has no right to.
           this.enforceConnections()
@@ -1518,24 +1500,22 @@ export class NetService {
     return !this.stopped && !this.disabled && this.config.enabled
   }
   /**
-   * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off ends what is open, not only the next call: the private streams,
+   * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off ends what is open, not only the next call: what is held for other computers (`releaseHeld`),
    * v1's editor tunnels and, through `onWorkOnThreads`, the engine's.
    */
   setWorkOnThreads(enabled: boolean): void {
     const was = this.config.workOnThreads !== false
     this.config = { ...this.config, workOnThreads: enabled }
     this.saveConfig()
-    let released: readonly StreamId[] = []
     if (was && !enabled) {
-      released = this.domain?.privateStreams?.release() ?? []
-      this.endPrivateServing(released)
+      this.domain?.releaseHeld?.()
       // ...and the editor tunnels, which are shell access on this computer.
       this.tunnels?.reconcile()
     }
     if (was !== enabled)
       for (const listener of this.workListeners) {
         try {
-          listener(enabled, released)
+          listener()
         } catch {
           // The engine's own reconcile cannot stop v1's.
         }
@@ -1543,14 +1523,14 @@ export class NetService {
     this.emit()
   }
   /**
-   * "Work on threads" turned on or off. The engine hears it too: off, it ends its editor tunnels and, for `released`
-   * (the private streams it closed), what its own connections served of them.
+   * "Work on threads" turned off or on: the engine ends its editor tunnels and tells the other devices, and the live
+   * views end.
    */
-  onWorkOnThreads(listener: (enabled: boolean, released: readonly StreamId[]) => void): () => void {
+  onWorkOnThreads(listener: () => void): () => void {
     this.workListeners.add(listener)
     return () => this.workListeners.delete(listener)
   }
-  private readonly workListeners = new Set<(enabled: boolean, released: readonly StreamId[]) => void>()
+  private readonly workListeners = new Set<() => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true
@@ -2049,35 +2029,13 @@ export class NetService {
     this.assertEnabled()
     const rt = this.requireEnrolled()
     const store = this.domain?.store ?? rt.streams
-    const baseAuthority: StreamAuthority =
-      this.domain?.authority ?? new NodeStreamAuthority(rt.identity, store, rt.blobs, this.clock)
+    const baseAuthority: StreamAuthority = this.domain?.authority ?? NO_STREAMS
     // A device this computer blocked reads, fetches and writes none of its Bridge streams. A device of this user's
     // list that is not connected here has none of its streams, its Spaces' included (another user's device is
     // governed by its Space membership alone).
-    // A stream whose kind is work (none is today) is not for a device that may only view threads; the
-    // class is read first, so the record-by-record check costs no query for the kinds every device reads.
-    const streamWorkOff = (stream: StreamId, peer: { node: NodeId }): boolean => {
-      const kind = store.getStream(stream)?.kind
-      if (!kind) return false
-      const own = this.domain?.privateStreams?.access(stream)
-      const access = own ? ROUTED_STREAM_ACCESS[own.kind] : STREAM_ACCESS[kind]
-      return needsWork(access) && !rt.policy.get(peer.node).work
-    }
     const blockedFor = (stream: StreamId, peer: { node: NodeId; user: UserId }): boolean =>
       !this.connectedHere(peer) ||
-      (!store.getStream(stream)?.kind.startsWith('space.') &&
-        (rt.policy.isBlocked(peer.node) || streamWorkOff(stream, peer)))
-    // A private stream is read by its computer only, while the owner's switch for other computers is on
-    // (read on every record, so turning it off is also a kill switch) and, for a terminal, the device's
-    // terminal switch is on. The authority checks the reader and "Works on threads". A bot stream stands
-    // apart from that switch: its bot level and the bot's Devices decide it (`access.open`).
-    const privateReadable = (stream: StreamId, peer: { node: NodeId }): boolean => {
-      const access = this.domain?.privateStreams?.access(stream)
-      if (!access) return true
-      if (isBotStreamKind(access.kind)) return access.open
-      if (this.config.workOnThreads === false) return false
-      return access.kind !== 'terminal' || rt.policy.get(peer.node).terminal
-    }
+      (!store.getStream(stream)?.kind.startsWith('space.') && rt.policy.isBlocked(peer.node))
     // Sessions offer editor tunnels, unless a test stands in for a build from before them.
     const offered = this.options.editorTunnel?.offer !== false
     const session = new NetSyncSession({
@@ -2098,23 +2056,17 @@ export class NetService {
           }
         : {}),
       clock: this.clock,
-      latestDeltas: (stream) => this.domain?.latestDeltas?.(stream) ?? [],
       // A request for a stream the device may not have is answered on that stream with `forbidden` and the
       // connection stays up: the same connection carries everything else the device does here.
-      isStreamBlocked: (stream, peer) =>
-        blockedFor(stream, peer) ||
-        (this.domain?.privateStreams?.access(stream) !== undefined &&
-          !(privateReadable(stream, peer) && baseAuthority.canRead(stream, peer))),
+      isStreamBlocked: blockedFor,
       authority: {
         canRead: (...args) =>
           this.v1On() &&
           !blockedFor(args[0], args[1]) &&
-          privateReadable(args[0], args[1]) &&
           baseAuthority.canRead(...args),
         canFetchBlob: (...args) =>
           this.v1On() &&
           !blockedFor(args[0], args[2]) &&
-          privateReadable(args[0], args[2]) &&
           baseAuthority.canFetchBlob(...args),
         append: (...args) => {
           this.assertEnabled()
@@ -2178,18 +2130,12 @@ export class NetService {
         )
       }
       if (error instanceof NetError) this.lastError = error.code
-      try {
-        this.domain?.onSessionClosed?.(session)
-      } catch {
-        // A domain observer cannot change how a session ends.
-      }
       this.emit()
     })
     void session.opened
       .then(
         () => {
           this.lastError = undefined
-          this.domain?.onSessionOpened?.(session)
           this.observePeer(session)
           // A session with the authority: ask it what each device is (it may have recorded some while apart).
           if (this.state && session.peer.node === this.authorityNodeNow(this.state)) void this.refreshNodeKinds()
@@ -2420,8 +2366,6 @@ export class NetService {
         // Not authenticated yet: its first read is checked against the policy.
       }
     }
-    // Its private streams are closed as well, not only unserved: nothing is kept open for a device that is blocked.
-    this.domain?.privateStreams?.close({ reader: node })
   }
   /**
    * Whether this computer serves `peer` application traffic: a device of this user's list only while connected here.
@@ -2470,7 +2414,7 @@ export class NetService {
     this.emit()
   }
   /**
-   * A device stopped being connected here: what it reads here ends now (streams, private streams), and what it
+   * A device stopped being connected here: what it reads here ends now, and what it
    * already started runs on; its next call is refused by the check itself.
    */
   private endUnconnected(node: NodeId): void {
@@ -2482,7 +2426,6 @@ export class NetService {
         // Not authenticated yet: its hello is checked against the record.
       }
     }
-    this.domain?.privateStreams?.close({ reader: node })
   }
   /**
    * Sessions of this user's list that would not be admitted now end, telling the peer why, and their dialling stops
@@ -2505,19 +2448,6 @@ export class NetService {
       }
       if (peer.user === own && !this.admitted(peer)) void session.goAway(notConnected())
     }
-  }
-  /** Tells every session that serves one of these private streams that it is over. */
-  private endPrivateServing(streams: readonly StreamId[]): void {
-    if (!streams.length) return
-    for (const session of this.sessions)
-      for (const stream of streams) {
-        try {
-          if (session.state() === 'open' && session.serves(stream))
-            void session.failServingStream(stream, 'forbidden').catch(() => {})
-        } catch {
-          // A session that is closing has nothing left to end.
-        }
-      }
   }
   /** Sessions that authenticated `node` but are not open yet do not see roster changes. */
   private closeHandshakingSessions(node: NodeId): void {
@@ -2862,17 +2792,6 @@ export class NetService {
     if (!session) throw new NetError('peer_offline')
     return session
   }
-  /** True while an open session (of `node`, when given) is being served the stream. */
-  streamSubscribed(stream: StreamId, node?: NodeId): boolean {
-    for (const session of this.sessions)
-      if (
-        session.state() === 'open' &&
-        (node === undefined || session.peer.node === node) &&
-        session.serves(stream)
-      )
-        return true
-    return false
-  }
   private async drainTasks(tasks: readonly Promise<unknown>[]): Promise<void> {
     let rejectDrain!: (error: unknown) => void
     const interrupted = new Promise<never>((_, reject) => {
@@ -2892,49 +2811,6 @@ export class NetService {
       [...this.sessions]
         .filter((session) => session.state() === 'open')
         .map((session) => session.publishRecord(stream, record))
-    )
-  }
-  /** Display-only thread deltas to sessions live-serving the stream; never stored or replayed. */
-  publishDelta(stream: StreamId, data: unknown, key?: string): void {
-    if (this.stopped || this.disabled || !this.config.enabled) return
-    for (const session of this.sessions) {
-      if (session.state() !== 'open') continue
-      try {
-        session.publishDelta(stream, data, key)
-      } catch (error) {
-        if (
-          error instanceof NetError &&
-          (NET_ERRORS[error.code].category === 'denied' ||
-            [
-              'peer_offline',
-              'cancelled',
-              'stream_unknown',
-              'meta_stale',
-              'roster_conflict',
-              'outcome_uncertain'
-            ].includes(error.code))
-        )
-          continue
-        throw error
-      }
-    }
-  }
-  /** Drops unsent deltas a durable record supersedes; best effort like `publishDelta`. */
-  discardDeltas(stream: StreamId, matches: (key: string) => boolean): void {
-    for (const session of this.sessions) {
-      try {
-        session.discardDeltas(stream, matches)
-      } catch {
-        // A closing session has nothing left to send.
-      }
-    }
-  }
-  /** Trusted local source errors never expose payloads or affect unrelated streams. */
-  async failStream(stream: StreamId, code: import('../../shared/net').NetErrorCode): Promise<void> {
-    await Promise.all(
-      [...this.sessions]
-        .filter((session) => session.state() === 'open')
-        .map((session) => session.failServingStream(stream, code))
     )
   }
   /**

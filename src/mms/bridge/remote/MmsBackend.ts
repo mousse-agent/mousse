@@ -281,7 +281,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (composer !== undefined) return mmsJson(composer)
     if (method === 'threads.create') {
       // Phones need the new thread to send its first message. The full inventory travels over
-      // the lists stream and can make this reply too large for the phone to read inline.
+      // the live lists and can make this reply too large for the phone to read inline.
       const { thread } = await this.createThread(params, caller)
       return mmsJson({ thread })
     }

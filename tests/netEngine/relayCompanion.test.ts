@@ -8,7 +8,9 @@ import { computerForbidden, translateNetError } from '../../src/mms/bridge/route
 import { engineLimits } from '../../src/mms/netEngine/limits'
 import { helloGateDeadlineMs } from '../../src/mms/netEngine/session/helloGate'
 import { Channel, fromWireError, type EngineConnection } from '../../src/mms/netEngine/session/transport'
+import { ClientView } from '../../src/mms/netEngine/session/view'
 import { EngineSessions } from '../../src/mms/netEngine/sessions'
+import { isLiveRefusal } from '../../src/shared/bridge/liveReader'
 import type { NodeId } from '../../src/shared/net'
 import { fakeLink, sayHello } from './fakeLink'
 
@@ -112,5 +114,19 @@ describe('a relay connection’s bulk companion', () => {
     const shown = translateNetError(fromWireError(answer.error), computer, 'thread.snapshot')
     expect(shown?.message).toBe(computerForbidden(computer, 'not_greeted').message)
     expect(shown?.message).not.toMatch(/refused this request/)
+  })
+
+  it('that nothing greeted ends a live view as a lost connection does, so what is kept of the thread stays and it is asked for again', async () => {
+    limits.helloDeadlineMs = 50
+    const link = owner().dial('relay')
+    const ended = () => new Promise<string>((resolve) => {
+      const on = { after: () => undefined, batch: () => undefined, notice: () => undefined, ended: (error: { code: string }) => resolve(error.code) }
+      new ClientView({ kind: 'thread', threadId: 'thread-1' }, on, () => undefined).start(link)
+    })
+    // One that waited for the hello, and one opened after nothing came.
+    for (const code of [await ended(), await ended()]) {
+      expect(code).toBe('peer_offline')
+      expect(isLiveRefusal(code)).toBe(false)
+    }
   })
 })
