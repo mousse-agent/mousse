@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { folderNotAnsweringText } from '../../src/mms/files/folderAccess'
-import { lastMessageFailure, setupFailureDetail, setupFailureFix, setupFailureReason } from '../../src/shared/setupFailure'
+import { filesInTheWay, lastMessageFailure, setupFailureDetail, setupFailureFix, setupFailureReason } from '../../src/shared/setupFailure'
 
 // What `git worktree add` prints for such a folder, as the error Mousse records.
 const gitSaid = [
@@ -65,6 +65,40 @@ describe('a folder Git refuses because another account owns it', () => {
     const old = "fatal: unsafe repository ('C:/Users/Pat/O'Brien/Repo' is owned by someone else)"
     expect(setupFailureReason(old)).toBe("Couldn't create the worktree: Git doesn't trust the project's folder.")
     expect(setupFailureFix(setupFailureDetail(old))?.path).toBe("C:/Users/Pat/O'Brien/Repo")
+  })
+})
+
+describe('files in the way of the checkout', () => {
+  // As Git prints it: the files on tab-indented lines after the error, then what to do about them.
+  const inTheWay = (files: string[], header = 'The following untracked working tree files would be overwritten by checkout:') =>
+    ['Command failed: git -C /wt checkout --force HEAD', `error: ${header}`, ...files.map((file) => `\t${file}`), 'Please move or remove them before you switch branches.', 'Aborting', ''].join('\n')
+
+  it.each([
+    ['one', ['notes.md'], ['notes.md'], 0],
+    ['as many as are named', ['1', '2', '3', '4', '5'], ['1', '2', '3', '4', '5'], 0],
+    ['one more than are named', ['1', '2', '3', '4', '5', '6'], ['1', '2', '3', '4', '5'], 1],
+    ['thousands', Array.from({ length: 5_000 }, (_, n) => `src/${n}.ts`), ['src/0.ts', 'src/1.ts', 'src/2.ts', 'src/3.ts', 'src/4.ts'], 4_995],
+    ['names that read like another failure', ['fatal: permission denied.txt', 'already exists'], ['fatal: permission denied.txt', 'already exists'], 0]
+  ])('names %s and counts the rest', (_, files, names, more) => {
+    const message = inTheWay(files)
+    expect(filesInTheWay(setupFailureDetail(message))).toEqual({ names, more })
+    // The reason also goes where the thread's own notice does not, so it names no file.
+    expect(setupFailureReason(message)).toBe("Couldn't set up this thread's worktree: files are in the way.")
+  })
+
+  it('keeps the count and the end of each name when the paths are very long', () => {
+    const detail = setupFailureDetail(inTheWay(Array.from({ length: 17 }, (_, n) => `${'deep/'.repeat(80)}file-${n}.txt`)))
+    const listed = filesInTheWay(detail)!
+    expect(listed.more).toBe(12)
+    expect(listed.names.map((name) => name.split('/').at(-1))).toEqual([0, 1, 2, 3, 4].map((n) => `file-${n}.txt`))
+    expect(detail.length).toBeLessThanOrEqual(600)
+  })
+
+  it('reads changed files the same way, and takes no other indented line for a file', () => {
+    expect(filesInTheWay(setupFailureDetail(inTheWay(['a.txt'], 'Your local changes to the following files would be overwritten by checkout:')))).toEqual({ names: ['a.txt'], more: 0 })
+    expect(filesInTheWay(setupFailureDetail(`${inTheWay(['a.txt', 'b.txt'])}fatal: could not finish`))).toEqual({ names: ['a.txt', 'b.txt'], more: 0 })
+    expect(filesInTheWay(setupFailureDetail(gitSaid))).toBeUndefined()
+    expect(filesInTheWay(undefined)).toBeUndefined()
   })
 })
 

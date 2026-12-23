@@ -9,6 +9,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done there or hand the tab back, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
+- Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
+- A thread can be deleted right after you cancel or refuse a workflow that was waiting in it. Before, you had to restart Mousse first.
 - When an agent asks you to do something in a browser tab, the request always shows. Before, it could stay hidden while many tabs were open, and the agent waited without you knowing.
 - The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there. The ones you have now keep the access they had.
 - In Devices you now ask another computer for the access you want. Someone there says yes or no, and you see the answer. You can lower your own access yourself, and only the other computer can raise it again.
@@ -18,6 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A terminal you also open on your phone gets its full width back on this computer when the phone leaves it, or when you click, scroll or type in it here. Before, it stayed as narrow as the phone until you resized the pane.
 - Starting vim in a terminal that shows on your phone and your computer at once no longer types a stray letter into it.
 - A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
+- When files are in the way of a thread's worktree, the thread names them. Sending again shows the same reason, not "Something went wrong".
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
