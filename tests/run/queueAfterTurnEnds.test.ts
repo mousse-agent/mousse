@@ -283,4 +283,68 @@ describe('the queue once a turn has ended', () => {
     await quiet()
     expect(ran).toEqual([])
   })
+
+  it.each([['typed', false], ['added with Queue', true]])('a workflow from the queue that is stopped and then cannot start lets a message %s after the Stop run', async (_how, forceQueue) => {
+    slowToEnd = true
+    const running = await runningWithQueue('a workflow from the queue', ['typed'])
+    cannotStart = true
+    await orch.stopThread(threadId, 'user')
+    expect((await orch.send('new', false, { threadId, forceQueue })).queued).toBe(true)
+    finish!.resolve()
+    await ended(running)
+    await waitFor(() => ran.length > 0 && idle(), 'the new message to run', 3_000).catch(() => undefined)
+    await quiet()
+    // Its turn lifts the hold, so the workflow is tried once more after it.
+    expect(ran).toEqual(['new', WORKFLOW])
+    expect(waiting()).toEqual([[WORKFLOW, false], ['typed', false]])
+  })
+
+  // It runs once the stop is over, lifts the hold, and goes back behind what the Stop held: that is next, not itself.
+  it('a workflow sent after a Stop that cannot start lets what the Stop held run', async () => {
+    slowToEnd = true
+    const running = await runningWithQueue('a turn from a window', ['typed'])
+    await orch.stopThread(threadId, 'user')
+    await orch.send(workflowInput, false, { threadId, forceQueue: true })
+    cannotStart = true
+    finish!.resolve()
+    await ended(running)
+    await waitFor(() => ran.length >= 3 && idle(), 'the held message to run', 3_000).catch(() => undefined)
+    await quiet()
+    expect(ran).toEqual([WORKFLOW, 'typed', WORKFLOW])
+    expect(waiting()).toEqual([[WORKFLOW, false]])
+  })
+
+  const AFTER_STOP: Record<string, () => Promise<unknown>> = {
+    typed: () => orch.send('new', false, { threadId }),
+    'sent to steer': () => orch.send('new', false, { threadId, steer: true }),
+    'added by a phone': () => phone('queue.enqueue', { content: 'new' })
+  }
+  it.each(Object.keys(AFTER_STOP))('a message %s after a Stop runs first after a restart that comes before the stopped turn has ended', async (how) => {
+    slowToEnd = true
+    const running = await runningWithQueue('a turn from a window', ['typed'])
+    await orch.stopThread(threadId, 'user')
+    await AFTER_STOP[how]!()
+    const down = orch.shutdown(5_000)
+    finish!.resolve()
+    await down
+    await ended(running)
+    expect(ran).toEqual([])
+
+    await restart()
+    await drained(['new', 'typed'])
+  })
+
+  it('a message on its way when Mousse shuts down runs first after the restart, also in a queue a Stop held', async () => {
+    await stopped('a turn from a window', ['typed'], 'the window')
+    // Its turn is still being set up.
+    vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async (_thread, _folders, signal) => {
+      await new Promise((resolve) => signal!.addEventListener('abort', resolve, { once: true }))
+      return 'aborted'
+    })
+    expect(await phone('queue.enqueue', { content: 'new' })).toMatchObject({ ok: true })
+    await waitFor(() => !idle(), 'the turn to be set up')
+
+    await restart()
+    await drained(['new', 'typed'])
+  })
 })

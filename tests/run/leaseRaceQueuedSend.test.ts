@@ -171,6 +171,24 @@ describe('a send that lost the race for the thread lease', () => {
     expect(pending.map((item) => [item.content, item.heldAfterStop])).toEqual([['HELD-OLD before the Stop', true], ['ADDED after the Stop', undefined]])
   })
 
+  it('runs a lease-race message first after a restart, before one added after the Stop and what the Stop held', async () => {
+    const thread = store.createThread('Added before the lease race')
+    orch.enqueueForThread(thread.id, 'HELD-A before the Stop')
+    queue().mutate(thread.id, holdQueueAfterStop)
+    orch.enqueueForThread(thread.id, 'ADDED-B after the Stop')
+    const lease = hold(thread.id)
+    await orch.send('LEASE-C while the job runs', false, { threadId: thread.id })
+    expect(listPendingQueue(queue().list(thread.id)).map((item) => item.content.slice(0, 7))).toEqual(['HELD-A ', 'ADDED-B', 'LEASE-C'])
+
+    await orch.shutdown(5_000)
+    orch = createOrchestrator(home, store, [adapter])
+    orch.recoverAndDrainPendingQueues()
+    orch.scheduleStartupQueueRecovery()
+    releaseExecutionLeaseHandle(lease)
+    await waitFor(() => adapter.turns.length >= 3 && listPendingQueue(queue().list(thread.id)).length === 0, 'the queue to drain', 5_000)
+    expect(prompts().map((prompt) => prompt.slice(0, 7))).toEqual(['LEASE-C', 'ADDED-B', 'HELD-A '])
+  })
+
   it('starts the threads whose lease wait began at startup up to the turn limit, one turn per thread, and runs them all', async () => {
     // Every thread has a Stop-held queue and a message that waited for the lease of the old process.
     const threads = Array.from({ length: 5 }, (_, index) => store.createThread(`Startup lease wait ${index}`))

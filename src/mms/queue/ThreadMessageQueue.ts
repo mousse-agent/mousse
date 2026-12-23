@@ -53,7 +53,7 @@ export interface EnqueueMessageInput {
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
   localSender?: true
-  /** Queued because the thread's lease was held (`QueuedMessage.waitsForLease`). */
+  /** It only waits for the thread to be free (`QueuedMessage.waitsForLease`). */
   waitsForLease?: boolean
 }
 
@@ -732,7 +732,7 @@ export function dropSteerItems(items: QueuedMessage[], ids: readonly string[]): 
 /**
  * Recover steer intents that arrived after the active turn's final steer boundary: they become pending
  * messages again and run as turns of their own. `ids` limits it to those items; a demoted item keeps its
- * origin and mode but is no longer bound to a run.
+ * origin and mode but is no longer bound to a run. One no Stop holds still runs after a restart (`waitsForLease`).
  *
  * `toFront`: the steers were sent now (Send now, a typed steer) and the turn ended before it read them, so they
  * go next: ahead of every other pending item, in their own order, behind only a paused run's continue message.
@@ -747,7 +747,7 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
       if (item.intent !== 'steer' || (item.state !== 'pending' && item.state !== 'steering') || (only && !only.has(item.id))) return item
       const { steerRunId: _steerRunId, inboxEffectId: _inboxEffectId, ...rest } = item
       demotedIds.add(item.id)
-      return { ...rest, intent: 'normal' as const, state: 'pending' as const, claim: undefined }
+      return { ...rest, intent: 'normal' as const, state: 'pending' as const, claim: undefined, ...(item.heldAfterStop ? {} : { waitsForLease: true as const }) }
     })
   )
   if (!opts?.toFront || demotedIds.size === 0) return demoted
@@ -783,7 +783,7 @@ export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedM
   })
 }
 
-/** Marks the pending items `ids` as queued behind the thread's lease (`QueuedMessage.waitsForLease`). */
+/** Marks the pending items `ids` as waiting only for the thread to be free (`QueuedMessage.waitsForLease`). */
 export function markWaitingForLease(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
   if (!items.some((item) => ids.has(item.id) && item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop && !item.waitsForLease)) return items
   return items.map((item) =>

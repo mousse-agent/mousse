@@ -12851,8 +12851,8 @@ export class OrchestratorService extends EventEmitter {
     this.endLeaseWait(threadId)
     // Already run, removed, or held by a Stop.
     if (waiting.length === 0) return
-    // What the Stop held comes after the messages that only waited for the lease, which it never held.
-    if (isQueueHeldByStop(session.queue)) this.queueAfterStop(session)
+    // What only waited for the lease was never held: it goes first, as it would have run had the lease been free.
+    if (isQueueHeldByStop(session.queue)) this.queueAfterStop(session, waiting)
     // A wait startup recovery began drains as every startup drain does, a few threads at a time.
     if (wait.startup) {
       this.queueStartupDrain(threadId)
@@ -13551,7 +13551,8 @@ export class OrchestratorService extends EventEmitter {
    */
   enqueueAndDrain(threadId: string, input: OrchestratorSendInput, source: string, sentFrom?: Thread['sentFrom']): QueuedMessage {
     this.assertQueueOpen(threadId)
-    const item = this.enqueueForThread(threadId, input, { source, sentFrom })
+    // It asks to run, so a restart into a queue a Stop holds runs it too.
+    const item = this.enqueueForThread(threadId, input, { source, sentFrom, waitsForLease: true })
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
@@ -14005,13 +14006,14 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A person's message sent while their stopped turn still ends: the messages sent since the Stop (the ones the Stop did
    * not hold) go ahead of what was queued before it, in the order they were sent. They run once the turn has ended;
-   * what the Stop held waits until a turn of the thread starts again. Best effort: out of order, a held one still waits.
+   * what the Stop held waits until a turn of the thread starts again. `first` go ahead of them all. Best effort: out of
+   * order, a held one still waits.
    */
-  private queueAfterStop(session: ThreadSession): void {
+  private queueAfterStop(session: ThreadSession, first: string[] = []): void {
     const order = (items: QueuedMessage[]): QueuedMessage[] => {
       const pending = listPendingQueue(items).filter((entry) => !entry.internal)
-      const sent = pending.filter((entry) => !entry.heldAfterStop).map((entry) => entry.id)
-      return reorderQueuedMessages(items, [...sent, ...pending.filter((entry) => entry.heldAfterStop).map((entry) => entry.id)])
+      const rank = (entry: QueuedMessage): number => entry.heldAfterStop ? 2 : first.includes(entry.id) ? 0 : 1
+      return reorderQueuedMessages(items, pending.sort((a, b) => rank(a) - rank(b)).map((entry) => entry.id))
     }
     try {
       session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, order) : order(session.queue)
@@ -16785,6 +16787,8 @@ export class OrchestratorService extends EventEmitter {
       }
       // The same for a compaction that ended in between: its drain may have run before the item was saved.
       if (heldByCompaction) this.drainQueueAfterCompaction(threadId)
+      // Sent since the Stop, which never held it: a restart before the stopped turn has ended runs it too.
+      if (this.isStopping(threadId)) this.markWaitingForLease(session, item.id)
       // A person's message sent once their Stop showed the thread stopped, while the stopped turn still ends (its
       // checkpoint): it is what they want next, so it runs as soon as that turn has ended, after what they sent since the
       // Stop and ahead of what they queued before it, which a Stop always kept.
@@ -17031,9 +17035,9 @@ export class OrchestratorService extends EventEmitter {
       this.endSwitchedProvider(session)
       this.effectWorker?.notify()
       // However the turn ended, the queue goes on: what may run is the queue's own rule (`listTurnMessages`). Here and no
-      // earlier: while admission is held the drain would see a running turn and skip. A message this turn put back asks for
-      // nothing, or one that cannot start would be tried again without end.
-      const drain = !requeued || session.drainAfterSettle
+      // earlier: while admission is held the drain would see a running turn and skip. A message this turn put back is not
+      // tried again at once when it is still the next one, or one that cannot start would be tried without end.
+      let drain = !requeued || session.drainAfterSettle
       session.drainAfterSettle = false
       try {
         // The Stop could not hold a message its turn had claimed: put back unread, it waits with the rest.
@@ -17041,6 +17045,9 @@ export class OrchestratorService extends EventEmitter {
           this.refreshSessionQueueFromDisk(session)
           this.emitQueueUpdated(session.threadId, session.queue)
         }
+        // Its claim may be given back only after this.
+        const back = opts?.queueItemId
+        if (back) drain ||= listTurnMessages(session.queue.map((item) => item.id === back && item.state === 'claimed' ? { ...item, state: 'pending' as const } : item))[0]?.id !== back
         if (drain) this.scheduleQueueDrain(session)
       } catch (error) {
         logDebug('OrchestratorService', 'post-turn queue drain failed to schedule', error, { threadId: session.threadId })
@@ -17420,7 +17427,7 @@ export class OrchestratorService extends EventEmitter {
     const setupStep = (step: TurnSetupStep): void => { this.beginSetupStep(session.threadId, turnId, step) }
     // A turn that cannot start now runs later, in its place: a claimed item goes back where it was
     // (never a replacement at the tail); anything else is queued with its run.
-    const requeueUnstarted = (behindLease = false): OrchestratorResponse => {
+    const requeueUnstarted = (): OrchestratorResponse => {
       // A phone disconnected or stopped before shutdown. Its unaccepted input must not become new work.
       if (opts?.source === 'remote' && !queueItemId && (setupStop.signal.aborted ||
           (opts.externalSignal?.aborted && !this.isShutdownAbort(opts.externalSignal.reason)))) {
@@ -17440,7 +17447,6 @@ export class OrchestratorService extends EventEmitter {
       if (queueItemId) {
         opts?.returnQueuedNotices?.()
         const released = this.releaseSessionClaim(session, queueItemId, claimOwnerToken)
-        if (released && behindLease) this.markWaitingForLease(session, released.id)
         return { message: '', actions: [], queued: true, queueItem: released ?? undefined }
       }
       // A scheduled turn keeps its model and origin on the item, so the drain that runs it later binds them;
@@ -17466,7 +17472,7 @@ export class OrchestratorService extends EventEmitter {
         ...(approvalContinuation ? { atFront: true, continuationOfRunId: continued } : {}),
         ...(internal ? { internal: true } : {}),
         ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {}),
-        ...(behindLease ? { waitsForLease: true } : {})
+        waitsForLease: true
       })
       this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
       return { message: '', actions: [], queued: true, queueItem: item }
@@ -17544,7 +17550,7 @@ export class OrchestratorService extends EventEmitter {
         }
         // If the lease is still held, queue ordinary messages or refuse bound ones.
         if (!lease) {
-          const queued = requeueUnstarted(true)
+          const queued = requeueUnstarted()
           if (queued.queueItem) this.waitForThreadLease(session.threadId, queued.queueItem.id)
           return queued
         }

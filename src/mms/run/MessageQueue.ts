@@ -393,7 +393,8 @@ export class MessageQueue {
       if (!row) return false
       const item = this.toItem(row, false)
       if (!item) return false
-      return this.transition(row, 'queued', null, waiting(item), ['dispatched', 'provider_owned'])
+      // It was about to run, so a restart into a queue a Stop holds runs it too.
+      return this.transition(row, 'queued', null, { ...waiting(item), ...(item.intent === 'steer' ? {} : { waitsForLease: true as const }) }, ['dispatched', 'provider_owned'])
     })
   }
 
