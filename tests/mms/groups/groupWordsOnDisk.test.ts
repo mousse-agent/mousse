@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { createProfileBotMemory } from '../../../src/mms/bots/memory/profileMemory'
 import { GROUP_WORDS_LOST } from '../../../src/mms/bots/store/BotStore'
 import { GroupWordsUnreadable } from '../../../src/mms/bots/store/groupWords'
@@ -690,6 +691,35 @@ describe('a stop or a vault at a bad moment', () => {
     if (stopped) return expect(await answered).toEqual({})
     await finish(f, (await start(f, again[0]!.id)).payload, 'completed', { text: ANSWER })
     expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it.each([['taken back', 'grant_revoked'], ['replaced by less', 'grant_replaced']] as const)('leaves a turn ended when what it may do was %s, though the question it had asked is lost, and answers the next mention', async (_how, endReason) => {
+    await open({ protects: false })
+    const { row, payload } = await begin()
+    ask(row.id)
+    const held = f.store.activeGrant(bot)!.manifest
+    const approve = (permissions: typeof held) => {
+      const entry = f.host.definitions.get(bot)
+      const revision = f.host.definitions.publishRevision({ ...(entry.published ?? entry.draft), permissions })
+      f.store.setPublished(bot, revision.revision!)
+      f.bots.approve(bot, botManifestDigest(revision.permissions))
+    }
+    if (endReason === 'grant_revoked') f.bots.revoke(bot)
+    else approve({ ...held, budget: { ...held.budget, maxUsd: 0.5 } })
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
+    await flush()
+    // Approved again, so nothing but how it ended keeps the turn from being asked anew.
+    if (endReason === 'grant_revoked') approve(held)
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled', endReason })
+    await f.restart()
+    expect(f.store.groupQuestion(row.id)).toBeUndefined()
+    expect(await turns().mention(asking())).toEqual({})
+    await flush()
+    expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
+    const next = turns().mention(asking('2'))
+    await flush()
+    await finish(f, (await start(f, running().id)).payload, 'completed', { text: ANSWER })
+    expect(await next).toEqual({ reply: ANSWER })
   })
 
   it('asks the bot again once at most, also when its second answer is lost too', async () => {
