@@ -174,7 +174,10 @@ describe('typing the address and code of a computer the Mousse ID links', { time
   it('typed again, here or there, it is the same', async () => {
     const { desk, attic } = await linked('twice')
     for (const [host, joiner] of [[attic, desk], [attic, desk], [desk, attic]] as const) {
+      const before = nodeOf(host, joiner)
       await pairByAddress(host, joiner)
+      // The one that typed it may hear that it is done first: a call to the entry it replaces would wait for that one.
+      await eventually(() => expect(nodeOf(host, joiner)).not.toBe(before))
       await bothWork(desk, attic)
     }
   })

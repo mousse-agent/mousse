@@ -4,6 +4,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import { accessPreset } from '../../src/shared/net/accessPresets'
 import { linkState } from '../../src/shared/netEngine/deviceState'
 import type { Channel } from '../../src/mms/netEngine/session/transport'
 import { type Fabric, eventually, type Computer } from './checks/harness'
@@ -160,6 +161,7 @@ describe('both sides know how a pairing ended', () => {
     expect(stored(one, twoOnOne)).not.toHaveProperty('stoppedUsing')
     expect(fabric.network.peersOf(one.endpoint)).toContain(two.endpoint)
     await fabric.back(two)
+    await eventually(() => expect(stored(two, oneOnTwo)).not.toHaveProperty('ways'))
     await fabric.connect(two, oneOnTwo)
     await fabric.connect(one, twoOnOne)
     await eventually(() => {
@@ -232,6 +234,26 @@ describe('both sides know how a pairing ended', () => {
     const error = await owner.dispatch('netEngine.invite', { way: 'lan' }, true).then(() => undefined, (e: Error) => e)
     expect(error?.message).toMatch(/^\S+ \S+/)
     expect(error?.message).not.toContain('_')
+  }, 60_000)
+
+  it('reads what it may do there again when the connection it was said over gives way to another', async () => {
+    const owner = await computer(fabric, 'standby-owner'),
+      caller = await computer(fabric, 'standby-caller')
+    const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
+    const level = () => (device(caller, ownerOnCaller)?.access.there as { level?: string } | undefined)?.level
+    await eventually(() => expect(level()).toBe('work'))
+    const { started } = caller.mms.netEngine as unknown as { started: { sessions: { clients: Map<NodeId, Set<unknown>> } } }
+    fabric.network.dial(caller.fake!, owner.endpoint)
+    await eventually(() => expect(started.sessions.clients.get(ownerOnCaller)?.size).toBe(2))
+    // The owner lowers it, and saying so is lost with the connection.
+    const { accessHeard } = caller.mms.netEngine as unknown as { accessHeard: { changedThere(node: NodeId): Promise<unknown> } }
+    const lost = vi.spyOn(accessHeard, 'changedThere').mockResolvedValue(undefined)
+    owner.mms.net.runtime().policy.set(callerOnOwner, accessPreset('view').fields)
+    await eventually(() => expect(lost).toHaveBeenCalled())
+    expect(level()).toBe('work')
+    fabric.network.cutNewest(caller.endpoint, owner.endpoint)
+    await eventually(() => expect(level()).toBe('view'))
+    expect(caller.mms.netEngine.online(ownerOnCaller)).toBe(true)
   }, 60_000)
 
   it('never grants or starts using anything on what a message says', async () => {

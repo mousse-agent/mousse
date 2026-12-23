@@ -35,12 +35,12 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   const page = usePage()
   const { name, node } = view
   const [picked, setPicked] = useState<{ node: string; level: AccessLevel }>()
-  // What stands in the way of the pairing itself is said between the two cards.
-  if (there.kind === 'unavailable')
-    return there.why === 'link' ? null : <Nothing words={`${name} added this computer over SSH. That lets it use this one, not the other way round.`} />
   const asked = there.ask.state !== 'none' && (
     <Asked name={name} ask={there.ask} away={there.kind === 'offline'} onEnd={() => void page.act('netEngine.access.cancel', { node })} />
   )
+  // What stands in the way of the pairing itself is said between the two cards.
+  if (there.kind === 'unavailable')
+    return there.why === 'link' ? asked || null : <Nothing words={`${name} added this computer over SSH. That lets it use this one, not the other way round.`}>{asked}</Nothing>
   if (there.kind === 'off') return <Nothing words={`No other computer can work on ${name} now. That’s turned on there.`}>{asked}</Nothing>
 
   const level = levelOf(there)

@@ -9,12 +9,11 @@ import { pairWays, type PairWay } from './pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'
 
 /** Whether this computer can use the device. */
-export type OutSide = 'on' | 'asking' | 'never'
+export type OutSide = 'on' | 'never'
 /** Whether the device can use this computer: on, turned off here (its settings are kept), or never let in. */
 export type InSide = 'on' | 'blocked' | 'never'
 
-function outSide({ ask, ...there }: NonNullable<DeviceAccess['there']>): OutSide {
-  if (ask.state === 'waiting') return 'asking'
+function outSide(there: NonNullable<DeviceAccess['there']>): OutSide {
   const level = there.kind === 'level' ? there.level : there.kind === 'offline' || there.kind === 'reading' ? there.last : undefined
   return level === 'none' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
 }

@@ -520,7 +520,8 @@ export class EngineAccess {
   private standing(node: NodeId, level: AccessPresetId): AskedStanding {
     const row = this.port.peers.serving(node)
     if (!row || row.deviceKind) return 'gone'
-    if (row.state !== 'connected' || row.revoking) return 'later'
+    // While the other one is being let in, the level is saved already and the grant is not: nothing is met yet.
+    if (row.state !== 'connected' || row.revoking || this.granting.has(node)) return 'later'
     if (!this.grants(row)) return row.source ? 'never' : 'ask'
     const policy = this.port.policy(node)
     return !policy.blocked && covers(policy, accessPreset(level).fields) ? 'met' : 'ask'

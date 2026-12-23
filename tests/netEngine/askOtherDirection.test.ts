@@ -229,8 +229,11 @@ describe('asking for the other direction of a one-way pairing', () => {
     }) as typeof caller.engine.request
     const answered = allow(caller, ask)
     await eventually(() => expect(opening).toBe(true))
+    // Nor is the request answered by then, whatever else changes there meanwhile.
+    caller.mms.netEngine.access().refresh()
     await sleep(200)
     expect(rowFor(owner, caller)?.ways).toBe('in')
+    expect(device(owner, callerOnOwner)?.access.there?.ask).toEqual({ state: 'waiting', level: 'work' })
     open()
     await answered
     await eventually(() => expect(owner.mms.netEngine.online(callerOnOwner)).toBe(true))

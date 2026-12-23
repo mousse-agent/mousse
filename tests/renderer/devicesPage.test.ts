@@ -11,6 +11,7 @@ import type { DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
 import { buildBugReportDraft } from '../../src/shared/bugReports'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
+import { useUpdateStore } from '../../src/renderer/stores/updateStore'
 import { button, choose, click, daemon, device, flush, LINK, mount, part, soon, text, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
@@ -106,6 +107,24 @@ describe('what this computer may do on the other one', () => {
     await d.change({ devices: [device({ node: 'n1', access: there(NONE, { state: 'declined', level: 'work' }) })] })
     await click(button('OK', card()))
     expect(d.called('netEngine.access.cancel')).toEqual([{ node: 'n1' }, { node: 'n1' }])
+  })
+
+  it('keeps a request that can be taken back while the pairing itself is in the way', async () => {
+    const d = show(there({ kind: 'unavailable', why: 'link' }, { state: 'waiting', level: 'work' }))
+    await page()
+    expect(text(card())).toContain('Asked for “Work on threads”.')
+    await click(button('Cancel', card()))
+    expect(d.called('netEngine.access.cancel')).toEqual([{ node: 'n1' }])
+  })
+
+  it('offers its update as before while more access is asked for', async () => {
+    const behind = { ...seen, version: '0.3.0', olderThanThis: true, update: { channel: 'stable', self: true, requests: true } }
+    daemon({ devices: [device({ node: 'n1', access: there(WORK, { state: 'waiting', level: 'full' }) })] }, {
+      'bridge.nodes': () => ({ nodes: [behind] })
+    })
+    useUpdateStore.setState({ currentVersion: '0.3.1' })
+    await page()
+    expect(button('Update')).toBeTruthy()
   })
 
   it('is shown as it is now as soon as the daemon hears it changed', async () => {

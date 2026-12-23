@@ -2958,6 +2958,8 @@ export class NetEngineService implements EngineDirectoryPort {
           console.info('[netEngine] route in use', connection.peer, route?.kind ?? 'unknown', route?.class ?? 'unknown')
           // The access exchange follows the client to the path it uses now.
           access.ensure(connection.peer)
+          // What it said over the client before this one may have changed since: read again, and shown meanwhile.
+          if (this.accessHeard.of(connection.peer)?.fresh) void this.accessThere(connection.peer).catch(() => undefined)
           // The row names the route in use, which may have changed (to the same network, say).
           this.changed()
         },
