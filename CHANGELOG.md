@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
+- Asking to use another computer no longer gets lost now and then, and after Allow the computer connects right away. Before, it could stay offline.
 - Your other computers show as connected again after Mousse restarts. Before, one that connected at just that moment could stay offline.
 - A computer of your own Mousse ID connects again by itself after it signs out and in. Before, another of your computers could keep waiting for an Allow and show it as offline.
 - When you type a folder path in New project, the box now lists the folders there, also on another computer. Tab or a click goes into one, and it tells you when a folder does not exist.

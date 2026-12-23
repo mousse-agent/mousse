@@ -772,7 +772,8 @@ export class EngineHelper {
       () => {
         connection.close('refused')
         settled?.(false)
-        if (direction === 'outbound' && !settled)
+        // Also after a single try (`served`): this computer may have started to use the other one while it ran.
+        if (direction === 'outbound')
           this.scheduleAttachRetry(conn, String(event.identity), true, retryFailures)
       }
     )
