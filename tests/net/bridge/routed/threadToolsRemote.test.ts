@@ -513,7 +513,7 @@ describe('what the other computer records of a webhook request that started the 
     expect(said(fromBot.body.runId), 'a bot\'s message').toBe(webhook)
     // A run takes a note only once its turn has started, and another thread's may start first.
     await turn.holds(next.body.runId)
-    const queued = await tool('thread_send', { threadId: id, content: 'And then this.' })
+    const queued = await tool('thread_send', { threadId: id, content: 'And then this.', queue: true })
     expect(queued.body.delivery, JSON.stringify(queued.body)).toBe('queued')
     expect(said(queued.body.runId), 'a message that waits').toBe(webhook)
     // A message kept there with no run yet, such as a note its turn ended before it read, runs as its sender's.

@@ -180,6 +180,16 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     ['the Automation manager\'s thread', 'manager', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a thread that does not exist', 'missing', { read: false, send: false, wait: false, stop: false, archive: false }]
   ]
+  // Thrown from the wait's timer, the error would reach no caller and stop the whole service.
+  it('a wait whose check that the bot still holds the tool can\'t read the database ends with that error', async () => {
+    let broken = false
+    const { call } = await world({ threads: 'all', stillHolds: () => { if (broken) throw new Error('database is closed'); return undefined } })
+    await fx!.runningRun('mine')
+    const waited = call('thread_wait', { threadId: 'mine', timeoutMs: 20_000 }).then((outcome) => outcome.text, (error: Error) => error.message)
+    broken = true
+    expect(await waited).toContain('database is closed')
+  })
+
   it.each(reach)('reaching %s', async (_name, threadId, ok) => {
     const { text, host } = await world({ threads: 'all' })
     const calls = {
@@ -270,6 +280,8 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       return
     }
     expect(host.sendToThread).toHaveBeenCalledTimes(1)
+    // Where it has to wait it goes first in the queue, and at the back only when the bot asks to queue.
+    expect(vi.mocked(host.sendToThread!).mock.calls[0]![2].joinRunning).toBe(input.args?.queue ? undefined : false)
     if (!input.steer) expect(host.steerRun).not.toHaveBeenCalled()
     expect(body.delivery).toBe('started')
     expect(body.notJoined).toBe(conflict)

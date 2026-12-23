@@ -1229,6 +1229,8 @@ export interface OrchestratorResponse {
   heldByPause?: boolean
   /** With `queued`: the send's Steer (`OrchestratorSendRequest.steer`) was applied to the queued message by the service. */
   steerApplied?: boolean
+  /** An agent's message that was to join the running reply and waits in the queue instead: why. */
+  notJoined?: string
   /**
    * With `queued`, from a computer whose Mousse takes no Steer with a send: the message went without it, and Send now on
    * it was refused, for this reason. It waits in the queue.
@@ -1328,6 +1330,11 @@ export interface QueuedMessage {
   runId?: string
   /** The paused run a resume item continues (`resume:<runId>`); its drain sends the continue turn for it. */
   continuationOfRunId?: string
+  /**
+   * An agent's message that goes ahead of what people queued or steered (SPEC §15.1), behind the agents' messages that
+   * came before it. Absent on one sent to wait its turn (`queue: true`), and once a person moved it back or rewrote it.
+   */
+  agentFirst?: true
   /** Inbox rows whose notice this item delivers (a steer that missed its turn); rebuilt when it runs. */
   inboxIds?: string[]
   /** The subagent results the item's message reports. */

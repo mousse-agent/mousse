@@ -152,7 +152,8 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       await call('thread_send', { threadId: 'target', content: 'hello' }, { toolCallId: 'mcp:send-1' })
       expect(host.sendToThread).toHaveBeenLastCalledWith('target', { content: 'hello' }, {
         clientRequestId: 'thread_send:caller:mcp:send-1',
-        actor: { kind: 'agent', threadId: 'caller', runId: runs.caller, toolCallId: 'mcp:send-1' }
+        actor: { kind: 'agent', threadId: 'caller', runId: runs.caller, toolCallId: 'mcp:send-1' },
+        joinRunning: true
       })
       // A note that joins a run keeps the key the old thread_steer used, so a steer retried across the rename, under
       // either name, is the request it was and joins the run once.
