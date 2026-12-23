@@ -54,7 +54,8 @@ const answeredInput = (input: MentionInput, { question, asker, asked }: NonNulla
 
 /** How long a mention waits for the bot's answer before the bridge moves on without one. */
 const ANSWER_WAIT_MS = 10 * 60_000
-const HALTED: ReadonlySet<string> = new Set(['paused', 'blocked', 'waiting_grant'])
+/** Not `waiting_grant`: a turn with an open card keeps the bot's one place for such turns, so a new mention would wait there. */
+const HALTED: ReadonlySet<string> = new Set(['paused', 'blocked'])
 /** How long an ended turn's answer may still come: the engine posts it up to `CHAT_REPLY_WAIT_MS` after the end. */
 const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS + 1_000
 
@@ -66,7 +67,7 @@ const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS + 1_000
  * mode (`ask`) on this computer (no other device). Its key is the mention's message ID, so a repeat is `replayed`,
  * never a second turn. The answer is what the bot writes in that turn, collected until the turn ends. Past the time
  * limit it fails with `TurnRunning`: nothing is taken from a turn that goes on, and the bridge looks again later.
- * A turn that ended without one (silent, failed, stopped) resolves with none soon after, and one that waits for its owner
+ * A turn that ended without one (silent, failed, stopped) resolves with none soon after, and one paused until its owner decides
  * fails at once with `TurnRunning`, so neither holds up the next mention. Only that turn's own public answer is taken: never another
  * channel's turn, a batched one (Group turns are never batched), a question to the owner or a service line.
  */

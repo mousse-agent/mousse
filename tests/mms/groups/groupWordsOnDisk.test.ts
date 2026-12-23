@@ -10,7 +10,7 @@ import { createProfileBotMemory } from '../../../src/mms/bots/memory/profileMemo
 import { GROUP_WORDS_LOST } from '../../../src/mms/bots/store/BotStore'
 import { GroupWordsUnreadable } from '../../../src/mms/bots/store/groupWords'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
-import { TurnUnread } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { TurnRunning, TurnUnread } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
 import type { BotTurnPayload } from '../../../src/mms/run/types'
 import { osVault } from '../../fixtures/osVault'
@@ -626,6 +626,24 @@ describe('a stop or a vault at a bad moment', () => {
     const { payload } = await start(f, running().id)
     await finish(f, payload, 'completed', { text: ANSWER })
     expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it.each([['paused', 'reconcile_failed'], ['blocked', 'bot_grant_revoked'], ['waiting_grant', 'wall']] as const)('never starts a turn anew that stopped for its owner, though its words are gone (%s)', async (status, endReason) => {
+    await open({ protects: false })
+    const { row } = await begin()
+    f.bots.service.pause(bot)
+    await flush()
+    await f.restart()
+    f.store.run('UPDATE bot_registry SET paused_reason = NULL WHERE bot_id = ?', bot)
+    f.store.run('UPDATE bot_activations SET status = ?, end_reason = ? WHERE id = ?', status, endReason, row.id)
+    expect(f.store.registry(bot)!.pausedReason).toBeNull()
+    expect(f.store.activation(row.id)).toMatchObject({ endedAt: null, wordsUnreadable: { input: 'gone' } })
+    const dispatches = f.store.dispatches(row.id).length
+    await expect(engineGroupTurns({ engine: f.bots, store: f.store, timeoutMs: 100 }).mention(asking())).rejects.toBeInstanceOf(TurnRunning)
+    await flush()
+    expect(f.store.activation(row.id)).toMatchObject({ status, endReason, endedAt: null })
+    expect(f.store.dispatches(row.id)).toHaveLength(dispatches)
+    expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
   })
 
   it('asks the bot again once at most, also when its second answer is lost too', async () => {

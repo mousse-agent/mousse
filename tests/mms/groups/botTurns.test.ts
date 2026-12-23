@@ -263,7 +263,7 @@ describe('GroupBotRunner', () => {
 })
 
 describe('a turn that stopped until its owner decides', () => {
-  it.each([['paused', 'reconcile_failed'], ['paused', 'unknown_calls'], ['blocked', null], ['waiting_grant', null]])('is not waited for (%s, %s), when it stops and when it is asked about again', async (status, endReason) => {
+  it.each([['paused', 'reconcile_failed'], ['paused', 'unknown_calls'], ['blocked', null]])('is not waited for (%s, %s), when it stops and when it is asked about again', async (status, endReason) => {
     const fake = fakeEngine()
     const turns = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never })
     const reply = turns.mention(input)
@@ -275,11 +275,11 @@ describe('a turn that stopped until its owner decides', () => {
     expect(fake.events.listenerCount('changed')).toBe(0)
   })
 
-  it('is waited for when the owner’s own Pause cut it off, as Resume goes on with it', async () => {
+  it.each([['paused', 'owner_paused', 'the owner’s own Pause cut it off, as Resume goes on with it'], ['waiting_grant', 'wall', 'it has an open card, as it keeps its place until that is answered']])('is waited for (%s, %s) when %s', async (status, endReason) => {
     const fake = fakeEngine()
     const reply = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never }).mention(input)
     await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
-    Object.assign(fake.activations.get('act-1')!, { status: 'paused', endReason: 'owner_paused' })
+    Object.assign(fake.activations.get('act-1')!, { status, endReason })
     fake.events.emit('changed', { botId: 'bot-1', activationId: 'act-1' })
     Object.assign(fake.activations.get('act-1')!, { status: 'done' })
     fake.say('act-1', 'After Resume.')
