@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
+- A computer you pair again by address and code connects right away. Before, it could show offline for a minute or more.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.
 - Two of your computers in the same Mousse ID connect through the relay again after their old pairing by hand was removed on only one of them.
@@ -78,8 +80,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
+- An agent on another of your computers can now read a thread whose link you or an agent sends it, and the thread that started it.
+- What you let another computer do on this one now stays when you pair it, add it or sign it in again. If a new pairing gives it less than it had, Devices tells you and can give it back.
 - Bots can now make pictures without you picking an image model first, with an account you already have such as Codex or OpenRouter. The limit of 20 a day is gone, and the chat shows which account made each picture.
 - Bots can now lay out a card their own way, with pictures, tables and charts.
+- When another computer's limit makes a subagent or thread you start there run in a stricter mode, the chat that started it now says so, and where to change it. A message that computer refuses now names the access it gives this one.
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A message you queued on another computer's thread no longer stays "Queued" after it was sent or removed there, and messages now show in the order you sent them.
 - A reply running on another computer now shows live, without falling behind and starting over.

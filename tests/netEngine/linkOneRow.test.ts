@@ -7,7 +7,7 @@ import type { NodeId } from '../../src/shared/net'
 import { SqliteRemoteLists } from '../../src/mms/net/store/remoteLists'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, type Computer } from './checks/harness'
-import { computer, device, fabricOf, stored } from './linkStateKit'
+import { computer, device, fabricOf, sshAdd as addOverSsh, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -25,16 +25,7 @@ describe('one row per device', () => {
   const fabric = fabricOf()
   afterAll(() => fabric.close(), 60_000)
 
-  /** Adds `to` over SSH from `from`, as its window does. */
-  async function sshAdd(from: Computer, to: Computer, host: string): Promise<{ node: NodeId }> {
-    if (!fabric.network.sshServers.has(host)) await fabric.sshServer(host, to)
-    const { routeId } = await from.dispatch('netEngine.ssh.resolve', { target: `me@${host}` }, true)
-    const { sha256 } = await from.dispatch('netEngine.ssh.probe', { routeId, host }, true)
-    await from.dispatch('netEngine.ssh.trust', { routeId, sha256, host }, true)
-    await from.dispatch('netEngine.ssh.profiles', { routeId, host, user: 'me' }, true)
-    const selector = to.mms.sshRemote()!.selectorOf(to.mms.netEngine.profileDir)
-    return from.dispatch('netEngine.ssh.connect', { routeId, target: `me@${host}`, host, user: 'me', selector }, true)
-  }
+  const sshAdd = (from: Computer, to: Computer, host: string) => addOverSsh(fabric, from, to, host)
   const loseOnce = () => {
     fabric.network.sshLose = (request) => {
       if (request.op !== 'prepare') return false

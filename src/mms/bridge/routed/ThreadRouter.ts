@@ -25,7 +25,7 @@ import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { NetService } from '../../net/NetService'
-import { placeOfComputer } from '../../refs/threadRefs'
+import { outgoingThreadId, placeOfComputer, threadRefPlacesOf } from '../../refs/threadRefs'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { ThreadRouterPort } from '../../protocol/threadRouterPort'
@@ -255,6 +255,13 @@ export class ThreadRouter implements ThreadRouterPort {
     }
   }
 
+  /** `node` and this computer, and how text sent there names a thread of this one so that it opens there. */
+  outgoing(node: string): QualifyContext {
+    const { services } = this.options
+    const places = threadRefPlacesOf(services, (id) => !services.threads.getThread(id))
+    return { node, self: this.selfNode(), threadHere: (threadId) => outgoingThreadId(places, node, threadId) }
+  }
+
   async dispatch(
     ctx: HandlerContext,
     method: string,
@@ -300,7 +307,7 @@ export class ThreadRouter implements ThreadRouterPort {
       return { result: { ok: true } }
     }
     if (!row) throw notAvailableRemotely(computer, method)
-    const context: QualifyContext = { node, self: this.selfNode(), placeOf: (id) => placeOfComputer(this.options.services, id) }
+    const context: QualifyContext = { ...this.outgoing(node), placeOf: (id) => placeOfComputer(this.options.services, id) }
     const owner = this.ownerParams(method, row, split.params, context)
     // The command line routes as it works here: a first message sent unbound, and no answer to a held chain. Only a
     // window's call carries what a window adds.

@@ -155,6 +155,44 @@ describe('remote subagents (issue #469)', () => {
     expect(mac.calls.find((call) => call.method === 'threads.setPermissionMode')!.params.mode).toBe(mode)
     expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params).not.toHaveProperty('mode')
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
+    // Only a mode that computer's limit made stricter is told, with whose limit it is and where it is changed.
+    if (mode === parentMode) {
+      expect(out.started).not.toHaveProperty('modeLimit')
+      expect(out.started.note).not.toContain('Settings → Devices')
+    } else {
+      expect(out.started).toMatchObject({ permissionMode: mode, modeLimit: { asked: parentMode, got: mode, by: 'Studio Mac', change: expect.stringContaining('Settings → Devices') } })
+      expect(out.started.note).toMatch(/not Full access: the most Studio Mac lets this computer use\. Tell the user.*on Studio Mac in Settings → Devices/)
+    }
+  })
+
+  it('a stricter mode shows on the subagent and once in the chat that started it, and again after the limit was raised and lowered', async () => {
+    const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
+    d.orch.setThreadPermissionMode(parent.id, 'full')
+    let n = 0
+    const start = async () => {
+      const title = `Tester ${++n}`
+      steps[title] = async (tools) => { out[title] = await startOnMac(tools, title) }
+      await say(title)
+      return d.orch['threadStore']!.getThread(out[title].childThreadId)!.runsOn!
+    }
+    const told = () => d.orch.getMessages(parent.id).filter((message) => message.role === 'system' && message.kind === 'warning').map((message) => message.content)
+    expect((await start()).modeLimit).toEqual({ asked: 'full', mode: 'accept_edits' })
+    await start()
+    expect(told()).toEqual(['What this thread starts on Studio Mac runs in Auto-accept edits, not Full access: the most Studio Mac lets this computer use. You can change that on Studio Mac, in Settings → Devices.'])
+    mac.limit = 'full'
+    expect(await start()).not.toHaveProperty('modeLimit')
+    expect(told()).toHaveLength(1)
+    mac.limit = 'accept_edits'
+    await start()
+    expect(told()).toHaveLength(2)
+
+    // A follow-up is held to the limit as it is then, and says so too.
+    mac.limit = 'ask'
+    mac.farRun = { status: 'completed', userMessageId: 'far-user-1' }
+    await service.pass()
+    steps['follow'] = async (tools) => { out.follow = await tools.continueSubagent({ subagent: 'Tester 1', prompt: 'Once more' }, { toolCallId: 'follow' }) as Json }
+    await say('follow')
+    expect(out.follow).toMatchObject({ status: 'started', permissionMode: 'ask', modeLimit: { asked: 'full', got: 'ask', by: 'Studio Mac' } })
   })
 
   it('work for one that is busy there is refused with what does reach it, and starts nothing in its thread here', async () => {

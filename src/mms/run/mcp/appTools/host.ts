@@ -4,6 +4,7 @@ import type { ComputerStatusKind } from '../../../../shared/netEngine/computerSt
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
+import type { DeviceModeLimit } from '../../../../shared/bridge/deviceLimit'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { BotChatSearchEntry, BotChatTranscript } from '../../../../shared/bots/personal/authority'
@@ -177,6 +178,8 @@ export type AgentRemoteThreadResult =
       title: string
       /** The mode it was set to there; null until that computer confirmed it. */
       permissionMode: PermissionMode | null
+      /** Set when that computer's limit for this one made the mode stricter than the caller's. */
+      modeLimit?: DeviceModeLimit
       model: { instanceId: string; model: string; effort?: string } | null
       /** The run the first message started there. */
       runId?: string
@@ -250,7 +253,7 @@ export interface RemoteThreadsHost {
    * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
    * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
    */
-  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; modeLimit?: DeviceModeLimit; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
