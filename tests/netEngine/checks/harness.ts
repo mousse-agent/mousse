@@ -373,7 +373,6 @@ export class Fabric {
       homeDir: home,
       repoRoot: home,
       headless: true,
-      requireOwnership: false
     })
     this.cleanups.push(
       () => {

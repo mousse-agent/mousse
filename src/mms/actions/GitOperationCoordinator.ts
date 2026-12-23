@@ -5,8 +5,7 @@ import { resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/
 import { hiddenStoreIdentity, inHiddenStore, type HiddenStore } from '../git/hiddenStore'
 import { threadSnapshotStoreAsync } from '../workspace/SnapshotWorkspace'
 import {
-  getExecutionLeasePath,
-  readLeaseOwner,
+  holdsExecutionLease,
   releaseExecutionLeaseHandle,
   waitAcquireExecutionLease,
   type ThreadLeaseHandle
@@ -24,9 +23,7 @@ export function holdsRepositoryMutation(key?: string): boolean {
 }
 
 export function assertHeldThreadLease(threadDirectory: string, lease: ThreadLeaseHandle): void {
-  if (resolve(lease.threadDir) !== resolve(threadDirectory) ||
-      resolve(lease.lockPath) !== resolve(getExecutionLeasePath(threadDirectory)) ||
-      lease.owner.pid !== process.pid || readLeaseOwner(lease.lockPath)?.token !== lease.owner.token) {
+  if (!holdsExecutionLease(threadDirectory, lease)) {
     throw new Error('The supplied execution lease does not own this task.')
   }
 }
@@ -96,7 +93,7 @@ export async function withGitMutationLocks<T>(
       const survivors = scope?.survivorsGone()
       // Processes a stopped command left keep the repository locked until they are gone, however long; never released early.
       if (survivors) {
-        // Said in the lease file, so whoever waits is told what keeps it held.
+        // Whoever waits is told what keeps it held.
         repositoryLease.retainFor(scope!.survivorPids())
         void survivors.then(() => repositoryLease.release())
       }

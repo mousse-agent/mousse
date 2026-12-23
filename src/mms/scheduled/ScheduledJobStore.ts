@@ -39,7 +39,6 @@ import {
   isOwnerLive,
   PROCESS_INSTANCE_ID
 } from '../queue/processLiveness'
-import { createLeaseToken } from '../queue/ThreadExecutionLease'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
@@ -354,7 +353,7 @@ function newRunClaim(occurrenceKey: string): ScheduledJobRunClaim {
   return {
     pid: process.pid,
     processInstanceId: PROCESS_INSTANCE_ID,
-    token: createLeaseToken(),
+    token: uuidv4(),
     claimedAt: now,
     heartbeatAt: now,
     occurrenceKey

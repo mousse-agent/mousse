@@ -523,6 +523,8 @@ export interface DelegationHost {
   deleteThread(threadId: string): void
   /** The `turn.start` payload that runs `prompt` as the child run's turn (inside the transaction). */
   buildChildTurnPayload(input: { childThreadId: string; childRunId: string; prompt: string; request: DelegationRequest }): unknown
+  /** Waits for the folder a fork of the thread reads, or rejects saying it does not answer. Never under the thread's lock. */
+  waitForForkFolder?(sourceThreadId: string): Promise<void>
   /** Pins a selected code checkpoint before the transfer is published. */
   pinForkCheckpoint?(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean>
   publishFork?(threadId: string): void
@@ -2305,9 +2307,12 @@ un_time_limits). */
    * transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
    * create its `fork` lineage and a `pending` fork transfer. A failed transaction deletes the new
    * thread and retires its pin. The checkpoint is pinned before the transfer becomes visible to the fork's first turn.
+   * Pinning reads the source's folder, so a new fork first waits for the folder outside the mutex: one that never
+   * answers fails the fork and leaves the source thread's sends free.
    */
-  forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
-    return this.mutex.withLock(input.sourceThreadId, async () => {
+  async forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
+    if (!input.sideChat && !this.replayFork(input)) await this.delegationHost?.waitForForkFolder?.(input.sourceThreadId)
+    return await this.mutex.withLock(input.sourceThreadId, async () => {
       const replayed = this.replayFork(input)
       if (replayed) {
         this.delegationHost?.publishFork?.(replayed.threadId)

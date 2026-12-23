@@ -94,6 +94,22 @@ describe('where a routed terminal starts', () => {
   }, 180_000)
 })
 
+describe('a terminal another device follows', () => {
+  it('may still be opened once it ended while its output is kept, and only through its own thread', async () => {
+    const o = await routedOwner()
+    const { spawned, t, ptyId } = await opened(o)
+    const other = o.thread('Another thread')
+    const may = (threadId: string, id = ptyId) =>
+      o.routes.admitTerminalView(o.f.callerNode, { kind: 'terminal', threadId, ptyId: id })
+    await may(t.id)
+    spawned[0]!.pty.say('bye')
+    spawned[0]!.pty.exit(0)
+    await may(t.id)
+    await expect(may(other.id)).rejects.toMatchObject({ code: 'stream_unknown' })
+    await expect(may(t.id, 'pty-never')).rejects.toMatchObject({ code: 'stream_unknown' })
+  })
+})
+
 describe('input and resizes', () => {
   it('reach every terminal of the thread, one a window of the owner opened included, and none of another thread', async () => {
     const o = await routedOwner()

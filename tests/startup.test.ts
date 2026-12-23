@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { OWNER_BUSY_EXIT_CODE } from '../src/cli/mmsRuntime'
 import { buildSystemdUnitContent, getSystemdUnitPath, systemdUnitRunsHome } from '../src/mms/startup/linuxSystemd'
 import { MACOS_LABEL, buildLaunchAgentPlist, getLaunchAgentPath, launchdAgentRunsHome } from '../src/mms/startup/macos'
 import { WINDOWS_TASK_NAME, buildSchtasksCreateArgs, buildWindowsTaskRunValue } from '../src/mms/startup/windows'
@@ -32,7 +33,7 @@ describe('linux systemd startup generation', () => {
     const content = buildSystemdUnitContent(cliPath, homeDir)
     expect(content).toContain('Description=Mousse Main Service')
     expect(content).toContain(`ExecStart=${cliPath} service run`)
-    expect(content).toContain('Restart=on-failure')
+    expect(content).toContain(`Restart=on-failure\nRestartPreventExitStatus=${OWNER_BUSY_EXIT_CODE}\n`)
     expect(content).toContain(`Environment=MOUSSE_HOME=${homeDir}`)
     expect(content).toContain('WantedBy=default.target')
   })

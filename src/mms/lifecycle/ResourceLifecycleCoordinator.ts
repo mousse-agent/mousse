@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { atomicWriteJsonSync, fsyncDirectorySync } from '../data/AtomicFs'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
+import { isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { pathsEqual } from '../profiles/pathSafety'
 import { currentLifecycleOperation } from '../../shared/resourceLifecycle'
 import type { LifecycleOperation, LifecycleOperationKind, LifecycleOperationPhase, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
@@ -30,7 +31,6 @@ export interface ResourceLifecycleHooks {
 
 const running = new Set<string>()
 const LOCATION_MARKER = '.lifecycle-location.json'
-const MOVABLE_LOCKS = ['execution.lease', 'thread-data.mut.lock']
 
 /**
  * Moves a thread's folder into the trash (the first step of its delete: `ThreadDeleter`) and back out of it, behind a
@@ -132,7 +132,7 @@ export class ResourceLifecycleCoordinator {
             this.assertRunner(current, token)
             const active = currentLifecycleOperation(current)!
             this.verifyMoveSource(current, active)
-            this.assertNoMovableLocks(active.from)
+            this.assertUnheld(active.from)
             this.store.withMutationSettlement(request.taskId, request.operationId, () => atomicWriteJsonSync(join(active.from, LOCATION_MARKER), this.marker(current, active)))
             active.phase = 'move-prepared'
             if (current.state !== 'deleting') current.state = kind === 'trash' ? 'trash-moving' : 'restore-moving'
@@ -151,7 +151,7 @@ export class ResourceLifecycleCoordinator {
             const actual = source ? active.from : active.to
             this.store.assertTaskIdentity(actual, current.taskId)
             this.assertMarker(current, active, actual)
-            this.assertNoMovableLocks(actual)
+            this.assertUnheld(actual)
             if (source) this.moveTaskFolder(active.from, active.to)
             // This update can be recovered from the exact marker if the process exits after rename.
             current.location = active.to
@@ -170,7 +170,7 @@ export class ResourceLifecycleCoordinator {
               // A previous attempt moved the folder but did not publish it. Revalidate its exact marker before moving it back.
               this.store.assertTaskIdentity(active.to, current.taskId)
               this.assertMarker(current, active, active.to)
-              this.assertNoMovableLocks(active.to)
+              this.assertUnheld(active.to)
               this.moveTaskFolder(active.to, active.from)
             }
             active.phase = 'rejected'
@@ -243,7 +243,7 @@ export class ResourceLifecycleCoordinator {
     const actual = JSON.parse(readFileSync(join(location, LOCATION_MARKER), 'utf8')) as unknown
     if (JSON.stringify(actual) !== JSON.stringify(this.marker(record, operation))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle move marker does not match the durable intent')
   }
-  private assertNoMovableLocks(location: string): void {
-    if (MOVABLE_LOCKS.some((name) => existsSync(join(location, name)))) throw new ResourceLifecycleError('busy', 'Task execution/data/queue ownership is not settled')
+  private assertUnheld(location: string): void {
+    if (isExecutionLeaseHeld(location)) throw new ResourceLifecycleError('busy', 'Something still holds the thread')
   }
 }

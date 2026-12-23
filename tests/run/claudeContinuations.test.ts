@@ -49,7 +49,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
   }
 
   /** The parent starts the Claude subagent "Builder", whose first turn starts a background shell and ends. */
-  const scene = async (options: { manager?: ThreadRuntimeManager; mcp?: boolean } = {}) => {
+  const scene = async (options: { manager?: ThreadRuntimeManager; mcp?: boolean; wakeDeadlineMs?: number } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-claude-helpers-'))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -84,6 +84,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       // setup strips every credential the launching shell has, so the account is a fake key set here.
       baseEnv: () => ({ ...process.env, ANTHROPIC_API_KEY: 'sk-ant-api03-fake-local' }),
       query: cli.query,
+      ...(options.wakeDeadlineMs ? { live: { wakeDeadlineMs: options.wakeDeadlineMs } } : {}),
       reap: async () => 'ended',
       // A test can hold the sign-in check every turn makes before it pushes its prompt.
       runAuth: vi.fn(async () => {
@@ -212,7 +213,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
     const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
     // The steer is the continuation's, not the run that ended before it.
-    const steered = s.d.orch.steerThreadOrEnqueueExternal(s.childThread, 'use pnpm')
+    const steered = s.d.orch.steerThreadOrEnqueue(s.childThread, 'use pnpm')
     expect(steered).toMatchObject({ steered: true })
     expect(s.d.orch.listQueue(s.childThread).find((item) => item.id === steered.item!.id)).toMatchObject({ intent: 'steer', steerRunId: continuation.runId })
     releaseLane()
@@ -275,6 +276,21 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
   /** The tools Mousse recorded under `runId`. */
   const toolsOf = (s: { d: { engine: { tools: { listForRun(runId: string): Array<{ tool: string }> } } } }, runId: string) =>
     s.d.engine.tools.listForRun(runId).map((invocation) => invocation.tool)
+
+  it('a finished task Claude never answers leaves its row and no words in the agent\'s name; an answer that comes later is shown', async () => {
+    const s = await scene({ wakeDeadlineMs: 50 })
+    const before = s.d.orch.getMessages(s.childThread).length
+    const added = () => s.d.orch.getMessages(s.childThread).slice(before).map((message) => (message.backgroundNotice ? `row: ${message.backgroundNotice.map((item) => item.description).join()}` : `${message.role}: ${message.content}`))
+    const completed = () => s.d.engine.listRuns(s.childThread).filter((run) => run.status === 'completed').length
+    const runs = completed()
+    s.cli.last.emit(notification('build-1'))
+    await waitFor(() => completed() === runs + 1, 'the unanswered turn')
+    expect(added()).toEqual(['row: task build-1'])
+    expect(s.service.hasBackgroundWork(s.childThread)).toBe(false)
+    s.cli.last.emit(textDelta('The build passed.'), resultFrame({ text: 'The build passed.', origin: 'task-notification' }))
+    await waitFor(() => completed() === runs + 2, 'the late answer')
+    expect(added()).toEqual(['row: task build-1', 'row: task build-1', 'assistant: The build passed.'])
+  }, 30_000)
 
   it('a turn Claude starts carries on the run whose task it reports on, whichever ran in the thread since', async () => {
     const s = await scene()

@@ -53,7 +53,7 @@ import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../mms/protocol/types'
 import { attachedFilesIn, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { QUEUE_DRAFT_MOVED_NOTICE, sameQueuedSend, useThreadQueue, type RecoveredQueueDraft } from '../hooks/useThreadQueue'
 import { turnTakesSteer, withPendingSteers } from '../lib/pendingSteers'
-import { nextSteerableQueueItem } from '../lib/queuedContent'
+import { nextSteerableQueueItem, type SendingQueueItem } from '../lib/queuedContent'
 import { lostImagesLine, restoreQueuedDraft } from '../lib/queuedDraftRecovery'
 import { historyTokens as historyTokensOf } from '../lib/promptCache'
 import { cachedContextUsage, contextUsageKey, rememberContextUsage } from '../lib/threadContextUsage'
@@ -130,7 +130,7 @@ import { ThreadStartedByBar } from './ThreadStartedByBar'
 import { ThreadModeBar } from './ThreadModeBar'
 import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
-import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
+import { isOutcomeUncertain, nextChanceOn, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
 import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
@@ -769,13 +769,38 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [preparingSends, setPreparingSends] = useState<ReadonlySet<string>>(preparingSendsRef.current)
   const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
   useEffect(() => { setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
-  const [optimisticQueueItems, setOptimisticQueueItems] = useState<QueuedMessage[]>([])
+  const [optimisticQueueItems, setOptimisticQueueItems] = useState<SendingQueueItem[]>([])
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
   const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void; steerPreviewId?: string | null }>())
+  // Sends the person took away here before their computer answered, by request id, each with what gives that id up. One
+  // its queue lists after all is taken out there too, so it never runs beside the copy they sent again.
+  const withdrawnSends = useRef(new Map<string, () => void>())
+  const takingOut = useRef(new Map<string, Promise<void>>())
+  /** Takes a withdrawn send out of its computer's queue. Rejects while that computer has not said it is out. */
+  const takeOutThere = useCallback((threadId: string, itemId: string, requestId: string | undefined): Promise<void> => {
+    const giveUpId = requestId && withdrawnSends.current.get(requestId)
+    if (!giveUpId) return Promise.resolve()
+    const underWay = takingOut.current.get(requestId)
+    if (underWay) return underWay
+    const removal = window.mousse.queue.remove(threadId, itemId).then(() => {
+      withdrawnSends.current.delete(requestId)
+      // A computer answers a send it already took with that send, removed or not: the same text is now a new message.
+      giveUpId()
+    }, (error) => {
+      const code = errorCodeOf(error)
+      // It started there first. The same text sent again is answered with that run.
+      if (code === 'item_started' || code === 'queue_item_not_found') { withdrawnSends.current.delete(requestId); return }
+      giveUpId()
+      throw error
+    }).finally(() => takingOut.current.delete(requestId))
+    takingOut.current.set(requestId, removal)
+    return removal
+  }, [])
   const onQueueObserved = useCallback((id: string, items: QueuedMessage[], previous: readonly QueuedMessage[]) => {
     if (pane.getState().profileId !== profileId) return
     for (const item of items) {
+      takeOutThere(id, item.id, item.clientRequestId).catch(() => undefined)
       const sent = item.clientRequestId && sendsAwaitingQueue.current.get(item.clientRequestId)
       if (sent && sent.threadId === id) {
         sent.observed = true
@@ -804,7 +829,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     for (const preview of previews) {
       if (!remaining.has(preview)) state.dropMessage(id, preview.id)
     }
-  }, [pane, profileId])
+  }, [pane, profileId, takeOutThere])
   // A compaction the person started is running: a message sent now waits in the queue until it ends.
   const compactionRunning = useMemo(
     () => messages.some((message) => message.kind === 'context_compaction' && message.streaming === true && message.compaction?.manual === true),
@@ -1484,24 +1509,59 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       let signature = ''
       let requestId = ''
+      let pendingQueue: { threadId: string; observed: boolean; onObserved: () => void; steerPreviewId: string | null } | undefined
+      const node = parseQualifiedId(targetThreadId ?? '')?.node
+      // A queued copy is never locked for as long as its computer stays silent: after a moment it says so, and the person
+      // can remove it or take its text back. Its answer, when it comes, then changes nothing here.
+      let letGo: 'removed' | 'back' | undefined
+      const offerBack = () => {
+        const leave = (how: typeof letGo) => () => {
+          if (letGo) return
+          letGo = how
+          withdrawnSends.current.set(requestId, () => sendIds.current.settle(signature, requestId, 'refused'))
+          // Its text sent again goes with the same id, so a computer that has it does not run it twice. After a Remove the
+          // same words are a new message.
+          if (how === 'back') sendIds.current.replied(requestId)
+          else sendIds.current.settle(signature, requestId, 'refused')
+          setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
+          setSendError(null)
+          if (how !== 'back') return
+          if (onUnsent) onUnsent()
+          else setInput((current) => current || extractChatReferences(content).text)
+        }
+        const unanswered = { computer: node ? computerName(node as NodeId) : 'Mousse', remove: leave('removed'), takeBack: leave('back') }
+        setOptimisticQueueItems((current) => current.map((item) => (item.id === optimisticQueueId ? { ...item, unanswered } : item)))
+      }
+      let unansweredTimer: number | undefined
       try {
         // Keep retry identities across navigation without retaining message/image bodies. The message is sent even if
         // its thread was left meanwhile: it is already shown there.
         signature = steerTarget?.retry?.signature ?? await sendSignature(profileId, targetThreadId, content, mode, images, request.steer, routed?.files)
-        const retry = steerTarget?.retry ?? sendIds.current.retry(signature)
+        let retry = steerTarget?.retry ?? sendIds.current.retry(signature)
+        // Its earlier copy is being taken out of that computer's queue: once it is out, this is a new message.
+        const removal = retry && takingOut.current.get(retry.id)
+        if (removal) {
+          await removal.catch(() => undefined)
+          retry = sendIds.current.retry(signature)
+        }
         if (request.steer && retry) request.steerRunId = retry.context
         // The service's retry key: a send that may have arrived lends its id to the same message sent again.
         requestId = sendIds.current.begin(signature, request.steerRunId, retry)
         const sentId = requestId
         // While a send again after a reconnect is on its way: the service took it (`sendWhileReconnecting`).
         let admittedAgain: (() => void) | undefined
-        const pendingQueue = targetThreadId ? {
+        pendingQueue = targetThreadId ? {
           threadId: targetThreadId, observed: false, onObserved: () => { admit(); admittedAgain?.() },
           steerPreviewId: steeringNow ? optimisticMessageId : null
         } : undefined
         if (pendingQueue) sendsAwaitingQueue.current.set(sentId, pendingQueue)
-        // The daemon's item carries the same id: whichever arrives first, the queue shows one.
-        if (optimisticQueueId) setOptimisticQueueItems((current) => current.map((item) => item.id === optimisticQueueId ? { ...item, clientRequestId: sentId } : item))
+        withdrawnSends.current.delete(sentId)
+        // The daemon's item carries the same id: whichever arrives first, the queue shows one. So does an earlier copy of
+        // this send that was never answered.
+        if (optimisticQueueId) {
+          setOptimisticQueueItems((current) => current.flatMap((item) => item.id === optimisticQueueId ? [{ ...item, clientRequestId: sentId }] : item.clientRequestId === sentId ? [] : [item]))
+          unansweredTimer = window.setTimeout(offerBack, SEND_UNANSWERED_MS)
+        }
         if (targetThreadId && !await waitForThreadModelSave(profileId, targetThreadId)) {
           throw new Error("Couldn't save the selected model. Try sending again.")
         }
@@ -1520,7 +1580,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             setReconnectingSends((current) => current.filter((entry) => entry.id !== sentId))
             useAppStore.getState().releaseSendAwaitingReconnect(sentId)
           },
-          mayResend: () => pane.getState().profileId === profileId,
+          mayResend: () => !letGo && pane.getState().profileId === profileId,
           // Its saved prompt in the transcript, or its row in the queue.
           admitted: (onAdmitted) => {
             admittedAgain = onAdmitted
@@ -1534,8 +1594,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             }
           }
         }).finally(() => sendIds.current.replied(sentId))
-        if (result.error && result.requestAcknowledged === false) throw result.error
+        // A queued message whose connection was lost shows nowhere yet: it is asked about, as one not confirmed.
+        if (result.error && (result.requestAcknowledged === false || (optimisticQueueId && result.error.code === 'workspace_connection_lost'))) throw result.error
         admit()
+        if (letGo) {
+          if (result.queued && result.queueItem) takeOutThere(result.queueItem.threadId, result.queueItem.id, sentId).catch(() => undefined)
+          return letGo === 'back' ? 'uncertain' : true
+        }
         sendIds.current.settle(signature, requestId, 'answered')
         if (pane.getState().profileId !== profileId) return
         // A computer whose Mousse takes no Steer with a send took the message alone, then was asked to send it now: said
@@ -1563,16 +1628,53 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       } catch (error) {
         // A send the service refused ran nothing: the same text sent again is a new message. One with no
         // answer (a timeout, another computer that did not confirm) keeps its id, so sending it again replays it.
-        const observed = sendsAwaitingQueue.current.get(requestId)?.observed
-        const uncertain = isOutcomeUncertain(error)
+        const observed = pendingQueue?.observed
+        const uncertain = isOutcomeUncertain(error) || errorCodeOf(error) === 'workspace_connection_lost'
         sendIds.current.settle(signature, requestId, observed ? 'arrived' : uncertain ? 'unknown' : 'refused')
         if (pane.getState().profileId !== profileId) return
+        // A computer that could not be read is asked again until it answers, whatever thread is shown, so a message never
+        // stays on its way for good. Only while this is still the send to settle, or one still to take out there.
+        const unsettled = () => pane.getState().profileId === profileId &&
+          (letGo ? withdrawnSends.current.has(requestId) : sendIds.current.retry(signature)?.id === requestId)
+        const askWhatBecameOfIt = (thread: string) => settleUncertainSend({
+          // Read again in view only: a thread the person left is never brought back to the screen.
+          refresh: () => stillVisible() ? window.mousse.threads.select(thread) : Promise.resolve(),
+          again: async (attempt) => {
+            if (unsettled()) await nextChanceOn(node, attempt)
+            return unsettled()
+          },
+          arrived: async () => {
+            // A queued message still waits in the queue; the update that lists it may have been lost with the answer.
+            if (optimisticQueueId) {
+              const item = (await window.mousse.queue.list(thread)).find((entry) => entry.clientRequestId === requestId)
+              if (item && letGo) await takeOutThere(thread, item.id, requestId)
+              else if (item) keepAnsweredItem(images?.length ? { ...item, images } : item)
+              if (item) return true
+            }
+            // Files are named by that computer, so a message with the same words says nothing of a send with files.
+            if (!request.steer && !optimisticQueueId && !routed && stillVisible() && pane.getState().messages.some((message) =>
+              message.role === 'user' && !message.id.startsWith('optimistic:') && !seenBefore.has(message.id) && sameSentMessage(shown, message.content))) return true
+            // Not shown: a steer may be read already, a queued one may have started its turn, and the thread may not be
+            // the one in view. Whether it was taken is asked by its request id.
+            return sendAccepted(thread, requestId)
+          },
+          dropOptimistic: () => {
+            if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
+            if (optimisticMessageId) pane.getState().dropMessage(thread, optimisticMessageId)
+          }
+        }).then((outcome) => {
+          if (letGo) withdrawnSends.current.delete(requestId)
+          return outcome
+        })
+        if (letGo && uncertain && targetThreadId) void askWhatBecameOfIt(targetThreadId)
+        // Its files came back with its text.
+        if (letGo) return letGo === 'back' ? 'uncertain' : true
         if (observed) return true
         // Cancelled while it waited for the window to reconnect: nothing was sent, and nothing is said.
         const cancelled = isSendCancelled(error)
         const refusal = boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error)
         if (reportUnsent && !uncertain && !cancelled) reportUnsent(refusal)
-        if (!stillVisible()) {
+        if (!stillVisible() && !(uncertain && targetThreadId)) {
           if (uncertain) return 'uncertain' as const
           // Waited for a reconnect while another thread was open: its draft comes back there, and that is said here.
           if (reconnectGaveUp(error)) {
@@ -1583,7 +1685,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
           return false
         }
-        if (!reportUnsent && !cancelled) setSendError(refusal, error)
+        // Said already: the thread's own notice has the reason and Retry (`SetupFailureNotice`), and a Stop was the person's.
+        const known = ['folder_not_answering', 'thread_stopped'].includes(String(errorCodeOf(error)))
+        if (!reportUnsent && !cancelled && !known && stillVisible()) setSendError(refusal, error)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
         // another computer that computer's default mode and this device's limit too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
@@ -1595,53 +1699,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           if (node) void readComputerModels(node as NodeId).catch(() => undefined)
         }
         const changes = pendingChangesDetails(error)
-        setSendChanges(changes ? { line: sendErrorLine(error), message: errorText(error), details: changes } : null)
+        if (stillVisible()) setSendChanges(changes ? { line: sendErrorLine(error), message: errorText(error), details: changes } : null)
         if (uncertain && targetThreadId) {
           // No answer came (another computer did not confirm, or the reply timed out): the message may be there. Keep what is shown, read the thread again,
           // and only then say whether it arrived. Sending the same text again replays this request, so it cannot run twice.
-          const thread = targetThreadId
-          // Another computer that could not be read is asked again when it is back, so a message it never got does not
-          // stay in the transcript, and its text and files come back. Only while this is still the send to settle.
-          const node = parseQualifiedId(thread)?.node
-          const unsettled = () => pane.getState().profileId === profileId && sendIds.current.retry(signature)?.id === requestId
-          void settleUncertainSend({
-            // Read again in view only: a thread the person left is never brought back to the screen.
-            refresh: () => stillVisible() ? window.mousse.threads.select(thread) : Promise.resolve(),
-            ...(node ? { again: async (attempt: number) => unsettled() && await nextChanceOn(node, attempt) && unsettled() } : {}),
-            arrived: async () => {
-              // A steer can leave the queue before this window sees it. Admission is still in the send receipt.
-              if (request.steer) {
-                const { accepted } = await window.mousse.platformRequest.request<{ accepted: boolean }>(
-                  'orchestrator.sendAccepted', { threadId: thread, clientRequestId: requestId }
-                )
-                return accepted
-              }
-              // A queued message still waits in the queue; one gone from it may have started a turn there, so its
-              // admission is asked by its request id before it is called missing.
-              if (optimisticQueueId) {
-                if ((await window.mousse.queue.list(thread)).some((item) => item.clientRequestId === requestId)) return true
-                if (!node) return false
-                const { accepted } = await window.mousse.platformRequest.request<{ accepted: boolean }>(
-                  'orchestrator.sendAccepted', { threadId: thread, clientRequestId: requestId }
-                )
-                return accepted
-              }
-              // Files are named by that computer: whether this send arrived is asked by its request id, never told from
-              // another message with the same words. So is a send whose thread is no longer the one in view.
-              if (routed || !stillVisible()) {
-                const { accepted } = await window.mousse.platformRequest.request<{ accepted: boolean }>(
-                  'orchestrator.sendAccepted', { threadId: thread, clientRequestId: requestId }
-                )
-                return accepted
-              }
-              return pane.getState().messages.some((message) =>
-                message.role === 'user' && !message.id.startsWith('optimistic:') && !seenBefore.has(message.id) && sameSentMessage(shown, message.content))
-            },
-            dropOptimistic: () => {
-              if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
-              if (optimisticMessageId) pane.getState().dropMessage(targetThreadId, optimisticMessageId)
-            }
-          }).then((outcome) => {
+          if (optimisticQueueId) offerBack()
+          void askWhatBecameOfIt(targetThreadId).then((outcome) => {
+            if (letGo) return
             // It arrived: the same text sent later is a new message, not a repeat of this one.
             sendIds.current.settle(signature, requestId, outcome === 'arrived' ? 'arrived' : 'unknown')
             // It did not arrive while the person was in another thread: its text and files wait in that thread's composer.
@@ -1658,10 +1722,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               if (onUnsent) onUnsent()
               else setInput((current) => current || extractChatReferences(content).text)
             } else if (outcome === 'arrived') setSendError(null)
-            // Asked again until the tries ran out, and still nothing known: said, and nothing is taken back.
-            else if (outcome === 'unknown' && node && stillThisSend && !reportUnsent) {
-              setSendError(`${sendErrorLine(error)} Couldn’t check whether it arrived: look at the thread before sending it again.`, error)
-            }
           })
           return 'uncertain' as const
         }
@@ -1672,13 +1732,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (optimisticMessageId) pane.getState().dropMessage(targetThreadId, optimisticMessageId)
         return false
       } finally {
-        sendsAwaitingQueue.current.delete(requestId)
+        window.clearTimeout(unansweredTimer)
+        // The same message sent again meanwhile has its own entry under this id.
+        if (sendsAwaitingQueue.current.get(requestId) === pendingQueue) sendsAwaitingQueue.current.delete(requestId)
         finishPrompt?.()
         stopWatchingStart?.()
         stopWatchingAdmission?.()
       }
     },
-    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, keepAnsweredItem, pane]
+    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, keepAnsweredItem, pane, computerName, takeOutThere]
   )
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
@@ -2299,7 +2361,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         setSendError(STEER_UNCONFIRMED)
         if (steerThread) {
           void settleUncertainSend({
-            refresh: () => window.mousse.threads.select(steerThread),
+            // Read again in view only: a thread the person left is never brought back to the screen.
+            refresh: async () => {
+              if (!stillVisible()) throw new Error('The thread was left.')
+              await window.mousse.threads.select(steerThread)
+            },
+            again: async (attempt) => {
+              await nextChanceOn(parseQualifiedId(steerThread)?.node, attempt)
+              return pane.getState().profileId === profileId
+            },
             arrived: async () =>
               pane.getState().messages.some((message) => message.role === 'user' && !message.id.startsWith('optimistic:') && !seenBefore.has(message.id) && message.content.trim() === sentTrimmed) ||
               (await window.mousse.queue.list(steerThread)).some((item) => item.content.trim() === sentTrimmed),

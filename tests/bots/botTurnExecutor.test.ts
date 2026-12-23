@@ -251,7 +251,7 @@ describe('ordinary sends to bot threads', () => {
   })
 
   it('protocol steer without a run id, and Retry, are refused; nothing is steered into a bot turn', () => {
-    expect(() => orch.steerThreadOrEnqueueExternal('bot-thread', 'nudge')).toThrow(expect.objectContaining(readOnly))
+    expect(() => orch.steerThreadOrEnqueue('bot-thread', 'nudge')).toThrow(expect.objectContaining(readOnly))
     expect(orch.steerThread('bot-thread', 'wake notice')).toBe(false)
     expect(() => orch.retryLastConnection('bot-thread')).toThrow(expect.objectContaining(readOnly))
     expect(runTurn).not.toHaveBeenCalled()

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { forgetRepositoryFacts } from '../git/repositoryFacts'
-import { heartbeatExecutionLease, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../queue/ThreadExecutionLease'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../queue/ThreadExecutionLease'
 import type { OwnedWorkBarrier } from '../execution/OwnedWorkBarrier'
 import { threadScope } from '../execution/workScope'
 import { ThreadWorkspaceManager } from './ThreadWorkspaceManager'
@@ -59,8 +59,6 @@ export function prepareThreadWorkspace(input: { threadId: string; threadDirector
   const stop = new AbortController()
   const signal = lifecycle ? AbortSignal.any([lifecycle.signal, stop.signal]) : stop.signal
   const work = async () => {
-    const heartbeat = setInterval(() => heartbeatExecutionLease(lease), 10_000)
-    heartbeat.unref()
     try {
       const current = manager.load()
       if (current && !(current.prepared && current.lifecycle === 'provisioning')) return
@@ -75,7 +73,6 @@ export function prepareThreadWorkspace(input: { threadId: string; threadDirector
     } catch (error) {
       console.warn('[worktree-prep] the worktree is made at Send instead', { threadId: input.threadId, error: error instanceof Error ? error.message.split('\n')[0] : String(error) })
     } finally {
-      clearInterval(heartbeat)
       releaseExecutionLeaseHandle(lease)
       running.delete(key)
     }

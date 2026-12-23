@@ -206,7 +206,7 @@ What does need its own version is anything **another build can see**: older or n
 
 | Contract | Covers |
 |---|---|
-| `daemonProtocol`, `daemonOwnerLease` | Clients talking to the daemon, and the daemon's lease file |
+| `daemonProtocol`, `daemonOwnerLease` | Clients talking to the daemon, and the daemon's record in the home folder |
 | `netProtocol`, `netEnvelope` | Mousse Net between installations |
 | `runDatabase` | The Run Engine database schema |
 | `mousseConf`, `installation`, `profile` | Saved configuration and profile layout |

@@ -1,87 +1,77 @@
 /**
- * Single authoritative MMS owner lease under canonical MOUSSE_HOME.
- * Exclusive create (O_EXCL / wx) is the ownership primitive.
- * Separate from readiness/runtime metadata (mms.runtime.json).
+ * One Mousse service runs per home folder, and the operating system enforces it: the service holds a lock on
+ * `mms.lock` for as long as it lives, and the system lets go of it when the process ends, however it ends. A service
+ * can lose the lock while it runs (see `OsLock`), and one from an older build never took it, so a home where somebody
+ * still answers is taken too.
+ *
+ * `mms.owner.json` next to it only says where to find that service. The service that holds the lock is the only one to
+ * write or remove it. Whoever looks for the service reads it and connects; it never removes it and never takes the lock.
  */
 
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  ftruncateSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  unlinkSync,
-  writeSync
-} from 'fs'
-import { dirname, join, resolve } from 'path'
+import { mkdirSync, readFileSync, unlinkSync } from 'fs'
+import { join, resolve } from 'path'
 import { randomBytes } from 'crypto'
-import {
-  getFileAgeMs,
-  isOwnerLive,
-  PROCESS_INSTANCE_ID
-} from '../queue/processLiveness'
+import { createConnection } from 'net'
+import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { logInfo } from '../log/diag'
+import { resolveLocalEndpoint } from '../protocol/endpoint'
+import { isProcessAlive } from '../queue/processLiveness'
 
 export const MMS_OWNER_FILENAME = 'mms.owner.json'
-/** Placeholder protocol version for future RPC (Phase 2+). */
-export const MMS_OWNER_PROTOCOL_VERSION = 1
+export const MMS_LOCK_FILENAME = 'mms.lock'
+export const MMS_OWNER_PROTOCOL_VERSION = 2
 
-/** Recent empty/corrupt owner files are held (publication race). */
-export const OWNER_PUBLICATION_GRACE_MS = 2_000
-/** Corrupt/unreadable owner may be reclaimed only after this age. */
-export const OWNER_CORRUPT_STALE_MS = 30_000
+/**
+ * How long a starting service waits for a home that is held while nobody answers on it: by a service that shuts down,
+ * or by one that starts too and will answer soon. A service asked to stop ends within 8 seconds
+ * (`DAEMON_EXIT_DEADLINE_MS`, and its watchdog's three more).
+ */
+export const OWNER_LOCK_WAIT_MS = 10_000
+const OWNER_LOCK_RETRY_MS = 50
 
 export type MmsOwnerKind = 'daemon' | 'gui' | 'cli' | 'test'
 
 export interface MmsOwnerRecord {
   pid: number
-  processInstanceId: string
+  /** What a client shows to connect, and what a stop request names. */
   token: string
   home: string
   acquiredAt: string
-  heartbeatAt: string
   kind: MmsOwnerKind
   version?: string
   build?: string
   protocolVersion: number
-  /** Future RPC endpoint placeholder. */
+  /** Where the service listens, and since when. Unset while it still starts. */
   endpoint?: string
+  readyAt?: string
 }
 
 export interface MmsOwnerHandle {
-  home: string
-  lockPath: string
-  owner: MmsOwnerRecord
-  release: () => boolean
-  heartbeat: () => boolean
-  /** Exact-token in-place endpoint publish after listen succeeds. */
-  setEndpoint: (endpoint: string) => boolean
+  readonly home: string
+  readonly owner: MmsOwnerRecord
+  /** Writes where the service listens: from now on it can be found. */
+  setEndpoint(endpoint: string): void
+  /** Removes the record and lets the next service in. */
+  release(): void
 }
 
+/** Another service holds the home. */
 export class MmsOwnerBusyError extends Error {
-  readonly owner: MmsOwnerRecord | null
-  readonly heldUnreadable: boolean
-  constructor(
-    message: string,
-    owner: MmsOwnerRecord | null = null,
-    heldUnreadable = false
-  ) {
-    super(message)
+  constructor(home: string) {
+    super(formatOwnerBusyMessage(home))
     this.name = 'MmsOwnerBusyError'
-    this.owner = owner
-    this.heldUnreadable = heldUnreadable
   }
+}
+
+export function formatOwnerBusyMessage(home: string): string {
+  const owner = readOwnerRecord(home)
+  // Without a record `service stop` does not find it: its address is all there is to go by.
+  if (!owner) return `Another Mousse service (at ${resolveLocalEndpoint(home).path}, without a record) already runs this home folder. End its process before starting another one.`
+  return `Another Mousse service (pid ${owner.pid}${owner.version ? `, version ${owner.version}` : ''}) already runs this home folder. Stop it before starting another one.`
 }
 
 export function canonicalizeHome(homeDir: string): string {
-  try {
-    return resolve(homeDir)
-  } catch {
-    return homeDir
-  }
+  return resolve(homeDir)
 }
 
 export function getMmsOwnerPath(homeDir: string): string {
@@ -93,376 +83,127 @@ export function createOwnerToken(): string {
   return randomBytes(32).toString('hex')
 }
 
-export function mayReclaimUnreadableOwner(path: string, nowMs = Date.now()): boolean {
-  const age = getFileAgeMs(path, nowMs)
-  if (age == null) return false
-  if (age < OWNER_PUBLICATION_GRACE_MS) return false
-  return age >= OWNER_CORRUPT_STALE_MS
-}
-
-function parseOwnerRecord(raw: unknown): MmsOwnerRecord | null {
-  if (!raw || typeof raw !== 'object') return null
-  const r = raw as Partial<MmsOwnerRecord>
-  if (
-    typeof r.pid !== 'number' ||
-    !Number.isInteger(r.pid) ||
-    typeof r.processInstanceId !== 'string' ||
-    typeof r.token !== 'string' ||
-    !r.token ||
-    typeof r.home !== 'string' ||
-    typeof r.acquiredAt !== 'string' ||
-    typeof r.heartbeatAt !== 'string' ||
-    (r.kind !== 'daemon' &&
-      r.kind !== 'gui' &&
-      r.kind !== 'cli' &&
-      r.kind !== 'test') ||
-    typeof r.protocolVersion !== 'number'
-  ) {
-    return null
-  }
-  return {
-    pid: r.pid,
-    processInstanceId: r.processInstanceId,
-    token: r.token,
-    home: canonicalizeHome(r.home),
-    acquiredAt: r.acquiredAt,
-    heartbeatAt: r.heartbeatAt,
-    kind: r.kind,
-    version: typeof r.version === 'string' ? r.version : undefined,
-    build: typeof r.build === 'string' ? r.build : undefined,
-    protocolVersion: r.protocolVersion,
-    endpoint: typeof r.endpoint === 'string' ? r.endpoint : undefined
-  }
-}
-
-export type OwnerFileInspection =
-  | { kind: 'missing' }
-  | { kind: 'valid'; record: MmsOwnerRecord }
-  | { kind: 'unreadable'; ageMs: number | null }
-
-export function inspectOwnerFile(homeDir: string): OwnerFileInspection {
-  const path = getMmsOwnerPath(homeDir)
-  if (!existsSync(path)) return { kind: 'missing' }
-  try {
-    const raw = readFileSync(path, 'utf-8').trim()
-    if (!raw) return { kind: 'unreadable', ageMs: getFileAgeMs(path) }
-    const record = parseOwnerRecord(JSON.parse(raw))
-    if (!record) return { kind: 'unreadable', ageMs: getFileAgeMs(path) }
-    return { kind: 'valid', record }
-  } catch {
-    return { kind: 'unreadable', ageMs: getFileAgeMs(path) }
-  }
-}
-
-export function readOwnerRecord(homeDir: string): MmsOwnerRecord | null {
-  const inspection = inspectOwnerFile(homeDir)
-  return inspection.kind === 'valid' ? inspection.record : null
-}
-
-export function isOwnerRecordLive(record: MmsOwnerRecord): boolean {
-  return isOwnerLive({
-    pid: record.pid,
-    processInstanceId: record.processInstanceId
-  })
-}
-
-function tryReclaimStaleOwner(path: string): boolean {
-  if (!existsSync(path)) return true
-  try {
-    const raw = readFileSync(path, 'utf-8').trim()
-    if (!raw) {
-      if (!mayReclaimUnreadableOwner(path)) return false
-      unlinkSync(path)
-      return true
-    }
-    const record = parseOwnerRecord(JSON.parse(raw))
-    if (!record) {
-      if (!mayReclaimUnreadableOwner(path)) return false
-      unlinkSync(path)
-      return true
-    }
-    if (isOwnerRecordLive(record)) return false
-    const still = parseOwnerRecord(JSON.parse(readFileSync(path, 'utf-8')))
-    if (!still || still.token !== record.token) return false
-    if (isOwnerRecordLive(still)) return false
-    unlinkSync(path)
-    return true
-  } catch {
-    if (mayReclaimUnreadableOwner(path)) {
-      try {
-        unlinkSync(path)
-        return true
-      } catch {
-        return false
-      }
-    }
-    return false
-  }
-}
-
 /**
- * Acquire exclusive MMS owner lease for this process.
- * Must be called before writable MousseMainService initialization.
+ * Takes the home for this process, before anything in it is written: it is free once the lock is ours and nobody answers
+ * on its endpoint. Throws `MmsOwnerBusyError` as soon as somebody answers there, and when the home is still held after
+ * a short wait: whoever starts a service in place of another waits for that one to leave first.
  */
-export function tryAcquireMmsOwnerLease(
+export async function acquireMmsOwnerLease(
   homeDir: string,
-  opts: {
-    kind: MmsOwnerKind
-    version?: string
-    build?: string
-    token?: string
-    endpoint?: string
-  }
-): MmsOwnerHandle | null {
+  opts: { kind: MmsOwnerKind; version?: string; build?: string; token?: string; waitMs?: number }
+): Promise<MmsOwnerHandle> {
   const home = canonicalizeHome(homeDir)
-  const lockPath = getMmsOwnerPath(home)
-  mkdirSync(dirname(lockPath), { recursive: true })
+  mkdirSync(home, { recursive: true })
+  // Loaded here: the command line reads the record, and must not load SQLite for it.
+  const { OsLock, LockUnavailableError } = await import('../platform/osLock')
+  const lock = new OsLock(join(home, MMS_LOCK_FILENAME))
+  const { path: endpoint } = resolveLocalEndpoint(home)
+  const deadline = Date.now() + (opts.waitMs ?? OWNER_LOCK_WAIT_MS)
+  for (let locked = false, tries = 0; ; tries++) {
+    let unavailable: unknown
+    try {
+      locked ||= lock.tryLock()
+    } catch (error) {
+      if (!(error instanceof LockUnavailableError)) throw error
+      unavailable = error
+    }
+    const answered = await answers(endpoint)
+    if (locked && !answered) break
+    if (answered || Date.now() >= deadline) {
+      lock.release()
+      throw (!answered && unavailable) || new MmsOwnerBusyError(home)
+    }
+    if (!tries) logInfo('startup', 'another service starts or shuts down on this home folder; waiting for it')
+    await new Promise((resolve) => setTimeout(resolve, OWNER_LOCK_RETRY_MS))
+  }
 
-  const now = new Date().toISOString()
-  const owner: MmsOwnerRecord = {
+  const path = getMmsOwnerPath(home)
+  let held = true
+  let owner: MmsOwnerRecord = {
     pid: process.pid,
-    processInstanceId: PROCESS_INSTANCE_ID,
     token: opts.token ?? createOwnerToken(),
     home,
-    acquiredAt: now,
-    heartbeatAt: now,
+    acquiredAt: new Date().toISOString(),
     kind: opts.kind,
     version: opts.version,
     build: opts.build,
-    protocolVersion: MMS_OWNER_PROTOCOL_VERSION,
-    endpoint: opts.endpoint
+    protocolVersion: MMS_OWNER_PROTOCOL_VERSION
   }
-
-  const attempt = (): MmsOwnerHandle | null => {
-    try {
-      const fd = openSync(lockPath, 'wx')
-      try {
-        writeSync(fd, JSON.stringify(owner, null, 2))
-      } catch (err) {
-        try {
-          closeSync(fd)
-        } catch {
-          /* ignore */
-        }
-        try {
-          unlinkSync(lockPath)
-        } catch {
-          /* ignore */
-        }
-        throw err
-      }
-      closeSync(fd)
-      // Owner fencing token file — restrict permissions where supported.
-      try {
-        chmodSync(lockPath, 0o600)
-      } catch {
-        /* Windows / unsupported */
-      }
-      return makeHandle(home, lockPath, owner)
-    } catch {
-      return null
-    }
+  // The token is a secret: only this user may read the file.
+  const write = (): void => atomicWriteJsonSync(path, owner, { mode: 0o600 })
+  try {
+    write()
+  } catch (error) {
+    lock.release()
+    throw error
   }
-
-  let handle = attempt()
-  if (handle) return handle
-
-  // One stale reclaim retry only (no busy-spin).
-  if (tryReclaimStaleOwner(lockPath)) {
-    handle = attempt()
-    if (handle) return handle
-  }
-  return null
-}
-
-export function acquireMmsOwnerLease(
-  homeDir: string,
-  opts: {
-    kind: MmsOwnerKind
-    version?: string
-    build?: string
-    token?: string
-    endpoint?: string
-  }
-): MmsOwnerHandle {
-  const handle = tryAcquireMmsOwnerLease(homeDir, opts)
-  if (handle) return handle
-
-  const inspection = inspectOwnerFile(homeDir)
-  if (inspection.kind === 'unreadable' && !mayReclaimUnreadableOwner(getMmsOwnerPath(homeDir))) {
-    throw new MmsOwnerBusyError(
-      'MMS owner file is unreadable/partial (publication grace); refusing acquisition',
-      null,
-      true
-    )
-  }
-  const live = inspection.kind === 'valid' ? inspection.record : null
-  const kind = live?.kind ?? 'unknown'
-  throw new MmsOwnerBusyError(
-    live
-      ? `MMS home already owned by live ${kind} process (pid ${live.pid})`
-      : 'MMS home owner lease is busy',
-    live,
-    inspection.kind === 'unreadable'
-  )
-}
-
-function makeHandle(home: string, lockPath: string, owner: MmsOwnerRecord): MmsOwnerHandle {
-  let released = false
-  const state = { owner }
   return {
     home,
-    lockPath,
-    get owner() {
-      return state.owner
+    get owner() { return owner },
+    setEndpoint: (endpoint) => {
+      if (!held) throw new Error('This service no longer holds the home folder')
+      owner = { ...owner, endpoint, readyAt: new Date().toISOString() }
+      write()
     },
     release: () => {
-      if (released) return true
-      const ok = releaseMmsOwnerLease(home, state.owner.token)
-      if (ok) released = true
-      return ok
-    },
-    heartbeat: () => {
-      if (released) return false
-      const next: MmsOwnerRecord = {
-        ...state.owner,
-        heartbeatAt: new Date().toISOString()
-      }
-      const ok = writeOwnerInPlace(lockPath, state.owner.token, next)
-      if (ok) state.owner = next
-      return ok
-    },
-    setEndpoint: (endpoint: string) => {
-      if (released) return false
-      const next: MmsOwnerRecord = {
-        ...state.owner,
-        endpoint,
-        heartbeatAt: new Date().toISOString()
-      }
-      const ok = writeOwnerInPlace(lockPath, state.owner.token, next)
-      if (ok) state.owner = next
-      return ok
+      if (!held) return
+      held = false
+      // Not the record of a next service, should this one have lost the lock while it ran.
+      if (readOwnerRecord(home)?.token === owner.token) try { unlinkSync(path) } catch { /* the next service writes its own over it */ }
+      lock.release()
     }
   }
 }
 
-/** In-place inode write — never rename-over a replacement owner. */
-function writeOwnerInPlace(
-  lockPath: string,
-  expectedToken: string,
-  owner: MmsOwnerRecord
-): boolean {
-  let fd: number | null = null
+/** What the last service to hold the home wrote about itself. It may be gone: see `runningService`. */
+export function readOwnerRecord(homeDir: string): MmsOwnerRecord | null {
+  let raw: Partial<MmsOwnerRecord> | null
   try {
-    fd = openSync(lockPath, 'r+')
-    const buf = Buffer.alloc(64 * 1024)
-    const n = readSync(fd, buf, 0, buf.length, 0)
-    const raw = buf.subarray(0, n).toString('utf-8').trim()
-    if (!raw) return false
-    let parsed: Partial<MmsOwnerRecord>
-    try {
-      parsed = JSON.parse(raw) as Partial<MmsOwnerRecord>
-    } catch {
-      return false
-    }
-    if (typeof parsed.token !== 'string' || parsed.token !== expectedToken) {
-      return false
-    }
-    const payload = Buffer.from(JSON.stringify(owner, null, 2), 'utf-8')
-    ftruncateSync(fd, 0)
-    writeSync(fd, payload, 0, payload.length, 0)
-    fsyncSync(fd)
-    return true
+    raw = JSON.parse(readFileSync(getMmsOwnerPath(homeDir), 'utf-8')) as Partial<MmsOwnerRecord> | null
   } catch {
-    return false
-  } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd)
-      } catch {
-        /* ignore */
-      }
-    }
+    return null
   }
+  if (
+    !raw ||
+    !Number.isInteger(raw.pid) ||
+    typeof raw.token !== 'string' ||
+    !raw.token ||
+    typeof raw.home !== 'string' ||
+    typeof raw.acquiredAt !== 'string' ||
+    typeof raw.protocolVersion !== 'number'
+  ) {
+    return null
+  }
+  return { ...(raw as MmsOwnerRecord), home: canonicalizeHome(raw.home) }
 }
 
 /**
- * Ownership-checked release. Exact token match required.
- * Missing/unreadable: do nothing (never unlink new partial publication).
+ * The service that holds the home, ready or still starting, as far as its record and its process tell. A hint, for
+ * showing it, asking it to stop and waiting for it to leave: only a connection tells whether it serves
+ * (`readyService`), and only the lock keeps a second one out.
  */
-export function releaseMmsOwnerLease(homeDir: string, token: string): boolean {
-  const lockPath = getMmsOwnerPath(homeDir)
-  const inspection = inspectOwnerFile(homeDir)
-  if (inspection.kind !== 'valid') return false
-  if (inspection.record.token !== token) return false
-  try {
-    const still = readOwnerRecord(homeDir)
-    if (!still || still.token !== token) return false
-    unlinkSync(lockPath)
-    return true
-  } catch {
-    return false
-  }
+export function runningService(homeDir: string): MmsOwnerRecord | null {
+  const record = readOwnerRecord(homeDir)
+  return record && isProcessAlive(record.pid) ? record : null
+}
+
+/** The service that holds the home, once it takes connections. */
+export async function readyService(homeDir: string): Promise<MmsOwnerRecord | null> {
+  const record = runningService(homeDir)
+  return record?.endpoint && (await answers(record.endpoint)) ? record : null
 }
 
 /**
- * Discovery status for GUI/CLI without constructing MMS.
+ * Whether somebody listens there: they take the connection, or are too busy to say so within a second. Any error means
+ * nobody does, so that a socket file nobody can connect to never keeps a home from starting. Except a full queue
+ * (`EAGAIN`), and on Windows all but a missing pipe: a pipe is there only while its process is.
  */
-export function resolveOwnerStatus(homeDir: string): {
-  owned: boolean
-  record: MmsOwnerRecord | null
-  heldUnreadable: boolean
-  staleRemoved: boolean
-} {
-  const home = canonicalizeHome(homeDir)
-  const path = getMmsOwnerPath(home)
-  const inspection = inspectOwnerFile(home)
-
-  if (inspection.kind === 'missing') {
-    return { owned: false, record: null, heldUnreadable: false, staleRemoved: false }
-  }
-
-  if (inspection.kind === 'unreadable') {
-    if (mayReclaimUnreadableOwner(path)) {
-      try {
-        unlinkSync(path)
-        return { owned: false, record: null, heldUnreadable: false, staleRemoved: true }
-      } catch {
-        return { owned: true, record: null, heldUnreadable: true, staleRemoved: false }
-      }
-    }
-    return { owned: true, record: null, heldUnreadable: true, staleRemoved: false }
-  }
-
-  if (isOwnerRecordLive(inspection.record)) {
-    return {
-      owned: true,
-      record: inspection.record,
-      heldUnreadable: false,
-      staleRemoved: false
-    }
-  }
-
-  try {
-    unlinkSync(path)
-  } catch {
-    /* ignore */
-  }
-  return { owned: false, record: null, heldUnreadable: false, staleRemoved: true }
-}
-
-/** Format a clear conflict message for CLI/GUI. */
-export function formatOwnerBusyMessage(owner: MmsOwnerRecord | null, heldUnreadable = false): string {
-  if (heldUnreadable) {
-    return 'MMS home owner lease is unreadable/partial (another process may be starting).'
-  }
-  if (!owner) {
-    return 'MMS home is already owned by another live process.'
-  }
-  return (
-    `MMS home is already owned by a live ${owner.kind} process ` +
-    `(pid ${owner.pid}, protocol v${owner.protocolVersion}` +
-    (owner.version ? `, version ${owner.version}` : '') +
-    '). Stop that instance before starting another writable MMS.'
-  )
+function answers(endpoint: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection(endpoint)
+    const done = (value: boolean): void => { clearTimeout(timer); socket.destroy(); resolve(value) }
+    const timer = setTimeout(() => done(true), 1_000)
+    socket.once('connect', () => done(true))
+    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'EAGAIN' || (process.platform === 'win32' && error.code !== 'ENOENT')))
+  })
 }

@@ -241,8 +241,8 @@ const RESULT_SOURCES: ReadonlySet<string> = new Set([
   // So is the turn that carries on the work a restart cut off (SPEC §12.9).
   'restart',
   ...FOLLOW_UP_SOURCES
-  // Not sources, consistent with `FOLLOW_UP_SOURCES`: `cli-steer` and `protocol-steer` are steers a
-  // client sent to a live turn (they join it and have no run of their own to answer), and
+  // Not sources, consistent with `FOLLOW_UP_SOURCES`: `protocol-steer` is a steer a
+  // client sent to a live turn (it joins it and has no run of its own to answer), and
   // `lease-race`, `queue`, `schedule`, `workflow-observer`, `protocol` and local actions are not a
   // person asking the subagent something or a notice it answers.
 ])
