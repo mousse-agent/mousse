@@ -35,6 +35,7 @@ async function work(id: string) {
 const groups: Array<[string, string, string[], string[]]> = [
   ['the profiler', 'profiler', ['profiler_overview'], ['profiler_overview', 'profiler_watch']],
   ["Mousse's look", 'themes', ['theme_read', 'theme_set'], ['theme_read', 'theme_set']],
+  ["Mousse's settings", 'themes', ['settings_read', 'settings_set'], ['settings_read', 'settings_set']],
   ['scheduled jobs', 'schedules', ['schedule_list', 'schedule_create'], ['schedule_list', 'schedule_create']],
   ['secrets', 'secrets', ['secret_request'], ['secret_request', 'secret_fetch']],
   ['quick actions', 'quick_actions', ['create_quick_action'], ['create_quick_action']]
