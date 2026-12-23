@@ -30,29 +30,3 @@ export function busyDetails(error: unknown): BusyDetails | undefined {
   if (details.side !== 'this_computer' && details.side !== 'other_computer') return undefined
   return details as BusyDetails
 }
-
-const lastLogged = new Map<string, { at: number; quiet: number }>()
-/** One line per limit and place this often at most; the refusals in between are counted into the next line. */
-export const BUSY_LOG_EVERY_MS = 10_000
-
-/**
- * Writes one log line where a busy refusal is made, so the service log says which limit refused and on which
- * computer. Lines for the same `key` (a limit and where it applies) come at most once every `BUSY_LOG_EVERY_MS`; the
- * next one says how many refusals were not written.
- */
-export function logBusy(key: string, line: string, now = Date.now()): void {
-  const last = lastLogged.get(key)
-  if (last && now - last.at < BUSY_LOG_EVERY_MS) {
-    last.quiet += 1
-    return
-  }
-  const quiet = last?.quiet ?? 0
-  lastLogged.set(key, { at: now, quiet: 0 })
-  if (lastLogged.size > 256) lastLogged.delete(lastLogged.keys().next().value!)
-  console.warn(`[busy] ${line}${quiet ? ` (${quiet} more refused since the last line)` : ''}`)
-}
-
-/** @internal Forgets what `logBusy` wrote, for tests. */
-export function resetBusyLog(): void {
-  lastLogged.clear()
-}

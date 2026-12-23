@@ -1,5 +1,6 @@
 import { NetError } from '../../../shared/net/errors'
-import { logBusy } from '../../../shared/net/busy'
+import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
+import { logBusy } from '../../log/busy'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
 import { relayDestination } from '../../../shared/netEngine/routes'
@@ -408,8 +409,11 @@ export class HelperConnection implements EngineConnection {
         stream.failed(REFUSED_HERE)
       }, engineLimits().refusedStreamWaitMs)
       timer.unref?.()
+      // Only a place it gets is counted here: one refused is counted by the exchange, with its next tries.
+      const placed = remoteCallWait('placeHere')
       this.slots.enqueue(stream, () => {
         clearTimeout(timer)
+        placed()
         start()
       })
     }

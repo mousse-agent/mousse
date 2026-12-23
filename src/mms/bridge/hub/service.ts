@@ -7,7 +7,8 @@ import {
   newId,
   validateStreamDescriptor
 } from '../../../shared/net'
-import { busyError, logBusy } from '../../../shared/net/busy'
+import { busyError } from '../../../shared/net/busy'
+import { logBusy } from '../../log/busy'
 import type {
   Envelope,
   EventId,

@@ -3,12 +3,13 @@
  * is held (reads and subscriptions after a wake). The answer has places of its own (`appUserActionReserve`), so it
  * goes through at once, while an ordinary call over the same connection ends busy, which shows the places really are
  * full. The same answer sent again with the same `clientRequestId` (a retry after a lost reply) is answered from the
- * owner's request ledger: it is taken once.
+ * owner's request ledger: it is taken once. The service log says which places were full and how long the call waited.
  *
  * Both computers run in this process, with the engine's real stream accounting on both sides.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
+import { setDiagSink } from '../../../src/mms/log/diag'
 import type { EngineConnection, EngineStream } from '../../../src/mms/netEngine/session/transport'
 import { engineLimits } from '../../../src/mms/netEngine/limits'
 import { parseQualifiedId } from '../../../src/shared/threadRef'
@@ -62,6 +63,8 @@ describe('an answer to a question over a connection whose places are full', () =
     const quiet = engineLimits().busyRetryMs
     // A short quiet retry keeps the test quick; the rule is the same at its default.
     engineLimits().busyRetryMs = 3_000
+    const log: string[] = []
+    setDiagSink((_level, line) => log.push(line))
     const held = holdOrdinaryPlaces()
     try {
       // The control: with the places full, an ordinary call gets none and says busy.
@@ -70,6 +73,13 @@ describe('an answer to a question over a connection whose places are full', () =
         (error: { code?: string }) => error?.code
       )
       expect(read).toBe('rate_limited')
+      expect(log.find((line) => line.startsWith('[warn:busy]'))).toContain(`appStreamsPerConnection ${engineLimits().appStreamsPerConnection}`)
+      const slow = log.find((line) => line.startsWith('[remote-call]') && line.includes('orchestrator.pendingQuestions'))
+      expect(JSON.parse(slow!.slice('[remote-call] '.length))).toMatchObject({
+        to: ownerOnCaller,
+        outcome: 'rate_limited',
+        waits: { placeHere: expect.any(Number) }
+      })
 
       const answer = { threadId, requestId, answers: { q1: 'yes' }, clientRequestId: 'answer-1' }
       const started = Date.now()
@@ -83,6 +93,7 @@ describe('an answer to a question over a connection whose places are full', () =
       const other = await caller.dispatch('orchestrator.answerQuestions', { ...answer, clientRequestId: 'answer-2', answers: { q1: 'no' } })
       expect(other).toMatchObject({ ok: false, reason: 'already_answered' })
     } finally {
+      setDiagSink(null)
       for (const stream of held) stream.reset('cancelled')
       engineLimits().busyRetryMs = quiet
     }

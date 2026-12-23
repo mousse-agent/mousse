@@ -5,7 +5,8 @@ import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId } from '../../../shared/net'
-import { busyError, logBusy } from '../../../shared/net/busy'
+import { busyError } from '../../../shared/net/busy'
+import { logBusy } from '../../log/busy'
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
