@@ -3032,10 +3032,11 @@ export class NetEngineService implements EngineDirectoryPort {
       // A row that became a Plus computer's: its managed relay may now be allowed without asking.
       grantsReconciled: () => this.autoAllowRelays(),
       automaticComputers: () => this.automaticComputers(),
-      copyAccess: (from, to) => {
+      copyAccess: (from, to, byHand) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
-        // A pairing blocked here keeps its settings with its block; only its own switch changes them.
-        if (saved && !rt.policy.saved(to).blocked)
+        // A pairing blocked here keeps its settings with its block; only its own switch changes them, or its owner
+        // letting that device in again: the block ends in the same write as the new level, never before it.
+        if (saved && (byHand || !rt.policy.saved(to).blocked))
           rt.policy.set(to, {
             work: saved.work,
             terminal: saved.terminal,
@@ -3043,7 +3044,7 @@ export class NetEngineService implements EngineDirectoryPort {
             maxPermissionMode: saved.maxPermissionMode,
             agentReach: saved.agentReach,
             // Blocked while it waited: the pairing it joins is, with those settings.
-            ...(saved.blocked ? { blocked: true } : {})
+            ...(byHand ? { blocked: false } : saved.blocked ? { blocked: true } : {})
           })
       },
       mergeAccess,

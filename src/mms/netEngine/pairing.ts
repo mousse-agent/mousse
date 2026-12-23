@@ -109,7 +109,7 @@ export interface PairingPort {
   /** Whether a level is saved for `node` (a reservation alone is not one). */
   levelSaved?(node: NodeId): boolean
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
-  copyAccess?(from: NodeId, to: NodeId): void
+  copyAccess?(from: NodeId, to: NodeId, byHand: boolean): void
   /** Gives `to` what every one of `from` allows, blocked when any of `from` or `blocks` is: the narrowest of each setting. */
   mergeAccess?(from: readonly NodeId[], to: NodeId, blocks?: readonly NodeId[]): void
   /** What `node` may do here now, for the role of a grant made for it (`grantRole`). */
@@ -2012,6 +2012,7 @@ export class EnginePairing {
       )
       this.retired(added, grant)
       this.port.unblock?.(row.localId)
+      this.pickedNow(invitation, identity, row.localId)
       this.helper().claim(identity)
       this.helper().reattach(identity, true)
       this.port.granted?.(row.localId)
@@ -2064,7 +2065,7 @@ export class EnginePairing {
       // The level the owner picked for this invitation, before the grant serves it (again on a repeat).
       const reserved = peers.reserved(reservedFor)
       if (letIn && reserved && this.port.levelSaved?.(reserved)) {
-        this.port.copyAccess?.(reserved, existing.localId)
+        this.port.copyAccess?.(reserved, existing.localId, !account)
         this.pickedNow(receipt, identity, existing.localId)
       } else if (letIn && access && !this.port.levelSaved?.(existing.localId)) {
         if (!this.port.applyAccess) return
@@ -2172,7 +2173,7 @@ export class EnginePairing {
       if (reserved && this.port.levelSaved?.(reserved)) {
         const before = this.port.peers.lostAccess(node) ?? this.port.peers.savedAccess(node)
         if (before) this.port.peers.update(node, { hadAccess: before })
-        this.port.copyAccess?.(reserved, node)
+        this.port.copyAccess?.(reserved, node, !account)
       }
       if (!account) this.port.unblock?.(node)
     }

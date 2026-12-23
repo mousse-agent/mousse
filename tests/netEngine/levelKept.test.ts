@@ -14,7 +14,7 @@ import { SqliteNodePolicy } from '../../src/mms/net/store/nodePolicy'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { computerReservation, EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
 import { eventually, rowFor, type Computer } from './checks/harness'
-import { computer, device, fabricOf } from './linkStateKit'
+import { computer, device, fabricOf, sshAdd } from './linkStateKit'
 
 const FULL = accessPreset('full').fields
 const WORK = accessPreset('work').fields
@@ -138,6 +138,67 @@ describe('a computer paired again at another level', () => {
     expect(device(owner!, again)?.hadAccess).toBeUndefined()
   }, 60_000)
 
+  it('takes the level picked in Allow when it was blocked before it left, and is let in at no other in between', async () => {
+    const { owner, caller, node } = await two('shut-picked')
+    await give(owner, node, FULL)
+    await give(owner, node, { blocked: true })
+    await caller.dispatch('netEngine.remove', { node: rowFor(caller, owner)!.localId }, true)
+    await eventually(() => expect(rowFor(owner, caller)?.state).toBe('ended'))
+    const { policy } = owner.mms.net.runtime()
+    const levels: Array<Pick<AccessPresetFields, 'work' | 'terminal'>> = []
+    const off = policy.onChange(({ node: changed }) => {
+      if (changed === node && !policy.isBlocked(node)) levels.push({ work: policy.get(node).work, terminal: policy.get(node).terminal })
+    })
+    await pairedAgain(owner, caller, VIEW)
+    off()
+    expect(saved(owner, rowFor(owner, caller)!.localId)).toMatchObject({ ...VIEW, blocked: false })
+    expect(levels.length).toBeGreaterThan(0)
+    expect(levels.filter((level) => level.work || level.terminal)).toEqual([])
+  }, 60_000)
+
+  it('keeps its level when it adds this computer over SSH, instead of the Full control a new one gets there', async () => {
+    const { owner, caller, node } = await two('ssh-back')
+    await give(owner, node, VIEW)
+    await caller.dispatch('netEngine.remove', { node: rowFor(caller, owner)!.localId }, true)
+    await eventually(() => expect(rowFor(owner, caller)?.state).toBe('ended'))
+    await sshAdd(fabric, caller, owner, 'ssh-back-owner.test')
+    expect(saved(owner, rowFor(owner, caller)!.localId)).toMatchObject({ ...VIEW, blocked: false })
+  }, 60_000)
+
+  it('says nothing of a level picked in Allow for one that had added this computer over SSH', async () => {
+    const [owner, caller] = await Promise.all([computer(fabric, 'ssh-first-owner'), computer(fabric, 'ssh-first-caller')])
+    await sshAdd(fabric, caller!, owner!, 'ssh-first-owner.test')
+    const first = rowFor(owner!, caller!)!
+    expect(first.source).toBe('ssh')
+    expect(saved(owner!, first.localId)).toMatchObject(FULL)
+    expect(await pairedAgain(owner!, caller!, VIEW)).toEqual(FULL)
+    const again = await nowOn(owner!, caller!, first.localId)
+    expect(saved(owner!, again)).toMatchObject(VIEW)
+    expect(device(owner!, again)?.hadAccess).toBeUndefined()
+  }, 60_000)
+
+  it.each([['view', VIEW], ['work', FULL]] as const)('is raised by its kept level only as far as the grant it holds allows: %s', async (role, level) => {
+    const [owner, caller] = await Promise.all([computer(fabric, `role-${role}-owner`), computer(fabric, `role-${role}-caller`)])
+    const old = owner!.mms.netEngine.pair({ endpoint: caller!.endpoint, fingerprint: 'f', grant: '', name: 'Mac', state: 'key_replaced' })
+    owner!.mms.net.runtime().policy.set(old.localId, FULL)
+    // A grant the helper holds and no row does: only its role says what was allowed with it.
+    fabric.network.grant(owner!.endpoint, caller!.endpoint, role === 'view' ? 9_801 : 9_802, role)
+    await owner!.mms.netEngine.pairing().reconcileGrants()
+    const row = rowFor(owner!, caller!)!
+    expect(row.localId).not.toBe(old.localId)
+    expect(saved(owner!, row.localId)).toMatchObject(level)
+  }, 60_000)
+
+  it('is not lowered by a second pairing nobody set a level for, when the two become one', async () => {
+    const { owner, caller, node } = await two('merged')
+    const other = owner.mms.netEngine.pair({ endpoint: caller.endpoint, fingerprint: 'other', name: 'other', grant: '4244', state: 'connected', ways: 'in' })
+    owner.mms.net.runtime().policy.set(node, FULL)
+    expect(peersOf(owner).hasAccess(other.localId)).toBe(false)
+    await fabric.restartEngine(owner)
+    await eventually(() => expect(peersOf(owner).all().filter((row) => row.endpoint === caller.endpoint && row.state === 'connected')).toHaveLength(1))
+    expect(saved(owner, rowFor(owner, caller)!.localId)).toMatchObject(FULL)
+  }, 60_000)
+
   it('starts from the default when its owner removed it here, and one of the same name was never given anything', async () => {
     const { owner, caller, node } = await two('removed')
     await give(owner, node, FULL)
@@ -189,6 +250,19 @@ describe('a computer of the Mousse ID that comes back', () => {
     const third = await listed(owner!, caller!, 'b')
     expect(saved(owner!, third)).toMatchObject(level)
     expect(device(owner!, third)?.hadAccess).toBeUndefined()
+  }, 90_000)
+
+  it.each([['raised', FULL], ['lowered', VIEW]] as const)('keeps its level when this computer adds it over SSH, and not after a Remove: %s', async (name, level) => {
+    const [owner, caller] = await Promise.all([computer(fabric, `add-${name}-owner`), computer(fabric, `add-${name}-caller`)])
+    const first = await listed(owner!, caller!, 'e')
+    await give(owner!, first, level)
+    await automatic(owner!, false)
+    expect(rowFor(owner!, caller!)).toBeUndefined()
+    const { node } = await sshAdd(fabric, owner!, caller!, `add-${name}-caller.test`)
+    expect(saved(owner!, node)).toMatchObject({ ...level, blocked: false })
+    await owner!.dispatch('netEngine.remove', { node }, true)
+    const { node: anew } = await sshAdd(fabric, owner!, caller!, `add-${name}-caller.test`)
+    expect(saved(owner!, anew)).toMatchObject(WORK)
   }, 90_000)
 
   it('starts from the default when it was removed, blocked or not, however it comes back', async () => {
@@ -392,6 +466,88 @@ describe('which computer a level is kept for', () => {
     peers.prune(second)
     expect(peers.earlierAccess(KEY)).toBeUndefined()
     expect(policy.saved(peers.add(row()).localId)).toMatchObject(WORK)
+  })
+})
+
+describe('a level while its pairing is not one', () => {
+  const KEY = '66'.repeat(32)
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), 'level-kept-'))
+    const db = new NetDatabase({ profileDir: dir })
+    onTestFinished(() => {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    const policy = new SqliteNodePolicy(db, { now: () => 1 } as never)
+    const open = () => {
+      const peers = new EnginePeerStore(db)
+      peers.policyMoved = () => policy.reread()
+      return peers
+    }
+    const row = (change: Partial<EnginePeerRow> = {}): Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> =>
+      ({ endpoint: KEY, fingerprint: 'f', grant: String(Math.random()), name: 'Mac', state: 'connected', pairedAt: 1, ...change })
+    return { db, policy, peers: open(), open, row }
+  }
+
+  it('goes to no new pairing while its owner\'s Remove is still running, and stays when the other side ended it', () => {
+    for (const [ended, level] of [[undefined, WORK], [{ at: 1, why: 'removed_there' }, FULL]] as const) {
+      const { peers, policy, row } = setup()
+      const node = peers.add(row()).localId
+      policy.set(node, FULL)
+      peers.markRemoving([node], ended ? { ended } : {})
+      expect(peers.get(node)?.state).toBe('removing')
+      expect(peers.earlierAccess(KEY)).toBe(ended ? node : undefined)
+      expect(policy.saved(peers.add(row()).localId)).toMatchObject(level)
+    }
+  })
+
+  it('leaves with a join that was cancelled, and is still kept for the computer', () => {
+    const { peers, policy, row } = setup()
+    const first = peers.add(row({ source: 'account', computerBinding: 'a'.repeat(64) })).localId
+    policy.set(first, VIEW)
+    peers.prune(first, true)
+    const kept = peers.reserved(computerReservation(KEY))!
+    const joining = peers.add(row({ state: 'consented', grant: '' })).localId
+    expect(policy.saved(joining)).toMatchObject(VIEW)
+    peers.forgetUnpaired(joining)
+    expect(peers.get(joining)).toBeUndefined()
+    expect(policy.list()).toMatchObject([{ node: kept, ...VIEW }])
+  })
+
+  /** What a build from before levels were kept left of a Mousse ID computer: its settings, and no `had_access`. */
+  function leftBehind(level: object) {
+    const s = setup()
+    const node = s.peers.add(s.row({ source: 'account', computerBinding: 'a'.repeat(64) })).localId
+    s.policy.set(node, level)
+    s.peers.prune(node, true)
+    s.db.database.exec('ALTER TABLE net_engine_pending_access DROP COLUMN had_access')
+    const kept = s.peers.reserved(computerReservation(KEY))!
+    return { ...s, now: () => s.policy.saved(kept) }
+  }
+
+  it.each([
+    ['Full control', FULL, WORK],
+    ['View and chat', VIEW, VIEW],
+    ['stricter in some, wider in others', { ...FULL, maxPermissionMode: 'ask' }, { ...WORK, maxPermissionMode: 'ask' }],
+    ['no reach for its agents', { ...FULL, work: false, agentReach: 'none' }, { ...WORK, work: false, agentReach: 'none' }]
+  ] as const)('is no more than the default for a blocked one an earlier build left behind: %s', (_name, had, capped) => {
+    const { policy, open, row, now } = leftBehind({ ...had, blocked: true })
+    const peers = open()
+    expect(now()).toMatchObject({ ...capped, blocked: true })
+    // Only once: what its owner chooses from here on is kept whole.
+    policy.set(now().node, FULL)
+    open()
+    expect(now()).toMatchObject({ ...FULL, blocked: true })
+    policy.set(now().node, capped)
+    const back = peers.add(row()).localId
+    expect(policy.saved(back)).toMatchObject(capped)
+    expect(peers.get(back)?.hadAccess).toBeUndefined()
+  })
+
+  it('is as it was for one an earlier build left behind that was not blocked', () => {
+    const { open, now } = leftBehind(FULL)
+    open()
+    expect(now()).toMatchObject({ ...FULL, blocked: false })
   })
 })
 

@@ -1,7 +1,7 @@
 import { computerIdOf } from '../identity/computer'
 import type { StatementSync } from 'node:sqlite'
 import { isAgentReach, type BridgeReach } from '../../shared/net/local'
-import { normalizePermissionMode } from '../../shared/permissionMode'
+import { narrowPermissionMode, normalizePermissionMode } from '../../shared/permissionMode'
 import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
@@ -519,8 +519,10 @@ export class DeviceRegistry {
       for (const column of ADDED_COLUMNS)
         if (!columns.has(column))
           db.database.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
-      if (!db.database.prepare('PRAGMA table_info(net_engine_pending_access)').all().some((row) => row.name === 'had_access'))
+      if (!db.database.prepare('PRAGMA table_info(net_engine_pending_access)').all().some((row) => row.name === 'had_access')) {
         db.database.exec('ALTER TABLE net_engine_pending_access ADD COLUMN had_access TEXT')
+        this.capKeptBlocks()
+      }
       // One column said both that a row is a phone and whether the owner had answered about its bots.
       if (columns.has('phone_bots')) {
         db.database.exec("UPDATE net_engine_peers SET device_kind='phone',bots_picked=CASE phone_bots WHEN 'saved' THEN 'true' END WHERE phone_bots IN ('pending','saved')")
@@ -661,6 +663,27 @@ export class DeviceRegistry {
       if (isPairedState(saved.state)) this.pairedAgain(saved.endpoint, saved.localId)
     })
     return saved
+  }
+
+  /**
+   * A store from before levels were kept: what stayed of a blocked Mousse ID computer has all its settings, also when its
+   * owner removed it, and nothing says which it was. So none of them comes back with more than the default, and one its
+   * owner gave less stays at that. The blocks stay.
+   */
+  private capKeptBlocks(): void {
+    if (!this.hasPolicies()) return
+    const { fields } = accessPreset('work')
+    const kept = this.db.database
+      .prepare(
+        "SELECT node FROM net_node_policy WHERE blocked=1 AND node IN (SELECT local_id FROM net_engine_pending_access WHERE invitation LIKE 'account:computer:%')"
+      )
+      .all()
+    for (const { node } of kept) {
+      const { maxPermissionMode, agentReach } = this.savedAccess(node as NodeId)!
+      this.db.database
+        .prepare('UPDATE net_node_policy SET max_permission_mode=?,terminal=0,editor=0,agent_reach=? WHERE node=?')
+        .run(narrowPermissionMode(maxPermissionMode, fields.maxPermissionMode), agentReach === 'all' ? fields.agentReach : agentReach, node!)
+    }
   }
 
   /** A computer was removed: what is kept of it for the account is no level, only its owner's block. */
