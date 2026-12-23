@@ -61,7 +61,7 @@ export class GroupBotRunner {
     void this.deps.bridge.poll(binding).then(
       (result) => {
         if (result === 'revoked') this.revoked.add(binding)
-        // No new try is planned. A later look asks the client only, never the server.
+        // No new try is planned: it is looked at again by the backstop, or at a new message.
         if (result === 'unheld' && !this.unheld.has(binding)) {
           this.unheld.add(binding)
           this.deps.log?.('group bot bridge: this computer no longer has the key of a bot it answers for')

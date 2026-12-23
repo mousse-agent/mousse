@@ -865,14 +865,14 @@ export class GroupBotBridge {
   /**
    * Whether this computer has no key of that bot, so it can never answer for it: its Group was deleted or left here, or
    * its account signed out. The client tells that from its own records, without the server, so no passing refusal looks
-   * like it.
+   * like it. Throws when the client can't tell now.
    */
   private async unheld({ groupId, botId }: GroupBotBinding): Promise<boolean> {
     try {
-      if (!(await this.groups.capabilities()).includes('groups.bots.list')) return false
       return !(await this.groups.call('groups.bots.list', { groupId })).bots.some((bot) => bot.botId === botId)
     } catch (error) {
-      return codeOf(error) === 'access_denied'
+      if (codeOf(error) === 'access_denied') return true
+      throw error
     }
   }
 
@@ -880,7 +880,7 @@ export class GroupBotBridge {
     try {
       return await this.pollState(binding)
     } catch (error) {
-      if (codeOf(error) === 'access_denied' && (await this.unheld(binding))) return 'unheld'
+      if (codeOf(error) === 'access_denied' && (await this.unheld(binding).catch(() => false))) return 'unheld'
       throw error
     } finally {
       this.working.delete(key(binding))
@@ -924,10 +924,12 @@ export class GroupBotBridge {
     if (!NEEDED.every((op) => offered.includes(op))) return 'unsupported'
     if (state.revoked) {
       // Earlier versions noted this at any `access_denied`. Only the Group's own list tells: one that can't be read is tried again.
+      // Its key here comes first: not known is no reason to take the mark off, and without a key the server is not asked.
+      if (!offered.includes('groups.bots.list')) return 'revoked'
+      if (await this.unheld(binding)) return 'unheld'
       const { bots } = await this.groups.call('groups.info', { groupId: binding.groupId })
       // An inactive one was switched off, or its computer was removed.
       if (!bots.some((bot) => bot.botId === binding.botId && !bot.inactive)) return 'revoked'
-      if (await this.unheld(binding)) return 'unheld'
       // What it was in the middle of ended with the mark: only what comes from the feed is answered.
       const { revoked: _revoked, asking: _asking, answered: _answered, ...rest } = state
       state = rest
