@@ -257,7 +257,7 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
         return item('offered', 'Ready to add', { relay, ...(mousse ? {} : { ownRelay: true as const, name: `${device.name}’s relay` }) })
       }
       if (signedIn || ownRelay)
-        return item('none', `${device.name} named no relay`, ownRelay && !signedIn ? { ownRelay: true, name: 'Your own relay' } : {})
+        return item('none', `${device.name} hasn’t shared a relay`, ownRelay && !signedIn ? { ownRelay: true, name: 'Your own relay' } : {})
       return item('here', 'Add your relay first', { ownRelay: true, name: 'Your own relay' })
     }
     if (phone && way === 'ssh') return item('none', 'Phones can’t use SSH')
