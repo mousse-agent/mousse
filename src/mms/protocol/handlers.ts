@@ -146,7 +146,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { PROJECT_FOLDER_PUBLISH_REASON, PROJECT_FOLDER_REASON, threadPlacement } from '../workspace/threadPlacement'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
-import { onWorkspaceSettled, settledPreparation } from '../workspace/workspacePreparation'
+import { isPreparing, onWorkspaceSettled, settledPreparation } from '../workspace/workspacePreparation'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { uncommittedLeftBehindNote, WorkspaceResolver } from '../workspace/WorkspaceResolver'
 import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadRecovery } from '../workspace/workspaceRecovery'
@@ -268,24 +268,30 @@ interface DraftCheckoutChoice {
 }
 interface PendingDraftCheckout {
   choice: DraftCheckoutChoice
+  /** Aborted when another choice replaces this one, so it stops waiting. */
+  replaced: AbortController
   settled: Promise<Thread>
 }
 const draftCheckoutChanges = new Map<string, PendingDraftCheckout>()
 
 /** All callers wait for the same committed choice, including Send and the composer's preparation effect. */
-function setDraftCheckout(directory: string, choice: DraftCheckoutChoice, apply: (choice: DraftCheckoutChoice, latest: () => boolean) => Promise<Thread>): Promise<Thread> {
+function setDraftCheckout(directory: string, choice: DraftCheckoutChoice, apply: (choice: DraftCheckoutChoice, latest: () => boolean, replaced: AbortSignal) => Promise<Thread>): Promise<Thread> {
   const key = process.platform === 'win32' || process.platform === 'darwin' ? directory.toLowerCase() : directory
   const previous = draftCheckoutChanges.get(key)
   if (previous) {
-    if (previous.choice.enabled !== choice.enabled || choice.picked && !previous.choice.picked) previous.choice = choice
+    if (previous.choice.enabled !== choice.enabled || choice.picked && !previous.choice.picked) {
+      previous.choice = choice
+      previous.replaced.abort()
+    }
     return previous.settled
   }
-  const pending: PendingDraftCheckout = { choice, settled: Promise.resolve().then(async () => {
+  const pending: PendingDraftCheckout = { choice, replaced: new AbortController(), settled: Promise.resolve().then(async () => {
     for (;;) {
       const selected = pending.choice
+      const replaced = pending.replaced = new AbortController()
       const latest = () => selected === pending.choice
       try {
-        const thread = await apply(selected, latest)
+        const thread = await apply(selected, latest, replaced.signal)
         if (latest()) return thread
       } catch (error) {
         if (latest()) throw error
@@ -3732,10 +3738,22 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // An incognito chat is in no project and has no worktree (`Thread.incognito`).
       if (enabled && ctx.mms.orchestrator.isIncognito(threadId)) throw new DomainRpcError('invalid_params', 'An incognito chat has no worktree')
       const directory = ctx.mms.threads.getThreadDir(threadId)
-      const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest) => {
-        await settledPreparation(directory)
+      const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest, replaced) => {
+        // The worktree being made is the one chosen, so the choice is only recorded: the first message reaches its turn
+        // now, which waits for the worktree itself and can be stopped (`settledPreparation` before its lease).
+        if (enabled && isPreparing(directory)) {
+          const chosen = ctx.mms.threads.setThreadWorktreeEnabled(threadId, true)
+          if (picked) rememberPick(ctx, threadId, { worktreeEnabled: true })
+          return chosen
+        }
+        await settledPreparation(directory, replaced)
+        if (!latest()) return ctx.mms.threads.getThread(threadId)!
+        // Its first message is waiting for that worktree: another choice now would take it away and run the message in the
+        // project's folder.
+        const messageWaits = (): boolean => !enabled && ctx.mms.threads.getThread(threadId)?.worktreeEnabled !== false && ctx.mms.orchestrator.hasLocalTurn(threadId)
         // Refused at once, without waiting for the thread's lease: the window then makes a new thread for the send.
         const shown = ctx.mms.threads.getThread(threadId)
+        if (messageWaits()) throw worktreeLocked()
         if (shown && shown.worktreeEnabled !== enabled && checkoutLocked(ctx, threadId, directory, new ThreadWorkspaceManager(directory).load())) {
           if (!latest()) return shown
           throw worktreeLocked()
@@ -3758,6 +3776,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           }
           if (enabled && workspace?.prepared) await manager.forgetGonePreparation(lease)
           if (!latest()) return ctx.mms.threads.getThread(threadId)!
+          if (messageWaits()) throw worktreeLocked()
           const updated = ctx.mms.threads.setThreadWorktreeEnabled(threadId, enabled)
           if (picked) rememberPick(ctx, threadId, { worktreeEnabled: enabled })
           if (!enabled && workspace?.prepared) {

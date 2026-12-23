@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Starting vim in a terminal that shows on your phone and your computer at once no longer types a stray letter into it.
 - A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
+- A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
 - After you pair two computers again, opening something on the other one works right away. Before, it could hang for up to a minute although the computer showed as connected.

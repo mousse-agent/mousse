@@ -531,6 +531,130 @@ describe('the first turn in a new worktree', () => {
     expect(existsSync(stall.proceed)).toBe(false)
   }, 90_000)
 
+  /** What `work` gives while a checkout is held; 'waits' when it waits for that checkout. The time only bounds a failure. */
+  const beforeCheckout = async <T>(work: Promise<T>): Promise<T | 'waits'> => {
+    pending.push(work)
+    return await Promise.race([work, new Promise<'waits'>((resolve) => { setTimeout(() => resolve('waits'), 3_000) })])
+  }
+
+  /** A preparation held once its worktree is registered and before its files are written, until `finish`. */
+  function heldCheckout(fails = false) {
+    const writing = gate()
+    const finish = gate()
+    unblock = finish.open
+    const populate = checkout.populateWorktree
+    vi.spyOn(checkout, 'populateWorktree').mockImplementationOnce(async (input) => {
+      writing.open()
+      await finish.wait
+      input.signal?.throwIfAborted()
+      if (fails) throw new Error('The disk went away')
+      await populate(input)
+    })
+    return { writing: writing.wait, finish: finish.open }
+  }
+
+  const worktrees = (w: ReturnType<typeof world>) => w.git(w.repo, 'worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length - 1
+
+  it('takes the first message while its worktree is made, and Stop gives it back', async () => {
+    const w = world()
+    const draft = w.thread()
+    const stall = stallingCheckout(w)
+    unblock = () => { writeFileSync(stall.proceed, '') }
+    await w.focus(draft.id)
+    await stall.running()
+    const prepared = draft.manager.load()!
+    // What a window does with a new chat's first message: records the checkout it shows, then sends.
+    expect(await beforeCheckout(w.toggle(draft.id, true, true))).toMatchObject({ thread: { worktreeEnabled: true } })
+    const first = w.call('orchestrator.send', { threadId: draft.id, content: 'First', clientRequestId: 'first' }).then(() => 'ran', (error: { code?: string }) => error.code)
+    pending.push(first)
+    await waitFor(() => w.d.orch.getTurnState(draft.id).step?.what === 'worktree', 'the first message to wait for its worktree')
+    expect((await w.d.orch.stopThread(draft.id, 'user')).ok).toBe(true)
+    // The code a window gives the text back for, as for any message stopped before its turn started.
+    expect(await first).toBe('thread_stopped')
+    expect(await stall.live()).toEqual([])
+    expect(w.pi.turns).toHaveLength(0)
+
+    // The next message finishes the same worktree.
+    writeFileSync(stall.proceed, '')
+    await w.toggle(draft.id, true, true)
+    await w.send(draft.id, 'agent', 'second')
+    await waitFor(() => w.pi.turns.length === 1, 'the next message to reach the provider', 50_000)
+    expect(w.pi.turns[0]?.cwd).toBe(prepared.worktreePath)
+    expect(draft.manager.load()).toMatchObject({ lifecycle: 'ready', branch: prepared.branch })
+    expect(w.git(prepared.worktreePath, 'status', '--porcelain')).toBe('')
+    expect(worktrees(w)).toBe(1)
+  }, 90_000)
+
+  it('keeps two quick messages in order in one worktree, and refuses another checkout meanwhile', async () => {
+    const w = world()
+    const draft = w.thread()
+    const held = heldCheckout()
+    await w.focus(draft.id)
+    await held.writing
+    const prepared = draft.manager.load()!
+    expect(await beforeCheckout(w.toggle(draft.id, true, true))).not.toBe('waits')
+    for (const content of ['one', 'two']) await w.call('orchestrator.send', { threadId: draft.id, content, clientRequestId: content, await: 'ack' })
+    const folder = w.toggle(draft.id, false, true).then(() => 'switched', (error: { code?: string }) => error.code)
+    held.finish()
+    expect(await folder).toBe('worktree_locked')
+    await waitFor(() => w.pi.turns.length === 2, 'both messages to reach the provider', 50_000)
+    expect(w.pi.turns.map((turn) => [turn.prompt.includes('one') && !turn.prompt.includes('two'), turn.cwd])).toEqual([[true, prepared.worktreePath], [false, prepared.worktreePath]])
+    expect(w.pi.turns[1]?.prompt).toContain('two')
+    expect(worktrees(w)).toBe(1)
+  }, 90_000)
+
+  it.each(['the preparation fails', 'Mousse restarts before the message', 'Mousse restarts after the message'] as const)('never runs in the project folder once a worktree is chosen, when %s', async (event) => {
+    const w = world()
+    // The profile's own default is the project folder, so only the recorded choice says otherwise.
+    w.d.settings.runs.newThreadWorktree = false
+    const draft = w.thread()
+    const held = heldCheckout(event === 'the preparation fails')
+    await w.focus(draft.id)
+    await held.writing
+    expect(await beforeCheckout(w.toggle(draft.id, true, true))).not.toBe('waits')
+    let pi = w.pi
+    if (event !== 'Mousse restarts before the message') await w.send(draft.id)
+    if (event === 'the preparation fails') held.finish()
+    else {
+      const down = w.d.shutdown()
+      held.finish()
+      await down
+      pi = piAdapter(() => 'Done')
+      const next = daemon = phase6Daemon(home!, [pi], { pid: 2, orchestratorBoot: true, runs: { newThreadWorktree: false } })
+      expect(next.store.getThread(draft.id)?.worktreeEnabled).toBe(true)
+      next.orch.recoverAndDrainPendingQueues()
+      if (event === 'Mousse restarts before the message') await next.orch.send({ content: 'Read the tracked file', mode: 'agent' }, false, { threadId: draft.id, clientRequestId: 'later', awaitMode: 'ack' })
+    }
+    await waitFor(() => pi.turns.length === 1, 'the message to reach the provider', 50_000)
+    expect(w.pi.turns.length + (pi === w.pi ? 0 : pi.turns.length)).toBe(1)
+    const cwd = pi.turns[0]!.cwd!
+    expect(cwd).toBe(draft.manager.load()?.worktreePath)
+    expect(cwd).not.toBe(w.repo)
+    expect(readFileSync(join(cwd, 'keep', 'tracked.txt'), 'utf8')).toBe('keep')
+  }, 90_000)
+
+  it('waits for the worktree only to switch to the project folder, and not when that is taken back', async () => {
+    const w = world()
+    const draft = w.thread()
+    const held = heldCheckout()
+    await w.focus(draft.id)
+    await held.writing
+    const prepared = draft.manager.load()!
+    const folder = w.toggle(draft.id, false)
+    pending.push(folder)
+    expect(await beforeCheckout(w.toggle(draft.id, true))).toMatchObject({ thread: { worktreeEnabled: true } })
+    await folder
+    const again = w.toggle(draft.id, false, true)
+    expect(await beforeCheckout(again)).toBe('waits')
+    held.finish()
+    expect(await again).toMatchObject({ thread: { worktreeEnabled: false } })
+    expect(existsSync(prepared.worktreePath)).toBe(false)
+    await w.send(draft.id)
+    await waitFor(() => w.pi.turns.length === 1, 'the message to reach the project folder', 50_000)
+    expect(w.pi.turns[0]?.cwd).toBe(w.repo)
+    expect(worktrees(w)).toBe(0)
+  }, 90_000)
+
   /** A checkout stopped after Git wrote two links, a file in a folder and nothing of `keep/`, and how to retry it. */
   async function stoppedWithLinks(moreLinks = 0) {
     const w = world()

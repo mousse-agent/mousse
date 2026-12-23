@@ -9330,7 +9330,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** The thread has a turn in this process: running or admitted (setting up). */
-  private hasLocalTurn(threadId: string): boolean {
+  hasLocalTurn(threadId: string): boolean {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     return Boolean(session?.activeTurn || session?.turnAdmitted)
   }
