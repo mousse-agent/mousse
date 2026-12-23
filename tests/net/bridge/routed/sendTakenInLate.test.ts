@@ -38,7 +38,7 @@ describe('a send the other computer is still taking in', () => {
     try {
       const send = t.dispatch('orchestrator.send', { threadId, content: 'resume', clientRequestId, source: 'gui' }).catch((error: unknown) => error)
       await held.entered
-      if (link === 'drops') (t.caller.net.session(t.node) as unknown as { close(code: string): void }).close('peer_offline')
+      if (link === 'drops') t.dropLink()
       // A lost connection comes back by itself; until then the question has no answer, which is not a "no" either.
       await vi.waitFor(async () => expect(await accepted()).toEqual({ accepted: false, pending: true }), { timeout: 30_000, interval: 200 })
       held.release()
