@@ -43,6 +43,7 @@ import {
   movedToFront,
   placeNewRows,
   projectRow,
+  runsOnRow,
   sameRow,
   threadRow,
   type Placed,
@@ -457,6 +458,7 @@ export class MergedLists implements RemoteListsPort {
       const c = this.computerOf(ref)
       this.syncHidden(c)
       this.follow(c)
+      this.renameFurther(c)
     }
     this.noteLists()
   }
@@ -673,11 +675,10 @@ export class MergedLists implements RemoteListsPort {
     }
     if (projectsChanged || revisionsChanged) c.listRevision = ++this.revision
 
-    // The rows that changed: an unchanged one is the same object as before (`applyLists`). A subagent on a further
-    // computer is always made again: how it is named here changes once this computer is paired with that one.
+    // The rows that changed: an unchanged one is the same object as before (`applyLists`).
     const held = new Map(before?.threads.map((thread) => [thread.id, thread]))
     const changed = next.threads
-      .filter((thread) => held.get(thread.id) !== thread || thread.runsOn)
+      .filter((thread) => held.get(thread.id) !== thread)
       .map((thread) => ({ thread, qualified: this.qualify(c, thread) }))
     let groups: ReadonlyMap<string, string> | undefined
     const group = (qualified: Json): string =>
@@ -730,7 +731,7 @@ export class MergedLists implements RemoteListsPort {
       told.add(row.id)
     }
     // Archived, or set to expire: no copy of it is kept, open here or not.
-    const unkept = how === 'copy' ? [] : changed.filter(({ thread }) => held.get(thread.id) !== thread && !mayKeep(thread as unknown as Json))
+    const unkept = how === 'copy' ? [] : changed.filter(({ thread }) => !mayKeep(thread as unknown as Json))
     if (unkept.length)
       this.safely(() => {
         const copied = new Set(this.options.store.copiedThreads(c.node))
@@ -770,6 +771,20 @@ export class MergedLists implements RemoteListsPort {
   private qualify(c: Computer, thread: ListsThread): Json {
     const event = qualifyRoutedEvent('threads.row', { thread }, this.naming(c.node))
     return (event as { thread: Json }).thread
+  }
+
+  /** Names the subagents of `c` on a further computer again: this computer may be paired with that one now, or no more. */
+  private renameFurther(c: Computer): void {
+    const told = new Set<string>()
+    for (const thread of c.held?.threads ?? []) {
+      const row = thread.runsOn && c.threads.get(qualifyId(c.node, thread.id))
+      if (!row) continue
+      const runsOn = runsOnRow(this.qualify(c, thread).runsOn)
+      if (!runsOn || sameRow(row.runsOn ?? {}, runsOn)) continue
+      c.threads.set(row.id, { ...row, runsOn })
+      told.add(row.id)
+    }
+    if (told.size) this.tell({ threads: told })
   }
 
   /** Takes out the rows `next` no longer has, with their places and the copies kept of them. */

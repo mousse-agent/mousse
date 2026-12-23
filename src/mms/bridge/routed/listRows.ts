@@ -135,7 +135,7 @@ export interface RowContext {
 }
 
 /** A remote subagent stand-in's computer and thread (`Thread.runsOn`), already named as this computer names them. */
-function runsOnRow(raw: unknown): Thread['runsOn'] | undefined {
+export function runsOnRow(raw: unknown): Thread['runsOn'] | undefined {
   if (!isRecord(raw) || typeof raw.node !== 'string' || typeof raw.computerName !== 'string') return undefined
   return {
     node: raw.node,

@@ -259,7 +259,7 @@ describe('rows that change together', () => {
 })
 
 describe('a subagent there that runs on a further computer', () => {
-  it('is named by this computer\'s own pairing with that computer, also when they are paired later', async () => {
+  it('is named by this computer\'s own pairing with that computer, also when they are paired later or no more', async () => {
     const h = harness()
     const [theirs, ours, far] = [newId('node'), newId('node'), `cmp_${newId('node').slice(4)}`]
     const standIn = {
@@ -269,9 +269,17 @@ describe('a subagent there that runs on a further computer', () => {
     await h.feed(snapshot([{ id: 'parent', updatedAt: iso(1) }, standIn]))
     const shown = () => h.lists.threads().find((row) => row.id === h.q('standin'))!.runsOn
     expect(shown()).toEqual({ node: theirs, computerName: 'Studio', unpaired: true })
+    // Nothing comes from the computer that lists it: only the pairings here changed.
+    const from = h.events.length
     h.pairings.set(far, ours)
-    h.view()!.changes(['lists.thread', { id: 'parent', thread: { ...snapshot([{ id: 'parent', updatedAt: iso(2) }]).threads[0] } }])
+    h.lists.reconcile()
     expect(shown()).toEqual({ node: ours, computerName: 'Studio', ref: qualifyId(ours, 'far-1') })
+    expect(h.ofType('threads.row', from)).toHaveLength(1)
+    h.lists.reconcile()
+    expect(h.ofType('threads.row', from)).toHaveLength(1)
+    h.pairings.delete(far)
+    h.lists.reconcile()
+    expect(shown()).toEqual({ node: theirs, computerName: 'Studio', unpaired: true })
   })
 })
 
