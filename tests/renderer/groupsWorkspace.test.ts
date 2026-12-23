@@ -4358,7 +4358,7 @@ it.each([
 it('still sends in another Group, and keeps the draft, while the open Group is left out and does not answer', async () => {
   let account = 'linked'
   const { accountChanged, send } = profileClient(undefined, [], {
-    hosted: () => ({ available: true, linked: true, identity: account === 'linked' ? 'unknown' : 'named', recoveryScope: account, displayName: 'Mina' })
+    hosted: () => ({ available: true, linked: true, groupsOwner: 'mina', recoveryScope: account, displayName: 'Mina' })
   })
   await openDesign()
   await typeMessage('Not sent yet')
@@ -4486,7 +4486,7 @@ it.each(['removed', 'removed and told by the live updates', 'deleted'])('shows n
 
 it('closes the Group when another account is not in it', async () => {
   let account = 'mina'
-  const client = profileClient(undefined, [], { hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' }) })
+  const client = profileClient(undefined, [], { hosted: () => ({ available: true, linked: true, recoveryScope: account, groupsOwner: account, displayName: 'Mina' }) })
   await openDesign()
   vi.useFakeTimers()
   try {
@@ -4518,7 +4518,7 @@ it.each(['is not in the Group', 'cannot get a pass for the Group', 'is in the Gr
   const { accountChanged, send } = profileClient(undefined, [], {
     // The worst case: this computer still answers with what it kept.
     kept: async () => kept(rows(1, 3)),
-    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: account })
+    hosted: () => ({ available: true, linked: true, recoveryScope: account, groupsOwner: account, displayName: account })
   })
   await openDesign()
   await typeMessage('Private draft')
@@ -4662,16 +4662,16 @@ it('keeps the messages of a newer read when an older one is refused late', async
   expect(host.textContent).toContain('Notes for design')
 })
 
-/** What MMS says of the account: named, signed out, or not known yet (the helper restarted, or cannot be reached). */
-const accountIs = (who: string | null | undefined): HostedGroupsState => ({
-  available: true, linked: !!who, identity: who ? 'named' : who === null ? 'signed_out' : 'unknown',
-  recoveryScope: who ?? 'signed-out', displayName: 'Mina'
+/** The hosted state as MMS tells it. `owner`: whose Groups this computer holds, or null while it can't tell. */
+const accountIs = (owner: string | null, helper: 'named' | 'reading' | 'away' = 'named'): HostedGroupsState => ({
+  available: helper !== 'away', linked: helper === 'named' && owner !== 'local', groupsOwner: owner,
+  recoveryScope: helper === 'named' ? String(owner) : 'signed-out', displayName: 'Mina'
 })
 
 it.each([
   ['the same account', 'kept', 'mina'],
   ['another account', 'cleared', 'kim'],
-  ['nobody', 'cleared', null],
+  ['nobody', 'cleared', 'local'],
   ['the same account, in the Group as another member', 'cleared', 'mina'],
   ['the same account, without the channel', 'cleared', 'mina']
 ] as const)('holds unsent text out of reach through a long outage, and when it ends with %s the text is %s', async (who, end, account) => {
@@ -4684,8 +4684,8 @@ it.each([
     const { chat } = useGroupsStore.getState()
     const list = vi.spyOn(api, 'groups.list').mockRejectedValue(coded('pass_required'))
     const info = vi.spyOn(api, 'groups.info').mockRejectedValue(coded('pass_required'))
-    // The helper restarts and Mousse Plus cannot be reached for ten minutes.
-    hosted = accountIs(undefined)
+    // An account is being cleared, or MMS can't tell whose Groups these are, and nothing can be read for ten minutes.
+    hosted = accountIs(null, 'reading')
     await accountChanged()
     await connection('disconnected')
     await connection('ready')
@@ -4693,7 +4693,7 @@ it.each([
     expect(onScreen()).not.toContain('Not sent yet')
     expect([...chat!.store.getState().drafts.values()]).toEqual([])
     expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
-    // The Group answers before anybody is named: still nothing.
+    // The Group answers before it is known whose it is: still nothing.
     list.mockRestore()
     info.mockRestore()
     if (who.endsWith('another member')) {
@@ -4717,6 +4717,102 @@ it.each([
       expect([...chat!.store.getState().drafts.values()]).toEqual([])
     }
     expect(send).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the text on screen while the helper alone is away: whose Groups these are is still known', async () => {
+  let hosted = accountIs('mina')
+  const { accountChanged } = profileClient(undefined, [], { hosted: () => hosted })
+  await openDesign()
+  await typeMessage('Not sent yet')
+  for (const helper of ['away', 'reading', 'named'] as const) {
+    hosted = accountIs('mina', helper)
+    await accountChanged()
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+  }
+})
+
+it('gives text written before the account was known to nobody', async () => {
+  let hosted = accountIs(null, 'reading')
+  const { accountChanged } = profileClient(undefined, [], { hosted: () => hosted })
+  await openDesign()
+  await typeMessage('Whose is this')
+  hosted = accountIs('kim')
+  await accountChanged()
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(onScreen()).not.toContain('Whose is this')
+  expect([...useGroupsStore.getState().chat!.store.getState().drafts.values()]).toEqual([])
+})
+
+it('loses no text when more is written while the first is held, through a second reconnect', async () => {
+  let hosted = accountIs('mina')
+  const { accountChanged, connection } = profileClient(undefined, [], { hosted: () => hosted })
+  await openDesign()
+  await typeMessage('First')
+  hosted = accountIs(null, 'reading')
+  for (const more of ['Second', '']) {
+    await connection('disconnected')
+    await connection('ready')
+    if (more) await typeMessage(more)
+  }
+  expect(onScreen()).not.toMatch(/First|Second/)
+  hosted = accountIs('mina')
+  await accountChanged()
+  await act(async () => undefined)
+  expect(document.body.querySelector('textarea')?.value).toBe('First\nSecond')
+})
+
+it.each(['answers', 'fails first'])('returns no text on a late answer for the earlier account, when the next one %s', async (next) => {
+  const asked: PromiseWithResolvers<HostedGroupsState>[] = []
+  let slow = false
+  const { accountChanged, connection } = profileClient(undefined, [], {
+    hosted: () => {
+      if (!slow) return accountIs('mina')
+      asked.push(Promise.withResolvers())
+      return asked.at(-1)!.promise as never
+    }
+  })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await typeMessage('Private draft')
+    slow = true
+    await connection('disconnected')
+    await connection('ready')
+    // Another account signs in while the first question is on its way.
+    await accountChanged()
+    await act(async () => asked[0]!.resolve(accountIs('mina')))
+    expect(onScreen()).not.toContain('Private draft')
+    expect(asked).toHaveLength(2)
+    if (next === 'fails first') {
+      await act(async () => asked[1]!.reject(coded('unavailable')))
+      await act(async () => useGroupsStore.getState().refresh())
+      expect(onScreen()).not.toContain('Private draft')
+      await act(async () => vi.advanceTimersByTimeAsync(5000))
+      expect(asked).toHaveLength(3)
+    }
+    await act(async () => asked.at(-1)!.resolve(accountIs('kim')))
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect([...useGroupsStore.getState().chat!.store.getState().drafts.values()]).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('leaves what is being written alone while MMS keeps saying it cannot tell whose Groups these are', async () => {
+  let asked = 0
+  profileClient(undefined, [], { hosted: () => (asked++, accountIs(null, 'reading')) })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await typeMessage('Being written')
+    await act(async () => vi.advanceTimersByTimeAsync(600_000))
+    expect(document.body.querySelector('textarea')?.value).toBe('Being written')
+    expect(asked).toBeGreaterThan(3)
+    expect(asked).toBeLessThan(30)
   } finally {
     vi.useRealTimers()
   }

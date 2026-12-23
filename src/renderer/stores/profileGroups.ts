@@ -43,6 +43,8 @@ export type ShownHistory = GroupHistory & Pick<GroupInfo, 'members' | 'bots'>
 export type ReadingPlace = { messageId: string; offset: number }
 /** Channels whose messages a window keeps, so switching back shows them at once. */
 const SHOWN_CHANNELS = 20
+/** While MMS can't tell whose Groups these are, it is asked again after these waits, then after the last one. */
+const OWNER_RETRY_MS = [2000, 4000, 8000, 15_000, 30_000]
 /** Older pages read to close a gap before starting over at the latest messages. */
 const GAP_PAGES = 4
 // Each profile attachment owns its own store. Display names and revisions can change.
@@ -80,10 +82,12 @@ function conversation(
     while (next.size > SHOWN_CHANNELS) next.delete(next.keys().next().value!)
     store.setState({ history: next })
   }
-  // Unsent text nobody can reach now, by channel and member: its Group is not listed, or the account is not known. In
-  // memory only. It comes back when the same account is named and a new list shows that Group, channel and membership.
+  // Unsent text nobody can reach now, by channel and member: its Group is not listed, or it is not known whose Groups
+  // these are. In memory only. It comes back when they are the same account's and a new list shows that Group, channel
+  // and membership.
   const held = new Map<string, string>()
-  // Whose text that is: the account (or none) last known for certain. `unsure`: the helper has not said since.
+  const join = (first: string | undefined, then: string) => (first ? first + '\n' + then : then)
+  // Whose text that is, as MMS says whose Groups these are. `unsure`: it could not say since.
   let owner: string | undefined
   let unsure = false
   // Another account than the one that opened what is shown, until the Group answers it.
@@ -323,28 +327,28 @@ function conversation(
       store.setState((s) => ({ history: new Map([...s.history].filter(([id]) => JSON.parse(id)[0] !== groupId)) }))
     },
     /**
-     * What MMS knows of the account. True when it is known again and text waits for a new list.
-     * Signed out counts as an account of its own: text written there is not for whoever signs in, nor the other way.
+     * Whose Groups MMS says these are (`local`: of no account), or null when it can't tell. True when it is known again
+     * and text waits for a new list. Text written before it was ever known is nobody's.
      */
-    identify({ available, linked, identity = linked ? 'named' : 'unknown', recoveryScope }: HostedGroupsState): boolean {
-      if (!available || identity === 'unknown') {
-        unsure = owner !== undefined
+    identify(now: string | null): boolean {
+      if (now === null) {
+        // Once: what is written while it can't tell stays where it is being written.
+        if (!unsure) this.holdDrafts()
         return false
       }
-      if (owner !== undefined && owner !== recoveryScope) {
+      if (owner !== now) {
         this.forgetDrafts()
-        switched = true
+        switched = owner !== undefined
       }
       const again = unsure && held.size > 0
-      owner = recoveryScope
+      owner = now
       unsure = false
       return again
     },
-    /** The Groups are read again while the account is not known: the text waits until it is. */
-    holdDrafts(lost = false) {
-      if (lost) unsure = owner !== undefined
-      if (!unsure) return
-      for (const [id, text] of store.getState().drafts) held.set(id, text)
+    /** Whose Groups these are is not known now: the text waits, out of reach, until it is. */
+    holdDrafts() {
+      unsure = true
+      for (const [id, text] of store.getState().drafts) held.set(id, join(held.get(id), text))
       store.setState({ drafts: new Map() })
     },
     switched: () => switched,
@@ -362,11 +366,11 @@ function conversation(
       const kept = new Map([...drafts].filter(([id]) => allowed.has(id)))
       // A Group that is not listed can be back. One listed without the channel, or with another membership, says it is gone.
       const listed = new Set(groups.filter((g) => !g.discovered).map((g) => g.groupId))
-      for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, text)
+      for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, join(held.get(id), text))
       for (const [id, text] of [...held]) {
         if (!listed.has(JSON.parse(id)[0]) || (allowed.has(id) && unsure)) continue
         held.delete(id)
-        if (allowed.has(id)) kept.set(id, kept.has(id) ? text + '\n' + kept.get(id) : text)
+        if (allowed.has(id)) kept.set(id, kept.has(id) ? join(text, kept.get(id)!) : text)
       }
       store.setState({
         drafts: kept,
@@ -861,9 +865,10 @@ export function profileGroups(profile: string) {
       const page = await call('groups.list', {})
       if (token !== generation || !current() || state().connected) return
       // Hosted Groups need a helper that serves Plus Spaces: with an older one nothing changes.
+      const ask = ++hostedAsks
       const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
       if (token !== generation || !current() || state().connected) return
-      if (hosted) chat.identify(hosted)
+      if (ask === hostedAsks) whose(hosted)
       attachCreation(hosted)
       const advertised = await call('groups.capabilities', {}).catch(() => undefined)
       if (token !== generation || !current() || state().connected) return
@@ -900,19 +905,38 @@ export function profileGroups(profile: string) {
   // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
   // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
   let rereading = false
+  let askLater: ReturnType<typeof setTimeout> | undefined
+  // An older service says nothing about the owner: then text is kept by Group, channel and membership alone.
+  let ownerTold = false
+  let ownerAsks = 0
+  // Only the answer to the newest question says whose Groups these are: an older one can be about the account before.
+  let hostedAsks = 0
+  /** Notes whose Groups these are. True when text waits for a new list. While MMS can't tell, or did not answer, it is asked again. */
+  function whose(hosted: HostedGroupsState | undefined): boolean {
+    if (hosted?.groupsOwner !== undefined) ownerTold = true
+    if (!ownerTold) return false
+    const now = hosted?.groupsOwner ?? null
+    clearTimeout(askLater)
+    if (now !== null) ownerAsks = 0
+    else askLater = setTimeout(() => void rehost(), OWNER_RETRY_MS[Math.min(ownerAsks++, OWNER_RETRY_MS.length - 1)])
+    return chat.identify(now)
+  }
   async function rehost() {
     if (!current() || !ready || !requested) return
     if (rereading) return void (again = true)
     rereading = true
     again = false
     const token = generation
+    const ask = ++hostedAsks
     try {
       const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
       if (token !== generation || !current()) return
+      // Something changed since this was asked, maybe the account: only the next answer counts.
+      if (again) return
+      const waiting = ask === hostedAsks && whose(hosted)
       // A failed probe says nothing about the account or helper: keep the current session and list.
       if (!hosted) return
       const next = hosted.available ? hosted.recoveryScope : ''
-      const waiting = chat.identify(hosted)
       if (next === hostedKey) return void (waiting && state().refresh())
       if (state().chat === chat) {
         const changed = !!next && !!accountKey && next !== accountKey
@@ -926,7 +950,6 @@ export function profileGroups(profile: string) {
           })
           if (waiting) void state().refresh()
         } else {
-          chat.holdDrafts()
           chat.forgetAllHistory()
           // Nothing written under the last account goes out before the Groups of this one are listed.
           chat.outbox.interrupt()
@@ -951,7 +974,7 @@ export function profileGroups(profile: string) {
     if (watching) unwatch()
     chat.outbox.interrupt()
     // The account may have changed while the service was away: `rehost` below asks.
-    if (up) chat.holdDrafts(true)
+    if (up && ownerTold) chat.holdDrafts()
     if (notify) notify()
     else if (up && requested) void discover()
     if (up && notify) void rehost()
@@ -1004,6 +1027,7 @@ export function profileGroups(profile: string) {
   return {
     discover,
     dispose() {
+      clearTimeout(askLater)
       off.forEach((stop) => stop?.())
       unwatch()
       park(profile, chat.outbox.park())
