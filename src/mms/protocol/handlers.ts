@@ -147,7 +147,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { PROJECT_FOLDER_PUBLISH_REASON, PROJECT_FOLDER_REASON, threadPlacement } from '../workspace/threadPlacement'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
-import { onWorkspaceSettled, settledPreparation } from '../workspace/workspacePreparation'
+import { isPreparing, onWorkspaceSettled, settledPreparation } from '../workspace/workspacePreparation'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { uncommittedLeftBehindNote, WorkspaceResolver } from '../workspace/WorkspaceResolver'
 import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadRecovery } from '../workspace/workspaceRecovery'
@@ -269,24 +269,48 @@ interface DraftCheckoutChoice {
 }
 interface PendingDraftCheckout {
   choice: DraftCheckoutChoice
+  /** Aborted when another choice replaces this one, so it stops waiting. */
+  replaced: AbortController
   settled: Promise<Thread>
 }
 const draftCheckoutChanges = new Map<string, PendingDraftCheckout>()
 
+/** Requests that give a thread a message. Much is read for one before the message is recorded. */
+const SEND_METHODS: ReadonlySet<string> = new Set(['orchestrator.send', 'queue.enqueue'])
+/** Those that arrived and have no answer yet, by thread. */
+const arrivedSends = new Map<string, number>()
+
+/** Counts a send from its arrival until it is answered, also when it fails or is refused. */
+async function countedSend<T>(threadId: unknown, answerSend: () => Promise<T>): Promise<T> {
+  if (typeof threadId !== 'string') return answerSend()
+  arrivedSends.set(threadId, (arrivedSends.get(threadId) ?? 0) + 1)
+  try {
+    return await answerSend()
+  } finally {
+    const left = arrivedSends.get(threadId)! - 1
+    if (left) arrivedSends.set(threadId, left)
+    else arrivedSends.delete(threadId)
+  }
+}
+
 /** All callers wait for the same committed choice, including Send and the composer's preparation effect. */
-function setDraftCheckout(directory: string, choice: DraftCheckoutChoice, apply: (choice: DraftCheckoutChoice, latest: () => boolean) => Promise<Thread>): Promise<Thread> {
+function setDraftCheckout(directory: string, choice: DraftCheckoutChoice, apply: (choice: DraftCheckoutChoice, latest: () => boolean, replaced: AbortSignal) => Promise<Thread>): Promise<Thread> {
   const key = process.platform === 'win32' || process.platform === 'darwin' ? directory.toLowerCase() : directory
   const previous = draftCheckoutChanges.get(key)
   if (previous) {
-    if (previous.choice.enabled !== choice.enabled || choice.picked && !previous.choice.picked) previous.choice = choice
+    if (previous.choice.enabled !== choice.enabled || choice.picked && !previous.choice.picked) {
+      previous.choice = choice
+      previous.replaced.abort()
+    }
     return previous.settled
   }
-  const pending: PendingDraftCheckout = { choice, settled: Promise.resolve().then(async () => {
+  const pending: PendingDraftCheckout = { choice, replaced: new AbortController(), settled: Promise.resolve().then(async () => {
     for (;;) {
       const selected = pending.choice
+      const replaced = pending.replaced = new AbortController()
       const latest = () => selected === pending.choice
       try {
-        const thread = await apply(selected, latest)
+        const thread = await apply(selected, latest, replaced.signal)
         if (latest()) return thread
       } catch (error) {
         if (latest()) throw error
@@ -1549,8 +1573,8 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
 }
 
 /** A checkout switch the thread's workspace no longer allows; the window makes a new thread for the send instead. */
-function worktreeLocked(): DomainRpcError {
-  return new DomainRpcError('worktree_locked', 'Worktree mode is locked once a workspace is provisioned.')
+function worktreeLocked(message = 'Worktree mode is locked once a workspace is provisioned.'): DomainRpcError {
+  return new DomainRpcError('worktree_locked', message)
 }
 
 /** Whether work started in the thread: a turn under way, a message, or a recorded action (a file write). */
@@ -2110,9 +2134,12 @@ export async function dispatchMethod(
   // here, so admission, a delete's preflight, the call and what runs after it all read the same ids. One that can't
   // open fails with its reason, and a `not_found` from that computer says so in `resolve`'s words, as a window's click.
   const targets = refTargets(threadRefPlaces(ctx), given)
-  if (!targets.notFound) return dispatchNamed(ctx, method, targets.params)
+  const dispatchCounted = () => SEND_METHODS.has(method) && isObject(targets.params)
+    ? countedSend(targets.params.threadId, () => dispatchNamed(ctx, method, targets.params))
+    : dispatchNamed(ctx, method, targets.params)
+  if (!targets.notFound) return dispatchCounted()
   try {
-    return await dispatchNamed(ctx, method, targets.params)
+    return await dispatchCounted()
   } catch (error) {
     throw withRefNotFound(error, targets.notFound)
   }
@@ -3747,8 +3774,24 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // An incognito chat is in no project and has no worktree (`Thread.incognito`).
       if (enabled && ctx.mms.orchestrator.isIncognito(threadId)) throw new DomainRpcError('invalid_params', 'An incognito chat has no worktree')
       const directory = ctx.mms.threads.getThreadDir(threadId)
-      const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest) => {
-        await settledPreparation(directory)
+      const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest, replaced) => {
+        // The worktree being made is the one chosen, so the choice is only recorded: the first message reaches its turn
+        // now, which waits for the worktree itself and can be stopped (`settledPreparation` before its lease).
+        if (enabled && isPreparing(directory)) {
+          const chosen = ctx.mms.threads.setThreadWorktreeEnabled(threadId, true)
+          if (picked) rememberPick(ctx, threadId, { worktreeEnabled: true })
+          return chosen
+        }
+        // A message accepted for that worktree still waits: another choice now would take the worktree away and run the
+        // message in the project's folder.
+        const refuseWhileMessageWaits = (): void => {
+          if (enabled || ctx.mms.threads.getThread(threadId)?.worktreeEnabled === false) return
+          if (arrivedSends.has(threadId) || ctx.mms.orchestrator.hasAcceptedMessage(threadId)) throw worktreeLocked('A message in this chat is waiting for its worktree. Let it run or remove it, then switch.')
+        }
+        refuseWhileMessageWaits()
+        await settledPreparation(directory, replaced)
+        if (!latest()) return ctx.mms.threads.getThread(threadId)!
+        refuseWhileMessageWaits()
         // Refused at once, without waiting for the thread's lease: the window then makes a new thread for the send.
         const shown = ctx.mms.threads.getThread(threadId)
         if (shown && shown.worktreeEnabled !== enabled && checkoutLocked(ctx, threadId, directory, new ThreadWorkspaceManager(directory).load())) {
@@ -3773,6 +3816,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           }
           if (enabled && workspace?.prepared) await manager.forgetGonePreparation(lease)
           if (!latest()) return ctx.mms.threads.getThread(threadId)!
+          refuseWhileMessageWaits()
           const updated = ctx.mms.threads.setThreadWorktreeEnabled(threadId, enabled)
           if (picked) rememberPick(ctx, threadId, { worktreeEnabled: enabled })
           if (!enabled && workspace?.prepared) {
@@ -3782,6 +3826,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         } finally {
           releaseExecutionLeaseHandle(lease)
         }
+      }).catch((error: unknown) => {
+        // The refusal of another caller's later switch to the project's folder leaves this caller the worktree it chose.
+        const kept = enabled && error instanceof DomainRpcError && error.code === 'worktree_locked' ? ctx.mms.threads.getThread(threadId) : null
+        if (kept?.worktreeEnabled) return kept
+        throw error
       })
       if (enabled && thread.worktreeEnabled && ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller) prepareShownNewThread(ctx, threadId)
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()

@@ -348,7 +348,6 @@ export class BrowserHostTransport {
       ? (state.kind === 'agent' || state.kind === 'asked' ? state.runId
         : state.kind === 'human' || state.kind === 'paused' ? state.interrupted : null)
       : null
-    control?.close()
     this.liveTabs = this.liveTabs.filter((tab) => tab.id !== tabId)
     for (const listener of this.personClosedListeners) {
       try {
@@ -357,6 +356,9 @@ export class BrowserHostTransport {
         // A listener failure must not break control acknowledgement.
       }
     }
+    control?.close()
+    // Tabs its page opened may have closed with it.
+    void this.listTabs().catch(() => {})
   }
 
   /** Who controls `id` as main may know it: never a run id or another device's connection. */
@@ -405,6 +407,10 @@ export class BrowserHostTransport {
       session.connection.profileId === profileId && session.connection.profileEpoch === profileEpoch &&
       session.hostSessionId === params.hostSessionId && !session.connection.lifetime.aborted
     if (!current()) throw new DomainRpcError('connection_closed', 'The browser host session changed')
+    if (params.op === 'gone') {
+      await this.listTabs()
+      return {}
+    }
     if (params.op === 'end') {
       const lease = this.leases.get(params.lease)
       this.leases.delete(params.lease)

@@ -224,6 +224,7 @@ import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { removeThreadAttachments } from './bridge/routed/threadFiles'
 import { forgetThreadText } from './run/forgetThreadText'
+import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
@@ -2521,8 +2522,9 @@ export class MmsProfileServices {
   /**
    * Removes the copies of a thread deleted for good that live outside its folder (issue #3164): the folder each agent
    * worked in while it had no project (`Harness.releaseStandaloneWorkspaces`), the copies of files attached to it
-   * (`removeThreadAttachments`), and the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
-   * its subagents' results, notices and fork records (`forgetThreadText`).
+   * (`removeThreadAttachments`), the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
+   * its subagents' results, notices and fork records (`forgetThreadText`), and its agents' own session files
+   * (`Harness.forgetDeletedThread`).
    * Returns what could not be removed; each part is tried whatever the others did.
    */
   private async releaseDeletedThreadCopies(taskId: string): Promise<LeftBehind[]> {
@@ -2541,7 +2543,11 @@ export class MmsProfileServices {
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
-    // What each agent kept of the sessions it ran the thread in, in its own folders, goes here too (issue #683).
+    // What each agent kept of the sessions it ran the thread in, in its own folders (issue #683).
+    await remove('agent sessions', () => {
+      if (!this.harnessImpl) throw new Error('Providers are not ready yet')
+      return this.harnessImpl.forgetDeletedThread(taskId, threadSessionRefs(this.runEngine.store, taskId))
+    })
     return left
   }
 

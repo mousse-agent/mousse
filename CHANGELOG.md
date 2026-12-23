@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - When you talk over a spoken reply in voice chat, the agent or bot now knows which part you heard. It no longer refers to something you never heard, or repeats what you did.
-- When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done there or hand the tab back, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
+- When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done, hand the tab back or the sign-in page closes itself, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
@@ -24,9 +24,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
 - When files are in the way of a thread's worktree, the thread names them. Sending again shows the same reason, not "Something went wrong".
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
+- A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
+- After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
 - After you pair two computers again, opening something on the other one works right away. Before, it could hang for up to a minute although the computer showed as connected.
+- Pictures in replies from another computer's thread now update when the file changes there, once you open the thread again or scroll back to them.
+- A Claude sign-in of a local proxy that hit its limit no longer shows as "Sign-in expired" when Mousse may not read its usage. It shows its last known limits, or "Limit reached".
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.
 - A computer that another one of your Mousse ID turned away too early now tries again by itself. Before, it stayed offline until Mousse restarted.
 - When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
@@ -39,6 +43,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Tagging a bot in a Group works also when Mousse was slow to start. Before, the tag could go out as plain words that no bot saw.
 - A bot that an earlier version had silenced in a Group answers again when you tag it. Before, it stayed silent until you removed it and added it again.
 - Phones and computers on other networks connect directly again, instead of always through the relay.
+- On networks with IPv6, your computer no longer gives your paired devices the address it always keeps. It gives them only the one that changes from time to time.
 - Computers paired by invitation over your own relay now connect directly by themselves.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.
@@ -390,6 +395,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Create a Group on your own server: connect it with its setup link and code, and see your devices in Group info.
 - A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
+- Reminders under a bot's reply are compact rows with a live countdown, Pause, and Cancel with Undo. Asking a bot for its reminders shows the same rows.
+- A bot chat message's time sits at the end of its last line when there is room.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
 - Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
@@ -516,6 +523,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
+- Deleting a thread now also removes the copy of the chat that Claude Code, Codex and Pi keep themselves.
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
@@ -528,6 +536,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 - When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
+- Typing, streaming replies and switching chats are smoother.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

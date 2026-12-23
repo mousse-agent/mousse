@@ -311,6 +311,7 @@ describe('the bot level of the calling device', () => {
       'bots.settings.undo': { botId: BOT, messageId: 'm1', window: 'person' },
       'bots.chat.webPicture': { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png' },
       'bots.reminders.cancel': { botId: BOT, reminderId: 'rem_00000000-0000-0000-0000-000000000000' },
+      'bots.reminders.restore': { botId: BOT, reminderId: 'rem_00000000-0000-0000-0000-000000000000' },
       'bots.schedules.remove': { botId: BOT, scheduleId: 'daily' },
       'bots.permissions.set': { botId: BOT, permissionId: 'p1', enabled: false },
       'bots.permissions.revoke': { botId: BOT, permissionId: 'p1' },

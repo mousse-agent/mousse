@@ -4179,19 +4179,18 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting (`only`: a tab that is
-   * gone closes the request made there): nothing would act on their answers. The thread keeps which were closed.
+   * gone closes the request made there): nothing would act on their answers. The thread keeps which were closed, but for
+   * a tab that closed while Mousse ran: its agent is told, and says how it goes on.
    */
   closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason, only?: readonly OpenQuestionRecord[]): void {
     try {
       const closed = this.questions.closeOpen(only ?? threadId, reason)
-      if (closed.length === 0 || reason === 'thread_deleted') return
-      // A request whose page went away by itself is said to the person too; a Stop or an archive is their own doing.
-      const lost = reason === 'tab_closed' || reason === 'restarted'
+      if (closed.length === 0 || reason === 'thread_deleted' || reason === 'tab_closed') return
+      // Mousse closing under a request is said to the person too; a Stop or an archive is their own doing.
+      const lost = reason === 'restarted'
       const noun = lost ? 'request' : 'open question'
       const what = closed.length === 1 ? `The ${noun} "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} ${noun}s were`
-      const why = reason === 'tab_closed' ? 'its browser tab closed'
-        : reason === 'restarted' ? 'Mousse closed or restarted. Send a message to go on'
-          : `the thread was ${reason}`
+      const why = lost ? 'Mousse closed or restarted. Send a message to go on' : `the thread was ${reason}`
       this.noteProviderNotice(threadId, `${what} closed because ${why}.`, lost ? 'warning' : undefined)
     } catch (error) {
       console.warn('open questions could not be closed', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -9366,6 +9365,14 @@ export class OrchestratorService extends EventEmitter {
   private hasLocalTurn(threadId: string): boolean {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     return Boolean(session?.activeTurn || session?.turnAdmitted)
+  }
+
+  /**
+   * Whether a message is accepted for the thread and may not have started: one being sent, one whose run is committed or
+   * whose turn is setting up, or one in its queue (held after a Stop, or left there by a restart).
+   */
+  hasAcceptedMessage(threadId: string): boolean {
+    return this.sendsInFlight.has(threadId) || this.hasLocalTurn(threadId) || this.runEngine.getActiveRun(threadId) !== null || this.queuedCount(threadId) > 0
   }
 
   /**
