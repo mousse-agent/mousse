@@ -20,6 +20,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots can now make pictures without you picking an image model first, with an account you already have such as Codex or OpenRouter. The limit of 20 a day is gone, and the chat shows which account made each picture.
 - Bots can now lay out a card their own way, with pictures, tables and charts.
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
+- A message you queued on another computer's thread no longer stays "Queued" after it was sent or removed there, and messages now show in the order you sent them.
+- A reply running on another computer now shows live, without falling behind and starting over.
 - A bot's cards and any applet can now show pictures from the web.
 - Messages you send in a row now sit close together, and the end of a chat no longer slides under the "Working" pill above the message box.
 - Applets in a side chat now load and work there, and asking for a fix writes in that side chat.
