@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A subagent that runs on another of your computers now shows its real agent, model and computer, and clicking it opens its thread.
 - Messages you send in a Group show up right away, with a small clock until they are delivered, and you can keep typing. Channels keep themselves up to date, so the refresh button is gone.
 - A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
 - What a bot is asked and says in a Group is now encrypted in its records on this computer. Records from before stay as they are, and a bot that runs on Antigravity still leaves the copy Antigravity saves itself.

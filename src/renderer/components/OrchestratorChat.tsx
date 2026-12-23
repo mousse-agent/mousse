@@ -3202,7 +3202,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               skillsUnavailable={skillsUnavailable}
               // No page here sets up another computer's skills.
               onOpenSkillsSettings={remoteNode ? null : undefined}
-              run={{
+              // A subagent on another computer shows the model it runs on there, once that computer said it, and never one of its own.
+              run={activeThread?.runsOn && !activeThread.modelOverride ? undefined : {
+                modelReadOnly: Boolean(activeThread?.runsOn),
                 providers,
                 selectedProviderId,
                 selectedInstanceId,

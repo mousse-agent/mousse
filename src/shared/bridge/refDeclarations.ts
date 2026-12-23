@@ -33,8 +33,13 @@ export interface RefPaths {
   bots?: readonly RefPath[]
   /** Paths whose value is a scheduled job (automation) id. */
   jobs?: readonly RefPath[]
-  /** Paths whose value may name any computer, so it is never read as the sender's (`startedFrom`, `runsOn`). */
+  /** Paths whose value may name any computer, so it is never read as the sender's (`startedFrom`). */
   pointers?: readonly RefPath[]
+  /**
+   * Paths whose value names a further computer and perhaps a thread there, both by the sender's private name for that
+   * computer (`Thread.runsOn`, a subagent row's `computer`): renamed by its public id (`computerHere`).
+   */
+  computers?: readonly RefPath[]
   /** Paths whose value is text with references and thread links in it. */
   text?: readonly RefPath[]
   /**
@@ -211,11 +216,12 @@ export const SCHEDULER_STATUS: RefPaths = Object.freeze({ jobs: ['status.activeJ
  * What a thread row (`Thread`) at `at` names besides its id: the scheduled job whose run it is, the bot that started it,
  * and the computer (`runsOn`) and bot (`startedByBot`) of another computer it may name.
  */
-function threadRow(at: string): Pick<RefPaths, 'jobs' | 'bots' | 'pointers'> {
+function threadRow(at: string): Pick<RefPaths, 'jobs' | 'bots' | 'pointers' | 'computers'> {
   return {
     jobs: [`${at}.scheduledJobId`],
     bots: [`${at}.startedByBot.botId`, `${at}.answeredAs.botId`],
-    pointers: [`${at}.runsOn`, `${at}.startedByBot`, `${at}.startedFrom.agent.thread`]
+    pointers: [`${at}.startedByBot`, `${at}.startedFrom.agent.thread`],
+    computers: [`${at}.runsOn`]
   }
 }
 /** A list of thread rows (`threads[]`): each row's job, bots and pointers (`threadRow`). */
@@ -236,7 +242,7 @@ export const TRANSCRIPT: MethodRefFields = Object.freeze<MethodRefFields>({ keys
  */
 export const ROUTED_OTHER_RESULT_REFS = Object.freeze({
   // Another computer's projects, threads, statuses and marks.
-  'lists.snapshot': { keys: 'routed', result: { threads: ['threads[].id', 'status{}', 'marks{}'], projects: ['projects[].id'] } },
+  'lists.snapshot': { keys: 'routed', result: { threads: ['threads[].id', 'status{}', 'marks{}'], projects: ['projects[].id'], computers: ['threads[].runsOn'] } },
   error: KEYS
 } satisfies Record<string, MethodRefs>)
 
