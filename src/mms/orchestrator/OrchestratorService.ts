@@ -17071,15 +17071,12 @@ export class OrchestratorService extends EventEmitter {
       this.effectWorker?.notify()
       // However the turn ended, the queue goes on: what may run is the queue's own rule (`listTurnMessages`). Here and no
       // earlier: while admission is held the drain would see a running turn and skip. A message this turn put back is not
-      // tried again at once when it is still the next one, or one that cannot start would be tried without end. A message
-      // kept for Retry (its folder could not be set up) holds the rest: each would fail the same way. The next turn that
-      // ends, Retry's or a new message's, lets them go on.
-      const waitsForRetry = Boolean(opts?.runId && this.setupOutcomes.get(opts.runId)?.failure?.retryable)
-      let drain = !waitsForRetry && (!requeued || session.drainAfterSettle)
+      // tried again at once when it is still the next one, or one that cannot start would be tried without end.
+      let drain = !requeued || session.drainAfterSettle
       session.drainAfterSettle = false
       try {
         // Its claim may be given back only after this.
-        const back = waitsForRetry ? undefined : opts?.queueItemId
+        const back = opts?.queueItemId
         if (back) drain ||= listTurnMessages(session.queue.map((item) => item.id === back && item.state === 'claimed' ? { ...item, state: 'pending' as const } : item))[0]?.id !== back
         if (drain) this.scheduleQueueDrain(session)
       } catch (error) {
@@ -19272,17 +19269,14 @@ export class OrchestratorService extends EventEmitter {
         session.queue = queue.mutate(threadId, (disk) => {
           // Steers no live turn takes any more are ordinary messages again, first in line.
           const demoted = demoteSteerItems(disk, this.orphanedSteerIds(session, disk), { toFront: true })
-          // The queue is held while the thread is paused (only the continue message of the pause goes), and while a
-          // compaction runs. Read here, in the transaction the claim is written in.
-          const held = this.pausedHoldsQueue(threadId, demoted) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId)
-          const result = held ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
+          // Read here, in the transaction the claim is written in.
+          const result = this.queueIsHeld(threadId, demoted) ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
           claimed = result.claimed
           return result.items
         })
       } else {
         const demoted = demoteSteerItems(session.queue, this.orphanedSteerIds(session, session.queue), { toFront: true })
-        const held = this.pausedHoldsQueue(session.threadId, demoted) || this.compactionHoldsQueue(session.threadId) || this.restartHoldsQueue(session.threadId)
-        const result = held ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
+        const result = this.queueIsHeld(session.threadId, demoted) ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
         session.queue = result.items
         claimed = result.claimed
       }
@@ -19454,6 +19448,14 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * Whether nothing queued may start on the thread now: it is paused (only the pause's continue message goes), a
+   * compaction runs, a restart's continuation goes first, or a message waits for Retry.
+   */
+  private queueIsHeld(threadId: string, items: QueuedMessage[]): boolean {
+    return this.pausedHoldsQueue(threadId, items) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId) || this.retryHoldsQueue(threadId)
+  }
+
+  /**
    * Whether a drain must leave the queue alone: the thread is paused by a usage limit and the next
    * pending item (the one `claimNextNormal` would take) is not that pause's continue message. What was
    * queued before the pause waits behind it, in its original order, and so does what is sent during it.
@@ -19476,6 +19478,16 @@ export class OrchestratorService extends EventEmitter {
   private restartContinuationModel(runId: string): { modelOverride?: ModelOverride } {
     const payload = this.runEngine.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')?.payload as { modelOverride?: ModelOverride } | undefined
     return payload?.modelOverride ? { modelOverride: payload.modelOverride } : {}
+  }
+
+  /**
+   * Whether a message kept for Retry holds the thread's queue: what waits was sent after it, would fail the same way
+   * while its folder can't be set up, and would take the kept copy with it once it can. Retry or a new message goes
+   * first, and its turn's end lets the queue go on.
+   */
+  private retryHoldsQueue(threadId: string): boolean {
+    const threadDir = this.resolveThreadDir(threadId)
+    return Boolean(threadDir) && this.keepsMessageForRetry(threadId, threadDir!)
   }
 
   /**
@@ -19631,7 +19643,7 @@ export class OrchestratorService extends EventEmitter {
       const hasPendingNormal = listTurnMessages(session.queue).length > 0
       // A compaction a restart cut short holds nothing (its row was
       // settled as interrupted when the session loaded, and its saved hold is removed here).
-      if (!hasPendingNormal || this.pausedHoldsQueue(threadId, session.queue) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId)) return
+      if (!hasPendingNormal || this.queueIsHeld(threadId, session.queue)) return
       this.startupDrainScheduled.add(threadId)
       this.startupDrainPending.push(threadId)
     } catch (err) {
