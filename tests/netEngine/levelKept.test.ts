@@ -438,6 +438,18 @@ describe('what it had before, while the account does not list it', () => {
     }
   })
 
+  it('is not left behind for the account when a pairing made by hand since is the one removed', () => {
+    const { peers, policy, add, node } = setup()
+    peers.prune(node, true)
+    const byHand = peers.add({ endpoint: KEY, fingerprint: 'f', grant: '7', name: 'Mac', state: 'connected', pairedAt: 2 }).localId
+    expect(policy.saved(byHand)).toMatchObject(VIEW)
+    expect(peers.reserved(RESERVED)).toBeDefined()
+    peers.prune(byHand)
+    const back = add('b')
+    expect(policy.saved(back)).toMatchObject(WORK)
+    expect(peers.get(back)?.hadAccess).toBeUndefined()
+  })
+
   it('is said no more once its level is no less than that', () => {
     const { peers, policy, add, node } = setup()
     policy.set(node, FULL)
