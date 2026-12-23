@@ -4218,7 +4218,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const item = await ctx.mms.orchestrator.enqueueAndDrain(
         threadId,
         input,
-        { source, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
+        // The sender's id stays on the item, so the device that sent it knows its message in the queue.
+        { source, clientRequestId: asOptionalString(p.requestId, 64), ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }

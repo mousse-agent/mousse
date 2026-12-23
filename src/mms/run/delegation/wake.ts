@@ -21,6 +21,7 @@ import {
 } from '../types'
 import { formatWakeNotice, type PlannedNotice } from './notice'
 import { withoutBotParentRows } from './botPort'
+import { isRemoteStandIn } from './remoteSubagents'
 import { isQuestionAnswerRow } from '../OpenQuestions'
 
 /** Provider capabilities of the adapter that serves a thread's selected model; null when unknown. */
@@ -269,7 +270,8 @@ function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): 
  *   active run whose provider steers by `interrupt_restart`: a notice is never worth cancelling
  *   the parent's in-flight tool call, so even `wake: 'always'` rows wait for the run to end and
  *   arrive as a wake run.
- * Pending wakes whose rows were all acknowledged first are cancelled.
+ * Pending wakes whose rows were all acknowledged first are cancelled. A remote subagent's stand-in gets neither a wake
+ * nor a steer (`isRemoteStandIn`): a row left there reaches nobody, so it is put away and holds no task.
  */
 /** Read-only check so an idle reconciler pass skips opening a write transaction when nothing failed. */
 function hasRestorableDeliveredRows(store: RunStore, outbox: EffectOutbox, now?: string): boolean {
@@ -327,6 +329,10 @@ export function wakeThreads(
   const report: WakeReport = { wakes: [], steers: [], cancelled: cancelAcknowledgedWakes(store, outbox, now), restored }
   for (const threadId of inbox.listThreadsWithPending()) {
     if (onlyThreadId !== undefined && threadId !== onlyThreadId) continue
+    if (isRemoteStandIn(store, threadId)) {
+      inbox.markAcknowledged(inbox.listPending(threadId).map((row) => row.inboxId))
+      continue
+    }
     if (!hasWakeWork(store, inbox, delegations, threadId, capabilitiesFor, awaitsAnswer)) continue
     try {
       store.db.transaction(() => {

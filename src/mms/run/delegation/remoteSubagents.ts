@@ -133,6 +133,14 @@ function fromRow(row: Row): RemoteSubagentRecord {
   }
 }
 
+/**
+ * Whether `threadId` only stands in for a subagent's thread on another computer. It has no turn of its own: nothing may
+ * start one there, and nothing but its computer's run ends or answers its tasks.
+ */
+export function isRemoteStandIn(store: RunStore, threadId: string): boolean {
+  return Boolean(store.db.statement('SELECT 1 FROM remote_subagents WHERE child_thread_id = ? LIMIT 1').get(threadId))
+}
+
 /** What a caller may change on a row; `undefined` keeps a field, `null` clears a nullable one. */
 export type RemoteSubagentPatch = Partial<
   Pick<RemoteSubagentRecord, 'remoteThreadId' | 'remoteRunId' | 'deadlineAt' | 'state' | 'waitingInput' | 'lastError' | 'lastSeenAt' | 'marked' | 'hidden' | 'subagent'>

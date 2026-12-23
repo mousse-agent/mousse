@@ -14,11 +14,9 @@ import {
 } from '../lib/addToMachine'
 import { remoteReason } from '../lib/remoteComputers'
 import type { BrowsedFolders } from '../lib/sourceControl'
+import { TYPING_PAUSE_MS } from '../lib/typedFolders'
 import { joinFolder } from './newProjectLogic'
 import { Spinner } from './ui/Spinner'
-
-/** How long typing pauses before that computer is asked about the path typed. */
-const TYPING_PAUSE_MS = 300
 
 /** That computer's places (its home folder and disks): being read, read, or not read with why. */
 type Places = { kind: 'loading' } | { kind: 'ready'; view: BrowsedFolders } | { kind: 'failed'; error: string }

@@ -91,6 +91,13 @@ export interface AgentSendResult {
   replayed: boolean
   /** The same message was still waiting under another request, and this one joined it: its result is that one's (issue #2044). */
   joined?: true
+  /**
+   * The message goes into this reply, which was running (at its next safe point), or that reply read it. `runId` stays
+   * the message's own run: it ends once the reply reads the message, and is the next turn when the reply ends before.
+   */
+  joinedRunId?: string
+  /** Why a message that was to join the running reply waits in the queue instead (`joinRunning`). */
+  notJoined?: string
   /** A reminder that its chain of agent messages has gone long without a person (`chainNudgeNote`); the message went. */
   chainNote?: string
 }
@@ -222,8 +229,9 @@ export interface RemoteThreadsHost {
   gitDiff?(target: RemoteTarget, path: string, staged: boolean): Promise<string>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
   /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
-  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
-  steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
+  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean; joinRunning?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
+  /** Without `runId`, into the run that is active there. */
+  steer(target: RemoteTarget, runId: string | undefined, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId?: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
   interrupt(target: RemoteTarget, runId: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain>
   /**
    * `thread_archive` of a thread there, under one key per request (`idem`). A refusal (still working, outside the reach,
@@ -612,13 +620,13 @@ export interface AppToolHost extends DelegationToolsHost {
   showAgentAction?(target: { threadId: string }, actor: AgentActor, summary: string, options?: { notice?: boolean }): void
   /**
    * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, run under
-   * the caller's permission mode when that is stricter than the thread's, queued behind a running turn, never
-   * a steer, and refused while the thread waits on a question or approval or is paused. A retry with the same
-   * `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
+   * the caller's permission mode when that is stricter than the thread's. With `joinRunning` it goes into the reply that
+   * runs there at its next safe point, or goes first in the queue when it may not (`AgentSendResult.notJoined`); `false`:
+   * first in the queue; left out, at its back. A retry with the same `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
    * thread continues at most once and never after a Stop (`RunEngine.continuationRefusal`).
    */
   /** `predecessor`: a restart the owner tapped, admitted only while that run is still the thread's latest. */
-  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
+  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; joinRunning?: boolean; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
   /**
    * Counts a note that asks for attention as one message of `actor`'s chain (issue #1442). Past the chain's budget the
    * note is kept for the person's Continue or Stop and `AgentMessageHeld` is thrown.

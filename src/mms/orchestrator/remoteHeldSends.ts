@@ -247,7 +247,7 @@ export class RemoteHeldSends {
 function replay(row: RemoteHeldSend, state: RemoteHeldState, answer: RemoteHeld): RemoteSent | RemoteHeld {
   switch (state.status) {
     case 'sent':
-      return { status: 'sent', ...(state.runId ? { runId: state.runId } : {}), queued: state.queued, replayed: true }
+      return { status: 'sent', ...(state.runId ? { runId: state.runId } : {}), queued: state.queued, replayed: true, ...(state.joinedRunId ? { joinedRunId: state.joinedRunId } : {}), ...(state.queued && state.notJoined ? { notJoined: state.notJoined } : {}) }
     case 'stopped':
       throw new RemoteThreadRefusal('message_not_sent', STOPPED, row.computer)
     case 'failed':

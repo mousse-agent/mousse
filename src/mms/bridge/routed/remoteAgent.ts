@@ -6,6 +6,7 @@ import {
   ROUTED_AGENT_BODY_MAX,
   ROUTED_AGENT_BOT_KEY,
   ROUTED_AGENT_CHAIN_KEY,
+  ROUTED_AGENT_JOIN_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_AGENT_METHODS,
   ROUTED_AGENT_SCHEDULE_METHODS,
@@ -97,7 +98,7 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'inheritDefault'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
   'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
-  'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY],
+  'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_JOIN_KEY],
   'queue.enqueue': ['threadId', 'content', 'mode', 'requestId'],
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
   'orchestrator.abort': ['threadId', 'runId', 'clientRequestId'],
@@ -225,6 +226,7 @@ export class RemoteAgentCalls {
             // The agent that started the thread sends its tasks: the guidance before a subagent's task stays out of the chat.
             ...(launchedBySender ? { fromLauncher: true } : {}),
             ...(method === 'queue.enqueue' || params.forceQueue === true ? { forceQueue: true } : {}),
+            ...(typeof params[ROUTED_AGENT_JOIN_KEY] === 'boolean' ? { joinRunning: params[ROUTED_AGENT_JOIN_KEY] } : {}),
             ...(params.refuseWhilePaused === true ? { refuseWhilePaused: true } : {}),
             // The running time the run may use here: this computer counts it and stops the run (`RunTimeLimits`).
             ...(deadline !== undefined ? { runningMinutes: deadline as number } : {})
