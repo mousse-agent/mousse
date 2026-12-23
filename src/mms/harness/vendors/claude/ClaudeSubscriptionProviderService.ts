@@ -348,8 +348,12 @@ export type ClaudeSubscriptionChatInput = {
   delivery?: TurnDeliveryPort
   /** A batch is read: the reply's rows split there. */
   onSteerRead?: () => void
-  /** The turn ended at the aborted result of a Send now's interrupt (`LiveRun.sendNowAbort`): what it wrote is all it says. */
-  onSendNowCut?: () => void
+  /**
+   * The turn has no reply of the model's to show when it wrote none (`TurnResult.noReply`): it ended at the aborted
+   * result of a Send now's interrupt (`LiveRun.sendNowAbort`), or it was opened for a finished background task and
+   * Claude never ran a turn for it.
+   */
+  onNoReply?: () => void
   /** A one-shot turn restarted with a steer ended with no words of the model's after it (`TurnResult.steerUnanswered`). */
   onSteerUnanswered?: () => void
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
@@ -4510,7 +4514,7 @@ export class ClaudeSubscriptionProviderService {
           sendNowCut = result === liveRun.sendNowAbort
           const failure = sendNowCut ? usageLimitFromResult(result, liveRun.rateLimits) : claudeResultFailure(result, liveRun.rateLimits, frames.retries)
           if (failure) throw failure
-          if (sendNowCut) input.onSendNowCut?.()
+          if (sendNowCut || (input.continuation && result.num_turns === 0)) input.onNoReply?.()
           const resultText = 'result' in result ? frames.resultText(result.result) : ''
           if (frames.segmentEmpty && resultText) {
             frames.text += resultText
@@ -4527,8 +4531,9 @@ export class ClaudeSubscriptionProviderService {
             errorInfo: { category: 'cancelled', retryable: false }
           })
         } else if (outcome.reason === 'deadline') {
-          frames.text = 'A background task finished, but Claude did not respond to it.'
-          input.onText(frames.text)
+          // Claude never answered. The turn opened with the row that says which task finished; that is all there is to
+          // say, and words of ours would read as the agent's. An answer that comes later still opens its own turn.
+          input.onNoReply?.()
         }
         frames.sessionId ??= live.sessionId
         success = true
