@@ -33,6 +33,8 @@ export interface PlannedSettleNotice {
   hops: number
   /** The chain of the message sent with notify (its sender's run); the turn it starts stays in it (issue #1442). */
   chain?: string
+  /** The run that sent that message. */
+  runId?: string
 }
 
 export interface SettleNoticeHost {
@@ -274,7 +276,7 @@ export class SettleNotices {
         this.remoteDetails.delete(`${watch.watchId}:${which}`)
         return
       }
-      const notice = { ...this.plan(watch, event), ...(this.host.engine.store.getRun(watch.watcherRunId) ? { chain: chainIdOf(this.host.engine.store, watch.watcherRunId) } : {}) }
+      const notice = { ...this.plan(watch, event), ...(this.host.engine.store.getRun(watch.watcherRunId) ? { chain: chainIdOf(this.host.engine.store, watch.watcherRunId), runId: watch.watcherRunId } : {}) }
       this.host.deliver(watch.watcherThreadId, notice, this.held(watch, event))
       this.watches.markSent(watch.watchId, which)
       this.remoteDetails.delete(`${watch.watchId}:${which}`)

@@ -9,7 +9,7 @@
  *   one offline, one too old to say its version, a machine this computer installed over SSH;
  * - when: all ready, one still downloading at the prepare deadline, the person cancelling before or after confirming;
  * - what goes wrong: a lost install reply, a computer gone past the reconnect deadline and back later, this computer's
- *   own install not taking, the service restarting before or after the person confirmed;
+ *   own install not taking, the service restarting before or after the person confirmed, or during a retry;
  * - later: retry of a failed row (version asked first, access asked again), an offline computer that comes back.
  */
 import { describe, expect, it } from 'vitest'
@@ -468,6 +468,42 @@ describe('stopping and restarting', () => {
     await w.until(() => w.saved()!.step === 'done', 'done')
     expect(w.saved()!.rows.map((row) => row.phase)).toEqual(['updated', 'updated'])
     expect([...w.boxes.values()].map((box) => box.installs)).toEqual([1, 1])
+  })
+
+  it('a service that restarts while a retried computer downloads carries that retry on', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'away', online: false }] })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+
+    const away = w.boxes.get('away')!
+    Object.assign(away, { online: true, slow: true })
+    w.rollouts.retry('away')
+    await w.until(() => w.row('away')?.phase === 'downloading' && !!w.row('away')?.job, 'away downloads')
+    const fresh = w.restart()
+    await w.sleep(LIMITS.pollMs)
+    // The stopped service leaves the download to the next one.
+    expect(w.row('away')?.phase).toBe('downloading')
+    away.slow = false
+    await fresh.view()
+    await w.until(() => w.saved()!.step === 'done', 'done after the restart')
+    expect(w.row('away')?.phase).toBe('updated')
+    expect(away.installs).toBe(1)
+  })
+
+  it('a service that restarts while a retried computer never finishes its download ends that retry', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'away', online: false }] })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+    const away = w.boxes.get('away')!
+    Object.assign(away, { online: true, slow: true })
+    w.rollouts.retry('away')
+    await w.until(() => w.row('away')?.phase === 'downloading' && !!w.row('away')?.job, 'away downloads')
+    await w.restart().view()
+    await w.until(() => w.saved()!.step === 'done', 'done after the restart')
+    expect(w.row('away')).toMatchObject({ phase: 'failed', error: "Didn't download in time" })
+    expect(away.installs).toBe(0)
   })
 })
 
