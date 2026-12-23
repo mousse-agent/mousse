@@ -12,13 +12,13 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcRefusal } from '../../../../src/mms/net/sync/rpcDispatcher'
-import { NetError, newId } from '../../../../src/shared/net'
+import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
 import { REMOTE_BOT_METHODS, fittedBotPage, remoteBotMessage, remoteBotMethods, remoteBotSummary, validateRemoteBotParams, type RemoteBotMethod, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
-import { type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import type { ListsServices } from '../../../../src/mms/bridge/live/lists'
 import { BotStaging } from '../../../../src/mms/bridge/remote/botStaging'
 import { looksLikeSvg } from '../../../../src/mms/bridge/remote/botFiles'
-import { botsFeedSource, type BotStreamsServices } from '../../../../src/mms/bridge/remote/BotStreamSources'
+import { botsFeedSource, type BotStreamsServices } from '../../../../src/mms/bridge/live/bots'
 import { isShownFileRef, isSvgName, parseShownFileRef, shownFileRef } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
@@ -53,6 +53,13 @@ async function refused(work: () => Promise<unknown>): Promise<NetError> {
 describe('bot method params', () => {
   const bad = (method: RemoteBotMethod, params: unknown) =>
     expect(() => validateRemoteBotParams(method, params)).toThrow(NetError)
+
+  it('a thread\'s message says only that its turn is held as a webhook\'s, or nothing', () => {
+    const message = { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' }
+    expect(validateRemoteBotParams('bots.threadMessage.send', message)).toBeTruthy()
+    expect(validateRemoteBotParams('bots.threadMessage.send', { ...message, webhookRooted: true })).toBeTruthy()
+    for (const webhookRooted of [false, 'unknown']) bad('bots.threadMessage.send', { ...message, webhookRooted })
+  })
 
   it('names a picture a message shows anywhere on the bot’s computer as one plain place, read back as that message and path alone', () => {
     // Each row: the path as a message shows it, and whether it can be named.
@@ -154,8 +161,7 @@ describe('what a phone sees of a bot', () => {
         personalBots: { service: { list: () => ({ bots: [summary] }) }, feedTelling: () => ({ readSeq: 0 }), liveActivity: () => undefined },
         botReach: reach
       } as unknown as BotStreamsServices
-      const snapshot = botsFeedSource(services, reader).snapshot()
-      return (typeof snapshot === 'string' ? JSON.parse(snapshot) : JSON.parse(JSON.stringify(snapshot))) as { bots: BotSummary[] }
+      return JSON.parse(JSON.stringify(botsFeedSource(services, reader).full(reader as NodeId))) as { bots: BotSummary[] }
     }
     expect(ids(feed('phone').bots[0]!)).toEqual(['here'])
     expect(JSON.stringify(feed('phone'))).not.toContain('computerKey')
@@ -578,8 +584,8 @@ function listsServices(bots: unknown): ListsServices {
   return {
     threads: Object.assign(new EventEmitter(), { listAllThreads: () => [] }),
     projects: { listProjects: () => [] },
-    orchestrator: Object.assign(new EventEmitter(), { getTurnSnapshot: () => ({}) }),
-    threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => ({}) }),
+    orchestrator: Object.assign(new EventEmitter(), { getTurnState: () => undefined }),
+    threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: () => undefined }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
     personalBots: bots

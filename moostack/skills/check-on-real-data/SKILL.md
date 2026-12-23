@@ -10,7 +10,7 @@ Tests build small, tidy threads. Real ones have hundreds of tool calls, big outp
 ## Where the data is
 
 - Each thread: `~/.mousse/profiles/<profile>/thread-data/**/<thread id>/thread.db`. Messages are rows of the `items` table with `coll = 'm'`. Images and text over 64 KiB are files in the thread's `blobs/` folder, and their place in a row is an empty string.
-- The Net database: `~/.mousse/profiles/<profile>/net/net.db`. It holds the request ledger (`net_executions`), display streams (`bridge_thread_streams`, `net_records`) and everything else Net keeps. It is the one database that grows with every device and thread.
+- The Net database: `~/.mousse/profiles/<profile>/net/net.db`. It holds the request ledger (`net_executions`), the signed history of Spaces (`net_records`), the last copy of other computers' lists and threads (`remote_copies`) and everything else Net keeps. What other devices show of this computer (live views) is never stored.
 - A user's thread you are asked about can also be read there (see `docs/thread-storage.md`).
 
 Read `docs/thread-storage.md` for the behavioural contracts the change touches (what a thread database holds, images and large outputs, paging, measuring), not the whole file by habit.

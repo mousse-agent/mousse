@@ -272,13 +272,14 @@ describe('execution bindings', () => {
     orch.setThreadModelOverride(thread.id, { instanceId: 'codex', llmProvider: 'codex', model: 'mutable-model' })
     const bound = await harness.bind(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'bound-model' }, { purpose: 'turn' }), { mode: 'agent' })
     let retryAttempt: string | undefined
-    const markStarting = engine.markStarting.bind(engine)
-    engine.markStarting = (runId) => {
-      const run = markStarting(runId)
-      // The first attempt ran on `bound`; a retry replaces it.
-      engine.store.setAttemptBinding(run.activeAttemptId!, bound)
-      retryAttempt = engine.store.createAttempt({ runId, reason: 'retry' }).attemptId
-      return engine.getRun(runId)!
+    const bindingForRun = engine.bindingForRun.bind(engine)
+    engine.bindingForRun = (runId) => {
+      // The first attempt ran on `bound`; a retry had replaced it before the turn first looks at its binding.
+      if (runId && !retryAttempt) {
+        engine.store.setAttemptBinding(engine.store.createAttempt({ runId, reason: 'initial' }).attemptId, bound)
+        retryAttempt = engine.store.createAttempt({ runId, reason: 'retry' }).attemptId
+      }
+      return bindingForRun(runId)
     }
     await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
     expect(codex.turns).toEqual([])

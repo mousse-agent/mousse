@@ -345,8 +345,8 @@ export const BOT_METHODS = {
   // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
   // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
   // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
-  // here as the calling computer is; `webhookRooted`: a webhook request started that turn's chain
-  // (`true`), or that computer can't tell (`unknown`).
+  // here as the calling computer is; `webhookRooted`: a webhook request started that turn's chain,
+  // or that computer can't follow it back.
   'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from', 'webhookRooted']), fromBot: true }, refs: FROM_A_THREAD },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
@@ -419,12 +419,10 @@ export function botMethodAccess(): Record<RemoteBotMethod, AccessClass> {
   ) as Record<RemoteBotMethod, AccessClass>
 }
 
-/** The calls that open a bot stream on the bot's computer: the bots feed and one bot's chat. */
-export const BOT_STREAM_OPEN_METHODS = ['bridge.bots.open', 'bridge.bot.open'] as const
-const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>([...REMOTE_BOT_METHOD_NAMES, ...BOT_STREAM_OPEN_METHODS])
+const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>(REMOTE_BOT_METHOD_NAMES)
 
 /**
- * Whether a Net call is a bot's: one of the remote rows, or a bot stream's open. Bot calls ride on the engine's bot label
+ * Whether a Net call is a bot's (one of the remote rows). Bot calls ride on the engine's bot label
  * (`mousse.botrpc`) and no other call does, so a bot call never waits for a thread's place and threads can't take bot places.
  */
 export function isBotNetMethod(method: string): boolean {

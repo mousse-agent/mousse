@@ -9,6 +9,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { BotDeviceAccess, BotDevicesView, BotsForDeviceView } from '../../src/shared/bots/personal/deviceAccess'
 import { Fabric, approveAll, eventually, rowFor, type Computer } from './checks/harness'
+import { readView } from './watchedView'
 
 let made = 0
 
@@ -50,7 +51,7 @@ describe('a bot on every device', () => {
     /** Whether the device opens the bot: refused, it is told what it is told of a bot that is not there. */
     const opens = async (botId: string): Promise<boolean> => {
       try {
-        await device.mms.netEngine.client(host).rpc('bridge.bot.open', { botId }, { id: newId('rpc'), deadlineMs: 10_000 })
+        await readView(device.mms.netEngine.client(host), { kind: 'bot', botId })
         return true
       } catch (error) {
         if ((error as { code?: string }).code !== 'stream_unknown') throw error
@@ -285,10 +286,10 @@ describe('a bot on every device', () => {
     const laptop = await pair(owner, await computer('held-laptop'))
     const tablet = await rosterDevice(owner, 'held-tablet')
     const policy = owner.mms.net.runtime().policy
-    for (const node of [laptop.node, tablet]) policy.set(node, { maxPermissionMode: 'full' })
     const withdraw = vi.spyOn(owner.mms.personalBots!.service, 'withdrawQueued')
-    // As the service asks it at each change; asked again later, nothing having changed.
-    policy.set(tablet, { terminal: true })
+    // Full brings them Full control of the bots too: as the service asks it at such a change; asked again later,
+    // nothing having changed.
+    for (const node of [laptop.node, tablet]) policy.set(node, { maxPermissionMode: 'full' })
     const asked = withdraw.mock.calls.at(-1)![0]
     const mode = (node: NodeId) => owner.mms.scheduled.permissionRequestNow({ permissionMode: 'full', permissionCeiling: 'full', heldTo: { botId: ids.Shared, node, limit: 'full' } })
     expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'full'])

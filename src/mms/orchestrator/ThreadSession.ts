@@ -89,6 +89,8 @@ export class ThreadSession {
   admissionRunId: string | undefined
   /** A queue drain requested while the turn was still settling; run once admission is cleared. */
   drainAfterSettle = false
+  /** The queued message Send now put first: it starts also while a message kept for Retry holds the queue. */
+  sentNowItemId: string | undefined
   /**
    * The provider instance a running turn is on, when the thread was switched to another one meanwhile. The turn
    * finishes there; once it has settled its process and Mousse credentials end, unless the thread switched back.

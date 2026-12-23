@@ -159,15 +159,16 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 /**
  * On the seven rows below (and on `threads.archive` from `ROUTED_AGENT_ARCHIVE_SINCE`), set only by the calling computer's
  * daemon for an agent's call:
- * `{ thread, run, title, hops, mode }`, the sending thread and run by their ids there, its title, the count of agent
- * messages in a row this one is, and the mode the sender runs in. The owner handles a marked call as an agent's, never
- * as a person's: run source `mcp`, the narrowest mode, its own limits, an envelope it builds, and an audit row with actor
- * `agent` (`bridge/routed/remoteAgent.ts`). A window never sets it (`ThreadRouter` refuses it), nor does a phone.
+ * `{ thread, run, title, hops, mode, webhookRooted }`, the sending thread and run by their ids there, its title, the count
+ * of agent messages in a row this one is, the mode the sender runs in, and whether a webhook request started its work.
+ * The owner handles a marked call as an agent's, never as a person's: run source `mcp`, the narrowest mode, its own limits,
+ * an envelope it builds, and an audit row with actor `agent` (`bridge/routed/remoteAgent.ts`). A window never sets it
+ * (`ThreadRouter` refuses it), nor does a phone.
  *
  * It is never droppable: a caller whose owner's row predates it is refused (`RoutedClient.unsupportedKey`), so an
  * agent's message is never delivered as a person's. The field names avoid `…Id`, so the id rewriting leaves them alone.
  *
- * Any change to the key's shape or meaning raises the version of all seven rows.
+ * Any change to the key's shape or meaning raises the version of every row that takes it.
  */
 export const ROUTED_AGENT_KEY = 'agent'
 
@@ -176,31 +177,32 @@ export const ROUTED_AGENT_THREAD_MODEL_SINCE = 4
 
 /**
  * The schedule tools of an agent on another computer, on that computer's jobs (`schedule_*`): the rows that take `agent`
- * and the version of each that added it. That computer runs its own schedule tools for the agent, with the rules they
- * have for an agent there. `scheduled.list` is an agent's only (a window lists automations with `automations.list`), so
- * it takes the mark from its first version. Apart from `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is.
+ * and the version of each that takes it as it is now. That computer runs its own schedule tools for the agent, with the rules they
+ * have for an agent there. `scheduled.list` is an agent's only (a window lists automations with `automations.list`).
+ * Apart from `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is.
  */
 export const ROUTED_AGENT_SCHEDULE_METHODS: Readonly<Record<string, number>> = Object.freeze({
-  'scheduled.list': 1,
-  'scheduled.create': 2,
-  'scheduled.update': 2,
-  'scheduled.run': 2,
-  'scheduled.pause': 2,
-  'scheduled.delete': 2
+  'scheduled.list': 2,
+  'scheduled.create': 3,
+  'scheduled.update': 3,
+  'scheduled.run': 3,
+  'scheduled.pause': 3,
+  'scheduled.delete': 3
 })
 
 /**
- * The rows of a remote subagent's calls that take `agent`, and the version of each that added it: a computer that has them
- * all takes a subagent's calls marked (`takesAgentMark`). `threads.archive` takes it too, apart (`ROUTED_AGENT_ARCHIVE_SINCE`).
+ * The rows of a remote subagent's calls that take `agent`, and the version of each that takes it as it is now
+ * (`webhookRooted` came last): a computer that has them all takes a subagent's calls marked (`takesAgentMark`).
+ * `threads.archive` takes it too, apart (`ROUTED_AGENT_ARCHIVE_SINCE`).
  */
 export const ROUTED_AGENT_METHODS: Readonly<Record<string, number>> = Object.freeze({
-  'threads.create': 2,
-  'threads.setModel': 3,
-  'threads.setPermissionMode': 4,
-  'orchestrator.send': 7,
-  'orchestrator.steer': 3,
-  'queue.enqueue': 3,
-  'orchestrator.abort': 2
+  'threads.create': 9,
+  'threads.setModel': 5,
+  'threads.setPermissionMode': 5,
+  'orchestrator.send': 15,
+  'orchestrator.steer': 5,
+  'queue.enqueue': 8,
+  'orchestrator.abort': 3
 })
 
 /**
@@ -230,14 +232,17 @@ export const ROUTED_DEADLINE_SINCE = 8
  * remote subagent's calls are marked at all (`takesAgentMark`), and a computer from before this one still takes every
  * other marked call. A caller checks this version before an agent's archive and never sends one to an older owner.
  */
-export const ROUTED_AGENT_ARCHIVE_SINCE = 2
+export const ROUTED_AGENT_ARCHIVE_SINCE = 4
 
 /**
  * The version of `thread.fork` that takes `agent`: `thread_fork` of a thread there by an agent on another computer, which
  * that computer records as started by that agent and holds to its "agents may work here" setting. Apart from
  * `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is; a caller never sends an agent's fork to an older owner.
  */
-export const ROUTED_AGENT_FORK_SINCE = 3
+export const ROUTED_AGENT_FORK_SINCE = 5
+
+/** A row whose newest version, `version`, is the one that takes `agent` as it is now. */
+const takingMark = (version: number): RowExtra => ({ version, since: { [ROUTED_AGENT_KEY]: version } })
 
 /** What the `agent` key carries. */
 export interface RoutedAgentMark {
@@ -251,6 +256,8 @@ export interface RoutedAgentMark {
   hops: number
   /** The mode the sender runs in. The owner narrows it further and never widens anything by it. */
   mode: string
+  /** Whether a webhook request started the sender's work (`rootedInWebhook`), so whether it started what this call starts. */
+  webhookRooted: boolean
 }
 
 /**
@@ -411,7 +418,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // never answered idle.
   'runs.wait': read('thread', ['threadId', 'runId', 'timeoutMs'], { keys: 'routed', result: { text: ['resultText'] } }, { owned: { runId: 'run' } }),
   'activity.get': read('thread', ['threadId'], KEYS),
-  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'] } }),
+  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'], computers: ['subagents[].computer', 'removed[].computer'] } }),
   'threads.backgroundWork': read('thread', ['threadId'], KEYS),
   'agents.list': read('thread', ['threadId'], KEYS),
   'tasks.list': read('thread', ['threadId'], KEYS),
@@ -472,9 +479,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   ),
   'pullRequests.get': read('folder', [...FOLDER, 'branch', 'force'], KEYS),
   'pullRequests.detail': read('folder', [...FOLDER, 'number', 'force'], KEYS, { required: ['number'] }),
-  // A GitHub pull request a message of the thread links (a chat link), read with this computer's GitHub login, so a
-  // private one the person's own login there can read opens on another computer too. Only one the thread's own messages
-  // link: a window of another computer reads no other pull request through this login (`handlers.ts`).
+  // A GitHub pull request the thread is linked to or a message of it links (a chat link), read with this computer's GitHub login, so a
+  // private one the person's own login there can read opens on another computer too. Only one the thread or its own
+  // messages link: a window of another computer reads no other pull request through this login (`handlers.ts`).
   'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
     required: ['host', 'nameWithOwner', 'number']
   }),
@@ -526,7 +533,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // their own (`THREAD_VIEW_STREAM_METHOD`), held to this row.
   'browser.view.get': read('thread', ['threadId', 'viewId'], KEYS, { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
-  // on the terminal's own stream (`routed.stream.open { kind: 'terminal' }`), one record per chunk.
+  // on the terminal's own live view (`docs/plans/live-views.md`).
   'pty.list': read('thread', ['threadId'], KEYS, { terminal: true }),
   'pty.lookup': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
@@ -597,10 +604,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // set up, as a window's send there does), and `spoken`, a voice chat's message whose reply is read aloud. A window's
     // keys only: never with `agent` (`ROUTED_SEND_PERSON_KEYS`).
     // Version 14: `sentFiles`, files sent raw with the message, each a value of its send (`ROUTED_SENT_FILES_KEY`).
-    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SENT_FILES_SINCE['orchestrator.send'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['orchestrator.send'], [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
+    // Version 15: `agent` says whether a webhook request started the sender's work (`RoutedAgentMark.webhookRooted`).
+    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_AGENT_METHODS['orchestrator.send'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['orchestrator.send'], [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['orchestrator.send'], [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   // Version 4 (steer): `spoken`, a voice chat's steer whose reply is read aloud (person only, never with `agent`).
+  // Version 5 (steer), 3 (Stop): `agent` as `orchestrator.send` version 15.
   'orchestrator.steer': chat(
     'thread',
     ['threadId', 'text', 'runId', 'clientRequestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, 'spoken'], KEYS,
@@ -608,15 +617,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       required: ['text'],
       owned: { runId: 'run' },
       ...staging(['text']),
-      version: ROUTED_STEER_SPOKEN_SINCE,
-      since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, spoken: ROUTED_STEER_SPOKEN_SINCE }
+      version: ROUTED_AGENT_METHODS['orchestrator.steer'],
+      since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['orchestrator.steer'], spoken: ROUTED_STEER_SPOKEN_SINCE }
     }
   ),
-  [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, { required: ['clientRequestId', ROUTED_AGENT_KEY] }),
+  // Version 2: `agent` as `orchestrator.send` version 15.
+  [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, { required: ['clientRequestId', ROUTED_AGENT_KEY], ...takingMark(2) }),
   'orchestrator.abort': chat('thread', ['threadId', 'clearQueue', 'runId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, {
     owned: { runId: 'run' },
-    version: 2,
-    since: { [ROUTED_AGENT_KEY]: 2 }
+    version: ROUTED_AGENT_METHODS['orchestrator.abort'],
+    since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['orchestrator.abort'] }
   }),
   // Send now on a live turn's waiting steers: the run and the wait the click was shown for.
   'queue.interrupt': chat('thread', ['threadId', 'runId', 'waitRev'], KEYS, {
@@ -651,10 +661,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 5: `files` may hold short videos, as `orchestrator.send` version 12; same keys.
   // Version 6: `spoken`, a voice chat's queued message whose reply is read aloud (person only, never with `agent`).
   // Version 7: `sentFiles`, as `orchestrator.send` version 14.
+  // Version 8: `agent` as `orchestrator.send` version 15.
   'queue.enqueue': chat(
     'thread',
     ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY, 'spoken', ROUTED_SENT_FILES_KEY], TRANSCRIPT,
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SENT_FILES_SINCE['queue.enqueue'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['queue.enqueue'], [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'], spoken: ROUTED_QUEUE_SPOKEN_SINCE } }
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_AGENT_METHODS['queue.enqueue'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['queue.enqueue'], [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['queue.enqueue'], [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'], spoken: ROUTED_QUEUE_SPOKEN_SINCE } }
   ),
   'queue.edit': chat(
     'thread',
@@ -681,10 +692,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // `ifRevision` (version 2): applied only while the thread's settings revision is that one. An owner from before it is
   // never sent the call without it: the caller refuses it as outdated (`RoutedClient.unsupportedKey`).
   // Version 3: `agent` (`ROUTED_AGENT_KEY`). Version 4 keeps the profile default on a marked call.
-  'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { version: ROUTED_AGENT_THREAD_MODEL_SINCE, since: { ifRevision: 2, [ROUTED_AGENT_KEY]: 3 } }),
+  // Version 5: `agent` as `orchestrator.send` version 15.
+  'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { version: ROUTED_AGENT_METHODS['threads.setModel'], since: { ifRevision: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.setModel'] } }),
   // Version 2 adds the Auto permission mode.
   // Version 4: `agent` (`ROUTED_AGENT_KEY`); a marked call never sets a mode above the one the thread was held to.
-  'threads.setPermissionMode': chat('thread', ['threadId', 'mode', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { required: ['mode'], version: 4, since: { ifRevision: 3, [ROUTED_AGENT_KEY]: 4 } }),
+  // Version 5: `agent` as `orchestrator.send` version 15.
+  'threads.setPermissionMode': chat('thread', ['threadId', 'mode', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { required: ['mode'], version: ROUTED_AGENT_METHODS['threads.setPermissionMode'], since: { ifRevision: 3, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.setPermissionMode'] } }),
   'threads.clearApprovalRules': chat('thread', ['threadId', 'ruleId'], KEYS),
   // Continue or Stop on a held chain of agent messages (issue #1443), on the computer whose thread it started in.
   // `window` is set by the calling computer's router, never by a window: a person at a window answers (`'person'`).
@@ -759,7 +772,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2: `agent`, an agent's archive (`ROUTED_AGENT_ARCHIVE_SINCE`): a remote subagent's thread when its stand-in is
   // archived, and `thread_archive` of a thread there. An owner from before it is never sent one (the caller checks).
   // Version 3: `force` opts into stopping work as part of archiving. A busy thread otherwise refuses Archive.
-  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
+  // Version 4: `agent` as `orchestrator.send` version 15.
+  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: ROUTED_AGENT_ARCHIVE_SINCE, since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_ARCHIVE_SINCE, force: 3 } }),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Version 3: no `discard` any more. Every delete keeps the thread's worktrees as saved work (the worktree list), so
@@ -778,10 +792,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
   // Version 3: `agent`, an agent's fork (`ROUTED_AGENT_FORK_SINCE`): the fork is that agent's there. Never a side chat.
   // Version 4: `seedFrom` removed; forks pick their checkpoint or head automatically.
+  // Version 5: `agent` as `orchestrator.send` version 15.
   'thread.fork': write(
     'thread',
     ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
-    { threadIds: ['sourceThreadId'], version: 4, since: { sideChat: 2, [ROUTED_AGENT_KEY]: 3 } }
+    { threadIds: ['sourceThreadId'], version: ROUTED_AGENT_FORK_SINCE, since: { sideChat: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_FORK_SINCE } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], { keys: 'routed', result: { threads: ['thread.id'] } }, {
     threadIds: ['forkThreadId']
@@ -961,6 +976,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 8: `prepare`, a window's: the chat is made while its person types the first message, and its worktree is
   // made at once (`MmsRemoteBackend.createThread`). Never droppable: an owner from before it makes nothing early, and the
   // chat is made at Send as before.
+  // Version 9: `agent` as `orchestrator.send` version 15.
   'threads.create': write(
     'computer',
     ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'],
@@ -969,8 +985,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     {
       via: 'backend',
       required: ['name'],
-      version: 8,
-      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8 }
+      version: ROUTED_AGENT_METHODS['threads.create'],
+      since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.create'], hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], THREAD_AND_PROJECT, { required: ['name'] }),
@@ -1072,13 +1088,15 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'sourceControl.repositories': read('computer', ['provider', 'refresh'], KEYS, { via: 'domain', required: ['provider'] }),
   'sourceControl.connect': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
   'sourceControl.cancel': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
-  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink'], THREAD_AND_PROJECT, {
+  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink', 'operationId'], THREAD_AND_PROJECT, {
     via: 'domain',
     required: ['provider', 'repository', 'path'],
     absolutePath: true,
-    version: 2,
-    since: { checkoutLink: 2 }
+    // `operationId` (3): the clone reports where it is, and `sourceControl.cancelClone` stops it.
+    version: 3,
+    since: { checkoutLink: 2, operationId: 3 }
   }),
+  'sourceControl.cancelClone': write('computer', ['operationId'], KEYS, { via: 'domain', required: ['operationId'] }),
   // The folders of the owner by name, to pick where a clone goes by browsing: never files, hidden folders, the Mousse
   // data folder or folders that hold credentials (`folderBrowse.ts`).
   'folders.browse': read('computer', ['path'], KEYS, { via: 'domain', absolutePath: true }),
@@ -1122,13 +1140,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
   // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
   // never sent one (`RoutedClient.unsupportedKey`): an agent's change is never made as a person's.
-  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: [ROUTED_AGENT_KEY] }),
-  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  // Version 3 of those, and 2 of the list: `agent` as `orchestrator.send` version 15.
+  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: [ROUTED_AGENT_KEY], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.list']) }),
+  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: ['input'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.create']) }),
+  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id', 'patch'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.update']) }),
+  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.run']) }),
+  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.pause']) }),
   'scheduled.resume': write('computer', ['id'], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.delete']) }),
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
   'automations.keep': write('computer', ['jobId'], { ...JOB_BY_JOB_ID, result: { jobs: ['job.id'] } }, { via: 'domain', required: ['jobId'] }),
@@ -1397,8 +1416,8 @@ export function routedKeysAt(rowOf: RoutedRow, version: number): string[] {
 }
 
 /**
- * The Net methods that carry the routed API itself rather than one protocol method: they open a
- * private stream, fetch a page of a large reply, and stage a large value. Each is registered as
+ * The Net methods that carry the routed API itself rather than one protocol method: they
+ * fetch a page of a large reply, and stage a large value. Each is registered as
  * `routed.<name>` with the same checks as a row, and advertised in `net.info` beside the rows.
  */
 export interface RoutedTransportRow {
@@ -1414,35 +1433,8 @@ export interface RoutedTransportRow {
  * references, read with that row's declaration once whole.
  */
 const CARRIES_A_ROW: MethodRefs = 'none'
-/**
- * A private stream's open and close: the thread or the bot whose stream it is. The result's `subject` is not declared: it
- * is the owner's thread for a thread's stream but a marker for the others (`mousse:lists`), read with the stream's kind.
- */
-const STREAM_REFS: MethodRefs = {
-  target: ['threadId', 'botId'],
-  params: { threads: ['threadId'], bots: ['botId'] }
-}
 export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRow>> = Object.freeze(
   {
-    /**
-     * A stream only the calling computer may read: `thread`, `lists`, `channel` or `terminal`. A terminal is a thread's
-     * (`threadId`) or, from version 2, a bot's (`botId`).
-     */
-    'stream.open': {
-      capability: 'read',
-      version: 2,
-      keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind'],
-      refs: STREAM_REFS
-    },
-    /** Lets go of a stream this computer opened and no longer reads, to make room for another. */
-    'stream.close': {
-      capability: 'read',
-      version: 2,
-      keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind'],
-      refs: { params: STREAM_REFS.params }
-    },
     page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'], refs: CARRIES_A_ROW },
     /**
      * Starts or resumes a value sent a part at a time: names its size and digest (`blob`) and is answered with the id
@@ -1474,31 +1466,6 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
     'send.open': { capability: 'chat', version: 1, keys: ['send', 'method', 'items'], required: ['send', 'method', 'items'], refs: CARRIES_A_ROW }
   }
 )
-
-/** The kinds of private stream a computer opens with `routed.stream.open`: its work on this computer's threads. */
-export const ROUTED_STREAM_KINDS = ['thread', 'lists', 'channel', 'terminal'] as const
-export type RoutedStreamKind = (typeof ROUTED_STREAM_KINDS)[number]
-/**
- * The bot streams one device opens on the bot's computer, each for itself: `bots`, the feed of the bots it reaches
- * (`bridge.bots.open`), and `bot`, one bot's chat (`bridge.bot.open`). They stand apart from thread sharing: admitted
- * and kept by the device's bot level and each bot's Devices alone, with their own room (`PRIVATE_BOT_STREAMS_TOTAL`).
- */
-export const BOT_STREAM_KINDS = ['bots', 'bot'] as const
-export type BotStreamKind = (typeof BOT_STREAM_KINDS)[number]
-/** Every kind of private stream: the routed ones and the bot ones. */
-export const PRIVATE_STREAM_KINDS = [...ROUTED_STREAM_KINDS, ...BOT_STREAM_KINDS] as const
-export type PrivateStreamKind = RoutedStreamKind | BotStreamKind
-export const isBotStreamKind = (kind: string | undefined): kind is BotStreamKind =>
-  kind === 'bots' || kind === 'bot'
-
-/** What `routed.stream.open` answers. */
-export interface RoutedStreamOpened {
-  descriptor: unknown
-  head: { epoch: number; seq: number }
-  kind: RoutedStreamKind
-  /** The `threadId` every record of the stream carries in its body. */
-  subject: string
-}
 
 /**
  * The declaration of a method registered beside the routed rows (a domain method): its routed row's when it is one, so

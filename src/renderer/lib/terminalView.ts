@@ -206,9 +206,11 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       }
       const showChunk = (chunk: PtyChunk) => {
         if (chunk.sequence <= shown) return
+        // Of several chunks at once, only those not shown yet.
+        const fresh = chunk.pieces?.slice(shown - chunk.sequence).reduce((sum, length) => sum + length, 0) ?? chunk.data.length
         shown = chunk.sequence
         if (chunk.replay) replay(`\x1bc${chunk.data}`)
-        else show(chunk.data)
+        else show(chunk.data.slice(chunk.data.length - fresh))
       }
       unroute = routePty(next.ptyId, {
         data: (chunk) => { if (early) early.push(chunk); else showChunk(chunk) },
@@ -254,6 +256,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
 interface PtyChunk {
   data: string
   sequence: number
+  pieces?: number[]
   replay?: boolean
 }
 

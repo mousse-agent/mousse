@@ -437,7 +437,7 @@ describe('the queue once a turn has ended', () => {
     const queued = how === 'added by a phone'
     expect(waiting()).toEqual([['typed', true], ...(queued ? [['new', true]] : [])])
     // The phone's answer says itself that the message was stopped; a window's text goes back into its composer.
-    expect(await sent).toEqual(queued || how === 'from a phone' ? 'answered' : 'send_cancelled')
+    expect(await sent).toEqual(queued || how === 'from a phone' ? 'answered' : 'thread_stopped')
     expect(orch.getTurnState(threadId)).toMatchObject({ phase: 'stopped', turnId: shown.turnId })
     // The Stop was for that message alone: the next one runs.
     ran = []
@@ -457,8 +457,8 @@ describe('the queue once a turn has ended', () => {
 
   // Its own Stop cancels the phone's call; someone else's ends it as it ends a turn that runs.
   it.each([
-    ['a window', 'the window', { code: 'send_cancelled' }],
-    ['a window', 'the phone', { code: 'send_cancelled' }],
+    ['a window', 'the window', { code: 'thread_stopped' }],
+    ['a window', 'the phone', { code: 'thread_stopped' }],
     ['a phone', 'the window', { text: '', silent: true, aborted: true }],
     ['a phone', 'the phone', { code: 'cancelled' }]
   ])('a message from %s that %s stops before its turn started ends as stopped, not as an error', async (from, by, expected) => {

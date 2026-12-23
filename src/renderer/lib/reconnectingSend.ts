@@ -1,4 +1,4 @@
-import { SEND_CANCELLED_CODE, SERVICE_RECONNECTING_CODE } from '../../shared/errors'
+import { SERVICE_RECONNECTING_CODE } from '../../shared/errors'
 
 /**
  * A send that never reached the background service because this window's connection to it was down or being opened
@@ -25,6 +25,9 @@ export const RECONNECT_SEND_NUDGE_MS = 20_000
  * That time does not count toward giving up.
  */
 const OVERSLEPT_MS = 5_000
+
+/** The code of a send the person cancelled while it waited: nothing is said, and its draft comes back. */
+export const SEND_CANCELLED_CODE = 'send_cancelled'
 
 /** Whether a send's answer says it never reached the service, so it may be sent again with the same id. */
 export function neverReachedService(error: unknown): boolean {

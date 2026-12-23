@@ -46,13 +46,13 @@ the sidebar row are the conflict points.
 
 ### Never sent to other devices (owner-side filters)
 - Lists: `threadVisibility.visibleThreadsFor` drops local-only threads unless `clientType` is `gui` or `cli`
-  (covers routed `threads.list`, phone `threads.list`, every `threads` result). `MmsListsSource.compose` filters
-  `inventory` and drops chats whose backing thread is local-only (pushed lists stream for computers and phones).
+  (covers routed `threads.list`, phone `threads.list`, every `threads` result). `ListsSource` leaves out
+  local-only threads and drops chats whose backing thread is local-only (the lists view for computers and phones).
 - Search: `threads.search` passes an `allow` that excludes local-only threads for non-local callers.
-- Thread-addressed calls: `OwnerRoutes.assertOwned` and `openStream` treat a local-only thread as not found;
+- Thread-addressed calls: `OwnerRoutes.assertOwned` treats a local-only thread as not found;
   `MmsRemoteBackend` `execute` / `snapshot` / `stop` / `run` use one shared `remoteThread(id)` helper that does the same.
-- Streams: `NodeStreamAuthority.canRead` refuses `node.thread` streams of a local-only thread, and
-  `MmsRemoteBackend.snapshot` refuses it, so no stream opens or reactivates.
+- Live views: a view of a local-only thread is answered as if the thread did not exist, when it opens and before every
+  batch (`docs/plans/live-views.md`), and `MmsRemoteBackend.snapshot` refuses it.
 - Other routed results: `threads.inventory`, `activity.snapshot`, `thread.snapshot.turnSnapshot`,
   `chatReferences.resolve`, `storage.usage` drop local-only threads for non-local callers.
 - Git: a private thread's worktree branch is named `mousse/private-<short id>` instead of from its first message, so
@@ -78,7 +78,7 @@ the sidebar row are the conflict points.
 - Bar above the transcript (pattern of `ThreadComputerBar`): "Private thread · stays on this computer".
 
 ### Tests (focused)
-`threadVisibility`, `MmsListsSource`, `OwnerRoutes`, `MmsBackend`, `nodeAuthority`, `ThreadDataStore` create /
+`threadVisibility`, `ListsSource`, `OwnerRoutes`, `MmsBackend`, `admitLiveView`, `ThreadDataStore` create /
 immutability, `OrchestratorService` child / fork / delegate refusal, app tool registry, composer toolbar and slash
 command tests.
 

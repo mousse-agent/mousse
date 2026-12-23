@@ -30,6 +30,7 @@ import {
   type ProtocolResponse
 } from './types'
 import { resolveLocalEndpoint } from './endpoint'
+import { CLONE_TIMEOUT_MS } from '../../shared/sourceControl'
 import { engineLimits } from '../netEngine/limits'
 
 export interface MmsClient {
@@ -68,11 +69,12 @@ export function isProtocolVersionMismatch(error: unknown): boolean {
 export function requestTimeoutFor(method: string): number {
   if (method === 'orchestrator.send' || method === 'bridge.hub.send') return MMS_PROTOCOL_ORCHESTRATOR_SEND_TIMEOUT_MS
   if (method === 'mcp.beginAuth' || method === 'mcp.authenticate') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
+  // A little longer than the clone's own limit, so its answer is the one shown.
+  if (method === 'sourceControl.clone') return CLONE_TIMEOUT_MS + MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS
   // Fetches the pull request's head from the network and builds a worktree, or clones a repository.
   if (
     GIT_MUTATION_METHODS.has(method)
     || method === 'pullRequests.startThread'
-    || method === 'sourceControl.clone'
     || method === 'github.cloneRepository'
   ) return MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS
   // A heap snapshot of a large service takes a while to write.

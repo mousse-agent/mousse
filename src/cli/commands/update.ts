@@ -77,11 +77,17 @@ function describe(installer: BaseInstaller): string {
   }
 }
 
+/** The newest release this computer can install; the version that runs when no release has its file. */
 async function newest(): Promise<string> {
   const list = JSON.parse(await fetchText(releaseFeed().releasesUrl, 4 * 1024 * 1024)) as unknown
-  const found = newestRelease(list, channelForVersion(mousseVersion()))
-  if (!found) throw new Error('No release was found on this channel.')
-  return found
+  const version = mousseVersion()
+  const channel = channelForVersion(version)
+  const any = newestRelease(list, channel)
+  if (!any) throw new Error('No release was found on this channel.')
+  const detected = detectSelfInstall()
+  // No release has an Intel Mac file any more: it is still shown newer versions, and installing one says why it can't.
+  if (!detected.ok || (detected.installer.target.platform === 'darwin' && detected.installer.target.arch === 'x64')) return any
+  return newestRelease(list, channel, (release) => detected.installer.assetName(release)) ?? version
 }
 
 async function status(home: string, mode: Mode): Promise<void> {

@@ -100,7 +100,8 @@ const GIT_BOOLEAN = /^(?:true|false|yes|no|on|off|1|0)$/i
 /**
  * Read only ordinary files-based repositories. Git validates more formats and extensions than this reader handles. The
  * one extension read is `worktreeConfig` (Git's per-worktree settings): it only makes Git also read the checkout's own
- * `config.worktree`, and a checkout that has one is left to Git.
+ * `config.worktree`, and a checkout that has one is left to Git. `[branch]` sections stay out of the fingerprint: every
+ * push and new branch writes there, and nothing in them changes a checkout's files.
  */
 async function configFingerprint(gitDir: string, common: string): Promise<string | undefined> {
   const overrides = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS']
@@ -111,6 +112,7 @@ async function configFingerprint(gitDir: string, common: string): Promise<string
   const config = bytes.toString('utf8')
   if (/\0|\\\r?\n/.test(config)) return undefined
   let section: string | undefined
+  const hash = createHash('sha256')
   for (const raw of config.split(/\r?\n/)) {
     let line = raw.replace(/^[\t ]+|[\t ]+$/g, '')
     if (line.startsWith('[')) {
@@ -120,6 +122,7 @@ async function configFingerprint(gitDir: string, common: string): Promise<string
       if (['include', 'includeif'].includes(section) || (section === 'extensions' && header[0] !== `[${header[1]}]`)) return undefined
       line = line.slice(header[0].length).replace(/^[\t ]+/, '')
     }
+    if (section !== 'branch' && raw.trim()) hash.update(raw + '\n')
     if (!line || /^[#;]/.test(line)) continue
     const entry = /^([a-z][a-z0-9-]*)[\t ]*(?:=((?:"(?:[^"\\]|\\[ntb"\\])*"|\\[ntb"\\]|[^"\\#;])*))?(?:[#;].*)?$/i.exec(line)
     if (!section || !entry) return undefined
@@ -133,14 +136,17 @@ async function configFingerprint(gitDir: string, common: string): Promise<string
     if (key === 'worktree' || (key === 'bare' && value !== 'false')) return undefined
     if (key === 'repositoryformatversion' && value !== '0' && value !== '1') return undefined
   }
-  return createHash('sha256').update(bytes).digest('hex')
+  return hash.digest('hex')
 }
 
 function fileIdentity(entry: BigIntStats): string {
   return `${entry.dev}:${entry.ino}:${entry.birthtimeNs}`
 }
 
-/** Loose-object directories can be added by every snapshot. Replacing the store or changing its packs requires Git. */
+/**
+ * Replacing the store requires Git. Its contents change with every snapshot, fetch and repack anywhere in the repository,
+ * so the commits a start needs are looked up by themselves (`hasLocalWorktreeCommits`).
+ */
 async function objectStoreFingerprint(common: string): Promise<string | undefined> {
   const objects = join(common, 'objects')
   if (await present(join(objects, 'info', 'alternates'))) return undefined
@@ -153,7 +159,7 @@ async function objectStoreFingerprint(common: string): Promise<string | undefine
       })
     ])
     if (!store.isDirectory() || !store.ino || (pack && (!pack.isDirectory() || !pack.ino))) return undefined
-    return pack ? `${fileIdentity(store)}:${fileIdentity(pack)}:${pack.mtimeNs}:${pack.ctimeNs}` : fileIdentity(store)
+    return pack ? `${fileIdentity(store)}:${fileIdentity(pack)}` : fileIdentity(store)
   } catch {
     return undefined
   }

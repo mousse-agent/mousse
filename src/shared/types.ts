@@ -1,10 +1,12 @@
 import type { AgentActivityItem } from './agentActivity'
 import type { AppletReference } from './applets'
+import type { CloneProgress } from './cloneProgress'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
 import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
+import type { ComputerId } from './ref'
 export type { PermissionMode } from './permissionMode'
 export type { GitPullRequestInfo, GitPullRequestLookup, PullRequestCheckState } from './pullRequests'
 /** `extensionPanel`: an open extension side panel; which one is the thread's `activePanelSessionByOwner` entry. */
@@ -1333,6 +1335,8 @@ export interface QueuedMessage {
   settleHops?: number
   /** With `settleNotice`: the chain of the messages the notices are about (issue #1442); the turn stays in it. */
   settleChain?: string
+  /** With `settleNotice`: the runs that sent those messages, each of which the turn carries on. */
+  settleRuns?: string[]
   /**
    * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, or the notice
    * says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
@@ -1461,6 +1465,8 @@ export interface AgentOriginFrom {
   thread: string
   run: string
   title: string
+  /** Whether a webhook request started the sender's work, as that computer said (`RoutedAgentMark.webhookRooted`). */
+  webhookRooted?: boolean
 }
 
 /** The category for the unsent draft: it is not yet in the context, so it never shows that usage is known. */
@@ -1728,6 +1734,12 @@ export interface ThreadRunsOn {
   computerName: string
   /** The thread on that computer, qualified; absent until that computer has created it. */
   ref?: string
+  /** That computer's public id: `node` and `ref` hold this computer's own name for it, which no other computer knows. */
+  computer?: ComputerId
+  /** On a stand-in of another computer: it runs on this one, and `ref` is its thread's own id here (`computerHere`). */
+  local?: true
+  /** On a stand-in of another computer: this one is not connected to the computer it runs on, so there is no `ref`. */
+  unpaired?: true
 }
 
 /**
@@ -1881,6 +1893,12 @@ export interface Thread {
    * every other thread, including private threads made before it existed, which these rules never delete.
    */
   incognito?: true
+  /**
+   * Set on the thread a personal bot answers chat Groups on: what is said there is in memory only. Its saved rows say
+   * that a message was, never what it was (`withoutWords`), and its runtime keeps no session. Written with the first
+   * `meta.json`.
+   */
+  unwritten?: true
   /**
    * Set on a personal bot's home, run and context threads: the bot's chat in the Agents tab is how the
    * owner sees them, so no client lists or searches them as threads.
@@ -2133,10 +2151,11 @@ export type TurnStep =
   | { kind: 'preparing'; what: TurnSetupStep }
 
 /**
- * A step of a turn's setup that can take long: checking the thread's worktree, making it, making it again from its
- * snapshot, or recording its files before the turn (each may wait for other work on the same repository).
+ * A step of a turn's setup that can take long: waiting for the disk its folder is on, checking the thread's worktree,
+ * making it, making it again from its snapshot, or recording its files before the turn (each but the first may wait for
+ * other work on the same repository).
  */
-export type TurnSetupStep = 'check' | 'worktree' | 'restore' | 'snapshot'
+export type TurnSetupStep = 'folder' | 'check' | 'worktree' | 'restore' | 'snapshot'
 
 export function isTurnActivePhase(phase: TurnPhase): boolean {
   return phase === 'queued' || phase === 'thinking' || phase === 'streaming' || phase === 'tool_running' || phase === 'finalizing'
@@ -2745,9 +2764,9 @@ export type GitUpstreamCheck =
   | { state: 'unreachable'; branch: string; head: string; reason: 'signed-out' | 'offline' | 'gone'; checkedAt: number }
   | { state: 'none' }
 
-export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout'
+export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout' | 'clone'
 
-export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'done' | 'failed' | 'cancelled'
+export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'progress' | 'done' | 'failed' | 'cancelled'
 
 /**
  * What a long Git action reports while it runs. Sent only to the client that started it,
@@ -2766,6 +2785,8 @@ export interface GitOperationEvent {
   lines?: string[]
   /** On `hook`: a hook has started, or has ended with `exitCode`. */
   hook?: { name: string; exitCode?: number }
+  /** On `progress`: where a clone is. */
+  progress?: CloneProgress
   /** On `failed`: Git's message, redacted. */
   message?: string
   /** On `failed`: the error code the request rejects with. */

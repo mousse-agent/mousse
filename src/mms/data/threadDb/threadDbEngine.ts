@@ -537,7 +537,14 @@ export class ThreadDbEngine {
         setInfo.run('horizon', String(horizon))
       }
       db.exec('COMMIT')
-      if (request.collectBlobs) this.collectBlobs(dir)
+      if (request.collectBlobs) {
+        try {
+          this.collectBlobs(dir)
+        } catch (error) {
+          // The rows are on disk: a failed clean-up must not tell the caller its save failed. It is tried again when next due.
+          console.warn('unused blobs of a thread could not be removed', { dir, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
       return { ok: true, info: { ...info, seq, epoch, horizon }, rids }
     } catch (error) {
       if (db.isTransaction) db.exec('ROLLBACK')

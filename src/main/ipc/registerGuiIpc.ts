@@ -246,7 +246,6 @@ import type {
   StartPullRequestThreadResult
 } from '../../shared/pullRequests'
 import type {
-  GitHubCloneRepositoryInput,
   GitHubCreateRepositoryInput
 } from '../../shared/github'
 
@@ -1823,6 +1822,8 @@ export function registerGuiIpc(
           for (const question of snap.pendingQuestions ?? []) {
             win.webContents.send('orchestrator:questionsPending', { ...question, threadId })
           }
+          // One closed meanwhile was never told: Quick chat reads the open ones again, itself.
+          win.webContents.send('orchestrator:openQuestionsChanged', {})
         }
       } else {
         // Clear the connection's gap flag. There is no open transcript to read.
@@ -4731,14 +4732,6 @@ export function registerGuiIpc(
     }
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
-  })
-  registerHandler('github:cloneRepository', async (_e, input: GitHubCloneRepositoryInput) => {
-    const response = await guiMms.request<{ project: unknown; projects: unknown[] }>(
-      'github.cloneRepository',
-      input
-    )
-    broadcast('projects:updated', response.projects)
-    return { project: response.project }
   })
 
   // Daemon-owned settings/providers — chrome cache is updated from protocol only.

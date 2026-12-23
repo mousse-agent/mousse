@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextChanceOn, settleUncertainSend } from '../../src/renderer/lib/uncertainSend'
 
+/** Stops the asking after the first try, so a test sees what one try says. */
+const once = async (): Promise<boolean> => false
+
 describe('a send that the other computer did not confirm', () => {
   it('reads the thread again before it says anything, and then drops the painted message of one that arrived', async () => {
     const order: string[] = []
     const outcome = await settleUncertainSend({
       refresh: async () => { order.push('refresh') },
       arrived: async () => { order.push('arrived'); return true },
-      dropOptimistic: () => { order.push('drop') }
+      dropOptimistic: () => { order.push('drop') },
+      again: once
     })
     expect(outcome).toBe('arrived')
     expect(order).toEqual(['refresh', 'arrived', 'drop'])
@@ -15,14 +19,14 @@ describe('a send that the other computer did not confirm', () => {
 
   it('says a message is missing when the thread read again does not have it, so the text can come back', async () => {
     const drop = vi.fn()
-    expect(await settleUncertainSend({ refresh: async () => undefined, arrived: () => false, dropOptimistic: drop })).toBe('missing')
+    expect(await settleUncertainSend({ refresh: async () => undefined, arrived: () => false, dropOptimistic: drop, again: once })).toBe('missing')
     expect(drop).toHaveBeenCalledTimes(1)
   })
 
   it('leaves everything as it is when the computer cannot be read again, because nothing is known', async () => {
     const drop = vi.fn()
-    expect(await settleUncertainSend({ refresh: async () => { throw new Error('offline') }, arrived: () => false, dropOptimistic: drop })).toBe('unknown')
-    expect(await settleUncertainSend({ refresh: async () => undefined, arrived: async () => { throw new Error('offline') }, dropOptimistic: drop })).toBe('unknown')
+    expect(await settleUncertainSend({ refresh: async () => { throw new Error('offline') }, arrived: () => false, dropOptimistic: drop, again: once })).toBe('unknown')
+    expect(await settleUncertainSend({ refresh: async () => undefined, arrived: async () => { throw new Error('offline') }, dropOptimistic: drop, again: once })).toBe('unknown')
     expect(drop).not.toHaveBeenCalled()
   })
 })
@@ -46,13 +50,26 @@ describe('the next chance to ask another computer', () => {
     useComputersStore.setState({ statuses: { [NODE]: { kind: 'offline' } } } as never)
     vi.useFakeTimers()
     try {
-      let ready: boolean | undefined
-      void nextChanceOn(NODE, 0).then((value) => { ready = value })
+      let ready = false
+      void nextChanceOn(NODE, 0).then(() => { ready = true })
       await vi.advanceTimersByTimeAsync(1000)
-      expect(ready).toBeUndefined()
+      expect(ready).toBe(false)
       useComputersStore.setState({ statuses: { [NODE]: { kind: 'online' } } } as never)
       await vi.advanceTimersByTimeAsync(0)
       expect(ready).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('still comes after a computer has been away for a day, and for a thread on this computer', async () => {
+    vi.useFakeTimers()
+    try {
+      let ready = 0
+      void nextChanceOn(NODE, 5_000).then(() => { ready += 1 })
+      void nextChanceOn(undefined, 5_000).then(() => { ready += 1 })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(ready).toBe(2)
     } finally {
       vi.useRealTimers()
     }

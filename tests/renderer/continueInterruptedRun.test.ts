@@ -111,7 +111,7 @@ describe('Continue on a stopped run', () => {
   })
 
   it('a Continue the person stopped before its turn started can be sent again, and nothing is reported', async () => {
-    orchestrator.sendToThread = vi.fn(async () => { throw { code: 'send_cancelled', message: 'Stopped before its turn started.' } })
+    orchestrator.sendToThread = vi.fn(async () => { throw { code: 'thread_stopped', message: 'The thread was stopped before this message started.' } })
     await openThread()
     await act(async () => continueButton()!.click())
     await settle()

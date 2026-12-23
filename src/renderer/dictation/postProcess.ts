@@ -170,7 +170,7 @@ function wordsOf(text: string): Array<{ key: string; start: number; end: number 
 
 /**
  * Whether a term's casing is worth writing even without a "sounds like" spelling: capitals inside
- * a word ("PostHog", "iOS"), all capitals ("WSL", "T3"), or several capitalised words. A plain
+ * a word ("PostHog", "iOS"), all capitals ("WSL", "GPU"), or several capitalised words. A plain
  * title-case word ("Effect") is not, so "side effect" stays.
  */
 function distinctCasing(term: string): boolean {

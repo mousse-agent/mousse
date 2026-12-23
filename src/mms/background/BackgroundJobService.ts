@@ -66,7 +66,7 @@ const NEAR_LIMIT_MIN_MS = 60_000
 
 export class JobInputError extends Error {}
 
-export type JobOwner = { kind: 'thread'; threadId: string } | { kind: 'bot'; botId: string }
+export type JobOwner = { kind: 'thread'; threadId: string; setByRun?: string } | { kind: 'bot'; botId: string }
 /** A thread's monitor, background command or hold (`MonitorKind`), or a bot's background command. */
 export type JobKind = 'command' | 'url' | 'background' | 'keep_working' | 'watcher'
 /** How a job ended: a monitor's ends, and a line that matched. */

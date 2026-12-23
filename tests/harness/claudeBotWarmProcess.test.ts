@@ -3,7 +3,7 @@
  * process): reused only while its launch stays the same, refusing every call between turns, closed when a turn fails,
  * runs a command, or the bot's launch changes. Work turns stay one process per turn.
  */
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HookCallback, Options } from '@anthropic-ai/claude-agent-sdk'
@@ -81,7 +81,13 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
     service.commitConversation('bot-home', head)
     return text
   }
-  return { service, cli, lockedTurn, turn, auth }
+  /** All the service has on disk: its settings and each thread's session. */
+  const saved = (): string => {
+    const dir = join(home, 'providers', 'claude-subscription')
+    const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+    return files.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n')
+  }
+  return { service, cli, lockedTurn, turn, auth, root, saved }
 }
 
 const preToolUse = (options: Options) => options.hooks!.PreToolUse![0]!.hooks[0] as HookCallback
@@ -90,6 +96,31 @@ const canUse = (options: Options) =>
   options.canUseTool!('Read', { file_path: 'notes.md' }, { signal: new AbortController().signal, toolUseID: 'tu-late', requestId: 'r' } as never)
 
 describe("a bot's warm chat process", () => {
+  it('saves no session of a turn in a chat Group, resumes none, and carries nothing to the next one', async () => {
+    const { service, cli, lockedTurn, turn, root, saved } = fixture()
+    const inGroup = () => service.chat({ threadId: 'bot-groups', cwd: root, model: 'sonnet', prompt: 'asked in a Group', locked: lockedTurn(), unwritten: true, headEntryId: null, onText: vi.fn() })
+    await inGroup()
+    service.commitConversation('bot-groups', 'h1')
+    expect(cli.last.options).toMatchObject({ persistSession: false })
+    await inGroup()
+    expect(cli.processes).toHaveLength(2)
+    expect(cli.last.options.resume).toBeUndefined()
+    expect(saved()).not.toContain('bot-groups')
+    // Nor on a thread that has a session: neither that one nor its process.
+    await turn(lockedTurn())
+    const before = saved()
+    const register = vi.fn(() => () => undefined)
+    await service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'asked in a Group', locked: lockedTurn(), unwritten: true, headEntryId: 'h1', delivery: { register, atBoundary: async () => undefined } as never, onText: vi.fn() })
+    expect(cli.last.options).toMatchObject({ persistSession: false })
+    expect(cli.last.options.resume).toBeUndefined()
+    expect(register).not.toHaveBeenCalled()
+    expect(saved()).toBe(before)
+    // The bot's own chat is kept as before.
+    await turn(lockedTurn())
+    expect(cli.last.options.persistSession).toBeUndefined()
+    expect(saved()).toContain('bot-home')
+  })
+
   it('refuses every call between turns, through the hook and canUseTool', async () => {
     const { cli, lockedTurn, turn } = fixture()
     await turn(lockedTurn())

@@ -24,7 +24,7 @@ import { botTurnLimit } from '../../src/mms/bridge/remote/botReach'
 import { otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
 import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClient'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
-import type { FeedState } from '../../src/mms/bridge/routed/RemoteBotRegistry'
+import type { LiveState } from '../../src/shared/bridge/liveReader'
 import { computerConnecting, statusRefusal, translateNetError } from '../../src/mms/bridge/routed/computerErrors'
 import type { ComputerStatus } from '../../src/shared/netEngine/computerStatus'
 import type { OtherComputersBotsPort } from '../../src/mms/protocol/otherComputersBotsPort'
@@ -50,7 +50,7 @@ interface Computer {
   hidden: Set<string>
   methods: RpcMethod[]
   /** Where its copy of the other computer's feed stands. */
-  feed: FeedState
+  feed: { state: LiveState; code?: string }
   /** The other computer's methods it is missing, as an older build would be. */
   missing: Set<string>
   /**
@@ -83,7 +83,7 @@ function statusOf(kind: ComputerStatus['kind'], side: 'there' | 'here' = 'there'
 }
 
 function computer(name: string, owner: string): Computer {
-  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as BotLevel, hidden: new Set<string>(), feed: { kind: 'live' } as FeedState, missing: new Set<string>(), third: new Map() } as Computer
+  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as BotLevel, hidden: new Set<string>(), feed: { state: 'live' } as { state: LiveState; code?: string }, missing: new Set<string>(), third: new Map() } as Computer
   // The engine reads a device's limit as Bridge gives it (`deviceLimit`): null once it left the account.
   let turnLimit: (botId: string, node: string) => PermissionMode | null = () => null
   c.f = botFixture({
@@ -132,9 +132,9 @@ async function callBot(from: Computer, to: Computer, name: string, params: Recor
 /** `from`'s view of `to`'s bots and the calls to them, as Bridge composes it there. */
 function join(from: Computer, to: Computer): OtherComputersBotsPort {
   const rows = () =>
-    from.feed.kind === 'refused'
+    from.feed.state === 'refused'
       ? []
-      : to.f.bots.service.list().bots.filter((bot) => !to.hidden.has(bot.id) || from.feed.kind === 'away').map((bot) => ({
+      : to.f.bots.service.list().bots.filter((bot) => !to.hidden.has(bot.id) || from.feed.state === 'offline').map((bot) => ({
         ...bot,
         id: qualifyId(to.node, bot.id),
         botId: bot.id,
@@ -142,10 +142,10 @@ function join(from: Computer, to: Computer): OtherComputersBotsPort {
         computerName: to.name,
         readSeq: 0,
         telling: { attention: [] },
-        ...(from.feed.kind === 'away' ? { offline: true as const } : {})
+        ...(from.feed.state === 'offline' ? { offline: true as const } : {})
       }))
   return otherComputersBots({
-    registry: { rows, reach: () => [{ node: to.node, name: to.name, feed: from.feed, bots: rows().length }] },
+    registry: { rows, reach: () => [{ node: to.node, name: to.name, ...from.feed, bots: rows().length }] },
     // As `RoutedClient.callBot` does, a call too large for one message is refused before it goes.
     callBot: async (_node, method, params) => {
       if (Buffer.byteLength(JSON.stringify(params), 'utf8') > ROUTED_INLINE_MAX_BYTES) throw new DomainRpcError('too_large', 'This is too large to send.')
@@ -299,11 +299,15 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect(threadTurns()).toEqual([])
   })
 
+  /** An agent of computer `node`; `webhookRooted`: whether that computer says a webhook request started its work (`RoutedAgentMark`). */
+  const agentOf = (node: string, webhookRooted: boolean) =>
+    ({ kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node, webhookRooted } })
   /** What thread `desk`'s turn came from, and whether the bot's turn its message starts there is held as a webhook's. */
   const ORIGINS: Array<[string, Record<string, unknown>, true | undefined]> = [
     ['a webhook\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:webhook:delivery-1' }, true],
     ['its schedule\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:2026-12-01T00:00:00.000Z' }, undefined],
-    ['a third computer\'s agent\'s', { source: 'mcp', clientRequestId: 'far-1', actor: { kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: 'nod_00000000000000000000000002' } } }, true]
+    ['a third computer\'s webhook\'s', { source: 'mcp', clientRequestId: 'far-1', actor: agentOf('nod_00000000000000000000000002', true) }, true],
+    ['a third computer\'s person\'s', { source: 'mcp', clientRequestId: 'far-1', actor: agentOf('nod_00000000000000000000000002', false) }, undefined]
   ]
   const deskRuns = async (send: Record<string, unknown>) => {
     const { runs } = laptop.f
@@ -327,18 +331,23 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect(await held()).toBe(rooted)
   })
 
-  it.each([['a webhook request', { occurrenceKey: 'webhook:delivery-1' }, true], ['its schedule', {}, undefined]] as const)(
-    'a thread the bot there set to work for %s is held as that work was, until its person writes to it', async (_what, occurrence, rooted) => {
+  it.each([['a webhook request', { occurrenceKey: 'webhook:delivery-1' }, true], ['its schedule', {}, false]] as const)(
+    'a thread the bot there set to work for %s is held as each message to it says', async (_what, occurrence, rooted) => {
       const { bots, store } = pc.f
       const { scheduleId } = bots.addSchedule(alpha, { when: { kind: 'interval', minutes: 60 }, prompt: 'Look into it.' }, 'owner')
       const begun = bots.runScheduledOccurrence({ botId: alpha, scheduleId, prompt: 'Look into it.', occurrenceAt: store.now(), ...occurrence })
       if (begun.kind !== 'started') throw new Error(begun.kind)
       bots.openJob(alpha, begun.activationId, { threadId: qualifyId(laptop.node, 'desk'), title: 'Desk', sent: 'Look into it.' })
-      const theirs = await deskRuns({ source: 'mcp', clientRequestId: 'far-1', actor: { kind: 'agent', threadId: 'home', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node: pc.node } } })
-      expect(await held('k1')).toBe(rooted)
-      laptop.f.runs.markTerminal(theirs, 'completed')
-      await deskRuns({ source: 'gui', clientRequestId: 'gui-1' })
-      expect(await held('k2')).toBeUndefined()
+      const says = async (key: string, send: Record<string, unknown>) => {
+        const run = await deskRuns({ clientRequestId: key, ...send })
+        const said = await held(key)
+        laptop.f.runs.markTerminal(run, 'completed')
+        return said
+      }
+      // The job stays the turn's that opened it: more work of the bot's, a third computer's agents and the person each say their own.
+      for (const [node, said] of [[pc.node, rooted], [pc.node, !rooted], ['nod_00000000000000000000000002', rooted], ['nod_00000000000000000000000002', !rooted]] as const)
+        expect(await says(`${node}:${said}`, { source: 'mcp', actor: agentOf(node, said) }), `${node} says ${said}`).toBe(said || undefined)
+      expect(await says('person', { source: 'gui' })).toBeUndefined()
     }
   )
 

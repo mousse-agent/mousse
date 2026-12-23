@@ -46,7 +46,11 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
     timedOut: boolean
     /** In `approval`, a moment after the restart, before the person answers the card. */
     held: { queue: number; sent: string[]; pending: number } | null
+    noteSaved: Array<{ note: boolean; continuing: boolean }>
     transcript: string[]
+    /** The model each saved `cut` message says it ran on, and the models the thread's "switched model" lines name. */
+    cutRanOn: Array<string | null>
+    modelChanges: Array<string | null>
     live: string[]
     runs: Array<{ clientRequestId: string | null; status: string; interruptedBy: string | null }>
     queue: number
@@ -106,7 +110,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       // of the continuation prompt. The first turn after the restart tells the agent what it cut off.
       expect(prompts).toEqual([
         ...sentFirst(scenario),
-        ...(rerun(scenario) ? [expect.stringMatching(/^restart:The Mousse daemon restarted before this turn started\.[\s\S]*\n\ncut$/)] : []),
+        ...(rerun(scenario) ? [expect.stringMatching(scenario === 'accepted' ? /^restart:\[Mousse\] Model change: you are now Other Model\.[\s\S]*The Mousse daemon restarted before this turn started\.[\s\S]*\n\ncut$/ : /^restart:The Mousse daemon restarted before this turn started\.[\s\S]*\n\ncut$/)] : []),
         ...(continued(scenario) ? [expect.stringMatching(CONTINUATION)] : []),
         ...(asking ? [expect.stringMatching(/^restart:The Mousse daemon restarted[\s\S]*The user approved[\s\S]*\n\nContinue where you left off\.$/)] : []),
         ...(taken ? [] : [scenario === 'uncertain' ? expect.stringMatching(/^restart:The Mousse daemon restarted[\s\S]*verify before repeating: bash\.[\s\S]*\n\nnext$/) : 'restart:next'])
@@ -131,7 +135,12 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
         ...(asking ? [['continue', 'completed', null]] : [])
       ].sort())
       expect(result.note).toEqual([expect.objectContaining({ runIds: rerun(scenario) ? [] : [expect.any(String)], cause: 'crash' })])
+      // Told once, so its lines are saved before the agent is: a crash right after must not lose them.
+      expect(result.noteSaved).toEqual([{ note: true, continuing: continued(scenario) || scenario === 'approval' }])
       expect(result.note[0].queuedRunIds ?? []).toHaveLength(rerun(scenario) ? 1 : 0)
+      // The one save a turn makes before its message counts as accepted holds its model and the line that says it changed.
+      expect(result.cutRanOn).toEqual([scenario === 'accepted' ? 'other-model' : 'vendor-model'])
+      expect(result.modelChanges).toEqual(scenario === 'accepted' ? ['other-model'] : [])
       // The transcript shows the message, that its turn was cut off by the restart (and carried on), then the queued
       // message and its reply. A send started again has no cut to show.
       for (const transcript of [result.transcript, result.live]) {
@@ -180,6 +189,28 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(result.nonTerminal).toEqual([])
     }, 120_000)
   }
+
+  it('killed after a message was saved with its model, and the thread switched to another before it recovers: the message runs on the model it was saved with, the next one on the new pick', () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-restart-accepted-switched-'))
+    homes.push(home)
+    expect(spawnSync('git', ['-C', home, 'rev-parse', '--git-dir'], { encoding: 'utf-8' }).status, `${home} is inside a git repository`).not.toBe(0)
+    const killed = runChild(['first', home, 'accepted-switched'])
+    expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', killed.stderr).toBe('')
+    expect(killed.status === 0).toBe(false)
+
+    const restarted = runChild(['restart', home, 'accepted-switched'])
+    expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', restarted.stderr).toBe('')
+    expect(restarted.status).toBe(0)
+    const result = JSON.parse(readFileSync(join(home, 'result.json'), 'utf-8')) as Result
+    expect(result.timedOut).toBe(false)
+
+    expect(readPrompts(home)).toEqual(['first:earlier', expect.stringMatching(/^restart:[\s\S]*\n\ncut$/), expect.stringMatching(/^restart:[\s\S]*next$/)])
+    expect(readFileSync(join(home, 'models.log'), 'utf-8').trim().split('\n')).toEqual(['first:vendor-model', 'restart:other-model', 'restart:vendor-model'])
+    // What the transcript says of each turn is what it ran on: one switch before `cut`, and one back before `next`.
+    expect(result.cutRanOn).toEqual(['other-model'])
+    expect(result.modelChanges).toEqual(['other-model', 'vendor-model'])
+    expect(result.transcript.filter((row) => row === 'user:cut')).toHaveLength(1)
+  }, 120_000)
 
   // Reads per token (docs/design/steer-and-interruptions.md §2.6): reading `next` must not read `later`, which was offered
   // separately and is owned by the provider, unread, when the daemon dies. Killed after the read, and inside it (its
