@@ -14,10 +14,15 @@ import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { systemClock } from '../../src/mms/net/clock'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import type { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
+import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
+import { UnseenDoneStore } from '../../src/mms/runtime/UnseenDoneStore'
+import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { newId, type NodeId } from '../../src/shared/net/ids'
+import type { TurnState } from '../../src/shared/types'
 import type { WorkflowChatRun } from '../../src/shared/workflowChat'
 import { queueWaitOf } from '../../src/renderer/components/QueuedMessages'
-import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { holdTurnStarts, piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
 import { createOrchestrator } from './testOrchestrator'
 
 vi.setConfig({ testTimeout: 30_000 })
@@ -379,17 +384,18 @@ describe('the queue once a turn has ended', () => {
         await waitFor(idle, 'the turn to end')
       }
     }
-    const nothingOfIt = async () => {
+    /** Nothing ran. A message that came from the queue is back in it, held with the rest; any other is not in it. */
+    const nothingRan = async () => {
       await quiet()
       expect(ran).toEqual([])
-      expect(waiting()).toEqual([['typed', true]])
+      expect(waiting()).toEqual([['typed', true], ...(how === 'added by a phone' ? [['new', true]] : [])])
     }
 
     it('ends with a second Stop', async () => {
       const end = await settingUp()
       await orch.stopThread(threadId, 'user')
       await end(false)
-      await nothingOfIt()
+      await nothingRan()
     })
 
     it('ends with a second Stop also when Mousse shuts down right after it', async () => {
@@ -397,7 +403,7 @@ describe('the queue once a turn has ended', () => {
       await orch.stopThread(threadId, 'user')
       await end(true)
       await restart()
-      await nothingOfIt()
+      await nothingRan()
     })
 
     it('runs after a restart when only the shutdown cut it off', async () => {
@@ -406,6 +412,232 @@ describe('the queue once a turn has ended', () => {
       await restart()
       await drained(['new', 'typed'])
     })
+  })
+
+  it.each([...Object.keys(SENT), 'that starts a workflow'])('a message %s stopped after it was admitted and before its setup began never runs, whatever its setup would find', async (how) => {
+    await stopped('a turn from a window', ['typed'], 'the window')
+    const shown = orch.getTurnState(threadId)
+    const inner = orch as unknown as { runEngine: Parameters<typeof holdTurnStarts>[0]; effectWorker: { notify(): void }; recordRemoteRun(...args: unknown[]): Promise<string> }
+    let letGo = () => {}
+    if (how !== 'from a phone') letGo = holdTurnStarts(inner.runEngine, threadId)
+    else {
+      // Its turn does not wait for the worker: it is admitted while its run is written.
+      const record = inner.recordRemoteRun.bind(inner)
+      const held = new Promise<void>((resolve) => { letGo = resolve })
+      vi.spyOn(inner, 'recordRemoteRun').mockImplementationOnce(async (...args) => { await held; return record(...args) })
+    }
+    const sent = (SENT[how] ?? (() => orch.send(workflowInput, false, { threadId })))().then(() => 'answered', (error: { code?: string }) => error.code)
+    await waitFor(() => !idle(), 'the message to be admitted')
+    await orch.stopThread(threadId, 'user')
+    letGo()
+    inner.effectWorker.notify()
+    await waitFor(idle, 'the turn to end')
+    await quiet()
+    expect(ran).toEqual([])
+    const queued = how === 'added by a phone'
+    expect(waiting()).toEqual([['typed', true], ...(queued ? [['new', true]] : [])])
+    // The phone's answer says itself that the message was stopped; a window's text goes back into its composer.
+    expect(await sent).toEqual(queued || how === 'from a phone' ? 'answered' : 'thread_stopped')
+    expect(orch.getTurnState(threadId)).toMatchObject({ phase: 'stopped', turnId: shown.turnId })
+    // The Stop was for that message alone: the next one runs.
+    ran = []
+    void orch.send('later', false, { threadId })
+    await drained(['later', 'typed', ...(queued ? ['new'] : [])])
+  })
+
+  it('a Stop of a thread that runs nothing starts none of the messages waiting there: they are held', async () => {
+    orch.enqueueForThread(threadId, 'new')
+    orch.enqueueForThread(threadId, 'typed')
+    await orch.stopThread(threadId, 'user')
+    await waitFor(idle, 'the thread to be idle')
+    await quiet()
+    expect(ran).toEqual([])
+    expect(waiting()).toEqual([['new', true], ['typed', true]])
+  })
+
+  // Its own Stop cancels the phone's call; someone else's ends it as it ends a turn that runs.
+  it.each([
+    ['a window', 'the window', { code: 'thread_stopped' }],
+    ['a window', 'the phone', { code: 'thread_stopped' }],
+    ['a phone', 'the window', { text: '', silent: true, aborted: true }],
+    ['a phone', 'the phone', { code: 'cancelled' }]
+  ])('a message from %s that %s stops before its turn started ends as stopped, not as an error', async (from, by, expected) => {
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async () => { await quiet(); return 'stopped' })
+    for (const early of [false, true]) {
+      drive.mockClear()
+      const sent = from === 'a window' ? fromWindow(orch.send('new', false, { threadId })) : fromPhone('new')
+      const answer = sent.answer.catch((error: { code?: string }) => ({ code: error.code }))
+      await waitFor(() => drive.mock.calls.length > 0 || (early && !idle()), 'the turn to be set up')
+      await STOPS[by]!(sent)
+      expect(await answer).toEqual(expected)
+      await waitFor(idle, 'the turn to end')
+      expect(ran).toEqual([])
+    }
+  })
+
+  it.each(['finished', 'stopped'])('a turn stopped before it started leaves the %s turn before it as it was', async (earlier) => {
+    const before = orch.send('before', false, { threadId })
+    await waitFor(() => ran.length === 1, 'the turn before')
+    if (earlier === 'stopped') await orch.stopThread(threadId, 'user')
+    else finish!.resolve()
+    await before
+    await waitFor(idle, 'the turn before to end')
+    const { turnId } = orch.getTurnState(threadId)
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async () => { await quiet(); return 'stopped' })
+    const seen: unknown[] = []
+    orch.on('turn-state', (state: TurnState) => seen.push([state.phase, state.turnId]))
+    const announced: boolean[] = []
+    const runtimes = new ThreadRuntimeManager()
+    runtimes.attach({ threadStore: store, orchestrator: orch, ptyManager: new PtyManager(), questions: new UserQuestionService(), unseenDone: new UnseenDoneStore(home) })
+    runtimes.on('activity', ({ state }: { state: string }) => { if (state === 'idle') announced.push(!orch.stoppedByPerson(threadId)) })
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    const started = seen.length
+    await orch.stopThread(threadId, 'user')
+    await sent
+    await waitFor(idle, 'the turn to end')
+    expect(seen.slice(started)).toEqual([earlier === 'stopped' ? ['stopped', turnId] : ['idle', null]])
+    // The person did it: no notification says that the thread stopped.
+    expect(announced).toEqual([false])
+  })
+
+  describe.each(['new', WORKFLOW])('%s from the queue, stopped while its turn is set up', (content) => {
+    const find = (text: string) => orch.listQueue(threadId).find((entry) => entry.content === text)!
+    const sendNow = (text: string) => expect(orch.promoteQueueItem(threadId, find(text).id)).toEqual({ ok: true })
+    /** `content` and then `typed` waited behind a turn that ended; the turn of `content` was stopped in its setup. */
+    const stoppedInSetup = async (down?: () => Promise<void>) => {
+      const before = orch.send('before', false, { threadId })
+      await waitFor(() => ran.length === 1, 'the turn before')
+      expect((await orch.send(content === WORKFLOW ? workflowInput : content, false, { threadId, forceQueue: true })).queued).toBe(true)
+      expect((await orch.send('typed', false, { threadId })).queued).toBe(true)
+      let answer = () => {}
+      const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve('stopped') }))
+      ran = []
+      finish!.resolve()
+      await before
+      await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+      await orch.stopThread(threadId, 'user')
+      const gone = down?.()
+      answer()
+      await gone
+      if (!down) await waitFor(idle, 'the turn to end')
+      await quiet()
+      expect(ran).toEqual([])
+      expect(waiting()).toEqual([[content, true], ['typed', true]])
+      ran = []
+      if (content === WORKFLOW) void waitFor(() => ran.includes(WORKFLOW), 'the workflow', 3_000).then(() => finish!.resolve(), () => undefined)
+    }
+
+    it('is back in its place, held; Send now runs it, and the rest follows', async () => {
+      await stoppedInSetup()
+      sendNow(content)
+      await drained([content, 'typed'])
+    })
+
+    it('waits also after a restart, and one that Mousse shut down for as it was stopped', async () => {
+      await stoppedInSetup(restart)
+      await restart()
+      expect(waiting()).toEqual([[content, true], ['typed', true]])
+      sendNow(content)
+      await drained([content, 'typed'])
+    })
+
+    it('runs after a new message, before what waited behind it', async () => {
+      await stoppedInSetup()
+      void orch.send('later', false, { threadId })
+      await drained(['later', content, 'typed'])
+    })
+
+    it('can be removed', async () => {
+      await stoppedInSetup()
+      orch.removeQueuedItem(threadId, find(content).id)
+      sendNow('typed')
+      await drained(['typed'])
+    })
+
+    it.skipIf(content === WORKFLOW)('can be edited', async () => {
+      await stoppedInSetup()
+      orch.editQueuedItem(threadId, find(content).id, { content: 'edited' })
+      sendNow('edited')
+      await drained(['edited', 'typed'])
+    })
+  })
+
+  it('another agent\'s message stopped while its turn is set up is gone, as the ones a person\'s Stop finds waiting', async () => {
+    const running = await runningWithQueue('a turn from a window', ['typed'])
+    await orch.send('from an agent', false, { threadId, agent: { threadId: 'elsewhere', runId: 'run', title: 'Other' } as never })
+    expect(waiting()).toEqual([['typed', false], ['from an agent', false]])
+    orch.reorderQueue(threadId, [...orch.listQueue(threadId)].reverse().map((item) => item.id))
+    let answer = () => {}
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve('stopped') }))
+    finish!.resolve()
+    await running.answer
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    await orch.stopThread(threadId, 'user')
+    answer()
+    await waitFor(idle, 'the turn to end')
+    await quiet()
+    expect(ran).toEqual([])
+    expect(waiting()).toEqual([['typed', true]])
+  })
+
+  it('a held message sent with Send now runs next when the turn it was to join cannot be set up', async () => {
+    const running = await runningWithQueue('a turn from a window', ['typed', 'added'])
+    await orch.stopThread(threadId, 'user')
+    await ended(running)
+    let fail = (_error: Error) => {}
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    orch.promoteQueueItem(threadId, orch.listQueue(threadId).find((item) => item.content === 'added')!.id)
+    fail(new Error('it broke'))
+    await sent
+    await waitFor(() => ran.length > 0 && idle(), 'the message sent now to run', 3_000).catch(() => undefined)
+    await quiet()
+    // The rest waits for the message kept for Retry.
+    expect(ran).toEqual(['added'])
+    expect(waiting()).toEqual([['typed', false]])
+    await orch.retrySetup(threadId)
+    await drained(['added', 'new', 'typed'])
+  })
+
+  it.each(['before', 'after'])('a message sent with Send now runs next also when an agent\'s message came %s it and the turn they waited for cannot be set up', async (came) => {
+    const running = await runningWithQueue('a turn from a window', ['typed', 'added'])
+    await orch.stopThread(threadId, 'user')
+    await ended(running)
+    let fail = (_error: Error) => {}
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    const fromAgent = () => orch.send('from an agent', false, { threadId, agentFirst: true, agent: { threadId: 'elsewhere', runId: 'run', title: 'Other' } as never })
+    if (came === 'before') await fromAgent()
+    orch.promoteQueueItem(threadId, orch.listQueue(threadId).find((item) => item.content === 'added')!.id)
+    if (came === 'after') await fromAgent()
+    fail(new Error('it broke'))
+    await sent
+    await waitFor(() => ran.length > 0 && idle(), 'the message sent now to run', 3_000).catch(() => undefined)
+    await quiet()
+    // The agent's message waits for the message kept for Retry, as a person's does.
+    expect(ran.map((prompt) => prompt.includes('from an agent') ? 'from an agent' : prompt)).toEqual(['added'])
+    expect(waiting()).toEqual([['from an agent', false], ['typed', false]])
+  })
+
+  it('two messages sent with Send now both run when the turn they were to join cannot be set up', async () => {
+    const running = await runningWithQueue('a turn from a window', ['typed', 'added'])
+    await orch.stopThread(threadId, 'user')
+    await ended(running)
+    let fail = (_error: Error) => {}
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    for (const content of ['typed', 'added']) orch.promoteQueueItem(threadId, orch.listQueue(threadId).find((item) => item.content === content)!.id)
+    fail(new Error('it broke'))
+    await sent
+    await waitFor(() => ran.length > 1 && idle(), 'both messages to run', 3_000).catch(() => undefined)
+    await quiet()
+    expect(ran).toEqual(['typed', 'added'])
+    await orch.retrySetup(threadId)
+    await drained(['typed', 'added', 'new'])
   })
 
   it('messages sent or added after a Stop run in that order after a restart, then what the Stop held', async () => {

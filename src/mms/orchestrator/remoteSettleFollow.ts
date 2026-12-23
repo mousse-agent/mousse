@@ -1,7 +1,7 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
 import type { QueuedMessage } from '../../shared/types'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { followMessage, type Followed, type WatchTarget } from '../run/settle/follow'
+import { followMessage, queueRunPrefix, type Followed, type WatchTarget } from '../run/settle/follow'
 import type { ThreadWatchRecord, ThreadWatches } from '../run/settle/ThreadWatches'
 import { TERMINAL_RUN_STATUSES, type RunRecord } from '../run/types'
 import type { RemoteTarget, RemoteWaitResult } from './RemoteLaunchedThreads'
@@ -17,7 +17,7 @@ import type { RemoteTarget, RemoteWaitResult } from './RemoteLaunchedThreads'
  *   (a restart resumes from the watch alone). Nothing follows a launched thread nobody asked about.
  * - **Keyed on the message.** When the run it followed ends, the loop reads that computer's runs and queue and resolves
  *   them with the same `followMessage` as on one computer: a run a pause handed on, a queued message a person edited
- *   (its run cancelled, a fresh one `queue:<itemId>` when it drains), a steer handed back to the queue. The message is
+ *   (its run cancelled, a fresh one when it drains), a steer handed back to the queue. The message is
  *   only as visible as those reads: the newest `RUNS_READ` runs and the queue as it is now.
  * - **Never a false end.** A computer that does not answer (offline, Bridge off here, slow) is asked again later, backing
  *   off up to `MAX_RETRY_MS`, until the watch's 24 hours end it. A computer that refuses this device, stops sharing its
@@ -275,7 +275,7 @@ export class RemoteSettleFollower {
     const snapshot: WatchTarget = {
       getRun: (runId) => byId(runId) ?? null,
       continuationOf: (_threadId, runId) => runs.find((run) => run.outcome?.continuationOf === runId),
-      queueRun: (_threadId, itemId) => runs.filter((run) => run.clientRequestId === `queue:${itemId}`).sort((a, b) => b.ordinal - a.ordinal)[0],
+      queueRun: (_threadId, itemId) => runs.filter((run) => run.clientRequestId?.startsWith(queueRunPrefix(itemId))).sort((a, b) => b.ordinal - a.ordinal)[0],
       queueItemForRun: (_threadId, runId) => items.find((item) => item.runId === runId && item.state !== 'claimed')?.id,
       queueItem: (_threadId, itemId) => items.find((item) => item.id === itemId),
       activeRun: () => runs.find((run) => run.status === 'starting' || run.status === 'running' || run.status === 'finalizing') ?? null

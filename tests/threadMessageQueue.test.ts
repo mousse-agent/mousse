@@ -16,6 +16,7 @@ import {
   listPendingQueue,
   listVisibleQueue,
   listTurnMessages,
+  markSentNow,
   mergeSettleNotice,
   normalizeQueuedMessages,
   promoteQueuedMessageToSteer,
@@ -410,6 +411,13 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(editQueuedMessage([owned], first.id, { content: 'x' }).item.runId).toBe('run-queued')
     })
 
+    it('ends a Send now when an agent replaces the text, not when a person edits it', () => {
+      const { items, first } = seed()
+      const sent = markSentNow(items, first.id)
+      expect(editQueuedMessage(sent, first.id, { content: 'new words', origin: agent, dropRun: true }).item).not.toHaveProperty('sentNow')
+      expect(editQueuedMessage(sent, first.id, { content: 'new words' }).item.sentNow).toBe(true)
+    })
+
     it('a null origin makes the message a person\'s again, keeps the mode limit, and drops the run made for the agent message', () => {
       const { items, first } = seed()
       const agentOwned = editQueuedMessage([{ ...first, runId: 'run-queued' }, items[1]], first.id, { origin: agent, permissionMode: 'ask' }).items
@@ -640,6 +648,9 @@ describe("agents' messages go ahead of people's", () => {
     return listPendingQueue(saved).map((item) => item.content)
   }
   const move = (items: Queue, ...contents: string[]): Queue => reorderByHand(items, contents.map((content) => idOf(items, content)))
+  /** Send now on a message that waits: it goes first. */
+  const sendNow = (items: Queue, content: string): Queue =>
+    markSentNow(move(items, content, ...listPendingQueue(items).map((item) => item.content).filter((other) => other !== content)), idOf(items, content))
   /** The next turn takes its message. */
   const start = (items: Queue): Queue => claimNextNormal(items, { ownerPid: 1, ownerToken: 'turn' }).items
   /** A steer of the running reply `run-1`, as its send saves it. */
@@ -656,6 +667,7 @@ describe("agents' messages go ahead of people's", () => {
     ['a pause that comes later still continues first', () => add(agent(people('p1'), 'A'), 'continue', { atFront: true, continuationOfRunId: 'r1' }), ['continue', 'A', 'p1']],
     ["a person's late steer goes behind them, and ahead of the rest", () => add(agent(people('p1'), 'A'), 'late', { source: 'steer-late', atFront: true }), ['A', 'late', 'p1']],
     ["and one goes ahead of a person's late steer", () => agent(add(people('p1'), 'late', { source: 'steer-late', atFront: true }), 'A'), ['A', 'late', 'p1']],
+    ['what a person sent with Send now stays first', () => agent(agent(sendNow(people('p1', 'p2'), 'p2'), 'A'), 'B'), ['p2', 'A', 'B', 'p1']],
     ['a turn that starts takes the first', () => agent(start(agent(agent(people('p1'), 'A'), 'B')), 'C'), ['B', 'C', 'p1']]
   ])('%s', (_what, queue, expected) => {
     expect(order(queue())).toEqual(expected)
@@ -710,6 +722,13 @@ describe("agents' messages go ahead of people's", () => {
     let items = agent(people('p1', 'p2'), 'waits')
     items = steer(steer(items, 's1', 'person'), 'A', 'agent')
     expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['waits', 'A', 's1', 'p1', 'p2'])
+  })
+
+  it('what a person sent with Send now goes ahead of them all when the turn it was to join cannot start', () => {
+    // Only a first message marked so passes one kept for Retry.
+    let items = steer(steer(sendNow(agent(people('p1', 'p2'), 'waits'), 'p2'), 's1', 'person'), 'A', 'agent')
+    items = markSentNow(items, idOf(items, 's1'))
+    expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['s1', 'p2', 'waits', 'A', 'p1'])
   })
 
   it('a steer handed back goes ahead of what a person put first by hand, and leaves that order alone', () => {

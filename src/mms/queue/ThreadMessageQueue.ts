@@ -183,12 +183,12 @@ function insertAtFront(
 
 /**
  * Inserts an agent's message that goes first (`QueuedMessage.agentFirst`): behind the last one of those that waits, so
- * agents' messages keep the order they were sent; with none, ahead of everything but a continuation. One a Stop holds
- * does not hold a new one back.
+ * agents' messages keep the order they were sent; with none, ahead of everything but a continuation and what a person
+ * sent with Send now. One a Stop holds does not hold a new one back.
  */
 function insertAgentFirst(items: QueuedMessage[], saved: QueuedMessage): { items: QueuedMessage[]; item: QueuedMessage } {
   const waiting = listPendingQueue(items)
-  const end = waiting.findIndex((entry) => !entry.continuationOfRunId)
+  const end = waiting.findIndex((entry) => !entry.continuationOfRunId && !(entry.sentNow && !entry.steerRunId))
   const lead = end === -1 ? waiting.length : end
   const last = waiting.map((entry) => entry.agentFirst === true && !entry.heldAfterStop).lastIndexOf(true)
   return insertAfter(items, saved, waiting[Math.max(lead - 1, last)])
@@ -372,6 +372,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
+      ...(item.sentNow === true ? { sentNow: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
@@ -646,6 +647,8 @@ export function editQueuedMessage(
   if (content !== current.content) delete item.spoken
   // A person rewrote it: it is theirs, in the same place.
   if (patch.origin === null) delete item.agentFirst
+  // An agent's words were not sent with Send now.
+  if (patch.origin) delete item.sentNow
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }
@@ -654,6 +657,7 @@ export function editQueuedMessage(
 /**
  * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
  * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
+ * A Stop holds it no more, also when that run hands it back.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
@@ -672,8 +676,9 @@ export function promoteQueuedMessageToSteer(
   if (current.state !== 'pending' && current.state !== 'steering') {
     throw new QueueValidationError(`Queue item ${id} is not pending.`)
   }
+  const { heldAfterStop: _held, ...sent } = current
   const item: QueuedMessage = {
-    ...current,
+    ...sent,
     intent: 'steer',
     state: 'steering',
     claim: undefined,
@@ -785,7 +790,8 @@ export function dropSteerItems(items: QueuedMessage[], ids: readonly string[]): 
  * `toFront`: the steers were sent now (Send now, a typed steer) and the turn ended before it read them, so they
  * go next: ahead of every other pending item, in their own order, behind only a paused run's continue message and the
  * agents' messages at the front of the queue. An agent's message among them goes behind the agents' messages that came
- * before it, or first. Without it a demoted item keeps its place.
+ * before it, or first. One marked `sentNow` goes ahead of the agents' messages too, since only there it passes a message
+ * kept for Retry. Without `toFront` a demoted item keeps its place.
  */
 export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[], opts?: { toFront?: boolean }): QueuedMessage[] {
   const only = ids ? new Set(ids) : undefined
@@ -806,11 +812,14 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
   if (front.length === 0) return demoted
   const continuations = pending.filter((item) => item.continuationOfRunId && !front.includes(item))
   const sequence = pending.filter((item) => !front.includes(item) && !continuations.includes(item))
+  const sentNow = front.filter((item) => item.sentNow)
+  const others = sequence.findIndex((item) => !item.sentNow)
+  sentNow.push(...sequence.splice(0, others === -1 ? sequence.length : others))
   const lead = sequence.findIndex((item) => !item.agentFirst)
-  sequence.splice(lead === -1 ? sequence.length : lead, 0, ...front.filter((item) => !item.agentFirst))
-  for (const item of front.filter((entry) => entry.agentFirst))
+  sequence.splice(lead === -1 ? sequence.length : lead, 0, ...front.filter((item) => !item.sentNow && !item.agentFirst))
+  for (const item of front.filter((entry) => !entry.sentNow && entry.agentFirst))
     sequence.splice(sequence.map((entry) => entry.agentFirst === true && pending.indexOf(entry) < pending.indexOf(item)).lastIndexOf(true) + 1, 0, item)
-  sequence.unshift(...continuations)
+  sequence.unshift(...continuations, ...sentNow)
   const slots = slotsOf(pending)
   const placed = new Map(sequence.map((item, index) => [item.id, { ...item, order: slots[index]! }]))
   return sortQueue(demoted.map((item) => placed.get(item.id) ?? item))
@@ -824,7 +833,18 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
 export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedMessage) => boolean): QueuedMessage[] {
   const holds = (item: QueuedMessage): boolean => !item.heldAfterStop && (!only || only(item)) &&
     (item.state === 'pending' || item.state === 'steering' || (item.state === 'claimed' && item.intent === 'normal'))
-  return items.some(holds) ? items.map((item) => (holds(item) ? { ...item, heldAfterStop: true as const } : item)) : items
+  return items.some(holds) ? items.map((item) => (holds(item) ? heldByStop(item) : item)) : items
+}
+
+/** `item` held by a Stop, which also ends a Send now it had. */
+export function heldByStop(item: QueuedMessage): QueuedMessage {
+  const { sentNow: _sent, ...rest } = item
+  return { ...rest, heldAfterStop: true }
+}
+
+/** The item `id` was sent with Send now. */
+export function markSentNow(items: QueuedMessage[], id: string): QueuedMessage[] {
+  return items.map((item) => (item.id === id ? { ...item, sentNow: true as const } : item))
 }
 
 /** What a Stop holds goes behind what it does not, each in its own order. */

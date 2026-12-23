@@ -2,6 +2,9 @@ import type { QueuedMessage } from '../../../shared/types'
 import { carriesOn, handOffOf } from '../restartContinuation'
 import { TERMINAL_RUN_STATUSES, type RunRecord } from '../types'
 
+/** How the client request ids of the runs the queue makes for item `itemId` begin (one item can get several, one after another). */
+export const queueRunPrefix = (itemId: string): string => `queue:${itemId}:`
+
 /**
  * How a watch learns where the message it follows is now, on this computer: the target thread's runs and queue. A
  * follower for a thread on another computer answers the same questions from there.
@@ -10,7 +13,7 @@ export interface WatchTarget {
   getRun(runId: string): RunRecord | null
   /** The run that continues `runId` (`outcome.continuationOf`): after a usage-limit pause, or a restart. */
   continuationOf(threadId: string, runId: string): RunRecord | undefined
-  /** The newest run the queue made for item `itemId` (client request `queue:<itemId>`). */
+  /** The newest run the queue made for item `itemId` (`queueRunPrefix`). */
   queueRun(threadId: string, itemId: string): RunRecord | undefined
   /** The id of the queue item that carries run `runId`, while it waits in the thread's queue. */
   queueItemForRun(threadId: string, runId: string): string | undefined
@@ -33,7 +36,7 @@ const MAX_HOPS = 32
  * Follows a message from the run it was last seen in (SPEC §15.1, "keyed on the message"):
  * - a run a usage-limit pause or a restart handed over goes on in the run that continues it;
  * - a queued message keeps its queue item through a person's edit (its run is cancelled and it gets a fresh one,
- *   `queue:<itemId>`, when it drains), a promotion to a steer (it joins the run it steers, or goes back to the queue and
+ *   `queueRunPrefix`, when it drains), a promotion to a steer (it joins the run it steers, or goes back to the queue and
  *   runs as its own turn when that run ends before reading it);
  * - a message that joined a running reply goes on in the run that read it (`RunOutcome.joinedRunId`);
  * - a queued message that left the queue before it ran (removed, cleared by a Stop) ended as `removed`.
