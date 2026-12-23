@@ -4,7 +4,7 @@ import { botMessageKey, isGroupTurnKey } from '../../../src/shared/bots/personal
 import { qualifyId } from '../../../src/shared/threadRef'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
 import { GroupBotRunner } from '../../../src/mms/groups/bots/GroupBotRunner'
-import type { GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { TurnRunning, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'e'.repeat(32)
@@ -259,5 +259,31 @@ describe('GroupBotRunner', () => {
     await runner.start()
     expect(groups.watch).not.toHaveBeenCalled()
     expect(poll).not.toHaveBeenCalled()
+  })
+})
+
+describe('a turn that stopped until its owner decides', () => {
+  it.each([['paused', 'reconcile_failed'], ['paused', 'unknown_calls'], ['blocked', null], ['waiting_grant', null]])('is not waited for (%s, %s), when it stops and when it is asked about again', async (status, endReason) => {
+    const fake = fakeEngine()
+    const turns = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never })
+    const reply = turns.mention(input)
+    await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
+    Object.assign(fake.activations.get('act-1')!, { status, endReason })
+    fake.events.emit('changed', { botId: 'bot-1', activationId: 'act-1' })
+    await expect(reply).rejects.toBeInstanceOf(TurnRunning)
+    await expect(turns.mention(input)).rejects.toBeInstanceOf(TurnRunning)
+    expect(fake.events.listenerCount('changed')).toBe(0)
+  })
+
+  it('is waited for when the owner’s own Pause cut it off, as Resume goes on with it', async () => {
+    const fake = fakeEngine()
+    const reply = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never }).mention(input)
+    await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
+    Object.assign(fake.activations.get('act-1')!, { status: 'paused', endReason: 'owner_paused' })
+    fake.events.emit('changed', { botId: 'bot-1', activationId: 'act-1' })
+    Object.assign(fake.activations.get('act-1')!, { status: 'done' })
+    fake.say('act-1', 'After Resume.')
+    fake.end('act-1')
+    expect(await reply).toEqual({ reply: 'After Resume.' })
   })
 })
