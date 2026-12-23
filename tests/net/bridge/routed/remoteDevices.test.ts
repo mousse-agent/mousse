@@ -127,7 +127,7 @@ describe('Settings → Devices of another computer', () => {
         device: t.callerNode,
         change: { terminal: false },
         revision: 'x',
-        [ROUTED_AGENT_KEY]: { thread: 't', run: 'r', title: 'Agent', hops: 1, mode: 'full' }
+        [ROUTED_AGENT_KEY]: { thread: 't', run: 'r', title: 'Agent', hops: 1, mode: 'full', webhookRooted: false }
       })
     ).toThrow(/does not take agent/)
   })

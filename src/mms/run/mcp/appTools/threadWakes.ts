@@ -92,7 +92,7 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
           input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as PullRequestWakeOn } : {}) }, ...hours }
         }
         try {
-          const added = await wakes.add(threadId, input)
+          const added = await wakes.add(threadId, { ...input, setByRun: ctx.turn.runId })
           const when = reminderLabel(new Date(added.dueAt))
           return json({ wakeId: added.wakeId, ...(added.label ? { waitsFor: added.label, givesUpAt: when } : { when }) })
         } catch (failure) {

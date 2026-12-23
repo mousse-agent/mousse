@@ -1639,6 +1639,8 @@ export class MmsProtocolServer {
         if (boundId !== audienceProfileId) continue
       }
       if (!this.clientAcceptsEvent(client, event)) continue
+      // A connection that asked for no events (the browser's) gets none made for it.
+      if (client.subscribeState === 'none') continue
       // The ring holds the complete thread list; each client gets its own projection of it,
       // whether the event is sent now or held for the end of a subscribe handshake.
       const projected = projectEventFor(client.clientType, this.eventForSession(client, event), this.remoteListsFor(client))
@@ -1646,7 +1648,6 @@ export class MmsProtocolServer {
         client.eventBuffer.push(projected)
         continue
       }
-      if (client.subscribeState !== 'active') continue
       this.deliverEventToClient(client, projected)
     }
   }
@@ -1657,10 +1658,12 @@ export class MmsProtocolServer {
   /**
    * A turn's changed rows (`partial`) as this session can take them. One that did not ask for them (an older app) reads
    * every list as the whole transcript, and would keep only those rows (its warm start file did): it is sent the
-   * thread's newest page as it is now instead, as a plain list, with the same sequence.
+   * thread's newest page as it is now instead, as a plain list, with the same sequence. A thread of another computer has
+   * no page here to read: its changed rows go as they came, and the command line, the only such reader, takes rows by id.
    */
   private messagesFormFor(session: ClientSession, event: DaemonProtocolEvent): DaemonProtocolEvent {
     if ((event.data as { partial?: unknown } | null)?.partial !== true || session.capabilities.has(PARTIAL_MESSAGES_CAPABILITY)) return event
+    if (isQualifiedId(event.threadId)) return event
     let whole = this.wholePageForms.get(event)
     if (!whole) {
       const services = this.servicesByProfile.get(event.profileId ?? this.opts.mms.profileId)
