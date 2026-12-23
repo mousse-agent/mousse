@@ -1,6 +1,7 @@
 import type { ComputerStatusKind } from '../../../shared/netEngine/computerStatus'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_AGENT_METHODS } from '../../../shared/bridge/routed'
+import type { QualifyContext } from '../../../shared/bridge/routedIds'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { RemoteComputer, RemoteComputersPort } from '../../protocol/remoteComputersPort'
 import { placeOfComputer } from '../../refs/threadRefs'
@@ -22,6 +23,8 @@ export function remoteComputersPort(options: {
   /** Its one status kind (`ThreadRouter.statusOf`). */
   status: (node: NodeId) => ComputerStatusKind
   self?: () => string | undefined
+  /** How text sent to a computer names threads (`ThreadRouter.outgoing`). */
+  outgoing: (node: string) => QualifyContext
   /** What it last said it runs (`PeerDirectory.about`). */
   about?: (node: NodeId) => { version?: string; platform?: string } | undefined
 }): RemoteComputersPort {
@@ -33,6 +36,7 @@ export function remoteComputersPort(options: {
         return { node, name, ...(computer ? { computer } : {}), status: options.status(node), ...options.about?.(node) }
       }),
     self: () => options.self?.(),
+    outgoing: options.outgoing,
     // Read from the merged lists, so where a plain link points is known without asking any computer.
     locate: (id) => services.remoteLists?.locate?.(id) ?? [],
     placeOf: (computer) => placeOfComputer(services, computer),

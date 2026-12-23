@@ -191,6 +191,7 @@ import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
 import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal, type RemoteTarget, type RemoteUncertain } from './RemoteLaunchedThreads'
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
+import { deviceModeLimit, deviceModeLimitNote, deviceModeLimitResult, deviceModeLimitToolNote, type DeviceModeLimit } from '../../shared/bridge/deviceLimit'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
@@ -201,7 +202,8 @@ const REMOTE_FORK_COMMAND = 'remote_thread_fork'
 import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
 import { RunTimeLimits } from './RunTimeLimits'
-import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingThreadName } from '../../shared/bridge/routedIds'
 import { isRunningSubagent, isWorkingSubagent, SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type BackgroundTaskNoticeItem, type RunStanding, type SubagentForkRefusalCode, type SubagentForkRequest, type SubagentForkResult, type SubagentHoldReason, type SubagentNoticeItem, type SubagentSummary, type SubagentTakeawayCancelRequest, type SubagentTakeawayCancelResult, type SubagentTakeawayRequest, type SubagentTakeawayResult } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationFork, DelegationRequest, SubagentRunsOn, ThreadCreation } from '../run/RunEngine'
@@ -3910,6 +3912,10 @@ export class OrchestratorService extends EventEmitter {
       webhookRooted: (runId) => this.webhookRooted(runId),
       titleOf: (threadId) => this.titleOf(threadId),
       setRunsOn: (threadId, runsOn) => { this.threadStore?.updateThreadMeta(threadId, { runsOn }, { touch: false }) },
+      modeSet: (threadId, runsOn) => {
+        const parent = this.threadStore?.getThread(threadId)?.lineage?.parentThreadId
+        if (parent) this.noteDeviceModeLimit(parent, runsOn, runsOn.modeLimit)
+      },
       setModel: (threadId, model) => {
         const thread = this.threadStore?.getThread(threadId)
         if (thread && !isDeepStrictEqual(thread.modelOverride, model)) this.threadStore?.updateThreadMeta(threadId, { modelOverride: model }, { touch: false })
@@ -3939,7 +3945,10 @@ export class OrchestratorService extends EventEmitter {
       port: () => this.remoteComputers,
       mayAdvance: (record) => !record.creationKey.startsWith(OWNER_ASK_REQUEST_PREFIX) ||
         this.botThreads?.ownerAskRemoteAllowed?.(record.creationKey, record.permissionMode) === true,
-      launched: (record) => this.noteRemoteLaunch(record)
+      launched: (record) => {
+        this.noteRemoteLaunch(record)
+        this.noteDeviceModeLimit(record.launcherThreadId, record, this.launchModeLimit(record))
+      }
     })
     // Launches a restart cut off are finished (or archived there) once that computer can be reached.
     this.remoteLaunches.start()
@@ -7826,7 +7835,7 @@ export class OrchestratorService extends EventEmitter {
     target: RemoteTarget,
     input: { atRunOrdinal?: number | 'latest_stable'; title?: string },
     options: { clientRequestId: string; actor: AgentActor }
-  ): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
+  ): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; modeLimit?: DeviceModeLimit; replayed: boolean } | RemoteUncertain> {
     const engine = this.runEngine
     const key = options.clientRequestId
     const fingerprint = JSON.stringify([target.node, target.remoteThreadId, input.atRunOrdinal ?? 'latest_stable', input.title ?? null])
@@ -7847,6 +7856,9 @@ export class OrchestratorService extends EventEmitter {
     const forked = await service.fork(target, { ...input, clientRequestId: key }, { idem: key, mark })
     if (forked.status !== 'done') return forked
     const remoteMode = isPermissionMode(forked.permissionMode) ? forked.permissionMode : null
+    // A fork is also held to its source's mode, so only one that sits at that computer's limit is put down to it.
+    const modeLimit = remoteMode && forked.limit === remoteMode ? deviceModeLimit(normalizePermissionMode(mark.mode), remoteMode) : undefined
+    this.noteDeviceModeLimit(options.actor.threadId, { node: target.node, computerName: target.computer }, modeLimit)
     engine.store.db.transaction(() => {
       if (engine.remoteLaunches.get(key)) return
       engine.remoteLaunches.create({
@@ -7868,7 +7880,7 @@ export class OrchestratorService extends EventEmitter {
       })
       engine.remoteLaunches.update(key, { remoteThreadId: forked.remoteThreadId, state: 'launched', ...(remoteMode ? { remoteMode } : {}) })
     })
-    return { status: 'done', threadId: qualifyId(target.node, forked.remoteThreadId), computer: target.computer, ...(forked.transferId ? { transferId: forked.transferId } : {}), ...(remoteMode ? { permissionMode: remoteMode } : {}), replayed: forked.replayed }
+    return { status: 'done', threadId: qualifyId(target.node, forked.remoteThreadId), computer: target.computer, ...(forked.transferId ? { transferId: forked.transferId } : {}), ...(remoteMode ? { permissionMode: remoteMode } : {}), ...(modeLimit ? { modeLimit } : {}), replayed: forked.replayed }
   }
 
   /**
@@ -7958,23 +7970,58 @@ export class OrchestratorService extends EventEmitter {
   private remoteThreadResult(outcome: RemoteLaunchOutcome, replayed: boolean): AgentRemoteThreadResult {
     const { record } = outcome
     if (outcome.ok === false) {
-      const failed = remoteThreadRefusal(new DomainRpcError(outcome.code, outcome.message), record.computerName)
+      const failed = remoteThreadRefusal(new DomainRpcError(outcome.code, outcome.message, outcome.details), record.computerName)
       return { status: 'refused', code: failed.code, message: `${record.computerName} did not start the thread: ${failed.message}`, computer: record.computerName }
     }
     if (outcome.ok === 'pending' || !record.remoteThreadId)
       return { status: 'uncertain', computer: record.computerName, message: `${record.computerName} has not confirmed the thread yet (${outcome.ok === 'pending' ? outcome.message : 'no answer'}). Mousse keeps trying; call thread_create again with the same clientRequestId to learn the thread, never with a new one.` }
     const first = record.firstMessageState
+    const limit = this.launchModeLimit(record)
     return {
       status: 'launched',
       threadId: qualifyId(record.node, record.remoteThreadId),
       computer: record.computerName,
       title: record.title,
       permissionMode: record.remoteMode,
+      ...(limit ? { modeLimit: limit } : {}),
       model: record.instanceId && record.model ? { instanceId: record.instanceId, model: record.model, ...(record.effort ? { effort: record.effort } : {}) } : null,
       ...(record.remoteRunId ? { runId: record.remoteRunId } : {}),
       ...(first === 'none' ? {} : { firstMessage: first === 'sent' || first === 'failed' ? first : 'uncertain' }),
       ...(record.lastError && first !== 'sent' && first !== 'none' ? { firstMessageReason: record.lastError } : {}),
       replayed
+    }
+  }
+
+  /**
+   * The mode a launch got when that computer's limit for this one made it stricter than the launcher's. Its create there
+   * narrows the mode to that limit and nothing else, except an older launch that took that computer's own default.
+   */
+  private launchModeLimit(record: RemoteLaunchRecord): DeviceModeLimit | undefined {
+    return record.remoteMode && !record.inheritDefault ? deviceModeLimit(record.permissionMode, record.remoteMode) : undefined
+  }
+
+  /** What the chat of each thread last said about each computer's limit (`noteDeviceModeLimit`). */
+  private readonly modeLimitNotes = new Map<string, string>()
+
+  /**
+   * Tells the person, in the chat of the thread that started work on another computer, that it runs there in a stricter
+   * mode than was asked, and where that is changed. Said once while it stays so: again after work there ran as asked, and
+   * once more after a restart. A bot's chat is not written to; its tool's answer tells the bot.
+   */
+  private noteDeviceModeLimit(threadId: string, on: { node: string; computerName: string }, limit: DeviceModeLimit | undefined): void {
+    const key = `${threadId}\n${on.node}`
+    if (!limit) {
+      this.modeLimitNotes.delete(key)
+      return
+    }
+    const text = deviceModeLimitNote(limit, on.computerName)
+    const thread = this.threadStore?.getThread(threadId)
+    if (!thread || thread.botOwned || this.isExpired(threadId) || this.modeLimitNotes.get(key) === text) return
+    this.modeLimitNotes.set(key, text)
+    try {
+      this.sessionAls.run(this.getOrCreateSession(threadId), () => this.addSystemMessage(text, undefined, 'warning'))
+    } catch (error) {
+      console.warn('the note of another computer\'s limit could not be written', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -11445,8 +11492,8 @@ export class OrchestratorService extends EventEmitter {
     const permissionMode = narrowPermissionMode(this.requestedPermissionMode(parentThreadId), this.runPermissionMode(parentRunId))
     const remoteModel = input.model?.trim() || undefined
     const title = input.title?.trim() || undefined
-    // That computer names the parent thread by this computer's node and its id here, for the subagent to read it.
-    const selfNode = this.remoteComputers?.self?.()
+    // The parent thread by an id that opens on that computer, for the subagent to read it.
+    const parentRef = outgoingThreadName(parentThreadId, outgoingTo(this.remoteComputers, computer.node))
     let accepted: Awaited<ReturnType<RunEngine['requestDelegation']>>
     try {
       accepted = await engine.requestDelegation({
@@ -11465,7 +11512,7 @@ export class OrchestratorService extends EventEmitter {
         accessLevel: policy.accessLevel,
         remote: {
           node: computer.node,
-          prompt: `${remoteSubagentPreamble(this.titleOf(parentThreadId), selfNode ? qualifyId(selfNode, parentThreadId) : undefined)}\n\n${input.prompt}`,
+          prompt: `${remoteSubagentPreamble(this.titleOf(parentThreadId), parentRef)}\n\n${input.prompt}`,
           permissionMode,
           // One that may edit gets a worktree there, never that computer's project folder, which is nobody's own folder
           // here. A read-only one reads that folder, held read-only there (`threads.create` `readOnly`).
@@ -11505,11 +11552,13 @@ export class OrchestratorService extends EventEmitter {
       this.threadStore?.updateThreadMeta(accepted.childThreadId, { name: `${value.title ?? 'Subagent'} (not started)` }, { touch: false })
       return refuse(launched.code, `${computer.name} did not start the subagent: ${launched.message}`)
     }
+    const limited = launched.ok === true ? this.subagentModeLimit(accepted.childThreadId) : undefined
     return {
       ...value,
       access: input.readOnly ? 'read-only' as const : 'full' as const,
+      ...limited?.fields,
       note: launched.ok === true
-        ? `Started on ${computer.name}. Mousse sends you the result when it finishes; end your turn.`
+        ? `Started on ${computer.name}.${limited ? ` ${limited.note}` : ''} Mousse sends you the result when it finishes; end your turn.`
         : `Sent to ${computer.name}, which has not confirmed it yet (${launched.message}). Mousse keeps trying and sends you the result; end your turn.`
     }
   }
@@ -11877,7 +11926,15 @@ export class OrchestratorService extends EventEmitter {
       await engine.cancelDelegation(accepted.delegationId).catch(() => [])
       return refuse(launched.code, `${remote!.computerName(base?.node ?? '')} did not take the follow-up: ${launched.message}`)
     }
-    return this.followUpValue(delegation, target.title, {})
+    const value = this.followUpValue(delegation, target.title, {})
+    const limited = launched.ok === true ? this.subagentModeLimit(target.childThreadId) : undefined
+    return limited ? { ...value, ...limited.fields, note: `${limited.note} ${value.note}` } : value
+  }
+
+  /** What the call that starts a task on another computer says when that computer's limit made its mode stricter. */
+  private subagentModeLimit(childThreadId: string) {
+    const runsOn = this.threadStore?.getThread(childThreadId)?.runsOn
+    return runsOn?.modeLimit && { fields: deviceModeLimitResult(runsOn.modeLimit, runsOn.computerName), note: deviceModeLimitToolNote(runsOn.modeLimit, runsOn.computerName) }
   }
 
   /**

@@ -1,7 +1,8 @@
 import { Bot, File, Folder, FolderOpen, Globe, MessageSquare, TerminalSquare, X } from '../lib/icons'
 import type { ChatReference } from '../../shared/chatReferences'
 import { formatMousseFileLink, parseChatReference } from '../../shared/chatReferences'
-import { openProjectReference, routeLink } from '../utils/chatLinks'
+import { parseRef } from '../../shared/ref'
+import { openLinkedThread, openProjectReference, routeLink } from '../utils/chatLinks'
 import { useAppStore } from '../stores/appStore'
 import { openAndSelect, selectOrSettle } from '../lib/threadActions'
 import { useChangesStore } from '../stores/changesStore'
@@ -37,6 +38,11 @@ export function openChatReference(reference: ChatReference): void {
   }
   if (reference.kind === 'project' && reference.projectId) {
     void openProjectReference(reference.projectId).catch((error) => console.error('Failed to open referenced project', error))
+    return
+  }
+  if ((reference.kind === 'thread' || reference.kind === 'agent') && parseRef(reference.threadId)) {
+    // Sent from another computer, which named its thread by its computer: found as a link's is.
+    openLinkedThread(reference.threadId!)
     return
   }
   if (reference.kind === 'thread' && reference.threadId) {

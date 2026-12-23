@@ -1,6 +1,7 @@
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { AgentRemoteThreadRequest } from '../run/mcp/appTools'
 import { computerFailureLine } from '../../shared/bridge/computerErrors'
+import { agentReachChange, agentReachOf, agentReachText } from '../../shared/bridge/deviceLimit'
 
 /**
  * The command kind of the receipt `thread_create` with `computer` writes (issue #1160). It shares the key space of
@@ -47,8 +48,10 @@ export function remoteThreadRefusal(error: unknown, computerName: string): { cod
       return { code: 'computer_not_shared', message: `${computerName} does not share its threads with this computer: ${message}` }
     case 'computer_outdated':
       return { code: 'computer_outdated', message: `Update Mousse on ${computerName} to start threads there.` }
-    case 'agent_reach':
-      return { code: 'computer_not_allowed', message: `${computerName} does not let this computer's agents start threads there: ${message}` }
+    case 'agent_reach': {
+      const { reach, level } = agentReachOf(error instanceof DomainRpcError ? error.details : undefined, message)
+      return { code: 'computer_not_allowed', message: `${agentReachText(computerName, reach, level)}. ${agentReachChange(computerName, 'Threads they started')}.` }
+    }
     default:
       return { code, message }
   }
