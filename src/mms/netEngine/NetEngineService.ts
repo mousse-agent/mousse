@@ -69,7 +69,7 @@ import {
   packagedBuild
 } from './limits'
 import { RoundTrips, RTT_REQUEST_MS, transportOf } from './roundTrips'
-import { EngineSessions, pathPriority } from './sessions'
+import { cameIn, EngineSessions, pathPriority } from './sessions'
 import { ComputerStatusBook, type ComputerStatus } from './computerStatus'
 import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
@@ -1099,7 +1099,7 @@ export class NetEngineService implements EngineDirectoryPort {
 
   /** Whether a connection runs through a Mousse relay now, as the helper names its route. */
   private mousseRelayInUse(): boolean {
-    return !!this.started?.sessions.openRoutes().some(({ route }) => route.kind === 'relay' && route.relayKind === 'mousse')
+    return !!this.started?.sessions.allInUse().some(({ route }) => route?.kind === 'relay' && route.relayKind === 'mousse')
   }
 
   // ---------------------------------------------------------------- this computer's routes (Phase 1b §1.5)
@@ -2051,7 +2051,7 @@ export class NetEngineService implements EngineDirectoryPort {
         const route = deviceRoute(connectedOn)
         // How that connection carries its bytes, who dialled it, and its round trip.
         const transport = transportOf(connectedOn)
-        const dialledThere = !!inUse && (inUse.direction === 'inbound' || !!inUse.reversed)
+        const dialledThere = !!inUse && cameIn(inUse)
         const conn = inUse ? Number(inUse.id) : Number.NaN
         const rttMs =
           Number.isSafeInteger(conn) && this.helper?.ready() ? this.roundTrips.of(conn) : undefined
@@ -2467,7 +2467,7 @@ export class NetEngineService implements EngineDirectoryPort {
           // A: its first live connection to B confirms an SSH add (1b §3.4 step 6).
           // Stopping: the store is closed, and nothing is written.
           const row = liveRow(node)
-          const path = sessions.inUse(node)
+          const path = sessions.online(node) ? sessions.client(node).connection : undefined
           if (row && path?.reversed && this.helper?.ready() &&
               (!isDirectClient(path) || this.listed.of(row.endpoint)?.peer?.preferred) &&
               row.ways !== 'in' && !row.deviceKind && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
@@ -3268,10 +3268,8 @@ export class NetEngineService implements EngineDirectoryPort {
   private inbound(node: NodeId, device: HelperDevice | undefined): NetEngineInbound {
     const ways = device?.peer?.ways
     // One that rides this computer's own dial came over no way of its.
-    const dialled = this.require()
-      .sessions.openRoutes()
-      .find((open) => open.node === node && (open.direction === 'inbound') !== open.reversed)
-    const route = deviceRoute(dialled?.route)
+    const last = this.require().sessions.inUse(node, 'inbound')
+    const route = last && cameIn(last) ? deviceRoute(last.route) : undefined
     // Direct QUIC lets nothing in without a relay.
     return { ...(ways ? { ways: ways.includes('relay') ? ways : ways.filter((way) => way !== 'quic') } : {}), ...(route ? { route } : {}) }
   }

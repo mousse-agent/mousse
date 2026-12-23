@@ -6,10 +6,21 @@ import { EngineClient, type EngineClientPort } from './session/client'
 import { EngineHost, type EngineHostPort } from './session/host'
 import type { EngineConnection, EngineRoute } from './session/transport'
 
+/** Whether the other computer opened the connection that carries `connection`, whoever's calls go over it. */
+export function cameIn(connection: EngineConnection): boolean {
+  return (connection.direction === 'inbound') !== !!connection.reversed
+}
+
 /** Prefer a working LAN path, then a direct address, then a relay. */
 export function pathPriority(route?: EngineRoute): number {
   if (route?.kind === 'relay' || route?.class === 'relay_bulk') return routePriority('relay')
   return routePriority(route?.class ?? (route?.kind === 'quic' ? 'quic' : undefined))
+}
+
+/** The one of two that came up last: the helper numbers its connections in that order. */
+function newer(held: EngineConnection | undefined, other: EngineConnection): EngineConnection {
+  if (!held || cameIn(held) !== cameIn(other)) return held && cameIn(held) ? held : other
+  return Number(held.id) > Number(other.id) ? held : other
 }
 
 export interface EngineSessionHooks {
@@ -219,6 +230,9 @@ export class EngineSessions {
       if (!!a.connection.selectedPath !== !!b.connection.selectedPath) return a.connection.selectedPath ? -1 : 1
       return this.generationOf(b) - this.generationOf(a)
     }
+    // Of two the other computer opened, it uses the one it opened last: the better way of the older may be gone.
+    if (cameIn(a.connection) && cameIn(b.connection))
+      return Number(b.connection.id) - Number(a.connection.id) || this.generationOf(b) - this.generationOf(a)
     return pathPriority(a.connection.route) - pathPriority(b.connection.route) ||
       this.generationOf(b) - this.generationOf(a)
   }
@@ -252,46 +266,32 @@ export class EngineSessions {
   }
 
   /**
-   * The route a pairing's connection came up on (`conn.up.route`): this computer's open client first, else the
-   * other computer's open connection here. Undefined from a 1.0 helper or with nothing open.
+   * The route of the connection in use with a pairing (`conn.up.route`). Undefined from a 1.0 helper or with nothing
+   * open.
    */
   route(node: NodeId): EngineRoute | undefined {
     return this.inUse(node)?.route
   }
 
-  /** The connection `route` names: this computer's open client's first, else the other computer's open one here. */
+  /**
+   * The connection `route` names: the one this computer opened for its calls, else the newest one the other computer
+   * opened here, as the helper has it (`active.in`). One that lost its path stays open until it times out, long after
+   * the other computer came back on a newer one.
+   */
   inUse(node: NodeId, direction?: EngineConnection['direction']): EngineConnection | undefined {
     const client = this.ready.get(node)
-    if (direction !== 'inbound' && client?.state() === 'open' && client.connection.route) return client.connection
-    for (const host of this.hosts)
-      if (host.connection.peer === node && host.connection.isOpen() && host.connection.route)
-        return host.connection
-    return undefined
+    const open = client?.state() === 'open' && client.connection.route ? client.connection : undefined
+    if (direction !== 'inbound' && open && !cameIn(open)) return open
+    let last: EngineConnection | undefined
+    for (const { connection } of this.hosts)
+      if (connection.peer === node && connection.isOpen() && connection.route) last = newer(last, connection)
+    return last ?? (direction !== 'inbound' ? open : undefined)
   }
 
-  /**
-   * The routes of every open connection, either way: which relays carry traffic now. `reversed`: the connection rides
-   * one dialled the other way (its direction is not the physical one).
-   */
-  openRoutes(): Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> {
-    const out: Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> = []
-    for (const [node, client] of this.ready)
-      if (client.state() === 'open' && client.connection.route)
-        out.push({
-          node,
-          direction: client.connection.direction,
-          reversed: !!client.connection.reversed,
-          route: client.connection.route
-        })
-    for (const host of this.hosts)
-      if (host.connection.isOpen() && host.connection.route)
-        out.push({
-          node: host.connection.peer,
-          direction: host.connection.direction,
-          reversed: !!host.connection.reversed,
-          route: host.connection.route
-        })
-    return out
+  /** The connections in use with every pairing, one each way at most: which relays carry traffic now. */
+  allInUse(): EngineConnection[] {
+    const nodes = new Set([...this.ready.keys(), ...[...this.hosts].map(({ connection }) => connection.peer)])
+    return [...nodes].flatMap((node) => [...new Set([this.inUse(node), this.inUse(node, 'inbound')])].flatMap((connection) => connection ?? []))
   }
 
   /**

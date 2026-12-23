@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - After this update, pair your devices once more, and sign in to your Mousse ID once more if you use one. Settings, then Devices, says which devices and what to do. Your access levels and device names are kept.
 - Removing a device on one computer now removes it on the other too, and each way to reach a device that you turn off stays off on both.
+- When a device comes back over another way, such as Tailscale after its network cable is pulled, Devices names the new way within seconds.
 - Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.
 - Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.
