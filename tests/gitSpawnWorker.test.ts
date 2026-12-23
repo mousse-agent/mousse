@@ -399,9 +399,9 @@ function killSurvivors(pids: number[]): void {
       expect(root).toBeDefined()
       pids.push(root!)
       expect(await living(pids)).toEqual(pids)
-      await expect(acquireRepositoryLease(identity, { retryDelayMs: 10, maxWaitMs: 200 })).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
+      await expect(acquireRepositoryLease(identity, { maxWaitMs: 200 })).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
       expect(tracked.helpers).toHaveLength(1)
-      const handoff = acquireRepositoryLease(identity, { retryDelayMs: 5, maxWaitMs: 10_000 }).then(async (lease) => {
+      const handoff = acquireRepositoryLease(identity, { maxWaitMs: 10_000 }).then(async (lease) => {
         try { return await living(pids) } finally { lease.release() }
       })
       tracked.helpers[0]!.kill('SIGKILL')

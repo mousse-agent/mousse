@@ -20,7 +20,7 @@ export interface MmsContext {
 
 /**
  * Open MMS for normal CLI commands: ensure daemon is running and connect as client.
- * Never acquires an owner lease.
+ * Never takes the home itself.
  */
 export async function openMms(globals: CliGlobals): Promise<MmsContext> {
   const homeDir = resolveMousseHome(globals.homeDir || undefined)

@@ -6,6 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
+- The messages waiting in the queue now run after every turn that ends, also one sent from your phone, one whose phone lost its connection, and a workflow that failed to start.
+- After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
+- A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
+- A message you stop before its turn has started no longer runs when Mousse restarts right after.
+- A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
 - A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
 - A message another agent sends to a thread now shows as one small line you can click to read, not as a big message in your chat. While it waits it stays apart from your own queued messages.
 - Commands that Claude's subagents run in the background no longer fill the chat with "finished" rows and the line that Claude did not respond. The thread still shows Waiting while the subagents work.

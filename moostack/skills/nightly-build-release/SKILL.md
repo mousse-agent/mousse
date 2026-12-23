@@ -58,7 +58,7 @@ Linux:
 
 1. Download into its own new folder, then move into place: `gh release download v<version> --pattern 'Mousse-<version>.AppImage' --pattern 'mousse-cli-<version>-linux-x86_64.AppImage'`, `chmod +x` both, and move them to where the current build lives (usually `~/Applications`).
 2. Make sure no run is active: read the user's run database read-only. Never write to `~/.mousse` or the installed app's user data.
-3. In one command, stop the running GUI and its daemon. The daemon outlives the GUI and would keep serving the old version; its pid is in `~/.mousse/mms.runtime.json`. Signal those pids only; never `pkill -f`.
+3. In one command, stop the running GUI and its daemon. The daemon outlives the GUI and would keep serving the old version; its pid is in `~/.mousse/mms.owner.json`. Signal those pids only; never `pkill -f`.
 4. In a separate command, start the new AppImage detached (`setsid nohup <AppImage> >/dev/null 2>&1 & disown`). When starting it from inside another Electron app (an agent host), unset `ELECTRON_RUN_AS_NODE`, `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD` first. On start the app points the user's launchers at the new file and installs its icon.
 5. Verify: the new process runs from the new file, the daemon reports the new version, and `mousse-cli --version` prints it.
 

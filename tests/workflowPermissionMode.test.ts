@@ -61,7 +61,7 @@ async function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'mousse-workflow-mode-'))
   roots.push(root)
   const homeDir = join(root, 'home')
-  const main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true })
+  const main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const alice = main.getInstallationHost()!.manager.create({ displayName: 'Alice', slug: 'alice' })
   const services = await main.getProfileServices(alice.id)
   await services.start()

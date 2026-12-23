@@ -225,8 +225,8 @@ MOUSSE_HOME/
   installation.json              schema version, profile index, migration state
   mousse.conf                    installation-owned configuration after migration
   auth.json                      shared provider credentials, existing format retained
-  mms.owner.json                 existing installation owner/fencing record
-  mms.runtime.json               existing daemon discovery record
+  mms.lock                       held by the running service through the operating system, for as long as it lives
+  mms.owner.json                 where to find that service; only the service writes or removes it
   mms.sock                       existing Unix endpoint; Windows uses named pipe
   providers/                     shared catalog/cache if needed
   repositories/<repositoryId>/   shared identity and coordination leases

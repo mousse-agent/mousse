@@ -1273,7 +1273,7 @@ export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'uncertain
  * Sufficient to identify the owner and claim time; not a broad workflow state machine.
  */
 /** What a pending message waits for (`QueuedMessage.waitsFor`). */
-export type QueuedMessageWait = 'finish' | 'setup'
+export type QueuedMessageWait = 'finish' | 'setup' | 'lease'
 
 export interface QueuedMessageClaim {
   ownerPid: number
@@ -1350,22 +1350,15 @@ export interface QueuedMessage {
   stopGeneration?: number
   /**
    * A Stop left this item waiting: it runs when the person sends it (Send now) or the thread runs a turn again,
-   * never on its own. Saved so that a restart holds it too (startup recovery skips a held queue). Cleared from
-   * every item of the queue when the next turn of the thread starts.
+   * never on its own: the queue passes over it. Saved so that a restart holds it too. Cleared from every item of the
+   * queue when the next turn of the thread starts.
    */
   heldAfterStop?: true
   /**
-   * The item was queued only because the thread's execution lease was held (a git operation, a workspace restore,
-   * work in another process) and waits for it to be free. Saved so that a restart into a queue a Stop held runs it
-   * first, as the running app would have, and leaves what was only added after the Stop waiting for the person. Kept
-   * on a pending item only: claiming it, or a Stop holding it, clears it. Older builds drop it, which leaves the item
-   * waiting for Send now after such a restart.
-   */
-  waitsForLease?: true
-  /**
    * Why a pending message waits right now, beyond its place in the queue: the last turn's reply is shown complete but
-   * the turn is still finishing (its end checkpoint), or the next turn is being set up. Set only on the lists the
-   * service sends (never saved), and sent again whenever it changes.
+   * the turn is still finishing (its end checkpoint), the next turn is being set up, or other work holds the thread's
+   * execution lease (a git operation, a workspace restore). Set only on the lists the service sends (never saved), and
+   * sent again whenever it changes.
    */
   waitsFor?: QueuedMessageWait
   /** A mode this turn must not exceed, set by a daemon-side sender (a scheduled job); it only tightens. */

@@ -199,7 +199,8 @@ async function inspectUntracked(cwd: string, entry: ReviewFileEntry): Promise<vo
   try {
     const info = await lstat(join(cwd, entry.path))
     if (!info.isFile() || info.size > REVIEW_MAX_FILE_BYTES) return
-    const counted = await countLinesBounded(join(cwd, entry.path), REVIEW_MAX_FILE_BYTES)
+    // An empty file is not opened: it may be the home's lock file, and closing it here would drop the lock (`OsLock`).
+    const counted = info.size ? await countLinesBounded(join(cwd, entry.path), REVIEW_MAX_FILE_BYTES) : { lines: 0, binary: false, truncated: false }
     if (counted.binary) { entry.binary = true; return }
     if (counted.truncated) return
     entry.additions = counted.lines
