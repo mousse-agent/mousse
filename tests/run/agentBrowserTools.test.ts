@@ -411,7 +411,7 @@ describe('agent browser tools', () => {
 
     it('every session of a workflow keeps the page its later steps name, past four too, and is refused when the browser is full', async () => {
       const { browser, host } = await setup()
-      const { adapter } = new MmsWorkflowBrowser(() => browser)
+      const { adapter } = new MmsWorkflowBrowser(() => browser, () => ({ enabled: true, enabledTools: ['browser_open', 'browser_observe', 'browser_act'] }))
       const step = async (nodeType: string, input: Record<string, unknown>) => (await adapter.invoke({
         nodeType, input, config: {}, context: { profileId: 'p1', threadId: 'parent', runId: 'workflow' } as never, policy: {} as never,
         signal: new AbortController().signal, idempotencyKey: 'step'

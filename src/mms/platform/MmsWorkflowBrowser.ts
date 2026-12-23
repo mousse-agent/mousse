@@ -1,9 +1,14 @@
 import { BROWSER_HOST_INPUT_KEYS, BROWSER_HOST_MAX_URL_LENGTH, isValidBrowserTabId, type BrowserHostInputKey } from '../../shared/browserHostTransport'
+import type { ExecutionPolicyLayer } from '../../shared/execution/types'
+import type { MousseIntegrationsSettings } from '../../shared/integrations'
 import { isWebUrl } from '../../shared/nativeBrowser'
-import { isPlainObject, type BrowserExecutorAdapter } from '../../shared/workflows'
+import { isPlainObject, type BrowserExecutorAdapter, type CompiledGraph } from '../../shared/workflows'
 import { AgentBrowserError, type AgentBrowser, type AgentBrowserAction } from '../browser/AgentBrowser'
 import { DomainRpcError } from '../protocol/domainRegistry'
+import type { WorkflowRecordSnapshot } from '../workflows/registry/WorkflowRegistry'
 
+/** The steps this browser runs, each with the agent tool that does the same: its switch in Settings is the step's too. */
+const STEP_TOOLS: ReadonlyMap<string, string> = new Map([['browser-session', 'browser_open'], ['browser-observe', 'browser_observe'], ['browser-action', 'browser_act']])
 const KEYS: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
 
 function stringField(config: Record<string, unknown>, input: unknown, key: string): string | undefined {
@@ -83,7 +88,28 @@ export class MmsWorkflowBrowser {
   private stopped = false
   private readonly workflowRuns = new Set<string>()
 
-  constructor(private readonly browser: () => AgentBrowser | undefined) {}
+  constructor(private readonly browser: () => AgentBrowser | undefined, private readonly tools: () => MousseIntegrationsSettings['tools']) {}
+
+  /** A run's policy with what the browser steps of `records` (its workflow and that one's child workflows) need, and no more. */
+  prepare(records: WorkflowRecordSnapshot[], policy: ExecutionPolicyLayer): ExecutionPolicyLayer {
+    const allowedCapabilities = new Set(policy.allowedCapabilities)
+    const visit = (graph: CompiledGraph): void => {
+      for (const node of graph.nodes) {
+        if (STEP_TOOLS.has(node.type)) {
+          this.assertEnabled(node.type)
+          for (const capability of node.requiredCapabilities) allowedCapabilities.add(capability)
+        }
+        for (const nested of Object.values(node.subgraphs ?? {})) visit(nested)
+      }
+    }
+    for (const record of records) visit(record.compiled.graph)
+    return { ...policy, allowedCapabilities: [...allowedCapabilities] }
+  }
+
+  private assertEnabled(step: string): void {
+    const tool = STEP_TOOLS.get(step), { enabled, enabledTools } = this.tools()
+    if (tool && !(enabled && enabledTools.includes(tool))) throw new DomainRpcError('capability_denied', `This workflow uses the browser, and ${tool} is off in Settings → Skills & MCP.`)
+  }
 
   dispose(): void {
     this.stopped = true
@@ -100,6 +126,7 @@ export class MmsWorkflowBrowser {
   private async invoke(request: Parameters<BrowserExecutorAdapter['invoke']>[0]) {
     if (this.stopped) throw new DomainRpcError('cancelled', 'Workflow browser adapter is disposed')
     if (request.signal.aborted) throw new DomainRpcError('cancelled', 'Workflow browser call cancelled')
+    this.assertEnabled(request.nodeType)
     const threadId = request.context.threadId
     if (!threadId) throw new DomainRpcError('invalid_input', 'Workflow browser nodes require a threadId')
     const browser = this.browser()
