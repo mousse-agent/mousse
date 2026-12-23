@@ -4424,9 +4424,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const pending = ctx.mms.questions.getPending(requestId)
       const ok = ctx.mms.questions.dismiss(requestId, questionAnswerer(ctx))
       if (ok && pending) {
+        // Closing a workflow's card is an answer to it: kept in the conversation as one.
+        const step = pending.questions[0]?.workflow ? pending.questions[0] : undefined
+        const closed = step && { [step.id]: step.workflow === 'allow' ? 'refuse' : 'Stop workflow' }
         ctx.mms.orchestrator.recordQuestionResponseMessage(
           pending.threadId,
-          formatQuestionDismissMessage(pending.questions)
+          closed ? formatQuestionAnswersMessage(pending.questions, closed) : formatQuestionDismissMessage(pending.questions),
+          closed && describeQuestionAnswers(pending.questions, closed)
         )
       }
       return { ok }

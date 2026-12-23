@@ -564,7 +564,7 @@ export interface BotEngineHost {
    * The bots' schedules, in the shared scheduled-job store (`BotScheduleBook`): automations whose Who is the bot. The
    * one scheduler claims each occurrence and hands it to `runScheduledOccurrence`. Absent: no bot has schedules here.
    */
-  schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'removeAll'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists' | 'exportBot' | 'importBot'>>
+  schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'setPaused' | 'removeAll'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists' | 'exportBot' | 'importBot'>>
   /** Per-schedule progress in bot memory; pending reports are published only on successful completion. */
   progress?: Pick<BotMemoryStore, 'stageProgress' | 'finishProgress' | 'progress'>
   ownerAskMemory?: BotMemoryStore
@@ -17077,6 +17077,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.dropRemovedScheduleRuns(botId)
     if (removed) this.changed({ botId })
     return removed
+  }
+
+  /** The owner pauses or resumes one of the bot's schedules from its row (`bots.schedules.setPaused`). */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): boolean {
+    this.entry(botId)
+    const found = this.host.schedules?.setPaused(botId, scheduleId, paused) ?? false
+    if (found) this.changed({ botId })
+    return found
   }
 
   listSchedules(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; leftOff?: string }> {

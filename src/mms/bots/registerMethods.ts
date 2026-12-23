@@ -219,6 +219,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.model !== undefined && !text(p.model, MAX_BOT_MODEL_CHARS)) throw new DomainRpcError('invalid_params', MODEL_NAME_TEXT)
       break
     }
+    case 'bots.schedules.setPaused':
+      if (typeof p.paused !== 'boolean') throw new DomainRpcError('invalid_params', 'paused must be true or false')
+    // falls through: it names a schedule too
     case 'bots.schedules.remove':
       if (typeof p.scheduleId !== 'string' || !SCHEDULE_ID.test(p.scheduleId)) throw new DomainRpcError('invalid_params', 'A schedule id is required')
       break
@@ -350,6 +353,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.reset': return bots.reset(botId)
     case 'bots.facePicture.save': return bots.facePictureSave(botId, p.key as string, Buffer.from(p.png as string, 'base64'))
     case 'bots.schedules.remove': return bots.removeSchedule(botId, p.scheduleId as string)
+    case 'bots.schedules.setPaused': return bots.setSchedulePaused(botId, p.scheduleId as string, p.paused as boolean)
     // WP6's handlers, over the profile's memory (their own checks: an entry id like m12, a folder that exists).
     case 'bots.memory.list':
     case 'bots.memory.forget':

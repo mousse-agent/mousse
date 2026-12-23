@@ -201,10 +201,13 @@ describe('a workflow step that waits for a person', () => {
 
   it('closing a question stops the workflow, and a run cancelled elsewhere takes its card with it', async () => {
     const w = world()
+    const said = vi.spyOn(w.d.orch, 'recordQuestionResponseMessage')
     const stopped = await w.run([ask()])
     await w.dismiss((await w.card()).requestId)
     await w.ends(stopped.runId, 'cancelled')
     expect(w.cards()).toEqual([])
+    // The conversation keeps it as the answer the person gave.
+    expect(said).toHaveBeenLastCalledWith(w.thread.id, expect.stringMatching(/A: Stop workflow$/), [expect.objectContaining({ reply: 'Stop workflow' })])
     const { runId } = await w.run([OPEN])
     await w.card()
     await w.flows.runtime.cancel(runId, { profileId: PROFILE })
