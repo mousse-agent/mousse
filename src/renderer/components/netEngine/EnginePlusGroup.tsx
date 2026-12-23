@@ -276,7 +276,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
         <div className="dp-id-settings">
           <div className="dp-panel-grid">
             {status.automaticComputers !== undefined && (
-              <PanelRow title="My computers connect by themselves" text="New ones can work on threads here">
+              <PanelRow title="My computers connect by themselves" text={status.automaticComputers ? 'New ones can work on threads here' : 'Only threads of computers you pair yourself show here'}>
                 <Switch
                   checked={status.automaticComputers}
                   label="My computers connect by themselves"
