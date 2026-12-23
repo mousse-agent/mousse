@@ -820,7 +820,7 @@ describe('a question in a Group', () => {
     const again = bridge.poll(binding)
     bridge.forget(binding.mousseBotId, (text) => text.replaceAll('Which size', '[removed]'))
     await again
-    expect(stands().questions).toMatchObject([{ quiet: true, text: { question: '[removed]?' } }])
+    expect(stands().questions).toMatchObject([{ gone: ['question'], text: { question: '[removed]?' } }])
   })
 
   /** One exchange with the code in every part of it; the owner has it forgotten at the `step`th save or call of the bridge. */
@@ -976,7 +976,9 @@ describe('a question in a Group', () => {
     const before = stands()
     forgetCode()
     bridge.forget('another-bot', () => '')
-    expect(stands()).toEqual(before)
+    // Only marked: what the waiting post was said to stands in the channel alone, so nothing here tells whether it held it.
+    const { pending: [post], ...rest } = before
+    expect(stands()).toEqual({ ...rest, pending: [{ ...post, from: { asking: { ...(post!.from as { asking: object }).asking, cut: true } } }] })
     during = undefined
     await bridge.poll(binding)
     expect(byBot().at(-1)!.text).toBe('A3 is fine.')

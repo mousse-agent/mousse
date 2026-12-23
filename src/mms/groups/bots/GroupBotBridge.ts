@@ -91,11 +91,17 @@ export interface PendingGroupReply {
   messageId?: string
   /** Tells those words again (`wordsKey`): no others go out in their place. */
   digest?: string
-  /** What to take up again should its words be lost for good before it was posted. No words. */
+  /** What to take up again should its words be lost for good before it was posted. */
   from?: { asking: AskingMention } | { answered: AnsweredGroupQuestion }
   /** Of a settlement: what it tells of, so its words can be made again from the channel when they are lost here. */
-  settles?: { question: AskedGroupQuestion; answer?: { memberId: string; messageId: string; sequence: string } }
+  settles?: { question: AskedGroupQuestion; answer?: { memberId: string; messageId: string; sequence: string; /** It was gone once: its words are not read again. */ missing?: true } }
 }
+
+/**
+ * Words that held something forgotten, or may have. The mark holds none itself, and stays when they are lost: the bot is
+ * never given them again from the channel, but `NOT_KEPT`. A follow-up question takes over what led to it as `asked`.
+ */
+type Gone = 'question' | 'asked' | 'answer'
 
 /** A question the bot asked a channel, open until an answer counts. */
 export interface OpenGroupQuestion {
@@ -109,8 +115,8 @@ export interface OpenGroupQuestion {
   /** The message it was asking about, and where the question itself stands once that is known (sequences). */
   since: string
   at?: string
-  /** Its words hold something its owner had the bot forget: nothing here quotes them again. */
-  quiet?: true
+  /** Which of its words held something its owner had the bot forget (`Gone`). Those of the question are not quoted again. */
+  gone?: Gone[]
   /** What tells it from the same words asked before (`askedAs`). */
   suffix?: string
   /** The message it began with and the answers since, as sequences, the newest last (bounded). */
@@ -133,15 +139,26 @@ export interface AnsweredGroupQuestion {
   sequence: string
   /** Its turn went on past the time it is waited for: looked at again, not waited for again (also in `asking`). */
   slow?: true
+  /** As in `OpenGroupQuestion`. */
+  gone?: Gone[]
   /** How often what it led to was lost, and it was taken up again. */
   redo?: number
+  /** What the answer lost last rested on: once its owner took that back, nothing is asked anew (also in `asking`). */
+  needs?: readonly string[]
   /** The answer, and what it answers. Missing and `sealed` as in `PendingGroupReply`. */
   text?: { question: string; asked: string; answer: string }
   sealed?: string
 }
 
 /** A mention taken from the feed. `redo`: how often its words were lost since, and it was taken up again. */
-type AskingMention = Omit<Mentioned, 'cursor' | 'text'> & { mousseBotId: string; slow?: true; redo?: number }
+type AskingMention = Omit<Mentioned, 'cursor' | 'text'> & {
+  mousseBotId: string
+  slow?: true
+  redo?: number
+  needs?: readonly string[]
+  /** Something was forgotten since: its words are not kept for a later turn (as `asked`). */
+  cut?: true
+}
 
 export interface GroupBotBridgeState {
   /** Open questions, oldest first (bounded). */
@@ -262,29 +279,46 @@ const cutQuestion = <T extends GroupQuestion>(asks: T, cut: Cut): T => ({
   question: cut(asks.question),
   choices: asks.choices.map(({ label, detail }) => ({ label: cut(label), ...(detail === undefined ? {} : { detail: cut(detail) }) }))
 })
+/** What the bot is told instead of words that are `Gone` and lost. */
+const NOT_KEPT = '(not kept any more)'
 /**
  * What a state keeps of that bot, without what its owner had it forget. Words that can't be read now may hold it, so they
- * are given up: a waiting post is made again from the bot's record, and a question's words are in its channel.
+ * are given up: a waiting post is made again from the bot's record.
  */
 function without(state: GroupBotBridgeState, mousseBotId: string, cut: Cut): GroupBotBridgeState {
   // Looked for in the words themselves, never in how they are written down.
   const holds = (value: unknown): boolean => (typeof value === 'string' ? cut(value) !== value : typeof value === 'object' && value !== null && Object.values(value).some(holds))
-  const hit = (text: unknown) => text === undefined || holds(text)
+  const marked = (before: Gone[] | undefined, found: Gone[]) => [...new Set([...(before ?? []), ...found])]
+  // A full one was shortened: what it dropped may hold it, and could be read again from the channel.
+  const mayHold = (about: string) => about.length >= ASKED_CHARS || holds(about)
+  const asked = (q: OpenGroupQuestion): OpenGroupQuestion => {
+    if (q.mousseBotId !== mousseBotId || (q.text && !holds(q.text) && !mayHold(q.text.asked))) return q
+    const { text, sealed: _sealed, gone, ...rest } = q
+    if (!text) return { ...rest, gone: marked(gone, ['question', 'asked']) }
+    const { asked: about, ...asks } = text
+    return { ...rest, gone: marked(gone, [...(holds(asks) ? ['question' as const] : []), ...(mayHold(about) ? ['asked' as const] : [])]), text: { ...cutQuestion(asks, cut), asked: cut(about) } }
+  }
+  const answered = (a: AnsweredGroupQuestion): AnsweredGroupQuestion => {
+    if (a.question.mousseBotId !== mousseBotId || (a.text && !holds(a.text) && !mayHold(a.text.asked))) return a
+    const { text, sealed: _sealed, gone, ...rest } = a
+    if (!text) return { ...rest, gone: marked(gone, ['question', 'asked', 'answer']) }
+    const parts = ['question', 'asked', 'answer'] as const
+    return { ...rest, gone: marked(gone, parts.filter((part) => (part === 'asked' ? mayHold : holds)(text[part]))), text: { question: cut(text.question), asked: cut(text.asked), answer: cut(text.answer) } }
+  }
+  // Its words are only in the channel, so nothing here tells whether they held it.
+  const asking = (a: AskingMention): AskingMention => (a.mousseBotId === mousseBotId ? { ...a, cut: true } : a)
+  const waiting = (p: PendingGroupReply): PendingGroupReply => {
+    const from = !p.from ? {} : { from: 'answered' in p.from ? { answered: answered(p.from.answered) } : { asking: asking(p.from.asking) } }
+    if ((p.mousseBotId ?? p.settles?.question.mousseBotId) !== mousseBotId || (p.text !== undefined && !holds(p.text))) return { ...p, ...from }
+    const { text: _text, sealed: _sealed, ...rest } = p
+    return { ...rest, ...from, cut: true }
+  }
   return {
     ...state,
-    pending: state.pending.map(({ text, sealed, ...p }) =>
-      (p.mousseBotId ?? p.settles?.question.mousseBotId) === mousseBotId && hit(text) ? { ...p, cut: true as const } : { ...p, ...(text === undefined ? {} : { text }), ...(sealed === undefined ? {} : { sealed }) }),
-    ...(state.questions ? { questions: state.questions.map((q) => {
-      if (q.mousseBotId !== mousseBotId || !hit(q.text)) return q
-      const { text, sealed: _sealed, ...rest } = q
-      const asks = text && cutQuestion(text, cut)
-      return { ...rest, ...(!text || groupQuestionText(asks!) !== groupQuestionText(text) ? { quiet: true as const } : {}), ...(text ? { text: { ...asks!, asked: cut(text.asked) } } : {}) }
-    }) } : {}),
-    ...(state.answered ? { answered: state.answered.map((a) => {
-      if (a.question.mousseBotId !== mousseBotId || !hit(a.text)) return a
-      const { text, sealed: _sealed, ...rest } = a
-      return { ...rest, ...(text ? { text: { question: cut(text.question), asked: cut(text.asked), answer: cut(text.answer) } } : {}) }
-    }) } : {})
+    pending: state.pending.map(waiting),
+    ...(state.asking ? { asking: state.asking.map(asking) } : {}),
+    ...(state.questions ? { questions: state.questions.map(asked) } : {}),
+    ...(state.answered ? { answered: state.answered.map(answered) } : {})
   }
 }
 const key = (binding: GroupBotBinding) => `${binding.groupId}-${binding.botId}`
@@ -370,8 +404,11 @@ export function fileBridgeStore(
     const plain = JSON.stringify([name, id, value])
     const before = known.get(at(name, id))
     const sealed = before?.plain === plain ? before.sealed : encrypt(plain)
-    if (sealed === undefined) unsealed.set(at(name, id), value)
-    else known.set(at(name, id), { plain, sealed })
+    if (sealed === undefined) {
+      // The form of an earlier value says nothing of this one.
+      known.delete(at(name, id))
+      unsealed.set(at(name, id), value)
+    } else known.set(at(name, id), { plain, sealed })
     return sealed
   }
   /** The value `seal` kept. Undefined while the vault does not answer, or when it was kept in memory of an earlier run. */
@@ -402,7 +439,7 @@ export function fileBridgeStore(
   function each(state: GroupBotBridgeState, turn: <T extends Kept>(id: string, item: T) => T): GroupBotBridgeState {
     return {
       ...state,
-      pending: state.pending.map((p) => turn(p.opId, p)),
+      pending: state.pending.map((p) => turn(p.opId, p.from && 'answered' in p.from ? { ...p, from: { answered: turn(`answer:${p.from.answered.messageId}`, p.from.answered) } } : p)),
       ...(state.questions ? { questions: state.questions.map((q) => turn(`question:${q.questionId}`, q)) } : {}),
       ...(state.answered ? { answered: state.answered.map((a) => turn(`answer:${a.messageId}`, a)) } : {})
     }
@@ -413,15 +450,18 @@ export function fileBridgeStore(
   }
   function write(name: string, state: GroupBotBridgeState) {
     const used = new Set<string>()
+    const onDisk = new Set<string>()
     replace(name, each(state, (id, item) => {
+      const kept = sealItem(name, id, item)
       // Without words an item leaves none here either.
       if (item.text !== undefined || item.sealed !== undefined) used.add(at(name, id))
-      return sealItem(name, id, item)
+      if (kept.sealed !== undefined) onDisk.add(at(name, id))
+      return kept
     }))
     // Only now is it on disk: a value stays in memory until its encrypted form is, or it is not used any more.
     const ours = (id: string) => (JSON.parse(id) as string[])[0] === name
     for (const id of known.keys()) if (ours(id) && !used.has(id)) known.delete(id)
-    for (const id of unsealed.keys()) if (ours(id) && (!used.has(id) || known.has(id))) unsealed.delete(id)
+    for (const id of unsealed.keys()) if (ours(id) && (!used.has(id) || onDisk.has(id))) unsealed.delete(id)
   }
   const valid = (state: GroupBotBridgeState | undefined) => Array.isArray(state?.handled) && Array.isArray(state.pending)
   function convertFile(name: string) {
@@ -588,10 +628,20 @@ export class GroupBotBridge {
 
   /**
    * Takes what an owner had that bot forget out of all that is kept here for it, also of a post on its way: one that is
-   * not written yet is not written with it. Throws when that can't be saved.
+   * not written yet is not written with it. Throws when that can't be saved. Returns what puts it back, for when the
+   * bot's record can't forget it after all.
    */
-  forget(mousseBotId: string, cut: Cut): void {
+  forget(mousseBotId: string, cut: Cut): () => void {
     const undo: (() => void)[] = []
+    const putBack = () => {
+      for (const back of undo) {
+        try {
+          back()
+        } catch {
+          // It keeps less than it could.
+        }
+      }
+    }
     try {
       for (const binding of this.store.kept()) {
         const working = this.working.get(key(binding))
@@ -612,15 +662,10 @@ export class GroupBotBridge {
       }
     } catch (error) {
       // Then nothing is forgotten, here as in the bot's record.
-      for (const back of undo) {
-        try {
-          back()
-        } catch {
-          // It keeps less than it could.
-        }
-      }
+      putBack()
       throw error
     }
+    return putBack
   }
 
   /** Read one bound bot's new mentions and answer them. */
@@ -695,34 +740,52 @@ export class GroupBotBridge {
     return undefined
   }
 
-  /** The question with its words: from the channel when they can't be read here. Nothing once it is not there any more. */
+  /**
+   * The question with its words: from the channel when they can't be read here, but for those that were forgotten. Nothing
+   * once it is not there any more.
+   */
   private async whole(binding: GroupBotBinding, question: OpenGroupQuestion): Promise<OpenGroupQuestion | undefined> {
     if (question.text) return question
     const found = await this.posted(binding, question)
     if (!found) return undefined
-    return { ...question, at: found.at, text: { ...found.asks, asked: await this.led(binding.groupId, question) } }
+    const { gone = [] } = question
+    const led = gone.includes('asked') ? undefined : await this.led(binding.groupId, question)
+    const marks: Gone[] = led?.missing ? [...gone, 'asked'] : gone
+    return {
+      ...question,
+      at: found.at,
+      ...(marks.length ? { gone: marks } : {}),
+      text: {
+        ...(gone.includes('question') ? { question: NOT_KEPT, choices: [], other: true } : found.asks),
+        asked: led?.asked ?? NOT_KEPT
+      }
+    }
   }
 
-  /** What led to a question, as its channel still has it: the message it began with, and each question and answer since. */
-  private async led(groupId: string, { channelId, since, about = [since] }: AskedGroupQuestion): Promise<string> {
+  /**
+   * What led to a question, as its channel still has it: the message it began with, and each question and answer since.
+   * `missing`: not all of it is there. Then the words kept here say less than what is pointed to, and something forgotten
+   * later would not be found in them: they are marked `gone` at once.
+   */
+  private async led(groupId: string, { channelId, since, about = [since] }: AskedGroupQuestion): Promise<{ asked: string; missing: boolean }> {
     const parts: string[] = []
     for (const sequence of about) {
       const text = (await this.messageAt(groupId, channelId, sequence))?.text
       const answer = text === undefined || sequence === about[0] ? undefined : readGroupAnswer(text)
       if (text !== undefined) parts.push(answer ? followUp(answer.question, answer.answer) : text.slice(0, ASKED_CHARS))
     }
-    return parts.join('\n\n').slice(-ASKED_CHARS)
+    return { asked: parts.join('\n\n').slice(-ASKED_CHARS), missing: parts.length < about.length }
   }
 
-  /** The words of a settlement, made again from the channel. Nothing once its question is not there any more. */
-  private async settlement(binding: GroupBotBinding, { question, answer }: NonNullable<PendingGroupReply['settles']>): Promise<string | undefined> {
+  /** The words of a settlement, made again from the channel. Nothing once its question is not there any more. `missing` as in `led`. */
+  private async settlement(binding: GroupBotBinding, { question, answer }: NonNullable<PendingGroupReply['settles']>): Promise<{ text: string; missing: boolean } | undefined> {
     const found = await this.posted(binding, question)
-    if (!found || !answer) return found && groupSettlementText({ question: found.asks.question })
-    const said = await this.messageAt(binding.groupId, question.channelId, answer.sequence)
+    if (!found || !answer) return found && { text: groupSettlementText({ question: found.asks.question }), missing: false }
+    const said = answer.missing ? undefined : await this.messageAt(binding.groupId, question.channelId, answer.sequence)
     const read = said?.messageId === answer.messageId ? readGroupAnswer(said.text) : undefined
     const { members } = await this.groups.call('groups.info', { groupId: binding.groupId })
     const name = members.find((member) => member.memberId === answer.memberId)?.name
-    return groupSettlementText({ question: found.asks.question, by: { name, answer: read?.answer ?? '(removed)' } })
+    return { text: groupSettlementText({ question: found.asks.question, by: { name, answer: read?.answer ?? '(removed)' } }), missing: !read }
   }
 
   /**
@@ -887,10 +950,12 @@ export class GroupBotBridge {
     const send = async (reply: PendingGroupReply): Promise<void> => {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const cutOut = () => state.pending.some((p) => p.opId === reply.opId && p.cut)
-      const still = () => {
+      /** Whether it may go out at all, whatever its words: else they are not made again, and nothing is asked anew. */
+      const allowed = () => {
         const now = this.current ? this.current(binding) : binding
-        return !cutOut() && !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (reply.opId.startsWith(settledOp('')) || reply.mousseBotId === now.mousseBotId) && stillHolds(reply.needs, now)
+        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (reply.opId.startsWith(settledOp('')) || reply.mousseBotId === now.mousseBotId) && stillHolds(reply.needs, now)
       }
+      const still = () => !cutOut() && allowed()
       const mark = (dispatched: boolean, saved = true) => {
         const before = state
         const written = (p: PendingGroupReply) => (p.dispatched && !dispatched && saved ? { again: true as const } : {})
@@ -905,10 +970,10 @@ export class GroupBotBridge {
       }
       // A settlement waits for the bot to be bound again: people still see its question.
       // One whose words were forgotten on its way stays, to be made again.
-      const takenBack = () => (cutOut() || reply.opId.startsWith(settledOp('')) ? undefined : drop(reply.opId))
+      const takenBack = () => ((cutOut() && allowed()) || reply.opId.startsWith(settledOp('')) ? undefined : drop(reply.opId))
       const { settles } = reply
       if (cutOut() && settles) return drop(reply.opId)
-      if (!cutOut() && !still()) return takenBack()
+      if (!allowed()) return takenBack()
       let text: string | typeof LOST | undefined = cutOut() ? LOST : reply.text
       try {
         if (text === undefined && !settles) text = saidAgain(reply)
@@ -921,7 +986,7 @@ export class GroupBotBridge {
         if (reply.sealed !== undefined && !cutOut()) return
         // Never posted, and its words are nowhere: what it was said to is taken up again, and the bot says it anew.
         const { from } = reply
-        const anew = <T extends { redo?: number }>(one: T): T => ({ ...one, redo: (one.redo ?? 0) + 1 })
+        const anew = <T extends { redo?: number; needs?: readonly string[] }>(one: T): T => ({ ...one, redo: (one.redo ?? 0) + 1, needs: reply.needs })
         // In one save, so that a stop loses neither.
         state = {
           ...state,
@@ -931,7 +996,7 @@ export class GroupBotBridge {
         return drop(reply.opId)
       }
       if (text === undefined && settles) {
-        let made: string | undefined
+        let made: Awaited<ReturnType<typeof this.settlement>>
         try {
           made = await this.settlement(binding, settles)
         } catch {
@@ -940,7 +1005,7 @@ export class GroupBotBridge {
         }
         if (made === undefined) return drop(reply.opId)
         // Never posted so far. The client may hold the first words under the first ID, so these get their own.
-        const again: PendingGroupReply = { opId: settledOp(randomUUID().replaceAll('-', '')), channelId: reply.channelId, text: made, settles, dispatched: false }
+        const again: PendingGroupReply = { opId: settledOp(randomUUID().replaceAll('-', '')), channelId: reply.channelId, text: made.text, settles: made.missing && settles.answer ? { ...settles, answer: { ...settles.answer, missing: true } } : settles, dispatched: false }
         state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? again : p)) }
         save()
         return send(again)
@@ -1002,8 +1067,10 @@ export class GroupBotBridge {
     }
 
     /** Closes the oldest questions that are posted, for all to see, until no more than `most` are open. */
+    /** What is marked of that question now, also when it was forgotten during a wait. */
+    const goneNow = ({ questionId, gone = [] }: OpenGroupQuestion): Gone[] => [...new Set([...gone, ...(state.questions?.find((q) => q.questionId === questionId)?.gone ?? [])])]
     /** Whether nothing may quote that question any more, as known now. */
-    const quiet = ({ questionId }: OpenGroupQuestion) => state.questions?.find((q) => q.questionId === questionId)?.quiet === true
+    const quiet = ({ questionId }: OpenGroupQuestion) => state.questions?.find((q) => q.questionId === questionId)?.gone?.includes('question') === true
     const makeRoom = async (most: number) => {
       const closed: PendingGroupReply[] = []
       const gone = new Set<string>()
@@ -1031,7 +1098,7 @@ export class GroupBotBridge {
     /** Asks the bot, and posts what it says: an answer, or a question to the channel. */
     const ask = async (
       mention: Omit<Mentioned, 'cursor'>,
-      asker: { memberId: string; asked: string; about: string[] },
+      asker: { memberId: string; asked: string; about: string[]; gone?: boolean },
       recent: { memberId: string; text: string }[],
       answered?: AnsweredGroupQuestion
     ) => {
@@ -1040,8 +1107,11 @@ export class GroupBotBridge {
         state = { ...state, answered: state.answered?.filter((a) => a.messageId !== messageId), asking: state.asking?.filter((a) => a.messageId !== messageId) }
         save()
       }
-      // Taken off, or another bot bound, while the channel was read: nothing is asked.
-      if (!entitled(mention.memberId)) return settle()
+      // Taken off, another bot bound, or what its lost answer rested on taken back, also while the channel was read:
+      // nothing is asked.
+      const bound = this.current ? this.current(binding) : binding
+      const rested = (answered ?? state.asking?.find((a) => a.messageId === mention.messageId))?.needs
+      if (!entitled(mention.memberId) || !bound || !stillHolds(rested, bound)) return settle()
       const { reply, question, needs: own } = await this.turns.mention({
         mousseBotId: binding.mousseBotId,
         groupBotId: binding.botId,
@@ -1064,10 +1134,10 @@ export class GroupBotBridge {
       const before = state.asked?.[mention.channelId] ?? { count: 0, keys: [] }
       const keyed = (words: string) => wordsKey(mention.channelId, words)
       const words = asks && { ...asks, question: askedAs(asks.question, before.count, (as) => before.keys.includes(keyed(as))) }
-      const open = words && { questionId: randomUUID().replaceAll('-', ''), key: keyed(words.question), mousseBotId: binding.mousseBotId, channelId: mention.channelId, since: mention.sequence, suffix: words.question.slice(asks.question.length), about: asker.about.length > ABOUT ? [asker.about[0]!, ...asker.about.slice(1 - ABOUT)] : asker.about, asker: asker.memberId, text: { ...words, asked: forgetful(asker.asked) } }
+      const open = words && { questionId: randomUUID().replaceAll('-', ''), key: keyed(words.question), mousseBotId: binding.mousseBotId, channelId: mention.channelId, since: mention.sequence, suffix: words.question.slice(asks.question.length), about: asker.about.length > ABOUT ? [asker.about[0]!, ...asker.about.slice(1 - ABOUT)] : asker.about, asker: asker.memberId, ...(asker.gone ? { gone: ['asked' as const] } : {}), text: { ...words, asked: asker.asked } }
       const text = fitted(forgetful(reply ?? ''), words)
       const taken = state.asking?.find((a) => a.messageId === mention.messageId)
-      const from = answered ? { answered: { ...answered, text: undefined, sealed: undefined, slow: undefined } } : taken && { asking: { ...taken, slow: undefined } }
+      const from = answered ? { answered: { ...answered, slow: undefined } } : taken && { asking: { ...taken, slow: undefined } }
       const redo = (answered ?? taken)?.redo
       // Unbound, or this person no longer allowed, while the bot was answering: nothing is posted.
       if (!text || !entitled(mention.memberId)) return settle()
@@ -1122,9 +1192,9 @@ export class GroupBotBridge {
     /** What the bot itself refused last. */
     let refused: unknown
     /** Asks the bot about a mention. Only one the bot itself refuses is given up; any other failure keeps it. */
-    const take = async (mention: Omit<Mentioned, 'cursor'>, recent: { memberId: string; text: string }[]) => {
+    const take = async (mention: Omit<Mentioned, 'cursor'>, recent: { memberId: string; text: string }[], cut = false) => {
       try {
-        await ask(mention, { memberId: mention.memberId, asked: mention.text.slice(0, ASKED_CHARS), about: [mention.sequence] }, recent)
+        await ask(mention, { memberId: mention.memberId, asked: cut ? NOT_KEPT : mention.text.slice(0, ASKED_CHARS), about: [mention.sequence], gone: cut }, recent)
       } catch (error) {
         if (error instanceof Denied) throw error
         if (error !== refused) return later(mention.messageId, error)
@@ -1134,18 +1204,33 @@ export class GroupBotBridge {
       }
     }
     /** Carry on with an answer that counted. */
-    const resume = async (answered: AnsweredGroupQuestion) => {
-      const { question, memberId, messageId, sequence } = answered
+    const resume = async (taken: AnsweredGroupQuestion) => {
+      const { question, memberId, messageId, sequence } = taken
+      /** As the state has it now: something may be forgotten during any wait. */
+      const now = () => state.answered?.find((a) => a.messageId === messageId) ?? taken
+      const answered = now()
       try {
         const had = recorded(answered)
         let { text } = answered
+        /** What the words made here do not have, though it is pointed to (`led`). */
+        const partly: Gone[] = []
         if (!text && entitled(memberId)) {
           // Its words can't be read here: the channel has them.
           const said = await this.messageAt(binding.groupId, question.channelId, sequence)
           const read = said?.messageId === messageId ? readGroupAnswer(said.text) : undefined
-          text = read && { ...read, asked: await this.led(binding.groupId, question) }
+          const { gone = [] } = answered
+          const led = !read || gone.includes('asked') ? undefined : await this.led(binding.groupId, question)
+          if (led?.missing) partly.push('asked')
+          text = read && {
+            question: gone.includes('question') ? NOT_KEPT : read.question,
+            asked: led?.asked ?? NOT_KEPT,
+            answer: gone.includes('answer') ? NOT_KEPT : read.answer
+          }
           // Removed since: only what the bot said by then is still posted.
-          if (had) text ??= { question: '(removed)', asked: '(removed)', answer: '(removed)' }
+          if (had && !text) {
+            text = { question: '(removed)', asked: '(removed)', answer: '(removed)' }
+            partly.push('question', 'asked', 'answer')
+          }
         }
         const recent = entitled(memberId) ? await before(question.channelId, sequence) : undefined
         // The history alone doesn't tell: one that can't be read may be the channel's own refusal.
@@ -1157,7 +1242,7 @@ export class GroupBotBridge {
         text = { question: cut(text.question), asked: cut(text.asked), answer: cut(text.answer) }
         const asked = `${text.asked}\n\n${followUp(text.question, text.answer)}`
         // Its turn is keyed by the answer's message, so starting it again after a restart never runs it twice.
-        await ask({ channelId: question.channelId, messageId, memberId, sequence, text: text.answer }, { memberId: question.asker, asked: asked.slice(-ASKED_CHARS), about: [...(question.about ?? [question.since]), sequence] }, recent, { ...answered, text })
+        await ask({ channelId: question.channelId, messageId, memberId, sequence, text: text.answer }, { memberId: question.asker, asked: asked.slice(-ASKED_CHARS), about: [...(question.about ?? [question.since]), sequence], gone: partly.length > 0 || !!now().gone?.length }, recent, { ...now(), ...(partly.length ? { gone: [...new Set([...(now().gone ?? []), ...partly])] } : {}), text })
       } catch (error) {
         if (error instanceof Denied) throw error
         later(messageId, error)
@@ -1248,7 +1333,7 @@ export class GroupBotBridge {
           const recent = had ? [] : await before(mention.channelId, mention.sequence)
           // Removed since: only what the bot said by then is still posted.
           if (!recent || (text === undefined && !had)) over()
-          else await take({ ...mention, text: text ?? '(removed)' }, recent)
+          else await take({ ...mention, text: text ?? '(removed)' }, recent, mention.cut || text === undefined)
         } catch (error) {
           if (error instanceof Denied) throw error
           try {
@@ -1292,10 +1377,10 @@ export class GroupBotBridge {
         const question = asked ? state.questions?.find((q) => q.key === asked && q.channelId === mention.channelId) : undefined
         if (answer && asked && !seen && (question || state.asked?.[mention.channelId]?.keys.includes(asked))) {
           // An answer is never a mention to reply to: one that is late, or not theirs to give, only moves the feed on.
-          const person = question && (!question.text || question.quiet || answersQuestion(question.text, answer)) ? await counts(question, mention) : undefined
+          const person = question && (!question.text || quiet(question) || answersQuestion(question.text, answer)) ? await counts(question, mention) : undefined
           const whole = person && question && (await this.whole(binding, question))
           // One with something forgotten in it reads differently here: what people answer is what its channel shows.
-          const shown = whole?.quiet ? (await this.posted(binding, whole))?.asks : whole?.text
+          const shown = whole && quiet(whole) ? (await this.posted(binding, whole))?.asks : whole?.text
           const taken = whole && shown && answersQuestion(shown, answer) && entitled(mention.memberId) ? whole : undefined
           const { memberId, messageId, sequence } = mention
           const settled: PendingGroupReply | undefined = taken && !quiet(taken) ? {
@@ -1308,7 +1393,7 @@ export class GroupBotBridge {
           // What a bot that is not bound any more asked is only closed.
           const theirs = taken !== undefined && taken.mousseBotId !== binding.mousseBotId
           const told = theirs && settled ? closing(taken, answer.question) : settled
-          const answered = taken && !theirs ? { question: wordless(taken), text: { question: forgetful(taken.text!.question), asked: forgetful(taken.text!.asked), answer: forgetful(answer.answer) }, memberId, messageId, sequence } : undefined
+          const answered = taken && !theirs ? { question: wordless(taken), text: { question: taken.text!.question, asked: taken.text!.asked, answer: answer.answer }, ...(goneNow(taken).length ? { gone: goneNow(taken) } : {}), memberId, messageId, sequence } : undefined
           if (replaced()) return 'ok'
           // In one save: read, no longer open, and to be told and carried on with. An answered question did arrive.
           state = {
