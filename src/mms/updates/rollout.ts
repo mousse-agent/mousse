@@ -204,20 +204,13 @@ export class UpdateRollouts {
     if (!row || !canRetryRow(row) || this.retrying.has(node)) throw new NetError('bad_request')
     // Before the person confirmed, nothing installs.
     if (!rollout.confirmedAt) throw new NetError('conflict')
-    this.retrying.add(node)
     Object.assign(row, { phase: 'downloading', error: undefined, percent: undefined, installedAt: undefined })
     delete row.installAt
     delete row.scheduled
     delete row.waiting
     if (rollout.step === 'done') rollout.step = 'verifying'
     this.save(rollout)
-    void this.retryRow(rollout, row)
-      .catch(() => Object.assign(row, { phase: 'failed', error: "Couldn't reach it" }))
-      .finally(() => {
-        this.retrying.delete(node)
-        this.save(rollout)
-        this.resume(rollout)
-      })
+    this.driveRetry(rollout, row)
     this.resume(rollout)
     return rollout
   }
@@ -298,6 +291,9 @@ export class UpdateRollouts {
       void this.cancel()
       return
     }
+    // Past the installs, only a retry downloads: one whose service stopped meanwhile goes on here.
+    if (rollout.step === 'restarting' || rollout.step === 'verifying')
+      for (const row of rollout.rows) if ((row.phase === 'downloading' || row.phase === 'ready') && !this.retrying.has(row.node)) this.driveRetry(rollout, row)
     this.running = this.run(rollout)
       .catch((error) => console.warn('Update everywhere stopped:', error instanceof Error ? error.message : String(error)))
       .finally(() => {
@@ -554,6 +550,19 @@ export class UpdateRollouts {
     if (JSON.stringify(rollout) !== before) this.save(rollout)
   }
 
+  private driveRetry(rollout: Rollout, row: RolloutRow): void {
+    this.retrying.add(row.node)
+    void this.retryRow(rollout, row)
+      .catch(() => Object.assign(row, { phase: 'failed', error: "Couldn't reach it" }))
+      .finally(() => {
+        this.retrying.delete(row.node)
+        // Stopped: the saved row stays as it is, for the next service to go on with.
+        if (this.stopped) return
+        this.save(rollout)
+        this.resume(rollout)
+      })
+  }
+
   private async retryRow(rollout: Rollout, row: RolloutRow): Promise<void> {
     const target = rollout.version
     if (row.via === 'self') {
@@ -571,6 +580,8 @@ export class UpdateRollouts {
     }
     Object.assign(row, { job: undefined, phase: 'ready' })
     await this.prepareRow(rollout, row)
+    // The same request, already told to install before this service started.
+    if ((row as RolloutRow).phase === 'installing') row.installedAt ??= this.now()
     this.save(rollout)
     const until = this.now() + this.limits.rolloutPrepareMs
     while (row.phase === 'downloading' && this.now() < until && this.live(rollout)) {
@@ -579,6 +590,7 @@ export class UpdateRollouts {
       if (status !== UNREACHABLE) this.apply(row, status)
       this.save(rollout)
     }
+    if (!this.live(rollout)) return
     if (row.phase === 'downloading') {
       await this.cancelJob(row)
       return void Object.assign(row, { phase: 'failed', error: "Didn't download in time", percent: undefined })

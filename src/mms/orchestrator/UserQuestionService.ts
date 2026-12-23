@@ -188,6 +188,9 @@ export function withoutStandingRules<T extends { questions: PendingUserQuestions
   }
 }
 
+/** How long after a failed look a request that ran out of time is closed again. */
+const EXPIRE_RETRY_MS = 60_000
+
 function cancelMessage(reason: string): string {
   return reason === 'timed_out' ? 'User did not answer in time.' : `The approval request was closed (${reason}).`
 }
@@ -414,15 +417,7 @@ export class UserQuestionService extends EventEmitter {
         signal?.removeEventListener('abort', onAbort)
         rejectAnswers(error)
       }
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-        if (durable) {
-          this.closeDurable(requestId, 'timed_out')
-          return
-        }
-        this.pending.delete(requestId)
-        this.emit('cleared', { requestId, threadId })
-        reject(new Error('User did not answer in time.'))
-      }, timeoutMs)
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => this.expire(requestId), timeoutMs)
       signal?.addEventListener('abort', onAbort, { once: true })
 
       this.pending.set(requestId, {
@@ -602,8 +597,27 @@ export class UserQuestionService extends EventEmitter {
     if (!request?.durable) return
     if (request.timer) clearTimeout(request.timer)
     this.pending.delete(requestId)
-    this.emit('cleared', { requestId, threadId: request.threadId })
+    // The asker first: what listens to `cleared` reads the database, and a failure there must not leave it waiting.
     request.reject(new Error(cancelMessage(reason)))
+    this.emit('cleared', { requestId, threadId: request.threadId })
+  }
+
+  /** The caller's deadline passed. Nothing catches what a timer throws, so a failure is kept here; a request it left open is closed later. */
+  private expire(requestId: string): void {
+    const request = this.pending.get(requestId)
+    if (!request) return
+    try {
+      if (request.durable) {
+        this.closeDurable(requestId, 'timed_out')
+        return
+      }
+      this.pending.delete(requestId)
+      request.reject(new Error(cancelMessage('timed_out')))
+      this.emit('cleared', { requestId, threadId: request.threadId })
+    } catch (error) {
+      console.warn('a question that ran out of time could not be closed cleanly', { requestId, error: error instanceof Error ? error.message : String(error) })
+      if (this.pending.has(requestId)) request.timer = setTimeout(() => this.expire(requestId), EXPIRE_RETRY_MS)
+    }
   }
 
   /** Closes a saved request without an answer and wakes its callback with a rejection. */

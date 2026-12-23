@@ -569,6 +569,9 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     forgetConversation: (threadId) => codex.forgetConversation(threadId),
     warm: () => codex.warm(),
     compactConversation: (request) => codex.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.signal),
+    // On a route, as any Codex entry's; on the ChatGPT plan it lists none.
+    imageModels: () => codex.imageModels(),
+    generateImage: (spec, signal) => codex.generateImage(spec, signal),
     oneShotTransport: (spec) => route() ? codex.oneShotTransport(spec) : {
       send: async (wire, events, signal) => {
         signal.throwIfAborted()

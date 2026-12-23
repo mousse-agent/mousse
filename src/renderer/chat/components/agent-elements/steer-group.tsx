@@ -12,7 +12,8 @@ interface SteerGroupProps {
   className?: string;
   enableImagePreview?: boolean;
   /**
-   * A steered message's actions (time, Read aloud, Copy, Repeat this), shown below its bubble on hover or focus.
+   * A steered message's actions (time, Read aloud, Copy, Repeat this), shown on hover or focus: below the last bubble,
+   * beside the others (`.joined-message`).
    * No Edit or Undo: a steer has no checkpoint of its own to rewind to.
    */
   renderActions?: (message: UIMessage) => ReactNode;
@@ -42,9 +43,9 @@ export const SteerGroup = memo(function SteerGroup({ messages, UserMessageCompon
         {waiting ? <SteerWaitLine wait={waiting} threadId={steerWait?.threadId} /> : null}
       </div>
       <div className="steer-group-messages">
-        {messages.map((message) => (
+        {messages.map((message, index) => (
           // `data-prompt-id`: each steered message has its own tick on the prompt rail, which finds it by that id.
-          <div key={message.id} data-steered-id={message.id} data-prompt-id={message.id} data-steer-pending={pendingOf(message)} className="steer-group-item group/user-message">
+          <div key={message.id} data-steered-id={message.id} data-prompt-id={message.id} data-steer-pending={pendingOf(message)} className={`steer-group-item group/user-message${index < messages.length - 1 ? " joined-message" : ""}`}>
             <UserMessageComponent message={message} className={className} enableImagePreview={enableImagePreview} />
             {renderActions?.(message)}
             {pendingOf(message) === "uncertain" ? <UncertainSteerLine itemId={message.id} threadId={steerWait?.threadId} /> : null}

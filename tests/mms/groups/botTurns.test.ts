@@ -27,7 +27,7 @@ function fakeEngine() {
     activation: (id: string) => activations.get(id)
   }
   const say = (activationId: string, text: string, author: 'bot' | 'owner' = 'bot', extra: object = {}) =>
-    events.emit('message', { botId: 'bot-1', message: { id: text, author, kind: 'text', text, activationId, chips: [], seq: 1, at: '', ...extra } })
+    events.emit('groupMessage', { botId: 'bot-1', message: { id: text, author, kind: 'text', text, activationId, chips: [], seq: 1, at: '', ...extra } })
   const end = (id: string) => {
     activations.get(id)!.endedAt = 'now'
     events.emit('changed', { botId: 'bot-1', activationId: id })
@@ -57,7 +57,7 @@ describe('engineGroupTurns', () => {
     fake.say('act-1', 'Here you go')
     fake.end('act-1')
     await expect(reply).resolves.toEqual({ reply: 'Here you go' })
-    expect(fake.events.listenerCount('message')).toBe(0)
+    expect(fake.events.listenerCount('groupMessage')).toBe(0)
     expect(fake.events.listenerCount('changed')).toBe(0)
   })
 
@@ -87,7 +87,7 @@ describe('engineGroupTurns', () => {
       const reply = turns.mention(input)
       await vi.advanceTimersByTimeAsync(1001)
       await expect(reply).resolves.toEqual({})
-      expect(fake.events.listenerCount('message')).toBe(0)
+      expect(fake.events.listenerCount('groupMessage')).toBe(0)
     } finally {
       vi.useRealTimers()
     }

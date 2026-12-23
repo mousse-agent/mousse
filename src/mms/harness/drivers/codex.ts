@@ -439,7 +439,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'imageModels' | 'generateImage' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -460,6 +460,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       // Codex compacts with no focus of its own.
       compactConversation: (request) => service.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.signal),
       oneShotTransport: (spec) => service.oneShotTransport(spec),
+      imageModels: () => service.imageModels(),
+      generateImage: (spec, signal) => service.generateImage(spec, signal),
       // Codex's app-server stays open between turns and holds codex.exe; an update needs it closed.
       releaseExecutable: () => service.stopAll('Codex is being updated.'),
       // No new app-server while the update replaces codex.exe: it would hold the files again.

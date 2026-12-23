@@ -310,7 +310,7 @@ export abstract class BaseInstaller {
         return { ok: false, error: 'version_unavailable', detail: `Release ${version} has no ${checksumsName(version)}.` }
       return { ok: false, error: 'download_failed', detail: messageOf(error) }
     }
-    const none = asset.endsWith('-x64-mac.zip') ? NO_INTEL_MAC_BUILD : `Release ${version} lists no single checksum for ${asset}.`
+    const none = asset.endsWith('-x64-mac.zip') ? NO_INTEL_MAC_BUILD : `Release ${version} has no checked file for this computer (${asset}).`
     return checksumFor(sums, asset) ?? { ok: false, error: 'version_unavailable', detail: none }
   }
 
