@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your other computers show as connected again after Mousse restarts. Before, one that connected at just that moment could stay offline.
 - A computer of your own Mousse ID connects again by itself after it signs out and in. Before, another of your computers could keep waiting for an Allow and show it as offline.
 - When you type a folder path in New project, the box now lists the folders there, also on another computer. Tab or a click goes into one, and it tells you when a folder does not exist.
 - Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
