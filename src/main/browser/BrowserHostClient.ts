@@ -45,6 +45,7 @@ export type BrowserHostControlRequest =
   | { lease: string; op: 'used'; threadId: string; tabId: string; documentVersion: number }
   | { lease: string; op: 'closed'; threadId: string; tabId: string }
   | { lease: string; op: 'open'; threadId: string }
+  | { op: 'gone' }
   | { lease: string; op: 'end' }
 
 export interface BrowserHostHandler {
