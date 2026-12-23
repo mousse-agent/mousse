@@ -72,7 +72,7 @@ it('sits above the message box of a Group', async () => {
   const chat = {
     store, key: () => 'k', invalidate: vi.fn(), open: vi.fn(async () => {}), place: () => undefined, sent: () => undefined,
     keepPlace: vi.fn(), forgetDrafts: vi.fn(), edit: vi.fn(), send: vi.fn(),
-    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn() }
+    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }
   expect(await toastBottom(createElement(GroupConversation, { chat: chat as never, view: view as never }))).toBeGreaterThan(COMPOSER_HEIGHT)
 })
