@@ -144,6 +144,44 @@ until Mousse restarts.
   own record. It is never posted twice.
 - Copies elsewhere, such as backups, are not reached.
 
+### What a bot keeps of a Group
+
+- What a bot is asked in a Group, what it answers and the question it asks are in its records
+  (`bots/bots.db`, the `group-words:` rows) only as the OS vault encrypted them
+  (`GroupWords`). Without a vault they are in memory only.
+- After a restart a reply that can't be read yet waits, and is posted once it can. A turn that a
+  restart left without what it was asked, or without its answer, is asked again once, with the
+  message from the channel.
+- When its owner has the bot forget a password, it is cut from these words too. Words that can't
+  be read at that moment may hold it, so they are given up; what still waited for them is asked
+  again.
+  Forgetting removes nothing from the Group. A bot sees the password again while it stands in the
+  channel's recent messages, or in the message that a turn asked again starts from.
+  A message leaves a Group only by the Group's retention.
+- A Group turn runs on a thread of its own (`Thread.unwritten`). That thread's file says that a
+  message was there, whose and when, never what it said, so search has nothing to find.
+- The program the bot runs on saves no session of a Group turn (`TurnInput.unwritten`):
+
+  | Runs on | How |
+  |---|---|
+  | Claude Code | `persistSession: false` |
+  | Codex | an `ephemeral` thread |
+  | Pi | `--no-session`, as every bot turn |
+  | OpenCode | a server of its own for the turn, with its database in memory. It is handed the user's sign-in for the model so that it has no need to renew it; one about to end is renewed there and saved as theirs |
+  | Antigravity | **the one exception, accepted on purpose**: `agy` saves its own copy of each conversation (`conversations/<session>.db` and `brain/` in its app data), readable, and has no switch for it |
+
+  A bot on Antigravity answers in Groups all the same: it is not stopped, nor moved to another
+  program. Everything Mousse itself keeps of its turns is protected as above, and each turn starts
+  a new conversation, so none is given what another was told. Mousse can't take a forgotten
+  password out of Antigravity's copy.
+
+  Cursor and other ACP agents run no bots. What the model's provider keeps on its servers is not
+  in Mousse's hands.
+- This holds for new turns, also in a bot's existing chats. Records an earlier version wrote stay
+  as they are, readable where they were: nothing goes over them, moves them or deletes them.
+- An earlier version of Mousse can't open the new records and does not post them. A Group turn
+  that had not ended when you go back to one tells the bot to stay silent.
+
 ## Checking the integration
 
 Use a disposable enrolled profile with a compatible native client and a second

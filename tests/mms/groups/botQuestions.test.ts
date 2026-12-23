@@ -42,11 +42,15 @@ let loseReceipt: ((opId: string) => boolean) | undefined
 /** Runs before a call is answered: what changes while the bridge waits. */
 let during: ((method: string, input: Record<string, string>) => void) | undefined
 let bridge: GroupBotBridge
-let vault: { answers: boolean }
+let vault: { answers: boolean; protects?: boolean }
 let timeoutMs: number | undefined
 /** The channel's messages are numbered from here. */
 let start0 = 0
 let codec: ReturnType<typeof osVault>
+/** The vault as the bot's own records see it. */
+/** Asked at each text of the bot's records that the vault opens: whether it does not answer this time. */
+let readFails: (() => boolean) | undefined
+let botVault: { answers: boolean; protects?: boolean }
 const kept = () => fileBridgeStore(dir, {}, () => codec)
 
 const post = (row: Omit<Row, 'messageId' | 'sequence'>) => {
@@ -62,6 +66,9 @@ const byBot = () => log.filter((m) => m.botId)
 const asked = () => byBot().flatMap((m) => readGroupQuestion(m.text)?.question ?? []).at(-1)!
 const settled = () => byBot().flatMap((m) => readGroupSettlement(m.text) ?? [])
 const turns = () => f.store.listActivations(binding.mousseBotId).filter((a) => a.idempotencyKey.startsWith('botmsg:'))
+
+// As the client does: which bot wrote a message, and whom it mentions, only when asked for.
+const page = (rows: Row[], input: object) => ('includeMeta' in input ? rows : rows.map(({ botId: _bot, mentions: _mentions, ...row }) => row))
 
 let callAs: (method: string, input: Record<string, string>) => Promise<unknown>
 function open() {
@@ -79,7 +86,7 @@ function open() {
       case 'groups.channels.info':
         return { channelId: input.channelId, isGeneral: input.channelId === general, adminsOnly: false, botIds: [botId], memberIds: input.channelId === general ? [] : inDesign }
       case 'groups.history':
-        return { head: String(log.length), messages: log.filter((m) => m.channelId === input.channelId && Number(m.sequence) < Number(input.before)).slice(-12) }
+        return { head: String(log.length), messages: page(log.filter((m) => m.channelId === input.channelId && Number(m.sequence) < Number(input.before)).slice(-12), input) }
       case 'groups.bots.reply': {
         const sent = replies.get(input.opId) ?? post({ channelId: input.channelId, memberId: ana, botId, text: input.text })
         replies.set(input.opId, sent)
@@ -104,7 +111,10 @@ let restart: () => GroupBotBridge
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'group-questions-'))
-  f = botFixture()
+  botVault = { answers: true }
+  const own = osVault(botVault)
+  readFails = undefined
+  f = botFixture({ codec: () => ({ ...own, decrypt: (sealed) => (readFails?.() ? null : own.decrypt(sealed)) }) })
   await f.bots.reconcileOnStartup()
   const bot = await createBot(f, { name: 'Notes', reply: 'Hello.' })
   binding = { groupId, botId, mousseBotId: bot.botId, allowed: [ana, ben] }
@@ -845,12 +855,9 @@ describe('a question in a Group', () => {
       const { turnReplies, groupQuestion } = f.store
       let n = 0
       let from: number | undefined
-      /** The request was not in the channel any more by then. */
-      let gone = false
       const at = () => {
         if (++n !== step) return
         from = log.length
-        gone = !log.some((m) => m.text === 'help with hunter2')
         forgetCode()
       }
       let store = kept()
@@ -911,12 +918,9 @@ describe('a question in a Group', () => {
       const name = `step ${step}`
       if (from === undefined) break
       for (const m of log.slice(from).filter((row) => row.botId)) expect(m.text, name).not.toContain('hunter2')
-      // What the bridge kept is cut. It may only read again what the channel still shows.
-      for (const prompt of prompts.filter((words) => words.includes('Earlier in this channel'))) {
-        const told = prompt.slice(prompt.indexOf('Earlier in this channel'))
-        if (gone) expect(told, name).not.toContain('help with hunter2')
-        if (!lost) expect(told, name).not.toContain('Is hunter2')
-      }
+      // Of what led to its question nothing comes back, kept or read again from the channel.
+      for (const prompt of prompts.filter((words) => words.includes('Earlier in this channel')))
+        expect(prompt.slice(prompt.indexOf('Earlier in this channel')), name).not.toContain('hunter2')
       const left = JSON.stringify(kept().load(binding))
       expect(left, name).not.toContain('hunter2')
       expect(kept().load(binding), name).toMatchObject({ pending: [], asking: [], answered: [] })
@@ -938,7 +942,7 @@ describe('a question in a Group', () => {
     expect(pending[0]!.text).toBeUndefined()
     expect(pending[1]!.cut).toBeUndefined()
     expect(questions).toMatchObject([{ text: { question: 'Which colour?', asked: 'with [removed]' } }])
-    expect(questions![0]!.quiet).toBeUndefined()
+    expect(questions![0]!.gone).toEqual(['asked'])
   })
 
   it.each([['while no poll runs', false], ['while a poll runs', true]] as const)('has everything back, in memory too, when forgetting fails without a vault %s', async (_name, polling) => {
@@ -966,6 +970,189 @@ describe('a question in a Group', () => {
     expect(JSON.stringify(store.load(binding))).not.toContain('hunter2')
   })
 
+  /** What the bot is told of what led to its question; the channel's recent messages come before it. */
+  const toldOf = (prompt: string) => prompt.slice(prompt.indexOf('Earlier in this channel'))
+  /** The vault opens what it closed, and closes nothing new. */
+  const noEncrypting = () => { const whole = codec; codec = { ...whole, encrypt: () => null }; return () => { codec = whole } }
+
+  it.each((['only what was asked', 'the question itself'] as const).flatMap((where) => ([['the vault cannot encrypt', 'encrypt', false], ['the vault cannot encrypt, then a restart', 'encrypt', true], ['there is no vault, then a restart', 'none', true], ['the vault is away, then a restart', 'away', true]] as const).map((how) => [where, ...how] as const)))(
+    'never tells the bot again what it was to forget, when %s held it and %s', async (where, _how, vaultIs, restarts) => {
+      if (vaultIs === 'none') vault.answers = false
+      const inQuestion = where === 'the question itself'
+      mention(ana, inQuestion ? 'help' : 'use hunter2 for the poster')
+      const poll = bridge.poll(binding)
+      const first = await turn()
+      first.ask({ question: inQuestion ? 'Is hunter2 right?' : 'Which colour?', choices: ['Yes', 'No'] })
+      await first.end('Sure.')
+      await poll
+      if (vaultIs === 'away') vault.answers = false
+      if (vaultIs !== 'none') bridge = restart()
+      const whole = vaultIs === 'encrypt' ? noEncrypting() : () => {}
+      forgetCode()
+      whole()
+      if (vaultIs === 'away') vault.answers = true
+      if (restarts) bridge = restart()
+      mention(ben, groupAnswerText({ question: inQuestion ? 'Is hunter2 right?' : 'Which colour?', answer: 'Yes' }))
+      const told = toldOf(await carryOn('Done.'))
+      expect(told).not.toContain('hunter2')
+      expect(told).toContain('Yes')
+      expect(told).toContain(restarts ? '(not kept any more)' : '[removed]')
+      if (!inQuestion && vaultIs !== 'away') expect(told).toContain('Which colour?')
+      expect(byBot().at(-1)!.text).toBe('Done.')
+      expect(onDisk()).not.toContain('hunter2')
+    })
+
+  it.each(['the request', 'the answer'] as const)('never tells it again of an answer that still waits to be carried on with, when %s held it', async (where) => {
+    vault.answers = false
+    mention(ana, where === 'the request' ? 'use hunter2 for the poster' : 'help')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask(COLOUR)
+    await first.end('Sure.')
+    await poll
+    answer(ben, where === 'the answer' ? 'Blue, and hunter2' : 'Blue')
+    const { receiveBotMessage } = f.bots
+    f.bots.receiveBotMessage = async () => { throw new Error('not now') }
+    await expect(bridge.poll(binding)).rejects.toThrow('not now')
+    forgetCode()
+    bridge = restart()
+    f.bots.receiveBotMessage = receiveBotMessage
+    const told = toldOf(await carryOn('Done.'))
+    expect(told).not.toContain('hunter2')
+    expect(told).toContain('(not kept any more)')
+    expect(told).toContain(where === 'the request' ? 'Blue' : 'help')
+    expect(stands().answered).toEqual([])
+  })
+
+  it('never tells it again in the carry-on of a later question, also when only the first request held it', async () => {
+    vault.answers = false
+    mention(ana, 'use hunter2 for the poster')
+    let poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask(COLOUR)
+    await first.end('Sure.')
+    await poll
+    forgetCode()
+    answer(ben, 'Blue')
+    poll = bridge.poll(binding)
+    const next = await turn()
+    expect(toldOf(next.prepared.prompt)).toContain('use [removed] for the poster')
+    next.ask({ question: 'Which size?', choices: ['A3', 'A4'] })
+    await next.end('Blue then.')
+    await poll
+    bridge = restart()
+    answer(ben, 'A3')
+    const told = toldOf(await carryOn('Done.'))
+    expect(told).not.toContain('hunter2')
+    expect(told).toContain('Which size?')
+  })
+
+  it.each([['an open question', false], ['an answer that waits', true]] as const)('never tells it again what a long exchange had dropped from its summary before it was forgotten: %s', async (_name, waits) => {
+    vault.answers = false
+    mention(ana, 'use hunter2 for the poster')
+    let poll = bridge.poll(binding)
+    let next = await turn()
+    next.ask({ question: 'Question 0?', choices: ['Yes', 'No'] })
+    await next.end('Sure.')
+    await poll
+    // Long answers push the first request out of the summary; only its place in the channel is still kept.
+    for (let i = 1; i <= 4; i++) {
+      mention(ben, groupAnswerText({ question: `Question ${i - 1}?`, answer: `${i} ${'long '.repeat(390)}` }))
+      poll = bridge.poll(binding)
+      next = await turn()
+      next.ask({ question: `Question ${i}?`, choices: ['Yes', 'No'] })
+      await next.end('Go on.')
+      await poll
+    }
+    expect(toldOf(next.prepared.prompt)).not.toContain('hunter2')
+    // With answers in between removed, the first request would fit again.
+    log = log.filter((m) => !/\n\n[23] long/.test(m.text))
+    mention(ben, groupAnswerText({ question: 'Question 4?', answer: 'Yes' }))
+    const { receiveBotMessage } = f.bots
+    if (waits) {
+      f.bots.receiveBotMessage = async () => { throw new Error('not now') }
+      await expect(bridge.poll(binding)).rejects.toThrow('not now')
+    }
+    forgetCode()
+    bridge = restart()
+    f.bots.receiveBotMessage = receiveBotMessage
+    const told = toldOf(await carryOn('Done.'))
+    expect(told).not.toContain('hunter2')
+    expect(told).toContain('(not kept any more)')
+    expect(told).toContain('Question 4?')
+    expect(told).toContain('Yes')
+  })
+
+  /** Takes messages out of the channel, and gives back what puts them there again, as a restored server would. */
+  const vanish = (gone: (m: Row) => boolean) => {
+    const whole = log.filter(gone)
+    log = log.filter((m) => !gone(m))
+    return () => { log = [...log, ...whole].sort((a, b) => Number(a.sequence) - Number(b.sequence)) }
+  }
+
+  it('never tells it again what a message held that was gone while the words were made again, and came back', async () => {
+    vault.answers = false
+    mention(ana, 'use hunter2 for the poster')
+    let poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask(COLOUR)
+    await first.end('Sure.')
+    await poll
+    timeoutMs = 60
+    bridge = restart()
+    const reply = answer(ben, 'Blue, and hunter2')
+    const waiting = expect(bridge.poll(binding)).rejects.toThrow('has not ended')
+    const slow = await turn()
+    await waiting
+    slow.ask({ question: 'Which size?', choices: ['A3', 'A4'] })
+    await slow.end('Blue then.')
+    timeoutMs = undefined
+    // The answer it carried on with is gone as Mousse starts again, and its follow-up question goes out.
+    let back = vanish((m) => m === reply)
+    bridge = restart()
+    await bridge.poll(binding)
+    expect(asked().question).toBe('Which size?')
+    forgetCode()
+    back()
+    bridge = restart()
+    answer(ana, 'A3')
+    // The same for an answer that waits while the first request is not there.
+    const { receiveBotMessage } = f.bots
+    f.bots.receiveBotMessage = async () => { throw new Error('not now') }
+    back = vanish((m) => m.text === 'use hunter2 for the poster')
+    await expect(bridge.poll(binding)).rejects.toThrow('not now')
+    f.bots.receiveBotMessage = receiveBotMessage
+    back()
+    bridge = restart()
+    const told = toldOf(await carryOn('Done.'))
+    expect(told).not.toContain('hunter2')
+    expect(told).toContain('A3')
+  })
+
+  it.each([['and something is forgotten', true], ['and nothing is forgotten', false]] as const)('tells a result whose answer was gone while that was made again, without it for good, when it came back %s', async (_name, forgets) => {
+    vault.answers = false
+    await askColour()
+    stuckResults()
+    const reply = answer(ben, 'Blue, and hunter2')
+    await carryOn('Good.')
+    const back = vanish((m) => m === reply)
+    // Made again without the answer, and still waiting.
+    bridge = restart()
+    await bridge.poll(binding)
+    if (forgets) forgetCode()
+    back()
+    for (let i = 0; i < 2; i++) {
+      bridge = restart()
+      await bridge.poll(binding)
+    }
+    during = undefined
+    bridge = restart()
+    for (let i = 0; i < 2; i++) await bridge.poll(binding)
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: (removed)'])
+    expect(said()).not.toContain('hunter2')
+    expect(stands()).toMatchObject({ pending: [], questions: [], answered: [] })
+  })
+
   it('leaves all else as it is when something is forgotten', async () => {
     await askColour()
     busy()
@@ -985,6 +1172,33 @@ describe('a question in a Group', () => {
     answer(ben, 'Blue', { question: 'Which colour?' })
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
+  it.each([['there', true], ['away', false]] as const)('never posts a password its owner had the bot forget while the vault was %s, by the real store', async (_name, open) => {
+    busy()
+    mention(ana, 'what is the code?')
+    const poll = bridge.poll(binding)
+    await (await turn()).end('The code is hunter2.')
+    await poll
+    vault.answers = botVault.answers = open
+    await f.restart()
+    bridge = restart()
+    f.store.onGroupWordsCut = (bot, words) => bridge.forget(bot, words)
+    f.store.cutGroupWords(binding.mousseBotId, cut)
+    vault.answers = botVault.answers = true
+    during = undefined
+    bridge = restart()
+    let over = false
+    const again = bridge.poll(binding).then(() => { over = true })
+    while (!over) {
+      if (f.store.laneActivations(binding.mousseBotId, 'chat', ['running']).length) await (await turn()).end('Ask the owner for the code.')
+      await new Promise((next) => setTimeout(next, 1))
+    }
+    await again
+    await bridge.poll(binding)
+    // With the vault there the bot's record still has the rest; without it that was given up, and the bot says it anew.
+    expect(byBot().map((m) => m.text)).toEqual([open ? 'The code is [removed].' : 'Ask the owner for the code.'])
+    expect(stands()).toMatchObject({ pending: [], asking: [] })
   })
 
   it('gives up a mention the bot refuses, and reads on', async () => {
@@ -1100,7 +1314,7 @@ describe('a question in a Group', () => {
    * One whole exchange with room to make: a mention, a question, its answer and the reply. At the `step`th save or call of
    * the bridge something goes wrong once: it `fails`, or Mousse stops right `before` or `after` it. Then it goes on.
    */
-  async function broken(step: number, how: 'fails' | 'before' | 'after') {
+  async function broken(step: number, how: 'fails' | 'before' | 'after', reboots = false) {
     let n = 0
     let stopped = false
     let hit = false
@@ -1162,6 +1376,7 @@ describe('a question in a Group', () => {
         }
         await poll
         if (stopped) {
+          if (reboots) await f.restart({ crashed: true })
           stopped = false
           bridge = boot()
         }
@@ -1169,7 +1384,7 @@ describe('a question in a Group', () => {
     }
     mention(ana, 'make the poster')
     await read()
-    if (asked()?.question === 'Which colour?') answer(ben, 'Blue')
+    if (asked()?.question.startsWith('Which colour?')) answer(ben, 'Blue')
     await read()
     return hit
   }
@@ -1202,6 +1417,144 @@ describe('a question in a Group', () => {
     expect(step).toBeGreaterThan(20)
     expect(step).toBeLessThan(200)
   }, 240_000)
+
+  it.each([['before', false], ['after', false], ['before', true], ['after', true]] as const)('loses and doubles nothing when Mousse restarts %s any step, with an OS vault: %s', async (how, protects) => {
+    let step = 1
+    for (; step < 200; step++) {
+      log = []
+      start0 = step * 1000
+      vault.protects = botVault.protects = true
+      seed(opened(16))
+      vault.protects = botVault.protects = protects
+      const hit = await broken(step, how, true)
+      const name = `${how} ${step}`
+      const said = byBot().slice(16).map((m) => m.text)
+      expect(said.filter((t) => readGroupQuestion(t)?.question.question.startsWith('Which colour?')), name).toHaveLength(1)
+      expect(said.filter((t) => t === 'Here is the poster.'), name).toHaveLength(1)
+      expect(settled().filter((s) => s.question.startsWith('Which colour?')).map((s) => s.words), name).toEqual(['Answered by Ben: Blue'])
+      expect(closed(), name).toEqual(['Old 0?'])
+      const left = kept().load(binding)
+      expect([left.questions?.length, left.pending, left.asking, left.answered], name).toEqual([15, [], [], []])
+      expect(onDisk(), name).not.toMatch(/colour|poster|Blue/)
+      if (!hit) break
+    }
+    expect(step).toBeGreaterThan(20)
+    expect(step).toBeLessThan(200)
+  }, 400_000)
+
+  it.each([['one read', 1], ['three reads in a row', 3]] as const)('loses and doubles nothing when the vault does not answer %s, wherever that is', async (_how, long) => {
+    // Every text is opened by the vault each time: what the store remembers would hide a failure.
+    const { known } = (f.store as unknown as { words: { known: Map<string, unknown> } }).words
+    known.set = () => known
+    let step = 1
+    for (; step < 400; step++) {
+      log = []
+      start0 = step * 1000
+      vault.answers = true
+      kept().save(binding, { handled: [], pending: [], cursor: '0' } as never)
+      bridge = restart()
+      let n = 0
+      readFails = () => ++n >= step && n < step + long
+      /** Reads until all is quiet, and plays the bot's turns as they come. One that can't go on is left to Mousse. */
+      const read = async () => {
+        for (let i = 0; i < 8; i++) {
+          let over = false
+          const poll = bridge.poll(binding).catch(() => undefined).then(() => { over = true })
+          for (let waits = 0; !over; waits++) {
+            const row = f.store.laneActivations(binding.mousseBotId, 'chat', ['running'])[0]
+            if (row && f.store.dispatch(row.id, 1)?.runId) {
+              const started = await start(f, row.id).catch(() => undefined)
+              if (started) {
+                const carriesOn = started.prepared.prompt.includes('The answer that counts')
+                const asks = questionAsksOf(COLOUR)
+                if (!carriesOn && !('problem' in asks)) {
+                  // The bot calls its tool again when that fails.
+                  const call = () => { try { return f.bots.askOwner(binding.mousseBotId, row.id, asks).asked } catch { return false } }
+                  for (let tries = 0; tries < 5 && !call();) tries++
+                }
+                await finish(f, started.payload, 'completed', { text: carriesOn ? 'Here is the poster.' : 'I can do that.' })
+              }
+            }
+            await new Promise((next) => setTimeout(next, 1))
+            if (waits > 3_000) throw new Error(`step ${step} never ended`)
+          }
+          await poll
+        }
+      }
+      mention(ana, 'make the poster')
+      await read()
+      if (asked()?.question.startsWith('Which colour?')) answer(ben, 'Blue')
+      await read()
+      const hit = n >= step
+      readFails = undefined
+      const name = `read ${step}`
+      const said = byBot().map((m) => m.text)
+      expect(said.filter((t) => readGroupQuestion(t)?.question.question.startsWith('Which colour?')), name).toHaveLength(1)
+      expect(said.filter((t) => t === 'Here is the poster.'), name).toHaveLength(1)
+      expect(settled().map((s) => s.words), name).toEqual(['Answered by Ben: Blue'])
+      expect(said, name).toHaveLength(3)
+      const left = kept().load(binding)
+      expect([left.pending, left.asking ?? [], left.answered ?? []], name).toEqual([[], [], []])
+      if (!hit) break
+    }
+    expect(step).toBeGreaterThan(10)
+    expect(step).toBeLessThan(400)
+  }, 240_000)
+
+  it.each(['says nothing more', 'fails', 'is interrupted', 'says more once the vault is there'] as const)('asks again for a question a restart without a vault lost, when its turn %s', async (how) => {
+    vault.protects = botVault.protects = false
+    stuck()
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    expect(first.ask(COLOUR)).toMatchObject({ asked: true })
+    if (how === 'says more once the vault is there') botVault.protects = true
+    await finish(f, first.payload, how === 'fails' ? 'failed' : how === 'is interrupted' ? 'interrupted' : 'completed', how === 'says more once the vault is there' ? { text: 'I can do that.' } : {})
+    await poll
+    expect(stands().pending).toHaveLength(1)
+    await f.restart({ crashed: true })
+    during = undefined
+    bridge = restart()
+    const again = bridge.poll(binding)
+    const next = await turn()
+    expect(next.prepared.prompt).toContain('make the poster')
+    next.ask(COLOUR)
+    await next.end('I can do that.')
+    await again
+    expect(byBot()).toHaveLength(1)
+    expect(asked().question).toMatch(/^Which colour\?/)
+    expect(stands()).toMatchObject({ pending: [], asking: [], questions: [{ channelId: general }] })
+  })
+
+  it.each([['an answer', false], ['an answer and a question', true]] as const)('posts %s that waited, from the turn itself, when every other copy was lost', async (_what, asks) => {
+    let refuses = false
+    f.close()
+    const own = osVault()
+    f = botFixture({ codec: () => ({ ...own, encrypt: (plain) => (plain.includes('group-words:message:bm_act') ? null : own.encrypt(plain)) }) })
+    await f.bots.reconcileOnStartup()
+    binding = { ...binding, mousseBotId: (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId }
+    during = (method) => { if (method === 'groups.bots.reply' && refuses) throw Object.assign(new Error('pass'), { code: 'pass_required', unsent: true }) }
+    vault.protects = false
+    refuses = true
+    bridge = restart()
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding).catch(() => undefined)
+    const first = await turn()
+    if (asks) expect(first.ask(COLOUR)).toMatchObject({ asked: true })
+    await first.end('I can do that.')
+    await poll
+    expect(stands().pending).toHaveLength(1)
+    await f.restart()
+    refuses = false
+    bridge = restart()
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(byBot()).toHaveLength(1)
+    expect(byBot()[0]!.text).toContain('I can do that.')
+    if (asks) expect(asked().question).toBe('Which colour?')
+    expect(stands().pending).toEqual([])
+    expect(turns()).toHaveLength(1)
+  })
 
   it('waits for its own sealed copy, though the bot’s record of it is lost', async () => {
     stuck()
@@ -1261,6 +1614,70 @@ describe('a question in a Group', () => {
     answer(ben, 'Blue')
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
+  it.each([['had not read', true], ['had not sent, with no vault of its own', false]] as const)('waits with what the bot said while its record can’t be read, which the bridge %s, and posts it once', async (_what, unread) => {
+    // From its stop on, that Mousse saves and posts nothing.
+    let stopped = false
+    const store = kept()
+    vault.answers = unread
+    const dying = new GroupBotBridge(
+      { call: ((method: string, input: Record<string, string>) => (stopped || (!unread && method === 'groups.bots.reply') ? Promise.reject(Object.assign(new Error('stopped'), { code: 'unavailable' })) : callAs(method, input))) as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
+      { ...store, save: (b, state) => void (stopped || store.save(b, state)) },
+      () => binding
+    )
+    mention(ana, 'make the poster')
+    const poll = dying.poll(binding).catch(() => undefined)
+    const first = await turn()
+    stopped = unread
+    await first.end('The poster is done.')
+    await poll
+    stopped = true
+    botVault.answers = false
+    await f.restart()
+    bridge = restart()
+    await bridge.poll(binding).catch(() => undefined)
+    await bridge.poll(binding).catch(() => undefined)
+    expect(byBot()).toHaveLength(0)
+    botVault.answers = true
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(byBot().map((m) => m.text)).toEqual(['The poster is done.'])
+    expect(turns()).toHaveLength(1)
+  })
+
+  it.each([['is still in the channel', false], ['was removed meanwhile', true]] as const)('asks again what a restart without a vault lost, only while the message %s', async (_what, removed) => {
+    f.close()
+    f = botFixture({ codec: () => osVault({ protects: false }) })
+    await f.bots.reconcileOnStartup()
+    binding = { ...binding, mousseBotId: (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId }
+    let stopped = false
+    const store = kept()
+    const dying = new GroupBotBridge(
+      { call: ((method: string, input: Record<string, string>) => (stopped ? Promise.reject(new Error('stopped')) : callAs(method, input))) as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
+      { ...store, save: (b, state) => void (stopped || store.save(b, state)) },
+      () => binding
+    )
+    mention(ana, 'make the poster')
+    void dying.poll(binding).catch(() => undefined)
+    await turn()
+    stopped = true
+    await f.restart()
+    if (removed) log.pop()
+    bridge = restart()
+    const poll = bridge.poll(binding)
+    if (!removed) {
+      const again = await turn()
+      expect(again.prepared.prompt).toContain('make the poster')
+      expect(again.prepared.prompt).not.toContain('(removed)')
+      await again.end('The poster is done.')
+    }
+    await poll
+    expect(byBot().map((m) => m.text)).toEqual(removed ? [] : ['The poster is done.'])
+    expect(f.store.laneActivations(binding.mousseBotId, 'chat', ['running', 'queued'])).toEqual([])
+    expect(stands().asking ?? []).toEqual([])
   })
 
   it('keeps a closure while its bot is unbound, and tells it once bound again', async () => {

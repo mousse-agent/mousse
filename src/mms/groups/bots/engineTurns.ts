@@ -20,6 +20,10 @@ export interface GroupTurnEngine {
   }): Promise<{ replayed?: true }>
   /** The owner's choices an answer of that turn rests on (`GroupBotBinding.tools`). Throws when that can't be read. */
   groupAnswerNeeds?(activationId: string): readonly string[]
+  /** Whether the turn has, or may still get, an answer that the chat lacks: it is asked for again later. */
+  groupReplyUnposted?(activationId: string): boolean
+  /** Writes an answer the turn has back to the chat, when the chat's copy was lost. */
+  restoreGroupReply?(activationId: string): void
   readonly events: EventEmitter
 }
 export interface GroupTurnStore {
@@ -79,6 +83,8 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
       if (!turn) return undefined
       if (!turn.endedAt) throw new TurnRunning()
       if (store.groupTurnLost?.(turn)) return undefined
+      engine.restoreGroupReply?.(turn.id)
+      if (engine.groupReplyUnposted?.(turn.id)) throw new Error('its answer is not in the chat yet')
       const question = store.groupQuestion(turn.id)
       return { replies: store.turnReplies(turn.id), ...(question ? { question } : {}) }
     },
@@ -103,6 +109,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
             const turn = original && store.activation(original.id)
             // Lost while it was waited for: its message starts it again.
             if (turn && !answers.length && store.groupTurnLost?.(turn)) throw new Error('its words were lost')
+            if (original && !answers.length && engine.groupReplyUnposted?.(original.id)) throw new Error('its answer is not in the chat yet')
             const question = original && store.groupQuestion(original.id)
             const said = answers.length || !original ? answers : store.turnReplies(original.id)
             const reply = said.join('\n\n').trim()
@@ -163,6 +170,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         engine.events.on('changed', onChanged)
         try {
           const before = store.activationByKey(key)
+          if (before?.endedAt) engine.restoreGroupReply?.(before.id)
           if (before?.endedAt && !store.groupTurnLost?.(before) && store.turnReplies(before.id).length) {
             // It ended before this, and its record has what it said: nothing is asked of the engine. Without that, also beside
             // a question, the engine may still have words to hand over.
