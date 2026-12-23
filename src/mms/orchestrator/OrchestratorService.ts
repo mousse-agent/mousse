@@ -13774,7 +13774,7 @@ export class OrchestratorService extends EventEmitter {
    * turn settles, or now when the thread is idle. After a Stop it runs first, and what the Stop held follows. Like a
    * send, it is refused where no turn runs, and brings an archived thread back.
    */
-  async enqueueAndDrain(threadId: string, input: OrchestratorSendInput, opts: TurnSender & { source: string; permissionMode?: PermissionMode }): Promise<QueuedMessage> {
+  async enqueueAndDrain(threadId: string, input: OrchestratorSendInput, opts: TurnSender & { source: string; permissionMode?: PermissionMode; clientRequestId?: string }): Promise<QueuedMessage> {
     this.assertNotBotThread(threadId)
     this.assertRunsTurns(threadId)
     await this.unarchiveOnSend(threadId)

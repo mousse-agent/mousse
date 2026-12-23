@@ -980,14 +980,23 @@ export class OwnerRoutes {
    * What a routed caller gets of a result that a window would get whole, where whole is too much: a
    * snapshot of a long thread carries the newest messages that fit 16 MiB (and says where the older
    * ones begin), images keep their data only for the newest, and queued images are fetched one at a
-   * time (`thread.messageImage`).
+   * time (`thread.messageImage`): the answer to a queued message does not carry its own pictures back.
    */
   private shape(
     method: string,
     result: unknown
   ): unknown {
-    if (method !== 'thread.snapshot' || !isPlainObject(result)) return result
     type WithImages = { images?: unknown }
+    if (method.startsWith('queue.') && isPlainObject(result)) {
+      const { item, items, claimed } = result as { item?: WithImages; items?: WithImages[]; claimed?: WithImages[] }
+      return {
+        ...result,
+        ...(isPlainObject(item) ? { item: withoutImageData(item) } : {}),
+        ...(Array.isArray(items) ? { items: items.map(withoutImageData) } : {}),
+        ...(Array.isArray(claimed) ? { claimed: claimed.map(withoutImageData) } : {})
+      }
+    }
+    if (method !== 'thread.snapshot' || !isPlainObject(result)) return result
     const snapshot = result as {
       messages?: unknown[]
       queue?: WithImages[]
