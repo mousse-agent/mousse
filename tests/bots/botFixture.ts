@@ -5,10 +5,11 @@ import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
  * (docs/plans/bot-architecture.md §7.1): the model resolver, the context packs and capture, the
  * journal, chips, memory, and the host's thread operations. Shared by the Bot Phase 1 engine tests.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import { secretHider } from '../../src/mms/bots/memory/guard'
 import { BotEngine, type BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
 import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinitionStore'
 import type { BotActivityCalls, BotDispatchEnd, BotJournalInput, BotModelProblem, BotPickMiss } from '../../src/mms/bots/seams'
@@ -22,16 +23,20 @@ import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import { isBotTurnPayload, type BotTurnPayload, type RunOutcome } from '../../src/mms/run/types'
 import type { BotChip, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
-import type { BotDepth, BotModelPick } from '../../src/shared/bots/personal/definition'
+import type { BotModelPick } from '../../src/shared/bots/personal/definition'
 import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import type { ProviderSelection } from '../../src/shared/harness/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import type { BotInternet } from '../../src/mms/bots/activation/connectivity'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
 import { BotScheduleBook } from '../../src/mms/scheduled/botJobs'
 import { AutomationRuns } from '../../src/mms/automations/AutomationRuns'
 import { MAX_BOT_EXCHANGE_MESSAGES } from '../../src/shared/bots/personal/botMessages'
+
+import type { SecretCodec } from '../../src/mms/providers/secretCodec'
+import { osVault } from '../fixtures/osVault'
 
 export const T0 = Date.parse('2026-11-07T09:00:00.000Z')
 export const PI: ProviderSelection = { instanceId: 'pi:openrouter', model: 'some/model' }
@@ -60,12 +65,12 @@ export interface BotFixture {
   limited: Map<string, string>
   /** What the resolver answers instead of a candidate, when set. */
   problem: { problem: BotModelProblem; until?: string; instanceId?: string } | undefined
-  /** What each resolve was asked: the turn's pick (null: Automatic) and depth. */
-  resolved: Array<{ pick: BotModelPick | null; depth: BotDepth }>
+  /** What each resolve was asked: the turn's pick (null: Automatic). */
+  resolved: Array<{ pick: BotModelPick | null }>
   /** A pick that can't run, and why (the resolver then answers `pick_unavailable` with `missed`). */
   pickMiss?: (pick: BotModelPick) => BotPickMiss | undefined
   /** The threads the bot's threads started that still work (`BotEngineHost.launchedThreads`); absent: none. */
-  launched?: (creators: ReadonlySet<string>) => BotLaunchedThread[]
+  launched?: (creators: ReadonlySet<string>, botId: string) => BotLaunchedThread[]
   journal: BotJournalInput[]
   /** Journal rows written outside a transaction (must stay empty). */
   outsideTx: BotJournalInput[]
@@ -94,12 +99,39 @@ export interface BotFixture {
   close(): void
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
+/**
+ * `bots.db` and the run database as a new profile's migrations leave them, made once per test file. Each fixture starts
+ * from its own copy of these bytes rather than running every migration again, which took most of a fixture's setup.
+ */
+let migrated: Array<[file: string, bytes: Buffer]> | undefined
+function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
+  if (migrated) return migrated
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-schema-')))
+  try {
+    new BotStore({ profileHome: home, clock: () => T0 }).close()
+    const runDb = new ProfileDatabase({ profileHome: home, clock: () => T0 })
+    new RunStore(runDb)
+    runDb.close()
+    migrated = ['bots/bots.db', 'run/run.db'].map((file) => [file, readFileSync(join(home, file))])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+  return migrated
+}
+
+export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
+  for (const [file, bytes] of migratedDatabases()) {
+    mkdirSync(dirname(join(profile, file)), { recursive: true, mode: 0o700 })
+    writeFileSync(join(profile, file), bytes, { mode: 0o600 })
+  }
   const clock = { now: T0 }
-  let store = new BotStore({ profileHome: profile, clock: () => clock.now })
+  // An OS vault, as nearly every computer has; it outlives a restart.
+  const vault = osVault()
+  const codec = options.codec ?? (() => vault)
+  let store = new BotStore({ profileHome: profile, clock: () => clock.now, codec })
   let runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })
   const now = () => new Date(clock.now).toISOString()
   const openRuns = (pid: number) => {
@@ -124,7 +156,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     definitions: new BotDefinitionStore(store.directory, (botId) => fixture.store.registry(botId)?.revision ?? null),
     threads: { ensureExecutionThread: (key) => ({ id: `thread:${key}` }), discardUnusedThread: () => {} },
     runs: () => runs,
-    launchedThreads: (creators) => fixture.launched?.(creators) ?? [],
+    launchedThreads: (creators, botId) => fixture.launched?.(creators, botId) ?? [],
     harness: {
       checkPolicy: () => ({ ok: true }),
       nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),
@@ -142,7 +174,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     },
     models: {
       resolve: async (input) => {
-        fixture.resolved.push({ pick: input.pick, depth: input.depth })
+        fixture.resolved.push({ pick: input.pick })
         if (fixture.problem) return fixture.problem
         // A pick on its entry runs there or not at all, as `BotModelChooser` does: one that can't run is a problem, and
         // one on a limited entry waits for its reset.
@@ -157,13 +189,11 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
           const until = fixture.limited.get(candidate.instanceId)
           return !until || Date.parse(until) <= clock.now
         })
-        const depth = input.depth
         if (!free.length) {
           const until = [...fixture.limited.values()].sort()[0]
           return { problem: 'all_limited', ...(until ? { until } : {}), instanceId: fixture.candidates[0]?.instanceId }
         }
-        // A bot from before picks: the depth's effort on the first free candidate.
-        return { selection: { ...free[0]!, ...(depth === 'deep' ? { effort: 'high' } : depth === 'quick' ? { effort: 'low' } : {}) } }
+        return { selection: { ...free[0]! } }
       },
       markLimited: (instanceId, until) => { fixture.limited.set(instanceId, until) },
       clearLimited: (instanceId) => { fixture.limited.delete(instanceId) }
@@ -202,6 +232,8 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     },
     memory: {
       list: () => ({ entries: [], gauge: 'core 0/2,000' }),
+      hiding: (botId) => secretHider(fixture.store.all('SELECT secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL', botId)
+        .map((row) => ({ value: String(row.secret), mark: '•••••' }))),
       forget: () => ({ redacted: [] }),
       edit: (_botId, id) => { throw Object.assign(new Error(`There is no memory entry ${id}.`), { code: 'not_found' }) },
       export: async () => ({ files: [] }),
@@ -271,7 +303,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })
     ;({ outbox, runs } = openRuns(pid))
     runs.reconcileOnBoot()
-    store = new BotStore({ profileHome: profile, clock: () => clock.now })
+    store = new BotStore({ profileHome: profile, clock: () => clock.now, codec })
     Object.assign(fixture, { store, runs, outbox })
     host.store = store
     fixture.bots = new BotEngine(host)
@@ -304,6 +336,46 @@ export function payloadOf(f: BotFixture, activationId: string, n = 1): BotTurnPa
   const effect = f.outbox.listForRun(dispatch.runId).find((entry) => entry.kind === 'turn.start')!
   if (!isBotTurnPayload(effect.payload)) throw new Error('not a bot payload')
   return effect.payload
+}
+
+/**
+ * An internet monitor the test decides for (`BotInternet`; its own rules are `createBotInternet`'s, tested on their own).
+ * `check` waits for `answer`, or answers false at once while `gone`; `back` brings the internet back as the monitor's one
+ * event does. A provider whose instance id starts with `local` runs on this computer.
+ */
+export function scriptedInternet(): BotInternet & { gone: boolean; checks: number; heardFrom: Array<string | undefined>; waitingFor: Array<string | undefined>; answer(online: boolean): Promise<void>; back(): Promise<void> } {
+  const listeners = new Set<() => void>()
+  const waiting: Array<(online: boolean) => void> = []
+  const net = {
+    gone: false,
+    checks: 0,
+    heardFrom: [] as Array<string | undefined>,
+    waitingFor: [] as Array<string | undefined>,
+    remote: (instanceId: string | undefined) => !instanceId?.startsWith('local'),
+    heard: (instanceId: string | undefined) => { net.heardFrom.push(instanceId) },
+    offline: () => net.gone,
+    waiting: (instanceId: string | undefined) => { net.waitingFor.push(instanceId) },
+    check: () => {
+      net.checks += 1
+      return net.gone ? Promise.resolve(false) : new Promise<boolean>((resolve) => { waiting.push(resolve) })
+    },
+    answer: async (online: boolean) => {
+      if (!online) net.gone = true
+      for (const resolve of waiting.splice(0)) resolve(online)
+      await flush(12)
+    },
+    back: async () => {
+      net.gone = false
+      for (const listener of [...listeners]) listener()
+      await flush(12)
+    },
+    onBack: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    close: () => { listeners.clear() }
+  }
+  return net
 }
 
 /** `prepare` as the executor calls it (after `refresh`), and the run starts. */

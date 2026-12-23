@@ -32,7 +32,7 @@ function profile(domains = new DomainHandlerRegistry(), profileId = randomUUID()
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
     MousseConfigStore.loadProfile(home),
-    { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+    { homeDir: home, repoRoot: home, headless: true },
     null,
     home,
     { providerAuth: auth, domains, installationHome: home, profileId }
@@ -59,7 +59,7 @@ async function withBot() {
   const definition: BotDefinition = {
     format: 2, id: 'review-bot', name: 'Review bot', description: 'test', look: { colour: 'coral', accessory: 'none' },
     owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' }, role: 'test',
-    main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+    main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } },
     context: [], triggers: { manual: true },
     permissions: { tools: [], appTools: [], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }
   }
@@ -101,7 +101,7 @@ describe('deleting a bot through the real request path (archive, then the 30-day
     // Thirty days later the sweep deletes the threads for good and purges the memory, once.
     expect(await bots.sweepDeleted(Date.now() + 31 * 24 * 60 * 60_000)).toEqual(['review-bot'])
     // The delete answers once the threads are in the trash; storage cleanup removes them right after.
-    await services.storageCleanup.deletesSettled()
+    await services.deletesSettled()
     expect(services.threads.lifecycleStore.require(home).state).toBe('purged')
     expect(purged).toEqual(['review-bot'])
     expect(await bots.sweepDeleted(Date.now() + 32 * 24 * 60 * 60_000)).toEqual([])

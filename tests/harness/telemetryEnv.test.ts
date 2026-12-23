@@ -23,6 +23,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { PiStubAdapter } from '../support/piStub'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const CLAUDE_OFF = { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' }
 const CODEX_OFF = ['-c', 'analytics.enabled=false']
@@ -186,8 +187,8 @@ describe('a warm connection toggled off → own setting → off', () => {
       return harness.startTurn({
         binding,
         input: { runId: `r${entered}`, attemptId: `a${entered}`, threadId: 't', cwd: null, instanceId, model: 'm', llmProvider: 'openrouter', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-        sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-        control: { drainSteer: () => undefined, heartbeat: noop },
+        sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+        control: { delivery: noDelivery(), heartbeat: noop },
         host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
       })
     }

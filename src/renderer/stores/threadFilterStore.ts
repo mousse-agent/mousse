@@ -3,8 +3,11 @@ import type { ThreadFilter, ThreadShow } from '../lib/threadFilter'
 
 /**
  * The sidebar's thread filter (`lib/threadFilter.ts`) and the projects unticked in the Projects tab. Show and the unticked
- * projects are kept per profile on this computer; what is typed, the bots, the project, the computers and Archived last
+ * projects are kept per profile on this computer; what is typed, the bots, the projects, the computers and Archived last
  * the session.
+ *
+ * The Threads tab's projects (`projectIds`) and the Projects tab's unticked projects (`hiddenProjects`) are separate:
+ * each tab reads only its own.
  */
 interface ThreadFilterState extends ThreadFilter {
   /** Project groups the Projects tab leaves out. */
@@ -14,7 +17,8 @@ interface ThreadFilterState extends ThreadFilter {
   load(profileId: string | null): void
   setQuery(query: string): void
   setShow(show: ThreadShow): void
-  setProject(projectId: string | null): void
+  /** The Threads tab's projects (`null`: all); `pickProjects` works them out from the groups the menu shows. */
+  setProjects(projectIds: readonly string[] | null): void
   toggleBot(botId: string): void
   addBot(botId: string): void
   removeBot(botId: string): void
@@ -24,6 +28,7 @@ interface ThreadFilterState extends ThreadFilter {
   removeComputer(computerId: string): void
   clearComputers(): void
   setArchived(archived: boolean): void
+  setHidden(hidden: boolean): void
   setProjectHidden(projectId: string, hidden: boolean): void
   /** Unticks every one of `projectIds`, so ticking one then shows it alone. */
   hideProjects(projectIds: readonly string[]): void
@@ -32,7 +37,7 @@ interface ThreadFilterState extends ThreadFilter {
   showBot(botId: string): void
 }
 
-const DEFAULTS: ThreadFilter = { query: '', show: 'mine', projectId: null, botIds: [], computerIds: [], archived: false }
+const DEFAULTS: ThreadFilter = { query: '', show: 'mine', projectIds: null, botIds: [], computerIds: [], archived: false, hidden: false }
 const SHOWS: readonly ThreadShow[] = ['mine', 'bots', 'all']
 
 const storageKey = (profileId: string) => `mousse-profile-${profileId}-thread-filter`
@@ -73,7 +78,7 @@ export const useThreadFilterStore = create<ThreadFilterState>((set, get) => {
     },
     setQuery: (query) => set({ query }),
     setShow: (show) => saving({ show }),
-    setProject: (projectId) => set({ projectId }),
+    setProjects: (projectIds) => set({ projectIds }),
     toggleBot: (botId) => set((state) => ({
       botIds: state.botIds.includes(botId) ? state.botIds.filter((id) => id !== botId) : [...state.botIds, botId]
     })),
@@ -93,12 +98,13 @@ export const useThreadFilterStore = create<ThreadFilterState>((set, get) => {
     })),
     clearComputers: () => set({ computerIds: [] }),
     setArchived: (archived) => set({ archived }),
+    setHidden: (hidden) => set({ hidden }),
     setProjectHidden: (projectId, hidden) => {
       const rest = get().hiddenProjects.filter((id) => id !== projectId)
       saving({ hiddenProjects: hidden ? [...rest, projectId] : rest })
     },
     hideProjects: (projectIds) => saving({ hiddenProjects: [...new Set([...get().hiddenProjects, ...projectIds])] }),
     clearHiddenProjects: () => saving({ hiddenProjects: [] }),
-    showBot: (botId) => set({ botIds: [botId], query: '', projectId: null, computerIds: [], archived: false })
+    showBot: (botId) => set({ botIds: [botId], query: '', projectIds: null, computerIds: [], archived: false, hidden: false })
   }
 })

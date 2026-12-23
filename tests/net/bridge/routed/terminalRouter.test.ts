@@ -80,7 +80,7 @@ describe('a device whose terminals are off', () => {
 
 describe('with the terminal switch on', () => {
   beforeAll(async () => {
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
+    await t.policy({ terminal: true })
   }, 60_000)
 
   it('shows a fresh window a shell the owner’s window opened, attached once, with what it printed before and after', async () => {
@@ -162,9 +162,9 @@ describe('with the terminal switch on', () => {
     // A chat where no work started opens its terminal in the project's own folder; its checkout stays free.
     expect(realpathSync(shell.options.cwd)).toBe(realpathSync(t.owner.projects.getProject(thread.projectId!)!.path))
 
-    // A folder, command, arguments or variables go with a window's call (`terminals.test.ts` checks what the owner does
-    // with them); a project path or a source never.
-    for (const extra of [{ projectPath: '/' }, { source: 'bot' }])
+    // A folder and a size go with a window's call (`terminals.test.ts` checks what the owner does with the folder); what
+    // the shell runs, a project path or a source never.
+    for (const extra of [{ projectPath: '/' }, { source: 'bot' }, { command: 'x' }, { shellArgs: ['-c', 'x'] }, { env: { A: '1' } }])
       expect(
         await t.refused(
           t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId, ...extra })
@@ -243,7 +243,7 @@ describe('with the terminal switch on', () => {
   it('is told when the owner switches terminals off: the shells end and the window sees them exit', async () => {
     const one = await open()
     const two = await open()
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: false })
+    await t.policy({ terminal: false })
     expect(one.shell.pty.killed && two.shell.pty.killed).toBe(true)
     await eventually(
       () => {
@@ -258,12 +258,12 @@ describe('with the terminal switch on', () => {
       t.dispatch('pty.create', { threadId: t.qualified(one.thread.id), agentId })
     )
     expect(refused).toMatchObject({ code: 'computer_forbidden', details: { reason: 'terminal_off' } })
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
+    await t.policy({ terminal: true })
   }, 180_000)
 
   it('is ended, with the owner’s record of it, when the device is blocked', async () => {
     const one = await open()
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })
+    await t.policy({ blocked: true })
     expect(one.shell.pty.killed).toBe(true)
     await eventually(
       () =>
@@ -272,6 +272,6 @@ describe('with the terminal switch on', () => {
     )
     const audit = (t.owner.net.runtime().audit as { recent(n: number, node: string): Array<{ method: string; outcome: string }> }).recent(100, t.callerNode)
     expect(audit.some((row) => row.method === 'pty.close' && row.outcome.startsWith('blocked'))).toBe(true)
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: false })
+    await t.policy({ blocked: false })
   }, 180_000)
 })

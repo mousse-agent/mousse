@@ -1,11 +1,17 @@
 import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
+import type {
+  RemoteBotBrowserControl,
+  RemoteBotBrowserControlParams,
+  RemoteBotBrowserViewResult
+} from '../../shared/bots/personal/remoteBrowser'
 import type { BotChatGrantView, BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots, BotSchedule } from '../../shared/bots/personal/definition'
 import type { BotTalkUsageEvent } from '../../shared/bots/personal/talkUsage'
+import type { BotCardAnswer } from '../../shared/bots/personal/questions'
 import type { BotAskAnswer, BotChatAttachment, BotComputerChoice, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result, BotWebPicturePiece } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { PlatformRequestApi } from '../../shared/platform'
@@ -43,6 +49,14 @@ export interface PersonalBotsClient {
    */
   remoteFolder(botId: string, path: string): Promise<BotFolderListing>
   /**
+   * One fresh picture of a remote bot's browser (`bots.remote.browserView`). Never cached or stored.
+   */
+  remoteBrowserView(botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult>
+  /**
+   * Ephemeral take/release/input on a remote bot's browser (`bots.remote.browserControl`). Never retried.
+   */
+  remoteBrowserControl(params: RemoteBotBrowserControlParams): Promise<RemoteBotBrowserControl>
+  /**
    * A picture from the web a message of a bot of another computer shows, by the content hash that message gives: its
    * copy on this computer (`bots.remote.webPicture`), read from the bot's computer when there is none. An older service
    * lacks it and rejects.
@@ -72,13 +86,20 @@ export interface PersonalBotsClient {
   /** Archives the bot now; its chat and memory are erased at `purgeAt`. */
   remove(botId: string): Promise<{ purgeAt: string }>
   messages(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotsPersonalV2Result<'bots.chat.list'>>
-  send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string, options?: { spoken?: true }): Promise<BotChatMessage>
-  stop(botId: string): Promise<void>
+  send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string, options?: { spoken?: true; questionId?: string }): Promise<BotChatMessage>
+  /** Stops the turn the chat shows (`activationId`), or the owner's reply without it. */
+  stop(botId: string, activationId?: string): Promise<void>
   /** Stops one piece of work; the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
+  /** Resumes bot work waiting on an explicit browser human-handoff ask, once. */
+  resumeBrowserAsk(botId: string, workId: string, askId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
+  /** The owner is typing to the bot: its messages wait until theirs lands, or a few seconds after they stop. */
+  typing(botId: string): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
+  /** Undo on Mousse's line about settings the bot changed. The line as it is now. */
+  undoSettings(botId: string, messageId: string): Promise<BotChatMessage>
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<BotsPersonalV2Result<'bots.reminders.snooze'>>
   /**
@@ -88,7 +109,9 @@ export interface PersonalBotsClient {
   answerAction(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now'): Promise<BotsPersonalV2Result<'bots.actions.answer'>>
   /** The owner's Continue or Stop on what the bot holds past the limit between bots, by its batch (`BotSummary.chainHold`). */
   answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<BotsPersonalV2Result<'bots.chainHold.answer'>>
-  answerQuestion(botId: string, questionId: string, choice: string, clientRequestId: string): Promise<BotsPersonalV2Result<'bots.questions.answer'>>
+  /** A tap on one of a question's answers (`choice`), or the answers to a card of a thread's questions, sent together. */
+  answerQuestion(botId: string, questionId: string, choice: string | BotCardAnswer[], clientRequestId: string): Promise<BotsPersonalV2Result<'bots.questions.answer'>>
+  skipQuestion(botId: string, questionId: string): Promise<BotsPersonalV2Result<'bots.questions.skip'>>
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<BotDetail>
   revokePermission(botId: string, permissionId: string): Promise<BotDetail>
   addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<BotDetail>
@@ -97,11 +120,11 @@ export interface PersonalBotsClient {
   /** Bots of other computers the owner may tag in this bot's chat, and what became of those tags (this computer only). */
   reach(botId: string): Promise<BotsPersonalV2Result<'bots.reach.list'>>
   /**
-   * Changes the bot's rows (#673) over the rows as they are now: `slots`, the rows the owner picked; `oneWork`, Medium
-   * work's pick on all work (Advanced closing). Only a service that sent `slots` has it.
+   * Changes the bot's rows (#673) over the rows as they are now: the rows the owner picked, and Work null for Talk's
+   * model. Only a service that sent `slots` has it.
    */
-  setSlots(botId: string, change: { slots: Partial<BotModelSlots> } | { oneWork: true }): Promise<BotSummary>
-  /** The Images row (#1088): a model to make pictures with, or null for none. Only a service that sent `imageProviders` has it. */
+  setSlots(botId: string, slots: Partial<BotModelSlots>): Promise<BotSummary>
+  /** The Images row (#1088): a model to make pictures with, or null, and Mousse chooses. Only a service that sent `imageProviders` has it. */
   setImage(botId: string, pick: BotModelPick | null): Promise<BotSummary>
   /** Adds or changes a custom slot (`pick`), or removes it (null). An older service lacks it and rejects. */
   setCustomSlot(botId: string, name: string, pick: BotModelPick | null, description?: string): Promise<BotSummary>
@@ -133,8 +156,9 @@ export interface PersonalBotsClient {
   /**
    * Saves which devices reach the bot; only this computer's window and command line may. `closeOffers`: Make private of a
    * bot of another computer, which takes no offered messages there either (when that computer takes the word).
+   * `listed`: the devices the choice was made from; nothing of any other device changes.
    */
-  setDevices(botId: string, access: BotDeviceAccess, closeOffers?: boolean): Promise<BotDevicesView>
+  setDevices(botId: string, access: BotDeviceAccess, options?: { closeOffers?: boolean; listed?: readonly string[] }): Promise<BotDevicesView>
   /** Opens or closes a bot of this computer to offered messages (About; Make private closes it). An older service rejects. */
   setOffers(botId: string, open: boolean): Promise<BotDevicesView>
   /** Send on a message a bot of another computer offered for a bot here (issue #2490): a person at this window only. */
@@ -191,6 +215,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
       botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}), ...(messageId ? { messageId } : {})
     }),
     remoteFolder: (botId, path) => elsewhere('bots.remote.files', { botId, path }),
+    remoteBrowserView: (botId, tabId) => elsewhere('bots.remote.browserView', { botId, ...(tabId !== undefined ? { tabId } : {}) }),
+    remoteBrowserControl: (params) => elsewhere('bots.remote.browserControl', params),
     remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
@@ -222,22 +248,26 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     remove: (botId) => call('bots.delete', { botId }),
     messages: (botId, page = {}) => call('bots.chat.list', { botId, ...page }),
     send: async (botId, text, clientRequestId, attachments, replyTo, options) =>
-      (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}) })).message,
-    stop: async (botId) => { await call('bots.chat.stop', { botId }) },
+      (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}), ...(replyTo && options?.questionId ? { questionId: options.questionId } : {}) })).message,
+    stop: async (botId, activationId) => { await call('bots.chat.stop', { botId, ...(activationId ? { activationId } : {}) }) },
     stopWork: async (botId, workId) => { await call('bots.work.stop', { botId, workId }) },
+    resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
+    typing: async (botId) => { await call('bots.chat.typing', { botId }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
+    undoSettings: async (botId, messageId) => (await call('bots.settings.undo', { botId, messageId })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,
     snoozeReminder: (botId, messageId, choice) => call('bots.reminders.snooze', { botId, messageId, choice }),
     answerAction: (botId, actionId, digest, answer) => call('bots.actions.answer', { botId, actionId, digest, answer }),
     answerChainHold: (botId, holdId, answer) => call('bots.chainHold.answer', { botId, holdId, answer }),
-    answerQuestion: (botId, questionId, choice, clientRequestId) => call('bots.questions.answer', { botId, questionId, choice, clientRequestId }),
+    answerQuestion: (botId, questionId, choice, clientRequestId) => call('bots.questions.answer', { botId, questionId, ...(Array.isArray(choice) ? { answers: choice } : { choice }), clientRequestId }),
+    skipQuestion: (botId, questionId) => call('bots.questions.skip', { botId, questionId }),
     setPermission: (botId, permissionId, enabled) => call('bots.permissions.set', { botId, permissionId, enabled }),
     revokePermission: (botId, permissionId) => call('bots.permissions.revoke', { botId, permissionId }),
     addSchedule: (botId, when, prompt, model) => call('bots.schedules.add', { botId, when, prompt, ...(model ? { model } : {}) }),
     model: (botId) => call('bots.model.get', { botId }),
     reach: (botId) => call('bots.reach.list', { botId }),
-    setSlots: async (botId, change) => (await call('bots.model.setSlots', { botId, ...change })).bot,
+    setSlots: async (botId, slots) => (await call('bots.model.setSlots', { botId, slots })).bot,
     setImage: async (botId, pick) => (await call('bots.model.setImage', { botId, pick })).bot,
     setCustomSlot: async (botId, name, pick, description) =>
       (await call('bots.model.setCustom', { botId, name, pick, ...(description ? { description } : {}) })).bot,
@@ -253,7 +283,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },
     editMemory: async (botId, ref, text) => (await call('bots.memory.edit', { botId, id: ref, text })).entry,
     devices: (botId) => transport.request<BotDevicesView>('bots.devices.get', { botId }),
-    setDevices: (botId, access, closeOffers) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}) }),
+    setDevices: (botId, access, { closeOffers, listed } = {}) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}), ...(listed ? { listed } : {}) }),
     setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
     offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
     offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds }),

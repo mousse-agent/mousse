@@ -11,7 +11,7 @@ const msg = (id: string, role: ChatMessage['role'], content: string, extra: Part
 })
 
 describe('sliceRecentExchanges and model head selection', () => {
-  it('excludes hidden, streaming, notSent, ownerRelay, launchedThread, secretShare, unaccepted steers, and presentation kinds', () => {
+  it('excludes hidden, streaming, notSent, ownerRelay, launchedThread, secretShare, unaccepted or handed-back steers, and presentation kinds', () => {
     const messages: ChatMessage[] = [
       msg('u1', 'user', 'hello'),
       msg('a1', 'assistant', 'hi there'),
@@ -21,8 +21,8 @@ describe('sliceRecentExchanges and model head selection', () => {
       msg('or1', 'user', 'private owner relay', { ownerRelay: { requestId: 'r1', question: 'q', answer: 'secret', botId: 'b1', botName: 'Bot', at: '2026-12-19T00:00:00.000Z' } as never }),
       msg('lt1', 'assistant', 'launched', { launchedThread: { threadId: 'child-1' } }),
       msg('ss1', 'assistant', 'secret shared', { secretShare: { shareId: 'sh1', names: ['API_KEY'] } }),
-      msg('us1', 'user', 'unaccepted steer', { steered: true, steerItemId: 'q-steer-1' }),
-      msg('as1', 'user', 'accepted steer', { steered: true, steerItemId: 'q-steer-2', steerAccepted: true }),
+      // A steer has a transcript row only once the turn read it (`consumeSteers`).
+      msg('as1', 'user', 'accepted steer', { steered: true }),
       msg('cmp', 'assistant', 'Context compacted', { kind: 'context_compaction' }),
       msg('thk', 'assistant', 'thinking...', { kind: 'thinking' }),
       msg('ret', 'assistant', 'Retrying...', { kind: 'provider_retry' })
@@ -37,8 +37,20 @@ describe('sliceRecentExchanges and model head selection', () => {
     expect(sliced.promptBlock).toContain('accepted steer')
     expect(sliced.promptBlock).not.toContain('private owner relay')
     expect(sliced.promptBlock).not.toContain('never sent after restart')
-    expect(sliced.promptBlock).not.toContain('unaccepted steer')
     expect(sliced.promptBlock).not.toContain('hidden undone')
+  })
+
+  it('keeps the head on the last reply when a background task\'s approval is answered after the turn, while a handoff still reads the answer', () => {
+    const answered = { questionAnswers: [{ prompt: 'Allow Claude Code to run a command (Bash)?', chosen: ['Allow once'] }] }
+    const messages: ChatMessage[] = [
+      msg('u1', 'user', 'merge both PRs'),
+      msg('a1', 'assistant', 'Both are merged.'),
+      msg('qa1', 'user', 'Q: Allow Claude Code to run a command (Bash)?\nA: Allow once', answered),
+      msg('u2', 'user', 'are they live?')
+    ]
+
+    expect(latestModelHeadEntryId(messages, 'u2')).toBe('a1')
+    expect(sliceRecentExchanges({ messages, beforeEntryId: 'u2', budgetChars: 10_000 }).promptBlock).toContain('A: Allow once')
   })
 
   it('stops hard at the latest /clear row and respects beforeEntryId', () => {

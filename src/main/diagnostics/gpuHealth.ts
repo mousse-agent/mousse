@@ -115,10 +115,3 @@ export function handleGpuProcessGone(
   if (reason !== 'clean-exit' || exitCode !== 0) recordGpuCrash(now)
   return refreshSoftwareRendering(getFeatureStatus, broadcastSoftwareRendering)
 }
-
-/** For tests: forgets the crashes and what the windows were told. */
-export function resetGpuHealthForTests(): void {
-  crashes = 0
-  lastCrashAt = null
-  toldSoftware = undefined
-}

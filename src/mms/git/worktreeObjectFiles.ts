@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, open, readdir, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { inflate } from 'node:zlib'
+import { constants, inflate } from 'node:zlib'
 
 const inflateObject = promisify(inflate)
 const SHA1 = /^[0-9a-f]{40}$/
@@ -10,6 +10,9 @@ const OID_BYTES = 20
 const PACK_INDEX_HEADER_BYTES = 8 + 256 * 4
 // Leave unusually large loose commits and trees to Git. Both compressed and inflated reads are bounded.
 const MAX_LOOSE_BYTES = 4 * 1024 * 1024
+// Enough of a packed commit to hold its first line, which names its root tree.
+const PACKED_COMMIT_START_BYTES = 1024
+const TREE_LINE = /^tree ([0-9a-f]{40})\n/
 type ObjectType = 'commit' | 'tree'
 
 async function readBytes(file: FileHandle, offset: number, size: number): Promise<Buffer> {
@@ -30,6 +33,13 @@ async function withFile<T>(path: string, read: (file: FileHandle, size: number) 
   }
 }
 
+/** The root tree ID a commit's first line names. */
+function rootTreeOf(commit: Buffer): string {
+  const tree = TREE_LINE.exec(commit.toString('latin1', 0, 46))?.[1]
+  if (!tree) throw new Error('Missing tree in Git commit')
+  return tree
+}
+
 /** The root tree ID of a valid loose commit, or an empty string for a valid loose tree. Undefined means no loose file. */
 async function readLooseObject(objects: string, oid: string, type: ObjectType): Promise<string | undefined> {
   const path = join(objects, oid.slice(0, 2), oid.slice(2))
@@ -39,12 +49,7 @@ async function readLooseObject(objects: string, oid: string, type: ObjectType): 
     const nul = bytes.indexOf(0)
     if (nul < 0 || bytes.subarray(0, nul).toString('latin1') !== type + ' ' + (bytes.length - nul - 1) ||
         createHash('sha1').update(bytes).digest('hex') !== oid) throw new Error('Invalid loose Git object')
-    if (type === 'tree') return ''
-    const newline = bytes.indexOf(10, nul + 1)
-    if (newline !== nul + 46) throw new Error('Missing tree in loose Git commit')
-    const treeLine = bytes.subarray(nul + 1, newline).toString('latin1')
-    if (!treeLine.startsWith('tree ') || !SHA1.test(treeLine.slice(5))) throw new Error('Invalid tree in loose Git commit')
-    return treeLine.slice(5)
+    return type === 'tree' ? '' : rootTreeOf(bytes.subarray(nul + 1))
   }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return undefined
     throw error
@@ -90,30 +95,38 @@ async function findPackedObject(indexPath: string, oid: Buffer): Promise<{ offse
   })
 }
 
-async function hasPackedObject(packDir: string, indexes: string[], oid: string, type: ObjectType): Promise<boolean> {
+/** As `readLooseObject`, from the packs. Empty also for a commit kept as a delta, whose tree only Git can tell. */
+async function readPackedObject(packDir: string, indexes: string[], oid: string, type: ObjectType): Promise<string | undefined> {
   const name = Buffer.from(oid, 'hex')
   for (const index of indexes) {
     const entry = await findPackedObject(join(packDir, index), name)
     if (!entry) continue
     const stem = index.slice(0, -4)
     return withFile(join(packDir, stem + '.pack'), async (file, size) => {
-      if (stem !== 'pack-' + entry.checksum.toString('hex') || entry.offset >= size - OID_BYTES) return false
+      if (stem !== 'pack-' + entry.checksum.toString('hex') || entry.offset >= size - OID_BYTES) return undefined
       const header = await readBytes(file, 0, 12)
       const version = header.readUInt32BE(4)
-      if (header.toString('latin1', 0, 4) !== 'PACK' || (version !== 2 && version !== 3) || header.readUInt32BE(8) !== entry.count) return false
-      if (!(await readBytes(file, size - OID_BYTES, OID_BYTES)).equals(entry.checksum)) return false
-      const packType = ((await readBytes(file, entry.offset, 1))[0]! >> 4) & 7
+      if (header.toString('latin1', 0, 4) !== 'PACK' || (version !== 2 && version !== 3) || header.readUInt32BE(8) !== entry.count) return undefined
+      if (!(await readBytes(file, size - OID_BYTES, OID_BYTES)).equals(entry.checksum)) return undefined
+      const start = await readBytes(file, entry.offset, Math.min(PACKED_COMMIT_START_BYTES, size - OID_BYTES - entry.offset))
+      const packType = (start[0]! >> 4) & 7
       // Delta entries inherit their type from their base object.
-      return packType === (type === 'commit' ? 1 : 2) || packType === 6 || packType === 7
+      if (packType === 6 || packType === 7) return ''
+      if (packType !== (type === 'commit' ? 1 : 2)) return undefined
+      if (type === 'tree') return ''
+      // The entry's size comes first, seven bits a byte, then the commit, compressed and usually cut short here.
+      let body = 0
+      while (start[body]! & 0x80) body++
+      return rootTreeOf(await inflateObject(start.subarray(body + 1), { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: MAX_LOOSE_BYTES }))
     })
   }
-  return false
+  return undefined
 }
 
 /**
  * Confirm the commits still live in a checkout's own object store, after the caller has checked its layout and ruled
- * out alternates. Loose commits also have their root trees checked. Packed objects are checked through their index
- * entry and matching pack rather than unpacking deltas or walking the object graph on turn start.
+ * out alternates. Their root trees are checked too, except of a commit packed as a delta. Packed objects are checked
+ * through their index entry and matching pack rather than unpacking deltas or walking the object graph on turn start.
  */
 export async function hasLocalWorktreeCommits(commonDir: string, ...commits: string[]): Promise<boolean> {
   const objects = join(commonDir, 'objects')
@@ -121,18 +134,18 @@ export async function hasLocalWorktreeCommits(commonDir: string, ...commits: str
   let indexes: string[] | undefined
   const inPack = async (oid: string, type: ObjectType) => {
     indexes ??= (await readdir(packDir)).filter((name) => name.endsWith('.idx'))
-    return hasPackedObject(packDir, indexes, oid, type)
+    return readPackedObject(packDir, indexes, oid, type)
   }
   try {
     const trees = new Set<string>()
     for (const commit of new Set(commits)) {
       if (!SHA1.test(commit)) return false
-      const tree = await readLooseObject(objects, commit, 'commit')
+      const tree = await readLooseObject(objects, commit, 'commit') ?? await inPack(commit, 'commit')
+      if (tree === undefined) return false
       if (tree) trees.add(tree)
-      else if (!await inPack(commit, 'commit')) return false
     }
     for (const tree of trees) {
-      if (await readLooseObject(objects, tree, 'tree') === undefined && !await inPack(tree, 'tree')) return false
+      if ((await readLooseObject(objects, tree, 'tree') ?? await inPack(tree, 'tree')) === undefined) return false
     }
     return true
   } catch {

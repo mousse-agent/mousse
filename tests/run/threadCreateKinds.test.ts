@@ -44,10 +44,27 @@ describe('thread_create kinds', () => {
     turns.register(appTurn({ threadId: 'parent', runId: run.runId }))
     const call = (name: string, args: Record<string, unknown>, toolCallId = `mcp:${Math.random()}`): Promise<ToolOutcome> =>
       registry.call(name, args, request({ threadId: 'parent', runId: run.runId, toolCallId }))
-    return { call, createThread, createRemoteThread, delegateTask: fake.delegation.delegateTask, engine: fx.engine, registry }
+    return { call, createThread, createRemoteThread, delegateTask: fake.delegation.delegateTask, engine: fx.engine, registry, runId: run.runId }
   }
   const subagent = { message: 'Read the logs', title: 'Log reader', workspace: 'shared' }
   const lacks = (outcome: ToolOutcome) => (JSON.parse(outcome.text) as { refused: { lacks?: string } }).refused.lacks
+
+  it('advertises both subagent and thread workspace values without a contradictory anyOf', async () => {
+    const { registry, runId } = await setup()
+    const tool = registry.listForThread('parent', runId).find((entry) => entry.name === 'thread_create')
+    expect(tool).toBeDefined()
+    const properties = (tool!.inputSchema as { properties?: Record<string, Record<string, unknown>> }).properties ?? {}
+    const workspace = properties.workspace
+    expect(workspace?.type).toBe('string')
+    expect(workspace?.anyOf).toBeUndefined()
+    expect(workspace?.enum).toEqual(['isolated', 'shared', 'project', 'new_worktree'])
+    expect(String(workspace?.description)).toMatch(/kind subagent:.*isolated.*shared/i)
+    expect(String(workspace?.description)).toMatch(/kind thread:.*project.*new_worktree/i)
+    const wake = properties.wake
+    expect(wake?.type).toBe('string')
+    expect(wake?.anyOf).toBeUndefined()
+    expect(wake?.enum).toEqual(['always', 'settled_only'])
+  })
 
   it('kind subagent is held by a read-only child; kind thread needs threads.start, which it lacks', async () => {
     const { call, createThread, delegateTask } = await setup({ readOnly: true })

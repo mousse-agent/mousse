@@ -16,8 +16,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url'
 import { build, version as esbuildVersion, type BuildOptions } from 'esbuild'
 import { getCliBuildOptions, getCliBundleOptions, getLanFrontWorkerBuildOptions } from '../../scripts/build-cli.mjs'
-import { getBrowserWorkerBuildOptions } from '../../scripts/build-browser-worker.mjs'
-import { buildPackagedNativeReader } from '../../scripts/build-net-native-reader.mjs'
 
 /**
  * Test bundles built once per source state and shared by every test file and worker.
@@ -38,8 +36,6 @@ const CONFIG_FILES = [
   'tsconfig.json',
   'tsconfig.node.json',
   'scripts/build-cli.mjs',
-  'scripts/build-browser-worker.mjs',
-  'scripts/build-net-native-reader.mjs',
   'tests/support/build.ts'
 ]
 const SOURCE_ROOTS = ['src']
@@ -185,29 +181,26 @@ function publish(temporary: string, destination: string): void {
 }
 
 export interface ProductBuild {
-  /** Directory holding `cli/`, `browser-worker/` and, when requested, `net-native/`. */
+  /** Directory holding `cli/`. */
   readonly out: string
   /** The bundled CLI and daemon entry. */
   readonly entry: string
-  /** The bundled managed browser worker. */
-  readonly browserWorker: string
   /** Bundle another entry with the product's CLI build options into `out/<relativeOutput>`. */
   buildEntry(source: string, relativeOutput: string): Promise<string>
 }
 
 /**
- * The real CLI, daemon and browser worker bundles for the current source tree, built once.
+ * The real CLI and daemon bundles for the current source tree, built once.
  * Nothing here reads or writes the checkout's `out` directory, so a stale local build cannot
  * leak into a test and a test cannot clobber a developer's build.
  */
-export async function productBuild(options: { nativeReader?: boolean } = {}): Promise<ProductBuild> {
+export async function productBuild(): Promise<ProductBuild> {
   const root = cacheRoot()
-  const key = sha256(JSON.stringify({ ...runtimeContext(), sources: sourceTreeDigest(), nativeReader: options.nativeReader === true })).slice(0, 20)
+  const key = sha256(JSON.stringify({ ...runtimeContext(), sources: sourceTreeDigest() })).slice(0, 20)
   const name = `product-${key}`
   const directory = join(root, name)
   const out = join(directory, 'out')
   const entry = join(out, 'cli', 'index.js')
-  const browserWorker = join(out, 'browser-worker', 'index.mjs')
   if (!existsSync(join(directory, 'manifest.json'))) {
     await withLock(join(root, `${name}.lock`), async () => {
       if (existsSync(join(directory, 'manifest.json'))) return
@@ -222,18 +215,10 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
           logLevel: 'silent'
         })
         await build({
-          ...(getBrowserWorkerBuildOptions(projectRoot) as BuildOptions),
-          absWorkingDir: projectRoot,
-          outfile: join(temporary, 'out', 'browser-worker', 'index.mjs'),
-          sourcemap: false,
-          logLevel: 'silent'
-        })
-        await build({
           ...(getLanFrontWorkerBuildOptions(projectRoot, join(temporary, 'out', 'cli')) as BuildOptions),
           logLevel: 'silent'
         })
-        if (options.nativeReader) buildPackagedNativeReader(join(temporary, 'out'))
-        writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ key, builtAt: new Date().toISOString(), nativeReader: options.nativeReader === true }))
+        writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ key, builtAt: new Date().toISOString() }))
         publish(temporary, directory)
       } catch (error) {
         rmSync(temporary, { recursive: true, force: true })
@@ -245,7 +230,6 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
   return {
     out,
     entry,
-    browserWorker,
     buildEntry: (source, relativeOutput) => productEntry(root, name, source, relativeOutput)
   }
 }

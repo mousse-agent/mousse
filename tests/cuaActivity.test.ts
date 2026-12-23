@@ -13,6 +13,8 @@ describe('which calls are computer use calls', () => {
   it.each([
     ['mcp__mousse__computer_use', 'computer_use'],
     ['mcp_mousse_computer_use', 'computer_use'],
+    // Antigravity thread-scoped name (hex starting with a-f ensures the suffix is not read as part of the tool name).
+    ['mcp_mousse_abcdef012345_computer_use', 'computer_use'],
     // OpenCode: `<server>_<tool>`, the server being this thread's `mousse_<12 hex>`.
     ['mousse_0123456789ab_computer_use', 'computer_use'],
     ['mousse_0123456789ab_computer_use_request', 'computer_use_request'],
@@ -29,6 +31,7 @@ describe('which calls are computer use calls', () => {
 
   it.each([
     ['a relayed tool of the same name', 'mcp__mousse-relay__computer_use'],
+    ['a relayed tool of the same name on scoped Antigravity', 'mcp_mousse-relay_abcdef012345_computer_use'],
     ['a relayed tool of the same name on OpenCode', 'mousse_0123456789ab_relay_computer_use'],
     ['another server', 'mcp__other__computer_use'],
     ['a sentence', 'Computer use'],

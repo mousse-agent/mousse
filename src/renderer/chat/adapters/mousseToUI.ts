@@ -15,9 +15,11 @@ import {
 import { commandLabel, knownToolName, normalizeToolName, type AgentActivityItem } from '../../../shared/agentActivity'
 import { nativeSubagentInput, nativeSubagentProviders } from './nativeSubagents'
 import { subagentToolOfRecord } from '../../../shared/subagentTools'
-import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
+import { splitMcpName } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
 import { getToolStatus } from '../components/agent-elements/utils/format-tool'
+import { steerStateOf } from '../../lib/pendingSteers'
+import { isTakenCopy } from '../../lib/sentCopies'
 
 // Provider (ChatMessage.toolCall) -> standardize (UIMessage parts) -> 21st Agent Elements.
 
@@ -41,9 +43,6 @@ function extractServer(details: string[]): string | undefined {
   const name = raw?.replace('Server:', '').trim().split(/\s+/)[0]
   return name || undefined
 }
-
-// Moved to the shared activity module; re-exported for in-flight branches.
-export { normalizeToolName }
 
 function toolState(status?: string, streaming?: boolean): string {
   if (status === 'processing' || streaming) return 'input-available'
@@ -223,17 +222,6 @@ function mcpCustomType(rawName: string | undefined): string {
 }
 
 /**
- * A runtime's full MCP tool name (`mcp__<server>__<tool>` for Claude/Codex, `mcp_mousse_<tool>` for Antigravity,
- * `mousse_<12 hex>_<tool>` for OpenCode), split.
- */
-function splitMcpName(rawName: string | undefined): { server: string; tool: string } | undefined {
-  const match = rawName?.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/) ?? rawName?.match(/^mcp_(mousse-relay|mousse)_(.+)$/)
-  if (match) return { server: match[1]!, tool: match[2]! }
-  const opencode = rawName && /^mousse_[0-9a-f]{12}_/.test(rawName) ? mousseServerToolOf(rawName) : undefined
-  return opencode ? { server: opencode.server === 'relay' ? 'mousse-relay' : 'mousse', tool: opencode.tool } : undefined
-}
-
-/**
  * Built-in tools a runtime names in camel case, with their own handling in the list (`TaskOutput` rows are hidden,
  * MCP resource tools get their own labels). On an MCP-kind row without a server they keep that name.
  */
@@ -337,7 +325,7 @@ function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string)
     type = 'tool-Subagent'
   } else if (msg.kind === 'mcp_tool_call' || msg.kind === 'mcp_tool_result' || mcpName) {
     // True MCP tool: Server + Tool details identify it, or the full `mcp__<server>__<tool>` name does.
-    const server = extractServer(toolCall.details) ?? mcpName?.server
+    const server = mcpName?.server ?? extractServer(toolCall.details)
     if (server) {
       type = `tool-mcp__${server}__${mcpToolSlug(mcpName?.tool ?? rawName)}`
     } else if (RICH_TOOL_TYPES.has(toolName)) {
@@ -598,7 +586,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
         toolCallId: msg.id,
         state: 'output-available',
         input: {
-          questions: [{ prompt: relay.prompt, chosen: relay.option ? [relay.option.label] : [], ...(relay.text ? { reply: relay.text } : {}) }],
+          // A card's row names each question it answered (`parts`); one question's is the row itself.
+          questions: (relay.parts ?? [relay]).map((part) => ({ prompt: part.prompt, chosen: part.option ? [part.option.label] : [], ...(part.text ? { reply: part.text } : {}) })),
           relay: { botId: relay.botId, botName: relay.botName, messageId: relay.messageId, ...(relay.forgotten ? { forgotten: true } : {}) },
         },
       } as unknown as UIMessage['parts'][number]]
@@ -689,8 +678,11 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     }
     // A message that delivers subagent results carries them structured; the transcript renders
     // those, never the text, which stays what the model reads.
-    // A steer that is the copy of a queued message keeps its item: the Steer block shows the wait line of its hold.
-    if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(msg.steerItemId ? { steerItemId: msg.steerItemId } : {}) }
+    // A steer the turn has not read yet (or one whose delivery is uncertain) says so: the Steer block shows why it waits.
+    const steerState = msg.role === 'user' && msg.steered ? steerStateOf(msg) : undefined
+    if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(steerState ? { steerState } : {}) }
+    // A copy of a sent message the service has: no clock while it waits to be saved.
+    if (msg.role === 'user' && isTakenCopy(msg)) base.metadata = { ...(base.metadata as object | undefined), taken: true }
     // The turn a person on another of the user's computers sent says so (the sender is kept on the run, not on the message).
     const sender = msg.role === 'user' && msg.turnId && !msg.steered ? senders?.[msg.turnId] : undefined
     if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: { name: sender.name } }

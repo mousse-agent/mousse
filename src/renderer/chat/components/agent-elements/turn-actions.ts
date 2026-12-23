@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import { imagesNotSentLine, withAllImageBytes } from "../../../lib/messageImages";
+import type { ReviewPick } from "../../../lib/modelReviewTargets";
 
 /**
  * Next steps offered on the last turn: Retry after an error, Continue after a
@@ -33,6 +34,11 @@ export type TurnActions = {
    * composer takes focus. Absent where nothing can be sent (a thread only watched).
    */
   reply?: (target: { messageId: string; text: string }) => void;
+  /**
+   * Review with…: `pick`'s model and account become the composer's review target, anchored at the reply with this id
+   * (issue #3456). Absent where the thread offers no direct reviews.
+   */
+  reviewWith?: (target: { messageId: string; text: string }, pick: ReviewPick) => void;
   /**
    * Loads the page of messages before the loaded ones (a long thread opens at its newest), for a reply's quote whose
    * message is older; resolves false when there is none. Absent where the transcript is always whole.

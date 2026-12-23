@@ -35,7 +35,7 @@ import type { Options, SDKUserMessage, SpawnedProcess, SpawnOptions } from '@ant
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { systemTempDirs } from '../../src/mms/bots/grants/compile'
-import { claudeOwnStorage, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { claudeOwnStorage, type ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { lockedEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -157,9 +157,16 @@ async function anthropicMock(plans: Record<string, Json[]>) {
             if (block.type === 'tool_result') results.push(textOf(block.content))
           }
       const tools = (body.tools ?? []).map((tool) => tool.name)
-      // The MCP tools the model is offered in this request: in the tool list, or named to it as tools it can load
-      // (Claude Code's tool search lists them in the turn's own prompt).
-      const offered = [...new Set([...tools, ...JSON.stringify(body.messages.slice(at)).match(/mcp__[A-Za-z0-9_-]+/g) ?? []].filter((name) => name.startsWith('mcp__')))].sort()
+      // The MCP tools the model is offered in this request: in the tool list, or named to it as tools it can load.
+      // Claude Code's tool search announces those in the conversation as they come, and names the ones no longer
+      // available in a paragraph of their own (a resumed process announces only what changed).
+      const announced = new Set<string>()
+      for (const paragraph of body.messages.flatMap((message) => textOf(message.content).split(/\n\s*\n/)))
+        for (const name of paragraph.match(/mcp__[A-Za-z0-9_-]+/g) ?? []) {
+          if (/no longer available/.test(paragraph)) announced.delete(name)
+          else announced.add(name)
+        }
+      const offered = [...new Set([...tools.filter((name) => name.startsWith('mcp__')), ...announced])].sort()
       requests.push({ ...(plan ? { plan } : {}), tools, offered, results, auth: String(req.headers.authorization ?? req.headers['x-api-key'] ?? ''), system: textOf(body.system) })
       const steps = plan ? plans[plan] ?? [] : []
       const block: Json = body.tools?.length && calls < steps.length ? { type: 'tool_use', id: `toolu_${++ids}`, ...steps[calls] } : { type: 'text', text: 'done' }
@@ -494,7 +501,7 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     proxiedServers: {}, toolRules: {}, warnings: []
   })
   const personTurn = (run: Rig, prompt: string, token: string, extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
-    run.service.chat({ threadId: 'thread', cwd: run.dirs.work, model: 'claude-sonnet-4-5', prompt, permissionMode: 'full', history: '', mcp: { url: `${run.mcp.url}/mcp`, token }, integrations: userServers(run), onText: () => undefined, ...extra })
+    run.service.chat({ threadId: 'thread', cwd: run.dirs.work, model: 'claude-sonnet-4-5', prompt, permissionMode: 'full', mcp: { url: `${run.mcp.url}/mcp`, token }, integrations: userServers(run), onText: () => undefined, ...extra })
 
   /** Nothing of a credential where another process, or a command Claude runs, can read it. */
   const clean = (process: Started) => {
@@ -528,9 +535,12 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     // Made before Claude Code starts, so the reader can look in it even when no pipe is left.
     mkdirSync(fifoRoot, { recursive: true, mode: 0o700 })
     plans.first[plans.first.length - 1] = readsCommand(run.reader, fifoRoot)
+    let head: string | null = null
+    let seq = 0
     const turn = async (prompt: string, token: string) => {
-      const text = await personTurn(run, prompt, token)
-      run.service.commitConversation('thread', '')
+      const text = await personTurn(run, prompt, token, head ? { headEntryId: head } : {})
+      head = `h${++seq}`
+      run.service.commitConversation('thread', head)
       return text
     }
     // Another process of the same user, while the turn runs and Claude Code has read its servers: it tries Claude Code's
@@ -584,26 +594,26 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(found(run.notices.join('\n'))).toEqual([])
   }, 120_000)
 
-  it.skipIf(!hasBinary)(`a token renewed on a running process: Claude Code reconnects with it, and the server's new tools are added but a tool it dropped is still offered${NO_BINARY}`, async () => {
-    // Why a change of access level or policy needs a new process (the next test): on the same process, Mousse's server
-    // listing other tools under the new token leaves the model offered one it no longer lists.
+  it.skipIf(!hasBinary)(`a token renewed on a running process: Claude Code reconnects with it, adds the server's new tools and withdraws a tool it dropped${NO_BINARY}`, async () => {
+    // On the same process, Mousse's server listing other tools under the new token: Claude Code announces the new tool
+    // and names the dropped one as no longer available (2.1.353; earlier ones kept offering it).
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] })
     expect(await personTurn(run, 'PLAN:first', TOKEN, { integrations: undefined })).toContain('done')
-    run.service.commitConversation('thread', '')
-    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { integrations: undefined })).toContain('done')
+    run.service.commitConversation('thread', 'h1')
+    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { integrations: undefined, headEntryId: 'h1' })).toContain('done')
     expect(run.started).toHaveLength(1)
     expect(run.mcp.calls.filter((call) => call.path === '/mcp' && call.method === 'tools/call').map((call) => call.credential)).toEqual(['first', 'second'])
     const second = run.anthropic.requests.filter((request) => request.plan === 'second')[0]!
-    expect(second.offered).toEqual(expect.arrayContaining(['mcp__mousse__gained', 'mcp__mousse__secret']))
+    expect(second.offered).toEqual(['mcp__mousse__gained', 'mcp__mousse__ping'])
   }, 120_000)
 
   it.skipIf(!hasBinary)(`an access-level change starts a new process, so the model is offered exactly the new level's tools${NO_BINARY}`, async () => {
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] })
     const level = (prompt: string, token: string, tools: string) => personTurn(run, prompt, token, { integrations: undefined, mcp: { url: `${run.mcp.url}/mcp`, token, tools } })
     expect(await level('PLAN:first', TOKEN, 'access:read')).toContain('done')
-    run.service.commitConversation('thread', '')
+    run.service.commitConversation('thread', 'h1')
     expect(run.anthropic.requests.find((request) => request.plan === 'first')!.offered).toEqual(['mcp__mousse__ping', 'mcp__mousse__secret'])
-    expect(await level('PLAN:second', TOKEN_2, 'access:manage')).toContain('done')
+    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { integrations: undefined, headEntryId: 'h1', mcp: { url: `${run.mcp.url}/mcp`, token: TOKEN_2, tools: 'access:manage' } })).toContain('done')
     expect(run.started).toHaveLength(2)
     for (const request of run.anthropic.requests.filter((request) => request.plan === 'second'))
       expect(request.offered).toEqual(['mcp__mousse__gained', 'mcp__mousse__ping'])
@@ -613,10 +623,10 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
   it.skipIf(!hasBinary)(`a resumed session: the new process resumes it with the servers, none on its command line or in its environment, and Claude Code's debug log holds none${NO_BINARY}`, async () => {
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }, { name: 'mcp__web__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] }, { debug: true })
     expect(await personTurn(run, 'PLAN:first', TOKEN)).toContain('done')
-    run.service.commitConversation('thread', '')
+    run.service.commitConversation('thread', 'h1')
     // Stop ends the live process; the next turn resumes Claude Code's session in a new one.
     expect(run.service.stopThread('thread')).toBe('stopped')
-    expect(await personTurn(run, 'PLAN:second', TOKEN_2)).toContain('done')
+    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { headEntryId: 'h1' })).toContain('done')
     expect(run.started).toHaveLength(2)
     expect(run.started[1]!.args.some((arg) => arg.startsWith('--resume'))).toBe(true)
     for (const process of run.started) clean(process)
@@ -627,30 +637,27 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(run.leftBehind()).toEqual([])
   }, 120_000)
 
-  it.skipIf(!hasBinary)(`a bot on a locked entry: only Mousse's own server, the grant gate sees its calls, and nothing is on the command line or in the environment${NO_BINARY}`, async () => {
+  it.skipIf(!hasBinary)(`a bot on the owner's entry: only Mousse's own server, the grant gate sees its calls, and nothing is on the command line or in the environment${NO_BINARY}`, async () => {
     const run = await rig({
       bot: [
         { name: 'ToolSearch', input: { query: 'select:mcp__mousse__ping,mcp__mousse__secret', max_results: 5 } },
         { name: 'mcp__mousse__ping', input: {} },
         { name: 'mcp__mousse__secret', input: {} }
       ]
-    }, { locked: true })
+    })
     const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation',
       permissions: { tools: ['read'], appTools: ['ping'], mcp: [], skills: [], workspace: { roots: [run.dirs.root], access: 'read', scratch: run.dirs.scratch } },
       waiting: () => false, counters: { charge: vi.fn(() => ({ ok: true as const, count: 1 })) as never },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
-    const pids: number[] = []
-    const locked: ClaudeLockedTurn = { authority, ledger: run.ledger, cwd: run.dirs.scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', onProcess: (pid) => pids.push(pid) }
+    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.' }
     // The bridge offered the MCP relay too: a bot's turn never attaches it.
     const text = await run.service.chat({
-      threadId: 'bot-thread', cwd: run.dirs.scratch, model: 'claude-sonnet-4-5', prompt: 'PLAN:bot', permissionMode: 'full', locked,
+      threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:bot', permissionMode: 'full', locked,
       mcp: { url: `${run.mcp.url}/mcp`, token: TOKEN, relay: { url: `${run.mcp.url}/relay`, revision: 'r1' } }, onText: () => undefined
     })
     expect(text).toContain('done')
-    // Mousse's own spawn ran it, and what it was started with holds no credential.
-    expect(pids).toHaveLength(1)
     expect(run.started).toHaveLength(1)
     clean(run.started[0]!)
     console.info(`[#358 evidence] bot: command line of the running process: ${run.started[0]!.commandLine}; variables at the spawn seam: ${Object.keys(run.started[0]!.env).sort().join(',')}`)
@@ -680,7 +687,7 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
     // The owner's entry where no sandbox is proven: the command runs outside any sandbox, as the owner allowed.
-    const locked: ClaudeLockedTurn = { authority, ownerEntry: true, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'open' }, temps: [], systemPrompt: 'You are a test bot.' }
+    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'open' }, temps: [], systemPrompt: 'You are a test bot.' }
     const text = await run.service.chat({ threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:shell', permissionMode: 'ask', locked, mcp: { url: `${run.mcp.url}/mcp`, token: TOKEN }, onText: () => undefined })
     expect(text).toContain('done')
     expect(run.started).toHaveLength(1)
@@ -729,7 +736,7 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
       waiting: () => false, counters: { charge: vi.fn(() => ({ ok: true as const, count: 1 })) as never },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
-    const locked: ClaudeLockedTurn = { authority, ownerEntry: true, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a test bot.' }
+    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a test bot.' }
     const text = await run.service.chat({ threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:reach', permissionMode: 'ask', locked, mcp: null, onText: () => undefined })
     expect(text).toContain('done')
     const said = run.anthropic.results('reach').join('\n')

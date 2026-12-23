@@ -7,6 +7,9 @@ import { useAppStore } from '../../../src/renderer/stores/appStore'
 import '../../../src/renderer/styles/app.css'
 import { setReplyPacing } from '../../../src/renderer/lib/replyPacingSetting'
 
+import { QueuedMessages } from '../../../src/renderer/components/QueuedMessages'
+import type { ThreadQueue } from '../../../src/renderer/hooks/useThreadQueue'
+
 // Streamed text shows as it arrives: the reply's line is read on the first frames.
 setReplyPacing(false)
 
@@ -37,7 +40,7 @@ function turn(thread: string, index: number): UIMessage[] {
 }
 
 /** A thread of `count` turns whose last turn is still running: its prompt and the start of its reply. */
-function thread(name: string, count: number, prompt?: string): UIMessage[] {
+function thread(name: string, count: number, prompt?: string, fromAgent = false): UIMessage[] {
   const finished = Array.from({ length: count - 1 }, (_, index) => turn(name, index)).flat()
   return [
     ...finished,
@@ -45,7 +48,7 @@ function thread(name: string, count: number, prompt?: string): UIMessage[] {
       id: `${name}-u-live`,
       role: 'user',
       parts: [{ type: 'text', text: prompt ?? 'Keep going' }],
-      ...(prompt && { metadata: { origin: { kind: 'agent', threadId: 'parent' } } }),
+      ...(fromAgent && { metadata: { origin: { kind: 'agent', threadId: 'parent' } } }),
     },
     { id: `${name}-a-live`, role: 'assistant', parts: [{ type: 'text', text: 'Working on it: live-reply-sentinel' }] },
   ] as UIMessage[]
@@ -75,17 +78,58 @@ function view() {
     if (node.textContent?.includes('live-reply-sentinel')) live = node.parentElement!.getBoundingClientRect().bottom - box.top
   }
   const promptFolded = [...container().querySelectorAll('button')].some((button) => button.textContent === 'Show full message')
-  return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded }
+  // An agent's prompt is one small row: its words are in the page, hidden until the row is opened.
+  const promptInNote = container().querySelector('.agent-message .subagent-notice-words')?.hasAttribute('hidden') === true
+  return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded, promptInNote }
 }
 
-function render(name: string, messages: UIMessage[], width: number, openingTurn?: { runId: string }) {
-  flushSync(() =>
-    root.render(
-      <div style={{ height: 760, width, display: 'flex', flexDirection: 'column' }}>
-        <MessageList key={name} messages={messages} status="streaming" threadId={name} openingTurn={openingTurn ?? null} />
-      </div>,
-    ),
+/** A queue holding one long message, as the composer queues a follow-up while the turn runs. */
+function queueOf(name: string): ThreadQueue {
+  const noop = () => {}
+  const later = async () => {}
+  return {
+    threadId: name,
+    items: [{
+      id: `${name}-queued`,
+      threadId: name,
+      content: 'A follow-up queued while the reply runs, long enough to wrap onto several lines. '.repeat(8),
+      enqueuedAt: new Date(0).toISOString(),
+      order: 0,
+      intent: 'normal',
+      state: 'pending',
+    }],
+    opening: null,
+    busyIds: {},
+    error: null,
+    clearError: noop,
+    notice: null,
+    clearNotice: noop,
+    draftMoved: false,
+    dismissDraftMoved: noop,
+    editDraft: null,
+    startEdit: noop,
+    updateEdit: noop,
+    closeEdit: noop,
+    hold: null,
+    steer: later,
+    beginComposerSteer: () => null,
+    endComposerSteer: noop,
+    steersOnTheWay: [],
+    sendingNext: new Set(),
+    remove: later,
+    reorder: later,
+    edit: async () => 'saved',
+  } as ThreadQueue
+}
+
+function render(name: string, messages: UIMessage[], width: number, openingTurn?: { runId: string }, strict = false, queue?: ThreadQueue) {
+  const list = (
+    <div style={{ height: 760, width, display: 'flex', flexDirection: 'column' }}>
+      <MessageList key={name} messages={messages} status="streaming" threadId={name} openingTurn={openingTurn ?? null} afterTurns={queue ? <QueuedMessages queue={queue} /> : undefined} />
+    </div>
   )
+  // Strict Mode runs each effect twice when a list mounts, as the app's development build does.
+  flushSync(() => root.render(strict ? <React.StrictMode>{list}</React.StrictMode> : list))
 }
 
 async function sampleFrames(frames: number) {
@@ -127,13 +171,29 @@ async function sampleFrames(frames: number) {
     render(name, whole.slice(live + 1 + 6), 900, run)
     return sampleFrames(frames)
   },
-  openSubagent: async () => {
-    const name = 'subagent'
+  // The main chat and a subagent panel both rewrap the running reply when their column widens.
+  resizeDuringReply: async (name: string, widths: number[], finalWidth: number, queued = false) => {
+    const paragraph = 'The reply wraps onto more lines while the side panel takes room beside the conversation. '.repeat(6)
+    const messages = thread(name, 3).map((message) =>
+      message.id === `${name}-a-live`
+        ? ({ ...message, parts: [{ type: 'text', text: `${Array.from({ length: 12 }, () => paragraph).join('\n\n')}\n\nWorking on it: live-reply-sentinel` }] } as UIMessage)
+        : message,
+    )
+    const queue = queued ? queueOf(name) : undefined
+    for (const width of widths) {
+      render(name, messages, width, undefined, false, queue)
+      for (let index = 0; index < 10; index++) await frame()
+    }
+    render(name, messages, finalWidth, undefined, false, queue)
+    return sampleFrames(20)
+  },
+  /** Opens a thread whose one prompt is long, before its messages arrive: the person's own, or a subagent's from its parent. */
+  openLongPrompt: async (name: string, fromAgent: boolean) => {
     render(name, [], 440)
     await frame()
     await frame()
     const prompt = 'Check how the running subagent transcript opens.\n'.repeat(80)
-    render(name, thread(name, 1, prompt), 440)
+    render(name, thread(name, 1, prompt, fromAgent), 440)
     return sampleFrames(8)
   },
   /**
@@ -187,6 +247,46 @@ async function sampleFrames(frames: number) {
     const plainShort = measureLast(`${plain}-u-0`)
 
     return { initial, afterMid, afterFull, plainShort }
+  },
+  /**
+   * Opens thread `name` with `count` turns (`loading`: empty first, as a thread whose transcript is still loading;
+   * `strict`: under Strict Mode),
+   * scrolls it up as the person does, switches to another thread and back, and samples every frame where the turn
+   * that was at the top of the view is.
+   */
+  reopenReading: async (name: string, count: number, loading = false, strict = false) => {
+    const messages = thread(name, count)
+    render(name, messages, 900, undefined, strict)
+    for (let index = 0; index < 4; index++) await frame()
+    const list = container()
+    list.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+    list.scrollTop = Math.round((list.scrollHeight - list.clientHeight) * 0.45)
+    for (let index = 0; index < 6; index++) await frame()
+    const box = list.getBoundingClientRect()
+    const turn = [...list.querySelectorAll<HTMLElement>('[data-turn-key]')].find((row) => row.getBoundingClientRect().bottom > box.top)!
+    const key = turn.dataset.turnKey!
+    const left = Math.round(turn.getBoundingClientRect().top - box.top)
+    render(`${name}-elsewhere`, thread(`${name}-elsewhere`, 10), 900, undefined, strict)
+    for (let index = 0; index < 4; index++) await frame()
+    const place = () => {
+      const view = container()
+      const row = view.querySelector<HTMLElement>(`[data-turn-key="${CSS.escape(key)}"]`)
+      return {
+        top: row ? Math.round(row.getBoundingClientRect().top - view.getBoundingClientRect().top) : null,
+        distEnd: Math.round(view.scrollHeight - view.scrollTop - view.clientHeight),
+      }
+    }
+    if (loading) {
+      render(name, [], 900, undefined, strict)
+      for (let index = 0; index < 3; index++) await frame()
+    }
+    render(name, messages, 900, undefined, strict)
+    const samples = [place()]
+    for (let index = 0; index < 30; index++) {
+      await frame()
+      samples.push(place())
+    }
+    return { left, windowed: container().dataset.windowed === 'true', samples }
   },
   errors: () => errors,
   unmount: () => root.unmount(),

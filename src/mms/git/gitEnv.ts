@@ -129,7 +129,7 @@ export function driversOffOf(listing: string): Array<[string, string]> {
 /**
  * Runs `work` so that no filter driver runs in any Git command Mousse starts within it ({@link driversOffAsync} for the
  * checkout at `folder`), unless `filters` allows them. What needs a file's exact bytes runs this way: a kept copy always
- * (`keptCopies.ts`), and everything in a checkout no driver may run in, such as a dispatch's (`verifiedCleanup.ts`).
+ * (`keptCopies.ts`), and everything in a checkout no driver may run in, such as a pull request's.
  * Git's form of a file, which an agent's restore writes and its proofs compare with, runs outside it.
  */
 export async function withDrivers<T>(filters: boolean, folder: string, work: () => Promise<T>): Promise<T> {

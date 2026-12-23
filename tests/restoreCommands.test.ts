@@ -14,7 +14,6 @@ import { keepCopy, keptCopyNotice } from '../src/mms/actions/keptCopies'
 import { legacyAbortRefAsync } from './support/legacyAbortRef'
 import { restoreCommandTemplate, restoreFileCommand, restoreStagedCommand } from '../src/mms/actions/restoreCommands'
 import { moveFilesAsync, preservedNotice, takeSnapshotAsync } from '../src/mms/actions/snapshots'
-import { keptAsideNotice } from '../src/mms/lifecycle/WorktreeRetirementService'
 import { pressed } from './support/userRequest'
 
 const WINDOWS = process.platform === 'win32'
@@ -386,17 +385,6 @@ describe('each notice\'s commands give back the exact bytes in the shells of thi
     const notice = preservedNotice(preserved, 24 * 60 * 60 * 1000)
     const commands = Object.fromEntries(preserved.paths.map((path) => [path, restoreFileCommand(preserved.ref, path)]))
     expect(notice).toContain(`Bring one back before then by running this in ${top}: ${preserved.paths.slice(0, 5).map((path) => commands[path]).join('; ')}, and the same way for the other ${preserved.paths.length - 5}.`)
-    expectRestored(top, commands, CONTENTS)
-  })
-
-  it('files a rebuild set aside: each one in backticks with its command', async () => {
-    const top = repo()
-    writeAll(top, CONTENTS)
-    const kept = await keepCopy({ owner: owner(), top, operationType: 'worktree-cleanup', action: 'Cleanup', paths: Object.keys(CONTENTS) })
-    const paths = Object.keys(CONTENTS)
-    const notice = keptAsideNotice({ worktreePath: top, keptAside: [{ ref: kept.ref, paths }] }, 24 * 60 * 60 * 1000)!
-    const commands = Object.fromEntries(paths.map((path) => [path, restoreFileCommand(kept.ref, path)]))
-    expect(notice.text).toContain(`running this in ${top}: ${paths.slice(0, 5).map((path) => `\`${commands[path]}\``).join('; ')}, and the same way for the other ${paths.length - 5} (listed under ${kept.ref})`)
     expectRestored(top, commands, CONTENTS)
   })
 

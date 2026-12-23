@@ -11,14 +11,20 @@ on:
       full-suite:
         type: boolean
         default: false
+      # The nightly runs these checks once per platform: linux (which covers the shared code) or windows.
+      # Empty runs both, as every other caller and event does. The Mac checks run where the Mac app is packaged.
+      platform:
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 # github.workflow is the caller's name when called, so a nightly run is never
-# cancelled by a push to master.
+# cancelled by a push to master. The nightly's calls each have a group of their own, or they
+# would cancel each other, and those of another nightly that runs at the same time.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ inputs.platform && format('{0}-{1}', github.run_id, inputs.platform) || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,6 +34,7 @@ env:
 jobs:
   workflow-tools:
     name: Workflow tools
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,10 +45,11 @@ jobs:
         with:
           node-version: '24.20.0'
           package-manager-cache: false
-      - run: node --test scripts/team-status.test.mjs scripts/team-cleanup.test.mjs scripts/release-version.test.mjs
+      - run: node --test scripts/team-status.test.mjs scripts/team-cleanup.test.mjs scripts/release-version.test.mjs scripts/nightly-release-assets.test.mjs
 
   static:
     name: Static checks
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -63,6 +71,7 @@ jobs:
 
   build:
     name: Build
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -74,7 +83,7 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm ci
-      - name: Build application, CLI, and browser worker
+      - name: Build application and CLI
         run: npm run build
 
   # PRs are gated on the relevant tests run locally (docs/team-workflow.md,
@@ -83,7 +92,7 @@ jobs:
   # runners so it finishes in about a fifth of the time.
   application:
     name: Full test suite
-    if: github.event_name == 'workflow_dispatch' || inputs.full-suite
+    if: (github.event_name == 'workflow_dispatch' || inputs.full-suite) && (!inputs.platform || inputs.platform == 'linux')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -100,9 +109,9 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm ci
-      - name: Build application, CLI, and browser worker
+      - name: Build application and CLI
         run: npm run build
-      - name: Install browser test prerequisites
+      - name: Install test prerequisites
         run: |
           # Ubuntu's mirrors fail now and then (a 503, a mirror mid-sync).
           # Try each apt step a few times before failing the job. --error-on=any makes apt-get update
@@ -117,7 +126,6 @@ jobs:
           }
           retry sudo apt-get update --error-on=any
           retry sudo apt-get install --yes --no-install-recommends xvfb xauth dbus-x11 unzip bubblewrap socat libnss3 libgbm1 libgtk-3-0t64 libasound2t64
-          node scripts/check-browser-worker-install.mjs
       - name: Configure Claude Code subprocess isolation
         run: |
           # Ubuntu 24.04 requires a per-program namespace permission. Keep the
@@ -125,15 +133,12 @@ jobs:
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile mousse-ci-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/mousse-ci-bwrap >/dev/null
           sudo apparmor_parser -r /etc/apparmor.d/mousse-ci-bwrap
           bwrap --unshare-user --unshare-pid --ro-bind / / --dev /dev --proc /proc -- /bin/true
-      - name: Configure Linux browser sandboxes
+      - name: Configure the Electron sandbox
         run: |
-          # Use Chromium's supported SUID helper, including for fixture copies of
-          # Chrome. Do not disable the runtime sandbox or host userns restrictions.
+          # Use Electron's supported SUID sandbox helper. Do not disable the
+          # runtime sandbox or host userns restrictions.
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-          sudo install -d -o root -g root -m 755 /opt/mousse-ci
-          sudo install -o root -g root -m 4755 .mousse-dev/browser-binaries/binaries/certified/chrome-linux64/chrome_sandbox /opt/mousse-ci/chrome-sandbox
-          echo 'CHROME_DEVEL_SANDBOX=/opt/mousse-ci/chrome-sandbox' >> "$GITHUB_ENV"
       - name: Run the full test suite with a real display
         env:
           # Release builds give a failed test two more tries: timing-sensitive process tests
@@ -144,14 +149,11 @@ jobs:
         run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- npm test -- --maxWorkers=2 --shard=${{ matrix.shard }}/5 $RETRY
 
   voice-engine:
-    # Read aloud's voice engine (native/voice-engine) ships in the Linux and macOS packages too;
+    # Read aloud's voice engine (native/voice-engine) ships in the Linux packages too;
     # this builds and tests it there so a broken build shows up before a nightly does.
-    name: Voice engine (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    name: Voice engine
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,11 +180,13 @@ jobs:
         working-directory: native/voice-engine
 
   macos:
-    # The checks whose code differs on macOS and has no other macOS run here: listing a bot's folder through its handle,
-    # and the real system clipboard.
-    name: macOS focused checks
+    # GitHub gives this repository only a few Macs at a time, so pull requests and pushes ask for none. The package job
+    # of a nightly or stable build runs these checks on the Mac it builds on; start this workflow by hand to run them
+    # for a branch that changes macOS code.
+    name: Mac checks
+    if: github.event_name == 'workflow_dispatch' && !inputs.platform
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,15 +195,25 @@ jobs:
         with:
           node-version: '24.20.0'
           cache: npm
-      # Only the test runner and Electron are needed: no native builds.
-      - run: npm ci --ignore-scripts
-      - run: node node_modules/electron/install.js
-      - run: npx vitest run tests/net/bridge/remote/botFolderListing.test.ts
-      # The real clipboard tests, one at a time (tests/test-lanes.json).
-      - run: npx vitest run --project clipboard
+      - run: npm ci
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/voice-engine/target
+          key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
+          restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
+      - run: node scripts/build-voice-engine.mjs --require
+      - uses: ./.github/actions/mac-checks
 
   windows:
     name: Windows focused checks
+    if: ${{ !inputs.platform || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -253,7 +267,6 @@ jobs:
           npx vitest run
           tests/bots/sandbox/commandRunner.test.ts
           tests/bots/botWatchers.test.ts
-          tests/browserWindowsSandboxPermissions.test.ts
           tests/cliWindowsConsoleTty.test.ts
           tests/gitSpawnWorker.test.ts
           tests/claudeSubscriptionProvider.test.ts
@@ -265,10 +278,11 @@ jobs:
           tests/net/ssh/knownHosts.test.ts
           tests/net/ssh/shellQuote.test.ts
           tests/platformWindowsPackageQualification.test.ts
-          tests/resourcePurgeWindows.test.ts
           tests/restoreCommands.test.ts
-          tests/selectiveWorktree.test.ts
+          tests/threadDbNonblocking.test.ts
+          tests/threadDbStore.test.ts
+          tests/threadDbWorker.test.ts
+          tests/threadSqliteStorage.test.ts
           tests/threadWorkspace.test.ts
           tests/threadWorktreeToggle.test.ts
           tests/worktreeCompletion.test.ts
-          tests/worktreeRetirement.test.ts

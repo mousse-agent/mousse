@@ -15,8 +15,8 @@ vi.mock('../../../src/mms/net/editor/sshConfig', async (importOriginal) => ({
 
 /**
  * Windows's own `ssh`, `sftp` and `scp` (Win32-OpenSSH) against the endpoint on a Windows owner, through the real
- * path an editor takes: ssh starts a ProxyCommand, the proxy asks the daemon for a tunnel, the tunnel crosses a
- * Mousse Net session, and the owner's endpoint answers with every session under the helper `sshd.exe`. Loopback
+ * path an editor takes: ssh starts a ProxyCommand, the proxy asks the daemon for a tunnel, the tunnel crosses the
+ * newer networking, and the owner's endpoint answers with every session under the helper `sshd.exe`. Loopback
  * only, a temporary home and a config of its own; nothing in `~/.ssh` is read. Runs on Windows with the helper
  * built.
  */

@@ -1,6 +1,6 @@
 import { ROUTED_KEY_RULE } from '../../shared/bridge/refDeclarations'
 import type { NodeId } from '../../shared/net'
-import { parseRef, threadRefLink, type ComputerId, type Ref } from '../../shared/ref'
+import { formatRef, isComputerId, isLocalId, parseRef, threadRefLink, type ComputerId, type Ref } from '../../shared/ref'
 import { threadLink } from '../../shared/threadLink'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -32,7 +32,7 @@ export interface ThreadRefPlaces {
 export interface ThreadRefProfile {
   readonly computer?: { id(): ComputerId | null }
   readonly net?: { runtime(): { identity: { self(): { node: string } | null | undefined } } }
-  readonly netEngine?: { computers(): Pick<EngineComputers, 'resolve' | 'computerOf' | 'notFound'> | undefined }
+  readonly netEngine?: { computers(): Pick<EngineComputers, 'resolve' | 'computerOf' | 'notFound' | 'pairingOf'> | undefined }
   readonly peers?: { online(pairing: NodeId): boolean }
 }
 
@@ -54,6 +54,17 @@ export function threadRefPlacesOf(profile: ThreadRefProfile, deletedHere?: (id: 
     online: (pairing) => profile.peers?.online(pairing) ?? false,
     ...(deletedHere ? { deletedHere } : {})
   }
+}
+
+/**
+ * What this computer calls the computer with the public id `computer` (`QualifyContext.placeOf`): `here`, its own pairing
+ * with it, null when it has none, and undefined when that can't be told (no public id, or networking has no storage open).
+ */
+export function placeOfComputer(profile: ThreadRefProfile, computer: string): string | null | undefined {
+  if (!isComputerId(computer)) return undefined
+  if (profile.computer?.id() === computer) return 'here'
+  const computers = profile.netEngine?.computers()
+  return computers ? (computers.pairingOf(computer) ?? null) : undefined
 }
 
 /** Where a reference opens, as the window names threads: its id here, or a failure and its sentence. */
@@ -105,6 +116,20 @@ export function agentThreadRefLink(places: ThreadRefPlaces, threadId: string, ot
     if (!computers || !others()?.some((node) => computers.computerOf(node as NodeId))) return undefined
   }
   return knownThreadRefLink(places, threadId)
+}
+
+/**
+ * What text sent to `target` (another computer, by this computer's pairing id) calls this computer's thread `threadId`,
+ * or undefined when no thread here has that id (`deletedHere`), so the text keeps it as written. A computer paired on the
+ * new networking names this one by an id of its own, so only the reference `cmp_<computer>:<thread>` opens there; one of
+ * the old networking knows this one by its node (`agentThreadRefLink` chooses the same way).
+ */
+export function outgoingThreadId(places: ThreadRefPlaces, target: string, threadId: string): string | undefined {
+  if (!isLocalId(threadId) || places.deletedHere?.(threadId)) return undefined
+  const computer = places.computers?.()?.computerOf(target as NodeId) ? places.self() : null
+  if (computer) return formatRef({ computer, id: threadId })
+  const node = places.selfNode?.()
+  return node ? qualifyId(node, threadId) : undefined
 }
 
 /** Where `ref` opens: here, through this computer's pairing with its computer, or the reason it can't. */

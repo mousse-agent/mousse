@@ -11,7 +11,7 @@ import { USAGE_AGENT_LABELS, type UsageAgentId, type UsageHistoryRequest, type U
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { SubscriptionUsagePage, USAGE_REFRESH_MS } = await import('../../src/renderer/components/SubscriptionUsagePage')
+const { SubscriptionUsagePage, SubscriptionUsageView } = await import('../../src/renderer/components/SubscriptionUsagePage')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 
@@ -139,5 +139,124 @@ describe('history across computers', () => {
     expect(projects).toContain('This device only')
     expect(projects).not.toContain('grok')
     expect(q('[data-testid="usage-history-sessions"]')!.textContent).not.toContain('Grok session')
+  })
+})
+
+describe('Limits tab behavior', () => {
+  const computers = (...entries: Array<[string, string]>) => useComputersStore.setState({
+    loaded: true, routed: true, devices: [],
+    byNode: Object.fromEntries(entries.map(([node, name]) => [node, { node, name, online: true } as never]))
+  })
+
+  it('re-polls a remote target reading its limits with 3s → 6s → 12s backoff (cap 3) and clears timers on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      localStorage.setItem('mousse.usage.tab', 'limits')
+      computers(['nod_laptop', 'Laptop'])
+      let calls = 0
+      platformRequest.mockImplementation(async (method: string) => {
+        if (method === 'bridge.hub.usageLimits') {
+          calls += 1
+          return { version: 1, now: '2026-12-13T10:00:00.000Z', providers: [{ id: 'codex', label: 'Codex', state: 'reading', accounts: [] }] }
+        }
+        throw Object.assign(new Error('no'), { code: 'method_not_found' })
+      })
+      const flushAsync = async () => {
+        for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve() })
+      }
+      host = document.createElement('div')
+      document.body.append(host)
+      root = createRoot(host)
+      await act(async () => { root!.render(createElement(SubscriptionUsagePage, { onClose: () => {} })) })
+      await flushAsync()
+      expect(calls).toBe(1)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_999) })
+      expect(calls).toBe(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      await flushAsync()
+      expect(calls).toBe(2)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_999) })
+      expect(calls).toBe(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      await flushAsync()
+      expect(calls).toBe(3)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(11_999) })
+      expect(calls).toBe(3)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      await flushAsync()
+      expect(calls).toBe(4)
+
+      // Capped at 3 retries per cycle (1 initial + 3 retries = 4 total).
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      await flushAsync()
+      expect(calls).toBe(4)
+
+      // Resets retry budget when a subsequent cycle clears the reading state.
+      platformRequest.mockImplementation(async (method: string) => {
+        if (method === 'bridge.hub.usageLimits') {
+          calls += 1
+          return laptopLimits
+        }
+        throw Object.assign(new Error('no'), { code: 'method_not_found' })
+      })
+      await act(async () => { await vi.advanceTimersByTimeAsync(240_000) })
+      await flushAsync()
+      expect(calls).toBe(5)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('omits local model servers, shows expired resets as unknown, renders staleReason, and collapses Limit trends at 3+ cards', () => {
+    const now = Date.parse('2026-12-13T12:00:00Z')
+    const list: ProviderUsage[] = [
+      { id: 'ollama', label: 'Ollama', status: 'unavailable', problem: 'local', windows: [] },
+      {
+        id: 'codex', label: 'Codex', status: 'available', staleReason: 'other_account',
+        readAt: '2026-12-13T11:30:00Z',
+        windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 40, resetsAt: '2026-12-13T11:50:00Z' }]
+      },
+      { id: 'claude-subscription', label: 'Claude', status: 'available', proxy: { address: '127.0.0.1:8317', key: 'saved' }, windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 80 }] },
+      { id: 'gemini', label: 'Gemini', status: 'available', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 60 }] }
+    ]
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    act(() => {
+      root!.render(createElement(SubscriptionUsageView, {
+        usage: { providers: list, fetchedAt: '2026-12-13T12:00:00Z' },
+        loading: false,
+        failed: false,
+        now,
+        onRefresh: () => {},
+        onManage: () => {},
+        history: createElement('div', null, 'History'),
+        limitTrends: createElement('div', { 'data-testid': 'trends-body' }, 'Trends'),
+        tab: 'limits'
+      }))
+    })
+    expect(host.textContent).not.toContain('Ollama')
+    expect(q('[data-testid="usage-section-usage-other"]')).toBeNull()
+    expect(q('[data-testid="usage-section-usage-attention"]')).toBeNull()
+
+    const expired = q('[data-testid="usage-window"]')!
+    expect(expired.getAttribute('data-remaining')).toBe('unknown')
+    expect(expired.textContent).toContain('Unknown · reset passed')
+    expect(expired.textContent).not.toContain('100%')
+
+    expect(q('[data-testid="usage-stale-reason"]')?.textContent).toBe('Codex CLI is signed in to another account')
+
+    const trendsSection = q('[data-testid="usage-section-usage-trends"]')!
+    expect(trendsSection.getAttribute('data-open')).toBe('false')
+    expect(q('[data-testid="trends-body"]')).toBeNull()
+
+    // Explicit toggle opens and persists the choice.
+    act(() => trendsSection.querySelector<HTMLButtonElement>('button')!.click())
+    expect(trendsSection.getAttribute('data-open')).toBe('true')
+    expect(q('[data-testid="trends-body"]')).not.toBeNull()
+    expect(localStorage.getItem('mousse.usage.section.trends')).toBe('open')
   })
 })

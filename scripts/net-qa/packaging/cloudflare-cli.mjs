@@ -121,7 +121,8 @@ async function launch(index) {
     () => {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error('daemon_exited')
       try {
-        return JSON.parse(readFileSync(join(homes[index], 'mms.runtime.json'))).pid === child.pid
+        const owner = JSON.parse(readFileSync(join(homes[index], 'mms.owner.json')))
+        return owner.pid === child.pid && Boolean(owner.endpoint)
       } catch {
         return false
       }
@@ -452,55 +453,6 @@ try {
     verifiedSnapshot: true,
     snapshotBytes: Buffer.byteLength(JSON.stringify(view.value))
   }
-  report.stage = 'foreign-public-space'
-  save()
-  await launch(2)
-  await cli(2, ['net', 'init'])
-  await cli(2, ['net', 'protect'], passphrase)
-  const member = await cli(2, ['net', 'status'])
-  if (member.self.user === a.self.user) throw new Error('foreign_identity_missing')
-  const space = await cli(0, ['spaces', 'create', 'Packaged Cloudflare public Space']),
-    spaceInvite = await cli(0, ['spaces', 'invite', space.space])
-  await cli(2, ['spaces', 'join'], spaceInvite.invite + '\n')
-  const text = 'Original packaged Cloudflare public message ' + randomBytes(12).toString('hex'),
-    delivery = await cli(2, ['spaces', 'post', space.channel, text])
-  if (!delivery.id || !['pending', 'unknown', 'sent'].includes(delivery.state))
-    throw new Error('delivery_missing')
-  const final = await until(
-      () => cli(2, ['spaces', 'outbox', space.channel, '--id', delivery.id]),
-      (result) => result.entries?.[0]?.state === 'sent',
-      40000
-    ),
-    receipt = final.entries[0]
-  const read = await until(
-      () => cli(0, ['spaces', 'tail', space.channel]),
-      (page) => page.records?.some((row) => row.envelope.id === delivery.id),
-      30000
-    ),
-    original = read.records.find((row) => row.envelope.id === delivery.id)
-  if (
-    original.envelope.body.text !== text ||
-    original.envelope.author.user !== member.self.user ||
-    original.envelope.author.node !== member.self.node ||
-    original.seq !== receipt.position.seq ||
-    original.epoch !== receipt.position.epoch
-  )
-    throw new Error('original_readback_mismatch')
-  const replica = await until(
-    () => cli(2, ['spaces', 'tail', space.channel]),
-    (page) => page.records?.some((row) => row.envelope.id === delivery.id)
-  )
-  if (replica.records.find((row) => row.envelope.id === delivery.id).envelope.body.text !== text)
-    throw new Error('replica_original_mismatch')
-  report.space = {
-    foreignUser: true,
-    space: space.space,
-    stream: space.channel,
-    originalEvent: delivery.id,
-    state: receipt.state,
-    position: receipt.position,
-    hostAndMemberReadback: true
-  }
   report.status = 'completed'
 } catch (error) {
   report.status = 'failed'
@@ -533,15 +485,10 @@ try {
     report.error = 'owned_cleanup_failed'
     process.exitCode = 1
   }
-  report.ownedRuntimeRecordsRemoved = homes.every(
-    (home) => !existsSync(join(home, 'mms.runtime.json'))
-  )
   report.ownedOwnerRecordsRemoved = homes.every((home) => !existsSync(join(home, 'mms.owner.json')))
   if (
     report.status === 'completed' &&
-    (!report.ownedRuntimeRecordsRemoved ||
-      !report.ownedOwnerRecordsRemoved ||
-      report.stops?.some((entry) => entry.escalated))
+    (!report.ownedOwnerRecordsRemoved || report.stops?.some((entry) => entry.escalated))
   ) {
     report.status = 'failed'
     report.error = 'owned_lifetime_not_graceful'

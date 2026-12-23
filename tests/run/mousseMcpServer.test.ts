@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppToolTurns, ToolRegistry, type McpTurnBinding } from '../../src/mms/run/mcp/appTools'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import type { Socket } from 'node:net'
-import { BOUNDARY_NOTICE_HEADER, MCP_ERROR_CODES, MousseMcpServer, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
+import { BOUNDARY_NOTICE_HEADER, COMPACT_TOOLS_LIST_BUDGET_BYTES, MCP_ERROR_CODES, MousseMcpServer, compactListedTools, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
 import { runStdioBridge } from '../../src/mms/run/mcp/stdioBridge'
 import { PassThrough } from 'node:stream'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
@@ -316,6 +316,124 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
       await server!.stop()
       await surviving
       expect(reasons.get('thread-b')).toBe('The Mousse MCP server stopped')
+    })
+  })
+
+  describe('Antigravity budgeted schema rendering', () => {
+    type ListedProperty = { type?: unknown; enum?: unknown[]; anyOf?: unknown[]; description?: string }
+    type ListedEntry = {
+      name: string
+      description: string
+      inputSchema: { type: 'object'; properties?: Record<string, ListedProperty>; required?: string[] }
+    }
+    const findTool = (tools: ListedEntry[], name: string): ListedEntry => {
+      const found = tools.find((tool) => tool.name === name)
+      expect(found, `expected tool ${name}`).toBeDefined()
+      return found!
+    }
+    const payloadBytes = (tools: ListedEntry[]) => Buffer.byteLength(JSON.stringify({ tools }), 'utf8')
+
+    it('keeps tools/list within the 64 KiB budget while preserving essential constraints and combined workspace enum', async () => {
+      const { server, fx, run, bearer, turns } = await setup()
+      const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }
+
+      const codex = bearer({ instanceId: 'codex', generation: 'codex|default|0|0' })
+      const codexTools = (await rpc(server.url, codex.token, list)).body.result.tools as ListedEntry[]
+
+      fx.engine.markTerminal(run.runId, 'completed')
+      const next = await fx.runningRun('thread-a')
+      turns.register(appTurn({ threadId: 'thread-a', runId: next.runId }))
+      const antigravity = bearer({ instanceId: 'antigravity', runId: next.runId, generation: 'antigravity|default|0|0' })
+      const agyTools = (await rpc(server.url, antigravity.token, list)).body.result.tools as ListedEntry[]
+
+      const codexBytes = payloadBytes(codexTools)
+      const agyBytes = payloadBytes(agyTools)
+      expect(agyBytes).toBeLessThanOrEqual(COMPACT_TOOLS_LIST_BUDGET_BYTES)
+      expect(agyTools.map((tool) => tool.name)).toEqual(codexTools.map((tool) => tool.name))
+      if (codexBytes > COMPACT_TOOLS_LIST_BUDGET_BYTES) {
+        expect(agyBytes).toBeLessThan(codexBytes)
+        expect(findTool(agyTools, 'thread_send').inputSchema.properties?.clientRequestId?.description).toBeUndefined()
+      }
+
+      // Exercise compaction directly on the real catalogue even if the fixture alone sits under 64 KiB.
+      const compacted = compactListedTools(codexTools, codexBytes - 1) as ListedEntry[]
+      expect(payloadBytes(compacted)).toBeLessThan(codexBytes)
+      expect(findTool(compacted, 'thread_send').inputSchema.properties?.clientRequestId?.description).toBeUndefined()
+
+      for (const listed of [codexTools, agyTools, compacted]) {
+        const workspace = findTool(listed, 'thread_create').inputSchema.properties?.workspace
+        expect(workspace?.type).toBe('string')
+        expect(workspace?.anyOf).toBeUndefined()
+        expect(workspace?.enum).toEqual(expect.arrayContaining(['isolated', 'shared', 'project', 'new_worktree']))
+        expect(workspace?.description).toContain('isolated')
+        expect(workspace?.description).toContain('shared')
+        expect(workspace?.description).toContain('project')
+        expect(workspace?.description).toContain('new_worktree')
+
+        // Essential field rules previously deleted by the 50-char cap remain intact.
+        expect(findTool(listed, 'thread_read').inputSchema.properties?.view?.description).toMatch(/delegations/i)
+        expect(findTool(listed, 'thread_list').inputSchema.properties?.cursor?.description).toMatch(/nextCursor/)
+        expect(findTool(listed, 'thread_send').inputSchema.properties?.runId?.description).toMatch(/active run/i)
+        expect(findTool(listed, 'thread_wait').inputSchema.properties?.runId?.description).toMatch(/active run/i)
+        expect(findTool(listed, 'question_ask').inputSchema.properties?.wait?.description).toMatch(/false:/i)
+      }
+    })
+
+    it('steps down budgets by shedding tool and non-essential prose before essential constraints, without dropping tools', () => {
+      const synthetic = [
+        {
+          name: 'sample_read',
+          description: 'Read a sample resource with lots of verbose narrative prose. '.repeat(12),
+          inputSchema: {
+            type: 'object',
+            required: ['mode'],
+            properties: {
+              mode: { anyOf: [{ type: 'string', const: 'fast' }, { type: 'string', const: 'full' }], description: 'Choose fast or full.' },
+              view: { type: 'string', enum: ['summary', 'events', 'delegations'], description: 'Defaults to events. delegations: work delegated by your thread.' },
+              cursor: { type: 'string', description: 'nextCursor of the page before, from the same thread and arguments.' },
+              runId: { type: 'string', description: 'The running run to join or wait on; active run when omitted.' },
+              wait: { type: 'boolean', description: 'true (default): wait for answers. false: ask and keep working.' },
+              extraNote: { type: 'string', description: 'Verbose non-essential commentary that should be shed before essential field rules. '.repeat(4) },
+              clientRequestId: { type: 'string', description: 'Reuse only to retry the same call.' }
+            }
+          }
+        },
+        {
+          name: 'sample_other',
+          description: 'Another tool with verbose top-level narrative text. '.repeat(12),
+          inputSchema: {
+            type: 'object',
+            properties: {
+              fluff: { type: 'string', description: 'More non-essential prose that should trim before essential constraints. '.repeat(4) }
+            }
+          }
+        }
+      ]
+
+      const full = compactListedTools(synthetic, 100_000) as ListedEntry[]
+      expect(full[0].inputSchema.properties?.extraNote?.description).toContain('Verbose non-essential')
+      expect(full[0].inputSchema.properties?.clientRequestId?.description).toContain('retry the same call')
+
+      // Budget 950 sits between the 100/180/48 profile (1172 bytes) and the 72/160/0 profile (922 bytes),
+      // so non-essential prose drops before essential constraints are touched.
+      const tightBudget = 950
+      const tight = compactListedTools(synthetic, tightBudget) as ListedEntry[]
+      expect(payloadBytes(tight)).toBeLessThanOrEqual(tightBudget)
+      expect(tight.map((tool) => tool.name)).toEqual(['sample_read', 'sample_other'])
+      expect(tight[0].inputSchema.properties?.mode).toMatchObject({ type: 'string', enum: ['fast', 'full'] })
+      expect(tight[0].inputSchema.properties?.mode?.anyOf).toBeUndefined()
+      expect(tight[0].inputSchema.properties?.clientRequestId?.description).toBeUndefined()
+      expect(tight[0].inputSchema.properties?.extraNote?.description).toBeUndefined()
+      expect(tight[0].inputSchema.properties?.view?.description).toMatch(/delegations/i)
+      expect(tight[0].inputSchema.properties?.cursor?.description).toMatch(/nextCursor/)
+      expect(tight[0].inputSchema.properties?.runId?.description).toMatch(/active run/i)
+      expect(tight[0].inputSchema.properties?.wait?.description).toMatch(/false:/i)
+
+      // Even an impossible budget keeps every tool and its structural schema intact.
+      const minimal = compactListedTools(synthetic, 1) as ListedEntry[]
+      expect(minimal.map((tool) => tool.name)).toEqual(['sample_read', 'sample_other'])
+      expect(minimal[0].inputSchema.required).toEqual(['mode'])
+      expect(minimal[0].inputSchema.properties?.mode).toMatchObject({ type: 'string', enum: ['fast', 'full'] })
     })
   })
 })

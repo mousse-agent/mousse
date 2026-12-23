@@ -1,8 +1,8 @@
 /**
- * Owner check `phase1a.private-streams`: one owner paired with two callers. The first caller opens a thread view,
- * a terminal, a durable answer sent as an artifact and a staged value on the owner. The second caller requests
- * those streams and blobs and attempts to write to the first caller’s staged value. Every request is refused,
- * before and after the first caller is removed.
+ * Owner check `phase1a.private-streams`: one owner paired with two callers. The first caller follows a thread and a
+ * terminal, has a durable answer sent as an artifact and a staged value on the owner. The second caller, which the owner
+ * lets view threads and not use terminals, asks for the terminal, the artifact's blob and the staged value of the first,
+ * and for a thread the owner keeps to itself. Every request is refused, before and after the first caller is removed.
  *
  * `scripts/net-engine-check.mjs phase1a.private-streams` runs it and prints the marker. With `--route relay`
  * (three links in `MOUSSE_RELAY_TEST_LINKS`), the pairings are set up direct and every connection after setup
@@ -10,8 +10,11 @@
  */
 import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { newId, type BlobId, type NodeId, type StreamDescriptor, type StreamId } from '../../../src/shared/net'
+import type { LiveSubject } from '../../../src/shared/bridge/live'
+import { newId, type BlobId, type NodeId, type StreamId } from '../../../src/shared/net'
+import { parseQualifiedId } from '../../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'
+import { readView } from '../watchedView'
 import { codeOf, eventually, Fabric, refused, step, type Computer, type Crossed } from './harness'
 
 describe('phase1a.private-streams', () => {
@@ -20,7 +23,7 @@ describe('phase1a.private-streams', () => {
   let firstOnOwner: NodeId, ownerOnFirst: NodeId, ownerOnSecond: NodeId
   /** What the first caller opened on the owner, as the fake network saw it cross. */
   const opened = {
-    streams: new Set<StreamId>(),
+    views: [] as LiveSubject[],
     blobs: [] as Array<{ stream: StreamId; blob: BlobId }>,
     stage: '',
     bytes: Buffer.from(JSON.stringify('staged content'))
@@ -43,6 +46,8 @@ describe('phase1a.private-streams', () => {
 
   const fromFirst = (row: Crossed) => row.from === first.endpoint
   const fromOwner = (row: Crossed) => row.from === owner.endpoint
+  const terminal = () => opened.views.find((view) => view.kind === 'terminal')!
+  const thread = () => opened.views.find((view) => view.kind === 'thread')!
 
   it('the first caller opens a thread, a terminal, an artifact answer and a staged write', async () => {
     const node = ownerOnFirst
@@ -68,65 +73,31 @@ describe('phase1a.private-streams', () => {
     expect(staged.ok).toBe(true)
     opened.stage = staged.result.items[0].stage
     await eventually(() => {
-      opened.streams.clear()
+      opened.views.length = 0
       opened.blobs.length = 0
       for (const row of fabric.crossed.slice(from)) {
         const h = row.header as Record<string, any>
-        if (fromFirst(row) && row.label === 'mousse.sub' && h.t === 'subscribe') opened.streams.add(h.stream)
-        if (fromOwner(row) && row.label === 'mousse.rpc' && h.t === 'result' && h.result?.kind === 'bridge.artifact.result.v1') {
-          const result = h.result as { descriptor: StreamDescriptor; artifact: { stream: StreamId; blob: BlobId } }
-          opened.streams.add(result.descriptor.id)
-          opened.blobs.push({ stream: result.artifact.stream, blob: result.artifact.blob })
-        }
+        if (fromFirst(row) && row.label === 'mousse.sub' && h.t === 'view')
+          opened.views.push({ kind: h.kind, ...(h.threadId ? { threadId: h.threadId } : {}), ...(h.ptyId ? { ptyId: h.ptyId } : {}) })
+        if (fromOwner(row) && row.label === 'mousse.rpc' && h.t === 'result' && h.result?.kind === 'bridge.artifact.result.v1')
+          opened.blobs.push({ stream: h.result.artifact.stream, blob: h.result.artifact.blob })
       }
       expect(opened.blobs.length).toBeGreaterThan(0)
+      expect(terminal()?.ptyId).toBeTruthy()
+      expect(thread()?.threadId).toBe(parseQualifiedId(threadId)?.id ?? threadId)
     })
-    expect(opened.streams.size).toBeGreaterThanOrEqual(3)
   }, 120_000)
 
-  /** The second caller stores the stream on its side and binds it to its own pairing, then asks for it. */
-  function adopt(stream: StreamId): void {
-    const store = second.mms.bridge.threads.store
-    if (!store.getStream(stream)) {
-      const descriptor = owner.mms.bridge.threads.store.getStream(stream)
-      expect(descriptor).toBeTruthy()
-      store.createStream({ ...descriptor!, authority: ownerOnSecond }, 1)
-    }
-    second.mms.netEngine.bind(stream, ownerOnSecond)
-  }
-
-  function read(stream: StreamId): Promise<void> {
-    adopt(stream)
-    const client = second.mms.netEngine.client(ownerOnSecond)
-    return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('no answer')), 20_000)
-      const done = (error?: Error) => {
-        clearTimeout(timer)
-        subscription.close()
-        error ? reject(error) : resolve()
-      }
-      const subscription = client.subscribe(stream, {
-        onRecord: () => done(),
-        onCaughtUp: () => done(),
-        onSnapshotInstalled: () => done(),
-        onError: (code) => done(Object.assign(new Error(code), { code }))
-      })
-    })
-  }
-
-  /** Refused by the owner (not a timeout, nor this side's own checks). */
-  async function ownerRefused(reason: string, work: () => Promise<unknown>): Promise<void> {
-    const error = await refused(reason, work)
-    expect(['forbidden', 'policy_denied']).toContain(codeOf(error))
+  /** Refused by the owner with one of `codes` (not a timeout, nor this side's own checks). */
+  async function ownerRefused(reason: string, codes: string[], work: () => Promise<unknown>): Promise<void> {
+    expect(codes).toContain(codeOf(await refused(reason, work)))
   }
 
   async function nothingServed(): Promise<void> {
     const client = () => second.mms.netEngine.client(ownerOnSecond)
-    for (const stream of opened.streams) await ownerRefused('foreign_read', () => read(stream))
-    for (const { stream, blob } of opened.blobs) {
-      adopt(stream)
-      await ownerRefused('foreign_read', () => client().getBlob(stream, blob))
-    }
+    await ownerRefused('foreign_read', ['terminal_off'], () => readView(client(), terminal()))
+    for (const { stream, blob } of opened.blobs)
+      await ownerRefused('foreign_read', ['forbidden', 'policy_denied'], () => client().getBlob(stream, blob))
     const error = await refused('foreign_write', () => client().putStaged(opened.stage, 0, opened.bytes))
     expect(error).toMatchObject({ code: 'conflict', details: { reason: 'stage_not_found' } })
   }
@@ -135,6 +106,22 @@ describe('phase1a.private-streams', () => {
     await nothingServed()
     const client = first.mms.netEngine.client(ownerOnFirst)
     await expect(client.putStaged(opened.stage, 0, opened.bytes)).resolves.toBe(opened.bytes.length)
+  }, 120_000)
+
+  it('neither caller reads a thread the owner keeps to itself, nor another terminal through a thread it may read', async () => {
+    const kept = owner.mms.threads.createThread('Kept here', undefined, undefined, { started: true, localOnly: true })
+    for (const [caller, node] of [[first, ownerOnFirst], [second, ownerOnSecond]] as const)
+      await ownerRefused('foreign_read', ['stream_unknown'], () =>
+        readView(caller.mms.netEngine.client(node), { kind: 'thread', threadId: kept.id })
+      )
+    const other = owner.mms.threads.createThread('Another', undefined, undefined, { started: true })
+    await ownerRefused('foreign_read', ['stream_unknown'], () =>
+      readView(first.mms.netEngine.client(ownerOnFirst), { ...terminal(), threadId: other.id })
+    )
+    // The control: a thread both may read is read.
+    await expect(readView(second.mms.netEngine.client(ownerOnSecond), thread())).resolves.toMatchObject({
+      thread: { id: thread().threadId }
+    })
   }, 120_000)
 
   it('nor after the first caller is removed', async () => {

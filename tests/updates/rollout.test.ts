@@ -9,7 +9,7 @@
  *   one offline, one too old to say its version, a machine this computer installed over SSH;
  * - when: all ready, one still downloading at the prepare deadline, the person cancelling before or after confirming;
  * - what goes wrong: a lost install reply, a computer gone past the reconnect deadline and back later, this computer's
- *   own install not taking, the service restarting before or after the person confirmed;
+ *   own install not taking, the service restarting before or after the person confirmed, or during a retry;
  * - later: retry of a failed row (version asked first, access asked again), an offline computer that comes back.
  */
 import { describe, expect, it } from 'vitest'
@@ -132,7 +132,7 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
         answer = box.hub.prepare(from, params.version!, params.rollout)
         break
       case 'status':
-        answer = box.hub.status('me', params.job!)
+        answer = box.hub.status(params.job!)
         break
       case 'install':
         answer = box.hub.install('me', params.job!, params.runningTurns ?? 0)
@@ -454,7 +454,7 @@ describe('stopping and restarting', () => {
     const fresh = w.restart()
     await fresh.view()
     await w.until(() => w.saved() === null, 'dropped')
-    expect(w.boxes.get('laptop')!.hub.status('me', job).phase).toBe('cancelled')
+    expect(w.boxes.get('laptop')!.hub.status(job).phase).toBe('cancelled')
   })
 
   it('a service that restarts after the person confirmed carries on from the saved rollout', async () => {
@@ -468,6 +468,42 @@ describe('stopping and restarting', () => {
     await w.until(() => w.saved()!.step === 'done', 'done')
     expect(w.saved()!.rows.map((row) => row.phase)).toEqual(['updated', 'updated'])
     expect([...w.boxes.values()].map((box) => box.installs)).toEqual([1, 1])
+  })
+
+  it('a service that restarts while a retried computer downloads carries that retry on', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'away', online: false }] })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+
+    const away = w.boxes.get('away')!
+    Object.assign(away, { online: true, slow: true })
+    w.rollouts.retry('away')
+    await w.until(() => w.row('away')?.phase === 'downloading' && !!w.row('away')?.job, 'away downloads')
+    const fresh = w.restart()
+    await w.sleep(LIMITS.pollMs)
+    // The stopped service leaves the download to the next one.
+    expect(w.row('away')?.phase).toBe('downloading')
+    away.slow = false
+    await fresh.view()
+    await w.until(() => w.saved()!.step === 'done', 'done after the restart')
+    expect(w.row('away')?.phase).toBe('updated')
+    expect(away.installs).toBe(1)
+  })
+
+  it('a service that restarts while a retried computer never finishes its download ends that retry', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'away', online: false }] })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+    const away = w.boxes.get('away')!
+    Object.assign(away, { online: true, slow: true })
+    w.rollouts.retry('away')
+    await w.until(() => w.row('away')?.phase === 'downloading' && !!w.row('away')?.job, 'away downloads')
+    await w.restart().view()
+    await w.until(() => w.saved()!.step === 'done', 'done after the restart')
+    expect(w.row('away')).toMatchObject({ phase: 'failed', error: "Didn't download in time" })
+    expect(away.installs).toBe(0)
   })
 })
 
@@ -513,5 +549,254 @@ describe('no update without a new click', () => {
     w.rollouts.retry('away')
     await w.until(() => w.row('away')?.phase === 'updated', 'away updated')
     expect(away.installs).toBe(1)
+  })
+})
+
+/**
+ * Two computers that use each other, each with its own service, app and rollout. Inputs listed:
+ * - who starts first, and a few seconds later the other (the first still downloads, or already installs);
+ * - what the first installs: the same version, a newer one, an older one;
+ * - how it ends there: installed, cancelled there, back on the old version, never back;
+ * - what the first knew of the second when it started: connected, connecting, offline, paired one way.
+ */
+type Side = 'a' | 'b'
+const OTHER: Record<Side, Side> = { a: 'b', b: 'a' }
+
+function two(opts: { downloadMs?: Partial<Record<Side, number>>; restartMs?: number } = {}) {
+  let now = 1_000_000
+  let ids = 0
+  const sleepers: Array<{ at: number; wake: () => void }> = []
+  const make = (name: Side) => {
+    const store = { value: null as unknown, read: () => store.value, write: (value: unknown) => void (store.value = value ? JSON.parse(JSON.stringify(value)) : null) }
+    return {
+      name, store, version: '1.2.0', up: true, installs: [] as string[], asks: 0, cancelled: 0, seen: '1.2.0', failsInstall: false, staysAway: false,
+      /** How the other computer is listed here while it is up. */
+      lists: {} as Partial<RolloutPeer>, job: '', downloadedAt: 0, backAt: 0, next: '',
+      hub: undefined as unknown as RemoteUpdates, rollouts: undefined as unknown as UpdateRollouts
+    }
+  }
+  const sides = { a: make('a'), b: make('b') }
+  const boot = (name: Side) => {
+    const side = sides[name]
+    const other = sides[OTHER[name]]
+    side.up = true
+    side.hub = new RemoteUpdates({ now: () => now, limits: LIMITS, newId: () => `job-${++ids}` })
+    side.hub.attach('app')
+    side.rollouts = new UpdateRollouts({
+      store: side.store,
+      peers: async () => [{
+        node: other.name, name: other.name, kind: 'computer', self: false, revoked: false, state: other.up ? 'open' : 'closed', version: side.seen,
+        update: { channel: 'stable', self: true, ...(other.up ? { requests: true as const } : {}) }, ...side.lists
+      }],
+      sshRecords: async () => [],
+      ask: async (params) => {
+        if (!other.up) throw new NetError('peer_offline')
+        const from = { node: name, name, stillAllowed: () => true }
+        switch (params.step) {
+          case 'version': return { version: other.version, update: { channel: 'stable', self: true, requests: true } }
+          case 'prepare':
+            other.asks++
+            return other.hub.prepare(from, params.version!, params.rollout)
+          case 'status': return other.hub.status(params.job!)
+          case 'install': return other.hub.install(name, params.job!, params.runningTurns ?? 0)
+          case 'cancel':
+            other.cancelled++
+            return other.hub.cancel(name, params.job!)
+          default: throw new NetError('bad_request')
+        }
+      },
+      sshUpdate: async () => { throw new Error('no SSH here') },
+      hub: side.hub,
+      selfName: () => name,
+      version: () => side.version,
+      changed: () => undefined,
+      limits: LIMITS,
+      now: () => now,
+      sleep: (ms) => new Promise<void>((wake) => sleepers.push({ at: now + ms, wake })),
+      newId: () => `rollout-${++ids}`
+    })
+  }
+  boot('a')
+  boot('b')
+  const runApp = (name: Side) => {
+    const side = sides[name]
+    if (!side.up) {
+      if (side.staysAway || now < side.backAt) return
+      if (!side.failsInstall) side.version = side.next
+      boot(name)
+      // A window reads its rollout once when it opens.
+      void side.rollouts.view()
+      return
+    }
+    const job = side.hub.current()
+    if (!job) return
+    if (job.id !== side.job) Object.assign(side, { job: job.id, downloadedAt: now + (opts.downloadMs?.[name] ?? 8_000) })
+    if (job.phase === 'preparing' && now >= side.downloadedAt) side.hub.progress('app', job.id, { phase: 'ready' })
+    if ((job.phase === 'countdown' || job.phase === 'waiting') && side.hub.begin('app', job.id).go === true) {
+      side.installs.push(job.version)
+      side.rollouts.stop()
+      Object.assign(side, { up: false, next: job.version, backAt: now + (opts.restartMs ?? 5_000) })
+    }
+  }
+  const tick = async (ms = 1_000) => {
+    now += ms
+    runApp('a')
+    runApp('b')
+    for (const sleeper of sleepers.filter(({ at }) => at <= now)) {
+      sleepers.splice(sleepers.indexOf(sleeper), 1)
+      sleeper.wake()
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+    // Connected again, each hears the other's version, and a window reads its rollout once for that.
+    for (const side of [sides.a, sides.b]) {
+      const other = sides[OTHER[side.name]]
+      if (!side.up || !other.up || side.seen === other.version) continue
+      side.seen = other.version
+      void side.rollouts.view()
+    }
+  }
+  const run = async (seconds: number) => {
+    for (let index = 0; index < seconds; index++) await tick()
+  }
+  const update = async (name: Side, version = TARGET) => {
+    await sides[name].rollouts.start(version)
+    sides[name].rollouts.confirm({ [SELF_NODE]: 0, [OTHER[name]]: 0 })
+  }
+  /** What `name`'s rollout says of a computer, by its node there. */
+  const saved = (name: Side) => sides[name].store.value as Rollout | null
+  const row = (name: Side, node: string) => saved(name)?.rows.find((item) => item.node === node)
+  return { ...sides, sides, run, update, row, saved, advance: (ms: number) => void (now += ms) }
+}
+
+describe('two computers that each update at about the same time', () => {
+  it.each([['b', 'a'], ['a', 'b']] as const)('%s first, then %s: the second follows the update under way there and both end updated', async (first, second) => {
+    const w = two()
+    // The first one's service does not reach the second yet, so it updates only itself.
+    w.sides[first].lists = { state: 'closed' }
+    await w.update(first)
+    expect(w.row(first, second)).toMatchObject({ phase: 'offline' })
+    w.sides[first].lists = {}
+    await w.run(5)
+    await w.update(second)
+    expect(w.row(second, first)).toMatchObject({ phase: 'installing', updatingTo: TARGET })
+    expect(w.row(second, first)?.error).toBeUndefined()
+    await w.run(90)
+    // Each installed once, none was cancelled or asked again, and nobody opened a list to see it.
+    expect([w.a.installs, w.b.installs]).toEqual([[TARGET], [TARGET]])
+    expect(w.sides[first]).toMatchObject({ asks: 1, cancelled: 0 })
+    expect(w.sides[second]).toMatchObject({ asks: 0, cancelled: 0 })
+    for (const name of ['a', 'b'] as const) {
+      expect(w.row(name, SELF_NODE)?.phase).toBe('updated')
+      expect(w.row(name, OTHER[name])?.phase).toBe('updated')
+    }
+  })
+
+  it('both connected: the second follows its own update that the first one asked for', async () => {
+    const w = two({ downloadMs: { b: 20_000 } })
+    await w.update('a')
+    await w.run(5)
+    await w.update('b')
+    expect(w.row('b', SELF_NODE)).toMatchObject({ phase: 'installing', updatingTo: TARGET })
+    expect(w.row('b', 'a')).toMatchObject({ phase: 'installing', updatingTo: TARGET })
+    await w.run(120)
+    expect([w.a.installs, w.b.installs]).toEqual([[TARGET], [TARGET]])
+    expect([w.a.cancelled, w.b.cancelled]).toEqual([0, 0])
+    for (const name of ['a', 'b'] as const) expect([w.row(name, SELF_NODE)?.phase, w.row(name, OTHER[name])?.phase]).toEqual(['updated', 'updated'])
+  })
+
+  it('one that comes back updated just after a check is checked again once that check is old enough', async () => {
+    const w = two()
+    w.a.lists = { state: 'closed' }
+    await w.update('a')
+    w.a.lists = {}
+    for (let index = 0; index < 60 && w.a.version !== TARGET; index++) await w.run(1)
+    await w.run(3)
+    // The results are read: B is asked, and is still on the old version.
+    await w.a.rollouts.view()
+    await w.run(1)
+    expect(w.saved('a')).toMatchObject({ step: 'done' })
+    expect(w.row('a', 'b')?.phase).toBe('offline')
+    // A's window hears the new version and reads once more, sooner than a second check may run.
+    w.b.version = TARGET
+    await w.run(2)
+    expect(w.row('a', 'b')?.phase).toBe('offline')
+    await w.run(LIMITS.rolloutRecheckMs / 1_000)
+    expect(w.row('a', 'b')?.phase).toBe('updated')
+  })
+
+  /** B updates itself only, and A asks five seconds later. */
+  const joined = async (version: string, opts: Parameters<typeof two>[0] = {}) => {
+    const w = two(opts)
+    w.b.lists = { state: 'closed' }
+    await w.update('b', version)
+    await w.run(5)
+    // Only B is behind for A.
+    w.a.version = TARGET
+    await w.update('a')
+    return w
+  }
+
+  it('a newer version under way there counts as this one', async () => {
+    const w = await joined('1.4.0')
+    expect(w.row('a', 'b')).toMatchObject({ phase: 'installing', updatingTo: '1.4.0' })
+    await w.run(60)
+    expect(w.b.installs).toEqual(['1.4.0'])
+    expect(w.row('a', 'b')?.phase).toBe('updated')
+  })
+
+  it('an older version under way there is left alone and named', async () => {
+    const w = await joined('1.2.5')
+    expect(w.row('a', 'b')).toMatchObject({ phase: 'failed', error: 'It was already updating to 1.2.5', updatingTo: '1.2.5' })
+    await w.run(60)
+    expect(w.b).toMatchObject({ installs: ['1.2.5'], version: '1.2.5', cancelled: 0 })
+    expect(w.row('a', 'b')?.phase).toBe('failed')
+    // A new click updates it from there.
+    w.a.rollouts.retry('b')
+    await w.run(60)
+    expect(w.b.installs).toEqual(['1.2.5', TARGET])
+    expect(w.row('a', 'b')?.phase).toBe('updated')
+  })
+
+  it('one cancelled there says so here', async () => {
+    const w = await joined(TARGET, { downloadMs: { b: 20_000 } })
+    await w.run(3)
+    await w.b.rollouts.cancel()
+    await w.run(5)
+    expect(w.row('a', 'b')).toMatchObject({ phase: 'failed', error: 'Cancelled' })
+    expect(w.b.installs).toEqual([])
+  })
+
+  it('one that comes back on the old version failed, once its time to come back is over', async () => {
+    const w = await joined(TARGET)
+    w.b.failsInstall = true
+    await w.run(60)
+    expect(w.row('a', 'b')?.phase).toBe('installing')
+    w.advance(LIMITS.rolloutReconnectMs)
+    await w.run(3)
+    expect(w.row('a', 'b')).toMatchObject({ phase: 'failed', error: "Didn't install" })
+    expect(w.row('a', 'b')?.updatingTo).toBeUndefined()
+  })
+
+  it('one that never comes back cannot be verified, counted from when it stopped answering and not from when it was found', async () => {
+    const w = await joined(TARGET, { downloadMs: { b: 50_000 } })
+    w.b.staysAway = true
+    // Past the deadline since it was found, not yet since it stopped answering.
+    await w.run(LIMITS.rolloutReconnectMs / 1_000 + 10)
+    expect(w.b.installs).toEqual([TARGET])
+    expect(w.row('a', 'b')?.phase).toBe('installing')
+    await w.run(60)
+    expect(w.row('a', 'b')?.phase).toBe('unverified')
+  })
+})
+
+describe('how the other computer is listed at the start', () => {
+  it('a connection still coming is waited for, and one never called says it is paired one way', async () => {
+    const w = two()
+    w.a.lists = { state: 'connecting' }
+    expect(await w.a.rollouts.plan(TARGET, { fresh: true })).toMatchObject([{ node: SELF_NODE }, { node: 'b', via: 'request', phase: 'ready' }])
+    w.b.up = false
+    expect(await w.a.rollouts.plan(TARGET, { fresh: true })).toMatchObject([{ node: SELF_NODE }, { node: 'b', phase: 'offline' }])
+    w.a.lists = { state: 'closed', computerStatus: { kind: 'not_used' } }
+    expect(await w.a.rollouts.plan(TARGET, { fresh: true })).toMatchObject([{ node: SELF_NODE }, { node: 'b', phase: 'manual', error: 'Paired one way' }])
   })
 })

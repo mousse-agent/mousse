@@ -32,8 +32,3 @@ export function classifySigint(
   state.lastSigintAt = now
   return 'stop_turn'
 }
-
-/** Reset the double-press window (e.g. after a successful stop or new turn). */
-export function resetSigintWindow(state: SigintState): void {
-  state.lastSigintAt = 0
-}

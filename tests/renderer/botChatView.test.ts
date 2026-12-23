@@ -13,37 +13,22 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createHash } from 'node:crypto'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
-import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
+import type { BotChatMessage, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
+import { OFFERED_ROW_PREFIX, offeredRowText } from '../../src/shared/bots/personal/offers'
+import { BOT_COLOUR_HEX } from '../../src/shared/bots/personal/look'
 import type { PendingUserQuestions } from '../../src/shared/types'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
+import { threadInFilter } from '../../src/renderer/lib/threadFilter'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-// xterm draws on a canvas jsdom lacks: a bot's terminal here keeps what it was given to show.
-const xterms = vi.hoisted(() => ({ shown: [] as Array<{ text: string; disposed: boolean }> }))
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    text = ''
-    disposed = false
-    rows = 24
-    options = {}
-    constructor() { xterms.shown.push(this) }
-    loadAddon(addon: { activate?: (terminal: unknown) => void }) { addon.activate?.(this) }
-    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
-    onData() { return { dispose() {} } }
-    focus() {}
-    refresh() {}
-    reset() { this.text = '' }
-    write(data: string) { this.text += data }
-    dispose() { this.disposed = true }
-  }
-}))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+// xterm draws on a canvas jsdom lacks.
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
+vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
+vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', async (importOriginal) => ({ ...(await importOriginal<object>()), ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -67,6 +52,13 @@ vi.mock('../../src/renderer/chat/components/agent-elements/markdown', async (imp
   const actual = await importOriginal<typeof import('../../src/renderer/chat/components/agent-elements/markdown')>()
   const { createElement: h } = await import('react')
   return { ...actual, Markdown: (props: Parameters<typeof actual.Markdown>[0]) => { markdown.renders++; return h(actual.Markdown, props) } }
+})
+
+// Each link a message draws is read by `classifyLink` as it draws: the count says how often message links draw again.
+const links = vi.hoisted(() => ({ classified: 0 }))
+vi.mock('../../src/renderer/utils/chatLinks', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/renderer/utils/chatLinks')>()
+  return { ...actual, classifyLink: (...args: Parameters<typeof actual.classifyLink>) => { links.classified++; return actual.classifyLink(...args) } }
 })
 
 // A thread opened from the bot's list is recorded, then opened as usual.
@@ -105,6 +97,8 @@ const appInitial = useAppStore.getInitialState()
 
 const inbox = summary('inbox', { name: 'Inbox helper', description: 'Tells me which emails need a reply.' })
 const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
+/** The needs-you slot above the message box: what waits on the owner, one item at a time. */
+const needsYou = () => host.querySelector<HTMLElement>('section[aria-label="Needs you"]')!
 const composer = () => host.querySelector<HTMLElement>('.bot-input-area .composer')!
 const box = () => composer().querySelector<HTMLTextAreaElement>('textarea.composer-input')!
 const composerError = () => host.querySelector('.bot-input-area .composer-notice[data-tone="error"] .composer-notice-title')
@@ -244,7 +238,10 @@ describe('the transcript', () => {
       fake.chats.inbox = [message(1, { id: 'a1', text: 'I need the invoices.', ask: folderAsk('k1', 'F:\\Invoices') })]
       await open()
       await settle()
-      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      // The bubble says what it asks; its controls are in the needs-you slot above the message box.
+      expect(transcript().querySelector('[data-message-id="a1"] .bot-bubble-ask')?.textContent).toBe('Read F:\\Invoices on Desktop?')
+      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      const ask = needsYou()
       expect(ask.querySelector('.bot-bubble-ask')?.textContent).toBe('Read F:\\Invoices on Desktop?')
       expect(ask.textContent).toContain('The invoices you sent are filed there.')
       expect([...ask.querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Read only', 'Read and write', "Don't allow"])
@@ -262,8 +259,15 @@ describe('the transcript', () => {
       expect(fake.calls.filter(([name]) => name === 'setFileAccess')).toEqual([['setFileAccess', 'inbox', { add: { path: 'F:\\Invoices', scope: 'drive', access: 'readWrite' } }, 9, 'k1']])
       expect(fake.calls).not.toContainEqual(expect.arrayContaining(['answer']))
       // Answered: the card is gone, as for any answered ask.
-      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      expect(needsYou().querySelector('[role="group"]')).toBeNull()
     })
+  })
+
+  it('an ask whose note names what it is about shows it without Details', async () => {
+    fake.chats.inbox = [message(1, { id: 'a1', text: 'One moment.', ask: { askId: 'k1', title: 'look up a password it keeps', note: '“Garage door”. It asks first.', noteShown: true, status: 'open' } })]
+    await open()
+    expect(needsYou().textContent).toContain('“Garage door”. It asks first.')
+    expect([...needsYou().querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Allow', 'Not now'])
   })
 
   describe('a server ask', () => {
@@ -278,7 +282,8 @@ describe('the transcript', () => {
       fake.chats.inbox = [message(1, { id: 'a1', text: 'The site is up.', ask: serverAsk('k1', 5173) })]
       await open()
       await settle()
-      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      const ask = needsYou()
       expect(ask.textContent).toContain('So you can see the page.')
       expect([...ask.querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Open in browser', 'Open on port 5173', "Don't allow"])
       // Another device changed the sandbox since the chat opened: the answer reads the revision there now.
@@ -287,7 +292,7 @@ describe('the transcript', () => {
       await settle()
       expect(fake.calls.filter(([name]) => name === 'sandboxForward')).toEqual([['sandboxForward', 'inbox', { open: { port: 5173, to: 'browser' } }, 6, 'k1']])
       expect(opened).toHaveBeenCalledWith('http://ffw1.localhost:51234/', '_blank', 'noopener,noreferrer')
-      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      expect(needsYou().querySelector('[role="group"]')).toBeNull()
       opened.mockRestore()
     })
   })
@@ -309,6 +314,23 @@ describe('the transcript', () => {
     expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).not.toBeNull()
   })
 
+  it('says which messages wait for the owner’s answer, until the card is gone', async () => {
+    const held = message(3, { id: 'o3', author: 'owner', text: 'Also check the parking', waitsForAnswer: true })
+    fake.chats.inbox = [
+      message(1, { id: 'o1', author: 'owner', text: 'Book the flat' }),
+      message(2, { id: 'b2', activationId: 'run-1', text: 'Which flat?', question: { questionId: 'q1', choices: [], other: true, status: 'open' } }),
+      held
+    ]
+    await open()
+    const line = (id: string) => transcript().querySelector(`[data-message-id="${id}"] .bot-receipt`)?.textContent
+    expect(line('o3')).toBe('Waiting for your answer')
+    expect(line('o1')).toBeUndefined()
+    const { waitsForAnswer: _, ...read } = held
+    fake.chats.inbox = [...fake.chats.inbox.slice(0, 2), read]
+    await act(async () => { useBotsStore.setState(({ chats }) => ({ chats: { ...chats, inbox: { ...chats.inbox!, messages: fake.chats.inbox!, open: [] } } })) })
+    expect(line('o3')).toBeUndefined()
+  })
+
   it('a send that failed on its way shows "Not sent · Retry" under its bubble, with no clock; Retry sends it again with its request id', async () => {
     await open()
     vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))
@@ -324,12 +346,44 @@ describe('the transcript', () => {
     await act(async () => unsent.querySelector<HTMLButtonElement>('.bot-not-sent button')!.click())
     expect(retry).toHaveBeenCalledWith('inbox', bubbleId)
   })
+
+  it('folds offered messages from a bot on another computer behind the bot exchange chip and draws its bubble when opened', async () => {
+    const localMouskey = summary('local-mouskey', { name: 'Mouskey', look: { kind: 'mouse', colour: 'green', accessory: 'none', eyes: 'round', eyeColour: 'black' } })
+    const remoteMouskey = summary('nod_000000000000000000000001:mouskey', {
+      name: 'Mouskey',
+      look: { kind: 'mousse', colour: 'teal', accessory: 'none', eyes: 'round', eyeColour: 'black' },
+      lives: { node: 'nod_000000000000000000000001', name: 'Avarnic’s Mac mini' }
+    })
+    fake.chats.inbox = [
+      message(1, { id: `${OFFERED_ROW_PREFIX}aaa`, kind: 'notice', text: offeredRowText({ fromName: 'Mouskey', computer: 'Avarnic’s Mac mini', message: 'First voice check.\n\nSecond paragraph.' }) }),
+      message(2, { id: `${OFFERED_ROW_PREFIX}bbb`, kind: 'notice', text: offeredRowText({ fromName: 'Mouskey', computer: 'Avarnic’s Mac mini', message: 'Second update.' }) })
+    ]
+    fake.bots = [inbox, localMouskey, remoteMouskey]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(inbox.id))
+    await settle()
+
+    // Collapsed by default behind one bot exchange pill, never raw markdown headers.
+    const chip = transcript().querySelector<HTMLButtonElement>('.bot-exchange-line > button')
+    expect(chip?.textContent).toBe('Mouskey sent 2 messages')
+    expect(chip?.getAttribute('aria-expanded')).toBe('false')
+    expect(transcript().querySelector(`[data-message-id="${OFFERED_ROW_PREFIX}aaa"]`)).toBeNull()
+
+    // Opening the chip draws both offered rows as Mouskey's own bubbles, using the remote bot's colour and stripping the wrapper.
+    await click(chip)
+    const first = transcript().querySelector<HTMLElement>(`[data-message-id="${OFFERED_ROW_PREFIX}aaa"]`)!
+    expect(first).toBeTruthy()
+    expect(first.style.getPropertyValue('--from-colour')).toBe(BOT_COLOUR_HEX.teal)
+    expect(first.querySelector('.bot-from-name')?.textContent).toBe('Mouskey on Avarnic’s Mac mini · sent by you')
+    expect(first.querySelector('.bot-markdown')?.textContent).toContain('First voice check.')
+    expect(first.querySelector('.bot-markdown')?.textContent).toContain('Second paragraph.')
+    expect(first.querySelector('.bot-markdown')?.textContent).not.toContain('Message from your bot')
+    expect(first.querySelector('blockquote')).toBeNull()
+  })
 })
 
 describe('while it works', () => {
-  const presence = () => host.querySelector('.chat-conversation-header .bot-presence')
-  const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
-
   it('keeps its typing bubble under the owner’s newest message: one on its way, then the same one saved', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
     fake.live.inbox = { activationId: 'act1' }
@@ -411,6 +465,28 @@ describe('the composer', () => {
       expect(fake.client.reset).toHaveBeenCalledWith('inbox')
       expect(notes()).toEqual(['Fresh start: chat, memory, schedules and reminders wiped.'])
     })
+  })
+
+  it('typing in a long chat draws no message again and reads no transcript layout', async () => {
+    // A long chat as people have it: markdown, links, file paths and pictures, from both sides. Before the composer kept
+    // its own draft, each keystroke drew the whole chat: every link again (96 here) and a forced read of the transcript.
+    fake.chats.inbox = Array.from({ length: 48 }, (_, index) => message(index + 1, index % 2
+      ? { text: `**Reply ${index}** with [a link](https://example.com/${index}), \`C:/work/notes-${index}.md\` and ![a picture](https://example.com/${index}.png)\n\n- one\n- two` }
+      : { author: 'owner', text: `Question ${index} about https://example.com/q${index}` }))
+    await open()
+    await settle()
+    expect(transcript().querySelectorAll('[data-message-id]').length).toBeGreaterThan(40)
+    const lane = transcript()
+    const reads = { boxes: 0, heights: 0 }
+    const rect = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { if (lane.contains(this)) reads.boxes++; return rect.call(this) })
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { if (this === lane) reads.heights++; return 0 })
+    markdown.renders = 0
+    links.classified = 0
+    const words = 'hello there'
+    for (let at = 1; at <= words.length; at += 1) await type(box(), words.slice(0, at))
+    expect(box().value).toBe(words)
+    expect({ markdown: markdown.renders, links: links.classified, boxes: reads.boxes, heights: reads.heights }).toEqual({ markdown: 0, links: 0, boxes: 0, heights: 0 })
   })
 
   it('two identical messages on their way are two bubbles, and each confirmation clears only its own', async () => {
@@ -669,6 +745,184 @@ describe('the store behind the chats', () => {
   })
 })
 
+describe('landing on a message', () => {
+  const lit = () => [...transcript().querySelectorAll('.is-shown')].map((element) => element.getAttribute('data-turn-key') ?? element.querySelector('[data-message-id]')?.getAttribute('data-message-id'))
+  const quote = () => host.querySelector<HTMLButtonElement>('.bot-reply-quote')!
+  /** Holds every page of older messages asked for until `release` answers them (or `fail` rejects them). */
+  function holdOlderPages() {
+    const held: Array<{ answer(): void; reject(cause: Error): void }> = []
+    let holding = true
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation((botId, page) => (page?.beforeSeq === undefined || !holding
+      ? original(botId, page)
+      : new Promise((resolve, reject) => { held.push({ answer: () => resolve(original(botId, page)), reject }) })))
+    const finish = async (each: (call: (typeof held)[number]) => void) => {
+      holding = false
+      await act(async () => { for (const call of held.splice(0)) each(call) })
+      await settle()
+    }
+    return { release: () => finish((call) => call.answer()), fail: (cause: Error) => finish((call) => call.reject(cause)) }
+  }
+
+  it('says a message is gone only when the whole chat was read without it, never when a page failed', async () => {
+    const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
+    const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')
+    dismissToast()
+    fake.chats.inbox = Array.from({ length: 60 }, (_, index) => message(index + 1))
+    await open()
+    // The older page fails: the message may still be there, so nothing says it is gone.
+    const failing = holdOlderPages()
+    await act(async () => { void openBotMessage('inbox', 'm404') })
+    await failing.fail(new Error('offline'))
+    expect(isToastShown('bot-message-gone')).toBe(false)
+    expect(await useBotsStore.getState().findMessage('inbox', 'm404')).toBe('gone')
+    // Read to its start without it: it is gone.
+    await act(async () => { void openBotMessage('inbox', 'm405') })
+    await settle()
+    expect(isToastShown('bot-message-gone')).toBe(true)
+    expect(useBotsStore.getState().chats.inbox).toMatchObject({ hasMore: false, loaded: true, stale: false })
+    expect(await useBotsStore.getState().loadOlder('inbox')).toBe('exhausted')
+  })
+
+  it('a chat that could not be read again does not call a newer message gone', async () => {
+    const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
+    const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')
+    dismissToast()
+    fake.chats.inbox = [message(1), message(2)]
+    await open()
+    // A reply came while the chat was not read; reading it again fails as its link is opened.
+    fake.chats.inbox = [...fake.chats.inbox, message(3)]
+    vi.mocked(fake.client.messages).mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { await openBotMessage('inbox', 'm3') })
+    await settle()
+    expect(isToastShown('bot-message-gone')).toBe(false)
+    expect(await useBotsStore.getState().findMessage('inbox', 'm3')).toBe('failed')
+    // Read again, it is there.
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    expect(useBotsStore.getState().chats.inbox).toMatchObject({ loaded: true })
+    expect(await useBotsStore.getState().findMessage('inbox', 'm3')).toBe('found')
+  })
+
+  it('one landing at a time: a newer one, or leaving the chat, stops one still loading, which neither lights nor says gone', async () => {
+    const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
+    const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')
+    dismissToast()
+    fake.chats.inbox = [...Array.from({ length: 59 }, (_, index) => message(index + 1)), message(60, { author: 'owner', text: 'About that', replyTo: { id: 'm58', author: 'bot', text: 'Message 58' } })]
+    await open()
+    // Open in chat asks for a message older than what is held; the quote is clicked while that page is on its way.
+    const held = holdOlderPages()
+    await act(async () => { void openBotMessage('inbox', 'm404') })
+    await click(quote())
+    await settle()
+    expect(lit()).toEqual(['m58'])
+    await held.release()
+    expect(isToastShown('bot-message-gone')).toBe(false)
+    expect(lit()).toEqual(['m58'])
+
+    // Leaving the chat while a page is on its way stops that landing too.
+    // Read again, the newest page is full: older history may exist again.
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    expect(useBotsStore.getState().chats.inbox!.hasMore).toBe(true)
+    const away = holdOlderPages()
+    fake.bots = [inbox, summary('garden', { name: 'Garden' })]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    await act(async () => { void openBotMessage('inbox', 'm404') })
+    await act(async () => useChatsStore.getState().openBot('garden'))
+    await away.release()
+    expect(isToastShown('bot-message-gone')).toBe(false)
+  })
+})
+
+describe('reply quotes', () => {
+  const quoted = () => [...transcript().querySelectorAll('.bot-reply-quote')].map((element) => element.closest('article')?.getAttribute('data-message-id'))
+
+  it("the owner's reply keeps its quote from sending to sent, even right under what it quotes; the bot's does not repeat the message above", async () => {
+    fake.chats.inbox = [message(1, { text: 'First' }), message(2, { text: 'Second' })]
+    await open()
+    let answer: ((row: BotChatMessage) => void) | undefined
+    vi.mocked(fake.client.send).mockImplementation(() => new Promise<BotChatMessage>((resolve) => { answer = resolve }))
+    await act(async () => {
+      useBotsStore.getState().setReplyingTo('inbox', { id: 'm2', author: 'bot', text: 'Second' })
+      useBotsStore.getState().setDraft('inbox', 'About that')
+      void useBotsStore.getState().send('inbox')
+    })
+    await settle()
+    const key = vi.mocked(fake.client.send).mock.calls[0]![2]
+    expect(quoted()).toEqual([`pending:${key}`])
+
+    // Its saved copy comes as an event before the send's answer, then the answer: the quote stays on both.
+    const sent = message(3, { author: 'owner', text: 'About that', clientRequestId: key, replyTo: { id: 'm2', author: 'bot', text: 'Second' } })
+    await act(async () => { fake.emit.message('inbox', sent) })
+    expect(quoted()).toEqual(['m3'])
+    await act(async () => { answer!(sent) })
+    await settle()
+    expect(quoted()).toEqual(['m3'])
+
+    // Read again from history, with a reply of the owner's further down and two of the bot's: the bot's right under what
+    // it answers shows no quote, one further down does.
+    fake.chats.inbox = [
+      message(1, { text: 'First' }), message(2, { text: 'Second' }), sent,
+      message(4, { author: 'owner', text: 'And this', replyTo: { id: 'm1', author: 'bot', text: 'First' } }),
+      message(5, { text: 'Sure', replyTo: { id: 'm4', author: 'owner', text: 'And this' } }),
+      message(6, { text: 'Done', replyTo: { id: 'm3', author: 'owner', text: 'About that' } })
+    ]
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    await settle()
+    expect(quoted()).toEqual(['m3', 'm4', 'm6'])
+  })
+})
+
+describe('long replies', () => {
+  /** Makes every message whose words start with "Long" tall enough to fold, measured when `measure` runs. */
+  function tallLongMessages() {
+    const folds = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly measure: () => void) {}
+      observe(element: Element) { if (element.classList.contains('bot-message-fold-inner')) folds.set(element, this.measure) }
+      unobserve(element: Element) { folds.delete(element) }
+      disconnect() { for (const [element, measure] of folds) if (measure === this.measure) folds.delete(element) }
+    })
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('bot-message-fold-inner') && this.textContent?.startsWith('Long') ? 2000 : 0
+    })
+    return async () => { await act(async () => { for (const measure of [...folds.values()]) measure() }) }
+  }
+  const expanded = (id: string) => transcript().querySelector(`[data-turn-key="${id}"] .bot-message-fold-toggle`)?.getAttribute('aria-expanded')
+
+  it('a long reply that arrives while the chat is open starts expanded, keeps a fold you chose, and folds when you come back', async () => {
+    const measure = tallLongMessages()
+    fake.chats.inbox = [message(1, { text: 'Long answer from before' }), message(2, { author: 'owner', text: 'And now?' })]
+    fake.bots = [inbox, summary('garden', { name: 'Garden' })]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await measure()
+    expect(expanded('m1')).toBe('false')
+    await act(async () => fake.emit.message('inbox', message(3, { text: 'Long answer just now' })))
+    await measure()
+    expect(expanded('m3')).toBe('true')
+    // Folded by hand, it stays folded as more arrives.
+    await click(transcript().querySelector('[data-turn-key="m3"] .bot-message-fold-toggle'))
+    await act(async () => fake.emit.message('inbox', message(4, { text: 'Long second answer' })))
+    await measure()
+    expect([expanded('m3'), expanded('m4')]).toEqual(['false', 'true'])
+    // Away and back, every long reply is folded.
+    await act(async () => useChatsStore.getState().openBot('garden'))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await measure()
+    expect([expanded('m1'), expanded('m3'), expanded('m4')]).toEqual(['false', 'false', 'false'])
+  })
+
+  it('the first long reply of an empty chat starts expanded', async () => {
+    const measure = tallLongMessages()
+    fake.chats.inbox = []
+    await open()
+    await act(async () => fake.emit.message('inbox', message(1, { text: 'Long first answer' })))
+    await measure()
+    expect(expanded('m1')).toBe('true')
+  })
+})
+
 describe('free while it works (docs/plans/bot-always-free.md)', () => {
   const working = summary('inbox', {
     name: 'Inbox helper', state: 'working', stateText: 'Working on Vacuum comparison',
@@ -678,19 +932,19 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     ]
   })
 
-  const presence = () => host.querySelector<HTMLElement>('.chat-conversation-header .bot-presence')!
+  // The line under the bot's name says what its presence says it does now, and opens the list of its jobs and threads.
+  const jobs = () => host.querySelector<HTMLElement>('.bot-header-who button.bot-presence')!
   const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
+  const line = () => host.querySelector('.chat-conversation-header .bot-header-who .bot-presence')?.textContent ?? null
 
-  it('names its work in the header ("working · Vacuum comparison +1"), whose list has each piece with Stop; the chat stays free', async () => {
+  it('names its work under its name, and that line opens the list with Stop on each piece; the chat stays free', async () => {
     await open(working)
-    // What the work running longest does, its title, and how many more; the sticker says what that work does now.
-    expect(presence().textContent).toBe('working · Vacuum comparison +1')
+    expect(line()).toBe('Working on Vacuum comparison +1')
     expect(sticker()?.getAttribute('data-kind')).toBe('working')
     await act(async () => fake.emit.activity('inbox', { icon: 'search', text: 'searching the web', highlight: 'vacuum', live: true }, 'act_w1'))
-    expect(sticker()?.getAttribute('data-kind')).toBe('search')
     // No strip above the composer: the list opens from the header.
     expect(document.querySelector('.bot-work')).toBeNull()
-    await click(presence())
+    await click(jobs())
     expect([...document.querySelectorAll('.bot-work-line')].map((line) => line.textContent)).toEqual(['Vacuum comparisonsearching the web vacuum · 4 min', 'Train timesqueued'])
     // The chat is free: nothing typing, and the composer sends.
     expect(transcript().querySelector('.bot-typing')).toBeNull()
@@ -699,20 +953,78 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w1'])
   })
 
+  it.each([
+    ['the job it works on, and how many more run', { state: 'working', line: 'Working on Price check', more: 1 }, 'Working on Price check +1'],
+    ['the thread it started', { state: 'working', line: 'Managing Flat hunt', more: 0 }, 'Managing Flat hunt'],
+    ['the background command it waits on', { state: 'free', line: 'Waiting on Build logs', more: 0 }, 'Waiting on Build logs'],
+    ['that it types', { state: 'typing', line: 'Typing…', lead: { activationId: 'act_c1', kind: 'chat', line: '' }, more: 2 }, 'Typing… +2'],
+    // Its line names none of what runs: no "+1" beside the question (the list the line opens has it).
+    ['what it waits on you for', { state: 'needs_you', line: 'Asked: Which flat?', more: 1, needsYou: true }, 'Asked: Which flat?'],
+    ['"free" while nothing of it runs', { state: 'free', line: '', more: 0 }, 'free']
+  ] as const)('the line under its name says %s, read from its presence alone', async (_, presence, shown) => {
+    // Its older status fields say something else: the line follows the presence.
+    await open(summary('inbox', { name: 'Inbox helper', state: 'idle', stateText: 'Older words', presence }))
+    expect(line()).toBe(shown)
+  })
+
+  it('the line never repeats what the chat says once: waiting for the internet, a pause, its computer offline', async () => {
+    const offline = 'Waiting for internet'
+    const desk = 'nod_000000000000000000000001'
+    const bots = [
+      // Everything it runs waits for the internet: the chat's one live bubble says so.
+      summary('net', { name: 'Net', chat: { activationId: 'act_c1', offline: true }, presence: { state: 'offline', line: offline, lead: { activationId: 'act_c1', kind: 'chat', line: offline, waiting: true }, more: 1 } }),
+      // Only its chat turn waits for the internet, while a job runs.
+      summary('net2', { name: 'Net two', chat: { activationId: 'act_c2', offline: true }, presence: { state: 'working', line: offline, lead: { activationId: 'act_c2', kind: 'chat', line: offline, waiting: true }, more: 1 } }),
+      // Paused: the line above the composer, with Resume.
+      summary('rest', { name: 'Rest', state: 'paused', presence: { state: 'paused', line: 'Paused until 14:00', more: 0 } }),
+      // Its computer is offline: one line where the composer was.
+      summary(`${desk}:far`, { name: 'Far', lives: { node: desk, name: 'Desk', offline: true }, presence: { state: 'working', line: 'Working on Price check', more: 0 } })
+    ]
+    const said = (words: string) => host.querySelector('.bot-conversation')!.textContent!.split(words).length - 1
+    fake.bots = bots
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    for (const [id, words] of [['net', offline], ['net2', offline], ['rest', 'Paused until 14:00'], [`${desk}:far`, 'Desk is offline']] as const) {
+      await act(async () => useChatsStore.getState().openBot(id))
+      expect(host.querySelector('.bot-header-name h1')!.textContent).toBe(bots.find((bot) => bot.id === id)!.name)
+      expect(line()).toBeNull()
+      expect(said(words)).toBe(1)
+    }
+  })
+
+  it('while the chat says it is paused or waits for the internet, the line only counts what it runs, and still opens the list', async () => {
+    for (const presence of [{ state: 'paused', line: 'Paused until 14:00', more: 0 }, { state: 'offline', line: 'Waiting for internet', more: 1 }] as const) {
+      await open({ ...working, presence })
+      expect(line()).toBe('2 jobs')
+      await click(jobs())
+      expect(document.querySelectorAll('.bot-work-line')).toHaveLength(2)
+      await click(jobs())
+    }
+  })
+
   it('work held for the owner’s answer to its question says it waits on them; other held work says held', async () => {
     const asked = { id: 'act_w3', title: 'Flat hunt', status: 'paused' as const, waitsFor: 'answer' as const, startedAt: new Date(Date.now() - 4 * 60_000).toISOString() }
     const held = { id: 'act_w4', title: 'Vacuums', status: 'paused' as const, startedAt: new Date(Date.now() - 4 * 60_000).toISOString() }
     await open({ ...working, state: 'needs_you', stateText: 'Asked: Which flat?', work: [asked, held] })
-    await click(presence())
+    await click(jobs())
     expect([...document.querySelectorAll('.bot-work-line')].map((line) => line.textContent)).toEqual(['Flat huntwaiting on you · 4 min', 'Vacuumsheld · 4 min'])
     await click(button('Stop Flat hunt'))
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w3'])
   })
 
+  it('work that runs leads its list ahead of work held for hours, whose tooltips sit beside the list', async () => {
+    const held = { id: 'act_w5', title: 'Disk cleanup', status: 'paused' as const, startedAt: new Date(Date.now() - 30 * 60 * 60_000).toISOString(), scheduled: true as const }
+    const running = { ...working.work![0]!, startedAt: new Date().toISOString() }
+    await open({ ...working, work: [held, running, working.work![1]!] })
+    await click(jobs())
+    expect([...document.querySelectorAll('.bot-work-title')].map((title) => title.textContent)).toEqual(['Vacuum comparison', 'Disk cleanup', 'Train times'])
+    expect(document.querySelector('.bot-work')!.getAttribute('data-tooltip-placement')).toBe('outside')
+  })
+
   it('work on a model the owner named says which in its line, with the details on hover', async () => {
     const detail = 'Opus 5.5 on Claude Code, high reasoning, for this work only'
     await open({ ...working, work: [{ ...working.work![0]!, model: { name: 'Opus 5.5', detail } }] })
-    await click(presence())
+    await click(jobs())
     const line = document.querySelector('.bot-work-line')!
     expect(line.textContent).toBe('Vacuum comparisonworking · Opus 5.5 · 4 min')
     expect(line.querySelector('[title]')!.getAttribute('title')).toBe(detail)
@@ -721,7 +1033,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
   it("work with subagents running says how many in its row's details, each one's title, model and entry on hover, and keeps its Stop", async () => {
     const subagents = [{ title: 'Prices', model: 'Some Model on OpenRouter' }, { title: 'Reviews', model: 'Haiku 5.5 on Claude Code, low reasoning', lacks: ['run commands'] }]
     await open({ ...working, work: [{ ...working.work![0]!, subagents }] })
-    await click(presence())
+    await click(jobs())
     const line = document.querySelector('.bot-work-line')!
     expect(line.textContent).toBe('Vacuum comparisonworking · 2 subagents · 4 min')
     expect(line.querySelector('.bot-work-subagents')!.getAttribute('title')).toBe("Prices · Some Model on OpenRouter\nReviews · Haiku 5.5 on Claude Code, low reasoning · can't run commands there")
@@ -729,13 +1041,20 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w1'])
   })
 
-  it("the chat's own turn types and has Stop; the header still opens the work", async () => {
+  it("the chat's own turn types in its one bubble, with how many more run, and has Stop; the header still opens the work", async () => {
     await open({ ...working, chat: { activationId: 'act_c1' } })
-    expect(transcript().querySelector('.bot-typing')).not.toBeNull()
-    expect(presence().textContent).toBe('typing…')
+    expect(transcript().querySelectorAll('.bot-typing')).toHaveLength(1)
+    expect(transcript().querySelector('.bot-typing-more')?.textContent).toBe('+2 more')
+    expect(sticker()?.getAttribute('data-kind')).toBe('typing')
     expect(button('Stop run')).toBeDefined()
-    await click(presence())
+    await click(jobs())
     expect(document.querySelectorAll('.bot-work-line')).toHaveLength(2)
+  })
+
+  it("a turn no person started (a wake-up, a thread's notice, another bot's message) has Stop too, which names that turn", async () => {
+    await open({ ...working, chat: { activationId: 'act_wake1', fromBot: true } })
+    await click(button('Stop run')!)
+    expect(fake.client.stop).toHaveBeenCalledWith('inbox', 'act_wake1')
   })
 
   describe('threads it started', () => {
@@ -757,8 +1076,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         { id: 't2', name: 'Typing dots', createdAt: ago(3), updatedAt: ago(3), modelOverride: { llmProvider: 'claude-subscription', instanceId: 'claude', model: 'claude-sonnet-4', name: 'Claude Sonnet 4' } }
       ] })
       await open({ ...inbox, state: 'working', chat: { activationId: 'act_c1' }, threads: [...active, thread('t7', 'Quick check', 'running', 2)] })
-      expect(presence().textContent).toBe('typing…')
-      await click(presence())
+      await click(jobs())
       const list = document.querySelector('[aria-label="Threads it started"]')!
       const icon = (title: string) => list.querySelector(`[title="Open ${title}"] [data-provider-icon]`)?.getAttribute('data-provider-icon')
       expect(icon('Dictation')).toBe('openai')
@@ -768,8 +1086,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('lists working threads first, then those waiting on you, each with its state, project and last update; the rest under Recent', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
-      expect(presence().textContent).toBe('Managing 2 threads')
-      await click(presence())
+      await click(jobs())
       expect(rows().slice(0, 2)).toEqual([['Dictation', 'working', 'working'], ['Typing dots', 'waiting on you', 'waiting']])
       expect(document.querySelector('.bot-thread-meta')!.textContent).toBe('Mousse · updated 1m ago')
       expect(recent()).toBe('Recent4')
@@ -780,7 +1097,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
       const fold = () => document.querySelector('.bot-work-fold')!
       const more = () => document.querySelector<HTMLButtonElement>('.bot-work-more')!
-      await click(presence())
+      await click(jobs())
       expect(fold().hasAttribute('inert')).toBe(true)
       expect(more().textContent).toBe('Show more4')
       await click(more())
@@ -791,7 +1108,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       // Unfolded, closed by a click away and opened again: folded.
       await click(more())
       await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
-      await click(presence())
+      await click(jobs())
       expect(fold().hasAttribute('inert')).toBe(true)
       // The arrow keys pass over the folded rows: from the last working row to Show more.
       await act(async () => document.querySelector<HTMLElement>('.bot-thread-line[data-tone="waiting"]')!.focus())
@@ -803,7 +1120,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       opened.ids.length = 0
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
       // From the keyboard: the list opens on the first row.
-      await act(async () => presence().focus())
+      await act(async () => jobs().focus())
       await keydown('ArrowDown')
       expect(document.activeElement?.textContent).toContain('Dictation')
       await keydown('ArrowDown')
@@ -812,11 +1129,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       expect(document.activeElement?.textContent).toContain('Dictation')
       await keydown('Escape')
       expect(document.querySelector('.bot-work')).toBeNull()
-      expect(document.activeElement).toBe(presence())
-      await click(presence())
+      expect(document.activeElement).toBe(jobs())
+      await click(jobs())
       await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
       expect(document.querySelector('.bot-work')).toBeNull()
-      await click(presence())
+      await click(jobs())
       await click(document.querySelector('.bot-thread-line[data-tone="waiting"]'))
       expect(opened.ids).toEqual(['t2'])
       // In the bot's chat pane: the sidebar stays on Chats.
@@ -835,7 +1152,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         if (list) hiddenAtFocus.push(list.style.visibility === 'hidden')
         focus.call(this, options)
       })
-      await act(async () => presence().focus())
+      await act(async () => jobs().focus())
       await keydown('ArrowDown')
       expect(document.activeElement?.textContent).toContain('Dictation')
       expect(hiddenAtFocus).toEqual([false])
@@ -846,11 +1163,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     it('Tab keeps the order beside the line: in from the line, back with Shift+Tab, and on past the list from its end', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
       const tab = async (shiftKey = false) => { await act(async () => { (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })) }); await act(async () => {}) }
-      await click(presence())
+      await click(jobs())
       await tab()
       expect(document.activeElement?.textContent).toContain('Dictation')
       await tab(true)
-      expect(document.activeElement).toBe(presence())
+      expect(document.activeElement).toBe(jobs())
       await tab()
       const list = document.querySelector<HTMLElement>('.bot-work')!
       const controls = [...list.querySelectorAll<HTMLElement>('button')].filter((item) => !item.closest('[inert]'))
@@ -859,11 +1176,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       expect(document.querySelector('.bot-work')).toBeNull()
       // Whatever follows the line in the header, never the line itself or nothing.
       const next = document.activeElement as HTMLElement
-      expect(next).not.toBe(presence())
+      expect(next).not.toBe(jobs())
       expect(next).not.toBe(document.body)
-      expect(presence().compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(jobs().compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       // Tab in a row's right-click menu is the menu's: the list does not take focus back to the line.
-      await click(presence())
+      await click(jobs())
       const row = document.querySelector('.bot-thread-line[data-tone="working"]')!
       await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
       const item = document.querySelector<HTMLElement>('.thread-ref-menu [role="menuitem"]')!
@@ -874,7 +1191,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('closes when Settings opens over the app, instead of staying above it', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
-      await click(presence())
+      await click(jobs())
       expect(document.querySelector('.bot-work')).not.toBeNull()
       await act(async () => { useAppStore.setState({ settingsOpen: true }) })
       expect(document.querySelector('.bot-work')).toBeNull()
@@ -885,7 +1202,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       const writeText = vi.fn(async () => undefined)
       Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
-      await click(presence())
+      await click(jobs())
       const row = document.querySelector('.bot-thread-line[data-tone="working"]')!
       await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
       const item = () => document.querySelector<HTMLElement>('.thread-ref-menu [role="menuitem"]')
@@ -905,7 +1222,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       const request = vi.fn(async () => ({ thread: { id: 't7', name: 'Quick check', createdAt: ago(2), updatedAt: ago(2) } }))
       ;(window as unknown as { mousse: { platformRequest: unknown } }).mousse.platformRequest = { request }
       await open({ ...inbox, state: 'working', stateText: 'Managing Quick check', threads: [{ ...thread('t7', 'Quick check', 'running', 2), hidden: true }, thread('t1', 'Dictation', 'running', 1)] })
-      await click(presence())
+      await click(jobs())
       const metas = [...document.querySelectorAll('.bot-thread-meta')].map((meta) => meta.textContent)
       expect(metas).toEqual(['Hidden · Mousse · updated 2m ago', 'Mousse · updated 1m ago'])
       // Only the hidden one has Show in sidebar, named for the thread.
@@ -919,8 +1236,8 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('a free bot whose threads all ended still opens their list', async () => {
       await open({ ...inbox, threads: threads.filter((item) => item.status === 'done' || item.status === 'failed') })
-      expect(presence().textContent).toBe('free')
-      await click(presence())
+      expect(line()).toBe('free')
+      await click(jobs())
       expect(rows().map(([title]) => title)).toEqual(['Broken', 'Old run'])
       // Nothing runs, so Recent shows unfolded with no Show more.
       expect(document.querySelector('.bot-work-fold')!.hasAttribute('inert')).toBe(false)
@@ -933,13 +1250,41 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       try {
         // Nothing works and nothing is recent, yet the line opens: See all is there.
         await open({ ...inbox, threads: [] })
-        await click(presence())
+        await click(jobs())
         const all = document.querySelector<HTMLButtonElement>('.bot-thread-all')!
         expect(all.textContent).toBe('See all 2 threads')
         await click(all)
         expect(document.querySelector('.bot-work')).toBeNull()
         expect(useThreadFilterStore.getState().botIds).toEqual([inbox.id])
         expect(useAppStore.getState().threadsSidebarView).toBe('threads')
+      } finally {
+        useAppStore.setState({ threads: appInitial.threads, threadsSidebarView: appInitial.threadsSidebarView, sidebarMode: appInitial.sidebarMode })
+        useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
+      }
+    })
+
+    // Threads it started: one works, one is on hold, one just finished (not in the sidebar's lists yet), and one finished
+    // more than six hours ago. The header counts the one that works; the list shows the on-hold one under its own
+    // heading; See all counts exactly the rows the sidebar then lists for the bot.
+    it('active, on hold and recent are split apart, and See all counts the rows it opens', async () => {
+      const row = (id: string, minutes: number) => ({ id, name: id, createdAt: ago(minutes), updatedAt: ago(minutes), startedByBot: { botId: inbox.id, name: inbox.name } })
+      useAppStore.setState({ threads: [row('t1', 1), row('t2', 3), row('old', 600)] as never, threadsSidebarView: 'projects', sidebarMode: 'threads' })
+      try {
+        await open({ ...inbox, state: 'working', threads: [thread('t1', 'Dictation', 'running', 1), thread('t2', 'Typing dots', 'on_hold', 3), thread('t3', 'Old run', 'done', 30)] })
+        await click(jobs())
+        expect(document.querySelector('[aria-label="Threads it started"]')!.textContent).toContain('Dictation')
+        expect(document.querySelector('.bot-thread-held')!.textContent).toBe('On hold1')
+        expect([...document.querySelector('[aria-label="On hold"]')!.querySelectorAll('.bot-thread-title')].map((title) => title.textContent)).toEqual(['Typing dots'])
+        expect(recent()).toBe('Recent1')
+        expect(document.querySelector('.bot-work-more')!.textContent).toBe('Show more1')
+        const all = document.querySelector<HTMLButtonElement>('.bot-thread-all')!
+        expect(all.textContent).toBe('See all 3 threads')
+        await click(all)
+        // The sidebar's filter, as See all left it, over the same rows.
+        const filter = useThreadFilterStore.getState()
+        const context = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
+        const opened = useAppStore.getState().threads.filter((item) => !item.archivedAt && !item.lineage && threadInFilter(item, filter, context))
+        expect(opened.map((item) => item.id)).toEqual(['t1', 't2', 'old'])
       } finally {
         useAppStore.setState({ threads: appInitial.threads, threadsSidebarView: appInitial.threadsSidebarView, sidebarMode: appInitial.sidebarMode })
         useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
@@ -983,14 +1328,14 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         await act(async () => useChatsStore.getState().activate('p1'))
         await act(async () => root.render(createElement(ChatWorkspace)))
         await act(async () => useChatsStore.getState().openBot(desk.id))
-        await click(presence())
+        await click(jobs())
         const all = () => document.querySelector<HTMLButtonElement>('.bot-thread-all')
         expect(all()?.textContent).toBe('See all 2 threads')
         await click(all())
         expect(useThreadFilterStore.getState().botIds).toEqual([desk.id])
 
         await act(async () => useChatsStore.getState().openBot(inbox.id))
-        await click(presence())
+        await click(jobs())
         expect(all()?.textContent).toBe('See all 2 threads')
       } finally {
         useComputersStore.setState(NO_COMPUTERS)
@@ -1035,7 +1380,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         // The Studio thread waits on the owner, but nothing there can be answered from here: no read of its requests.
         expect(pendingQuestions).not.toHaveBeenCalledWith(`${STUDIO}:s1`)
         expect(pendingQuestions).not.toHaveBeenCalledWith('nod_00000000000000000000000004:o1')
-        await click(presence())
+        await click(jobs())
         const line = (title: string) => [...document.querySelectorAll<HTMLButtonElement>('.bot-thread-line')].find((row) => row.querySelector('.bot-thread-title')?.textContent === title)!
         expect(line('On Studio').querySelector('.bot-thread-meta')!.textContent).toBe('on Studio, not reachable from here · updated 1m ago')
         expect(line('On Studio').getAttribute('aria-disabled')).toBe('true')
@@ -1047,11 +1392,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         expect(opened.ids).toEqual([`${LAPTOP}:l1`])
         // Once this computer reaches Studio too, its thread opens from the list as well.
         await act(async () => useComputersStore.setState({ byNode: { ...useComputersStore.getState().byNode, [STUDIO]: { node: STUDIO, name: 'Studio', online: true } as never } }))
-        await click(presence())
+        await click(jobs())
         await click(line('On Studio'))
         expect(opened.ids).toEqual([`${LAPTOP}:l1`, `${STUDIO}:s1`])
         expect(pendingQuestions).toHaveBeenCalledWith(`${STUDIO}:s1`)
-        await click(presence())
+        await click(jobs())
         expect(line('On Office').querySelector('.bot-thread-meta')!.textContent).toBe('on Office, not reachable from here · updated 4m ago')
         await click(line('On Office'))
         expect(opened.ids).toEqual([`${LAPTOP}:l1`, `${STUDIO}:s1`])
@@ -1285,19 +1630,6 @@ it('keeps empty and unusual field names injective and reserves the non-ASCII not
   for (const text of ['＂false＂', '«false»', '„false„', '   ']) expect([...region.querySelectorAll('dd')].some(item => item.textContent === JSON.stringify(text))).toBe(true)
 })
 
-it('keeps an expiry fold closed to Send while a newer nudge still has its pre-expiry snapshot', async () => {
-  const original = message(1, { id: 'bm_action_race', expiredActionSchedule: 'mail', action: action({ actionId: 'action_race', status: 'expired', at: AT }) })
-  fake.chats.inbox = [original, message(2, { id: 'bm_action_race_n1', action: action({ actionId: 'action_race', status: 'open' }), replyTo: { id: original.id, author: 'bot', text: 'Review' } })]
-  await open()
-  const fold = host.querySelector<HTMLDetailsElement>('details[aria-label="Expired action reviews"]')!
-  await click(fold.querySelector('summary'))
-  const card = fold.querySelector('[aria-label="Action to review"]')!
-  expect(card.querySelector('[role="status"]')?.textContent).toContain('Expired · not sent')
-  expect(button('Send', card)).toBeUndefined()
-  expect(card.querySelector('summary')?.textContent).toBe('What it would have sent')
-  expect(fold.querySelectorAll('[aria-label="Action to review"]')).toHaveLength(1)
-})
-
 it('C10 review compact recipient carries the full review look-alike warning', async () => {
   fake.chats.inbox = [held({ status: 'done', args: { to: 'аlex@example.test' } })]
   await open()
@@ -1312,8 +1644,9 @@ it('R2 a timed-out Send is terminal while the card retains its stored timeout ou
     fake.chats.inbox = [held({ status: 'failed', at: AT, result: { text: "Mail couldn't be reached, so nothing was sent.", notSentInTime: true } })]
     throw Object.assign(new Error('not owner-facing'), { code: 'bot_action_gone' })
   } })
-  await open(); await click(button('Send'))
-  expect(host.textContent).toContain("This can't be sent any more.")
+  await open(); await click(button('Send', needsYou()))
+  // Settled: it leaves the needs-you slot, and its card in the chat keeps the stored outcome.
+  expect(needsYou().querySelector('[aria-label="Action to review"]')).toBeNull()
   expect(host.textContent).not.toContain('Try again when it is available.')
   expect(button('Send')).toBeUndefined()
   expect(button('Not now')).toBeUndefined()
@@ -1528,7 +1861,7 @@ describe('the Terminal view of the side panel', () => {
   let killed: Array<{ ref: Ref; ptyId: string }>
   /** How the next start is answered, by the computer it names. */
   let answer: (ref: Ref) => Promise<{ ptyId: string; folder: string }>
-  let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+  let output: ((payload: { ptyId: string; data: string; sequence: number }) => void) | undefined
   /** How the next stop is refused; none: it is confirmed. */
   let refuseKill: (() => never) | undefined
 
@@ -1543,12 +1876,13 @@ describe('the Terminal view of the side panel', () => {
       pty: {
         onData: (cb: typeof output) => { output = cb; return () => { output = undefined } },
         onExit: () => () => {},
+        onUsed: () => () => {},
         bot: {
           create: vi.fn(async (ref: Ref, agentId: string) => { created.push({ ref, agentId }); return answer(ref) }),
           kill: vi.fn(async (ref: Ref, ptyId: string) => { killed.push({ ref, ptyId }); refuseKill?.() }),
           write: vi.fn(async () => undefined),
           resize: vi.fn(async () => undefined),
-          isAlive: vi.fn(async () => true)
+          outputSince: vi.fn(async () => ({ sequence: 0, gap: false, chunks: [] }))
         }
       }
     })

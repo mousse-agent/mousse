@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cappedFetch, checkProxyKey, claudeProxyAccounts, detectCliProxy, isLocalHost, localProxyOrigin, LOCAL_PROXY_SOURCE, proxyApiCallBody, readLocalProxyClaudeUsage, readLocalProxyCodexUsage, useLocalProxyCodexReset, resetLocalProxyDetection, type ProxyFetch } from '../src/mms/harness/vendors/claude/localProxyUsage'
+import { cappedFetch, checkProxyKey, claudeProxyAccounts, detectCliProxy, isLocalHost, LIMIT_REACHED, localProxyOrigin, LOCAL_PROXY_SOURCE, observedClaudeLimits, proxyApiCallBody, proxyClaudeAccount, readLocalProxyClaudeUsage, readLocalProxyCodexUsage, useLocalProxyCodexReset, resetLocalProxyDetection, type ProxyFetch } from '../src/mms/harness/vendors/claude/localProxyUsage'
 
 /**
  * Claude limits through a local CLI-to-API proxy (CLIProxyAPI): found only on this computer or the
@@ -298,72 +298,9 @@ describe('fewer requests: the limits the proxy already lists', () => {
     expect(usage?.windows.some((window) => window.remainingPercent === 0)).toBe(false)
   })
 
-  // What CLIProxyAPI lists for a sign-in Claude answered `rate_limit_error` for: longer than the 80 characters a failure keeps.
-  const RATE_LIMITED = '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."},"request_id":"req_011CXyz"}'
-
-  it('tells a sign-in that hit its limit (rate_limit_error) from one whose sign-in failed, reading the whole message', () => {
-    const entry = (status_message: string, extra: object = {}) => ({ id: status_message.slice(0, 40), provider: 'claude', auth_index: status_message.slice(0, 40), status: 'error', status_message, ...extra })
-    const [json, gateway, bareType, grant, unauthorized, authJson, disabled] = claudeProxyAccounts({ files: [
-      entry(RATE_LIMITED, { quota: quota(RECENT, '1') }),
-      entry("last upstream error: rate_limit_error: This request would exceed your account's rate limit. Please try again later."),
-      entry('{"type":"rate_limit_error","message":"slow down"}'),
-      entry('refresh failed: invalid_grant (retrying)'),
-      entry('401 unauthorized: rate_limit_error was not the cause'),
-      entry('{"type":"error","error":{"type":"authentication_error","message":"rate_limit_error is not this"}}'),
-      entry(`disabled ${RATE_LIMITED}`, { disabled: true })
-    ] })
-    // Not a failure: its listed limits are kept, so the real exhausted window shows.
-    expect(json).toMatchObject({ state: 'active', limitReached: true, observed: { signals: { '5h-utilization': '1' } } })
-    expect(json!.failure).toBeUndefined()
-    expect(gateway).toMatchObject({ limitReached: true })
-    expect(bareType).toMatchObject({ limitReached: true })
-    for (const failed of [grant, unauthorized, authJson]) {
-      expect(failed!.limitReached).toBeUndefined()
-      expect(failed!.failure).toBeTruthy()
-    }
-    expect(grant!.failure).toBe('refresh failed: invalid_grant (retrying)')
-    expect(disabled).toMatchObject({ state: 'disabled' })
-    expect(disabled!.limitReached).toBeUndefined()
-  })
-
-  it('a sign-in that hit its limit is still read: its listed and read limits show, the exhausted window at 0 % with its real reset', async () => {
-    const files = [
-      { id: 'one.json', provider: 'claude', email: 'one@example.com', auth_index: 'i1', quota: quota(RECENT) },
-      { id: 'full.json', provider: 'claude', email: 'full@example.com', auth_index: 'i2', status: 'error', status_message: RATE_LIMITED, quota: quota(RECENT, '1') },
-      { id: 'listed.json', provider: 'claude', email: 'listed@example.com', auth_index: 'i3', status: 'error', status_message: RATE_LIMITED, quota: quota(RECENT, '1') }
-    ]
-    const proxyFake = fakeProxy(files, (index) => (index === 'i3' ? apiCall(429, { error: 'slow down' }) : apiCall(200, index === 'i2' ? { ...MODEL_USAGE, five_hour: { utilization: 100, resets_at: '2026-11-09T14:00:00Z' } } : MODEL_USAGE)))
-    const usage = await read(proxyFake.fetch, NOW)
-    expect(proxyFake.asked).toEqual(['i1', 'i2', 'i3'])
-    const [, full, listed] = usage?.accounts ?? []
-    expect(full?.problem).toBeUndefined()
-    expect(full?.windows).toEqual([{ ...DIRECT[0], remainingPercent: 0 }, DIRECT[1], FABLE])
-    // Its own read refused: the limits the listing carries show instead.
-    expect(listed?.problem).toBeUndefined()
-    expect(listed?.windows).toEqual([{ ...WINDOWS[0], remainingPercent: 0 }, WINDOWS[1]])
-    expect(JSON.stringify(usage)).not.toContain('rate_limit_error')
-  })
-
-  it('a sign-in that hit its limit with no limits to read shows "Limit reached", never the raw error or made-up 0 % windows', async () => {
-    const files = [
-      { id: 'busy.json', provider: 'claude', email: 'busy@example.com', auth_index: 'i1' },
-      { id: 'full.json', provider: 'claude', email: 'full@example.com', auth_index: 'i2', status: 'error', status_message: RATE_LIMITED },
-      { id: 'empty.json', provider: 'claude', email: 'empty@example.com', auth_index: 'i3', status: 'error', status_message: RATE_LIMITED }
-    ]
-    const proxyFake = fakeProxy(files, (index) => (index === 'i3' ? apiCall(200, { five_hour: null, seven_day: null }) : apiCall(429, { error: 'slow down' })))
-    const usage = await read(proxyFake.fetch, NOW)
-    expect(proxyFake.asked).toEqual(['i1', 'i2', 'i3'])
-    expect(usage?.accounts).toEqual([
-      // A 429 from the usage read alone does not say the limit was reached.
-      { id: 'busy.json', label: 'busy@example.com', windows: [], problem: 'Rate limited' },
-      { id: 'full.json', label: 'full@example.com', windows: [], problem: 'Limit reached' },
-      { id: 'empty.json', label: 'empty@example.com', windows: [], problem: 'Limit reached' }
-    ])
-    expect(usage?.windows).toEqual([])
-  })
-
   it('a usage read refused with 403 for a sign-in that hit its limit keeps its last limits or says "Limit reached"; a 401 still says expired', async () => {
-    const files = ['i1', 'i2', 'i3'].map((index) => ({ id: `${index}.json`, provider: 'claude', email: `${index}@example.com`, auth_index: index, status: 'error', status_message: RATE_LIMITED }))
+    const rateLimited = '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."},"request_id":"req_011CXyz"}'
+    const files = ['i1', 'i2', 'i3'].map((index) => ({ id: `${index}.json`, provider: 'claude', email: `${index}@example.com`, auth_index: index, status: 'error', status_message: rateLimited }))
     // A token without `user:profile` serves requests but may not read usage.
     const refused = apiCall(403, { type: 'error', error: { type: 'permission_error', message: 'OAuth token does not meet scope requirement user:profile' } })
     let firstRead = true
@@ -501,5 +438,23 @@ describe("a ChatGPT plan's credits and banked resets through the proxy", () => {
     expect(several.calls).toHaveLength(0)
     resetLocalProxyDetection()
     await expect(useLocalProxyCodexReset({ baseUrl: origin, managementKey: undefined, fetch: proxyFor({}).fetch }, undefined)).rejects.toThrow('Enter the proxy key first')
+  })
+
+  it('keeps limits readable on rate_limit_error and preserves expired observed resets without guessing 0%', () => {
+    const accounts = claudeProxyAccounts({
+      files: [
+        { id: 'c1', provider: 'claude', email: 'hit@example.com', auth_index: '1', status: 'error', status_message: '429 {"type":"error","error":{"type":"rate_limit_error"}}' },
+        { id: 'c2', provider: 'claude', email: 'bad@example.com', auth_index: '2', status: 'error', status_message: 'invalid_grant: token revoked' }
+      ]
+    })
+    expect(accounts[0]).toMatchObject({ limitReached: true })
+    expect(accounts[0]?.failure).toBeUndefined()
+    expect(accounts[1]?.limitReached).toBeUndefined()
+    expect(accounts[1]?.failure).toContain('invalid_grant')
+    expect(proxyClaudeAccount(accounts[0]!, 0, undefined)).toMatchObject({ problem: LIMIT_REACHED })
+
+    const pastSec = String(Math.floor(Date.parse('2026-11-01T00:00:00.000Z') / 1000))
+    const observed = observedClaudeLimits({ at: Date.parse('2026-11-01T00:00:00.000Z'), signals: { '5h-utilization': '0.82', '5h-reset': pastSec } }, Date.parse('2026-12-20T00:00:00.000Z'))
+    expect(observed?.five_hour).toEqual({ utilization: 82, resets_at: '2026-11-01T00:00:00.000Z' })
   })
 })

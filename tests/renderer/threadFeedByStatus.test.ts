@@ -85,18 +85,19 @@ const threads = [
 ]
 const activity: ThreadActivitySnapshot = { fix: 'completed', build: 'processing', watch: 'waiting', reviewer: 'processing', ask: 'awaiting_input' }
 
-async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean; activity?: ThreadActivitySnapshot } = {}) {
+async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean; activity?: ThreadActivitySnapshot; threads?: Thread[]; workingOpen?: boolean } = {}) {
+  const shown = options.threads ?? threads
   useAppStore.setState({
     projects: [project],
-    threads,
+    threads: shown,
     threadActivity: options.activity ?? activity,
     // The list's own order, top first, as if dragged so.
-    threadFeedOrder: threads.map((entry) => entry.id),
+    threadFeedOrder: shown.map((entry) => entry.id),
     activeThreadId: null,
     threadsSidebarView: options.view ?? 'threads',
     sidebarMode: 'projects',
     threadFeedGroupByStatus: options.byStatus ?? false,
-    threadFeedWorkingOpen: false
+    threadFeedWorkingOpen: options.workingOpen ?? false
   })
   act(() => root.render(createElement(ThreadsSidebar)))
   // Until the bridge says who a waiting thread waits on, it counts as at work (useSupervisedWaits).
@@ -105,6 +106,8 @@ async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean
 
 const working = () => host.querySelector<HTMLElement>('section.threads-sidebar-working')
 const workingToggle = () => working()!.querySelector<HTMLButtonElement>('.threads-sidebar-heading-toggle')!
+const listed = () => [...host.querySelectorAll<HTMLElement>('.threads-sidebar-feed-list [data-thread-id]')].map((row) => row.dataset.threadId)
+const inWorking = () => [...(working()?.querySelectorAll<HTMLElement>('[data-thread-id]') ?? [])].map((row) => row.dataset.threadId)
 
 describe('Group by status', () => {
   it('rests a crowded open Working section as a faded peek, even while a thread in it is open, and dims it while the list is in use', async () => {
@@ -137,5 +140,61 @@ describe('Group by status', () => {
     } finally {
       rowsHeight.mockRestore()
     }
+  })
+
+  it('moves the open thread up once its work ends, without another thread being opened', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
+    expect(inWorking()).not.toContain('build')
+    expect(listed()).toContain('build')
+  })
+
+  it('keeps the open thread in the list when it starts working', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => useAppStore.setState({ activeThreadId: 'fix' }))
+    act(() => useAppStore.setState({ threadActivity: { ...activity, fix: 'processing' } }))
+    expect(listed()).toContain('fix')
+    expect(inWorking()).not.toContain('fix')
+  })
+})
+
+describe('Pinned threads in the Threads list', () => {
+  it.each([false, true])('lead the list once, at work or not, with Group by status %s', async (byStatus) => {
+    // Build works and Watch waits on background work: both pinned, but last in the dragged order.
+    const pinned = new Set(['build', 'watch'])
+    const order = [...threads.filter((entry) => !pinned.has(entry.id)), ...threads.filter((entry) => pinned.has(entry.id))]
+    await show({ byStatus, workingOpen: true, threads: order.map((entry) => (pinned.has(entry.id) ? { ...entry, pinnedAt: at } : entry)) })
+
+    expect(listed().slice(0, 2)).toEqual(['build', 'watch'])
+    expect(listed().filter((id) => pinned.has(id!))).toHaveLength(2)
+    expect(inWorking().filter((id) => pinned.has(id!))).toEqual([])
+    // Unpinned work still folds into Working while Group by status is on.
+    expect(inWorking().includes('review')).toBe(byStatus)
+  })
+
+  it('keeps a row being renamed, and the name typed so far, in Working when it is pinned from elsewhere', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => { working()!.querySelector('[data-thread-id="build"] .threads-sidebar-card-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const input = () => host.querySelector<HTMLInputElement>('.threads-sidebar-rename-input')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input()!, 'Build the nightly')
+      input()!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => useAppStore.setState({ threads: useAppStore.getState().threads.map((entry) => (entry.id === 'build' ? { ...entry, pinnedAt: at } : entry)) }))
+    expect(inWorking()).toContain('build')
+    expect(input()?.value).toBe('Build the nightly')
+    // Once the rename ends, the pinned thread goes up to the top.
+    act(() => { input()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(listed()[0]).toBe('build')
+    expect(inWorking()).not.toContain('build')
+  })
+
+  it('moves the open thread up as soon as it is pinned, though it is at work', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    expect(inWorking()).toContain('build')
+    act(() => useAppStore.setState({ threads: useAppStore.getState().threads.map((entry) => (entry.id === 'build' ? { ...entry, pinnedAt: at } : entry)) }))
+    expect(listed()[0]).toBe('build')
   })
 })

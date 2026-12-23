@@ -14,9 +14,9 @@ import {
   type NetLinkMade,
   type NetLinkPasted,
   type NodeId,
-  type StreamDescriptor
 } from '../../../src/shared/net'
 import type { Device } from '../../../src/renderer/lib/netDevices'
+import { carriesOwnStreams, ownStream } from '../streamAuthority'
 
 /**
  * A connect link: made on one computer, pasted on another. On the keeper it adds a computer, issued only once the
@@ -40,7 +40,7 @@ function directory(): string {
   return path
 }
 function service(path: string): NetService {
-  const net = new NetService({ profileDir: path })
+  const net = new NetService({ profileDir: path, composeRuntime: carriesOwnStreams })
   cleanups.push(() => net.shutdown())
   return net
 }
@@ -139,7 +139,8 @@ describe('making a link', () => {
     const made = await make(net, { passphrase: 'connect-link-fresh' })
     expect(made).toMatchObject({ add: true, created: true })
     expect(net.status().self?.isAuthority).toBe(true)
-    expect((await device(net, self(net))).name).toBe(hostname())
+    // A Mac's host name ends in `.local`; the name leaves that out.
+    expect((await device(net, self(net))).name).toBe(hostname().replace(/\.local$/i, ''))
     const link = parseLink(made.link)
     expect(link.add).toBe(true)
     // Beacons off and no published route: the LAN listener on loopback is the one address, and the maker says so.
@@ -210,7 +211,7 @@ describe('a computer that came in by a link', () => {
     expect(await device(a.net, b.node)).toMatchObject({ connection: 'held' })
     await expect(info(b.net, a.node)).rejects.toMatchObject(notConnected)
 
-    const descriptor: StreamDescriptor = { id: newId('stream'), kind: 'node.thread', authority: a.node, createdAt: systemClock.now() }
+    const descriptor = ownStream(a.node, a.net.runtime().identity.self()!.user, b.node)
     a.net.runtime().streams.createStream(descriptor, 1)
     b.net.runtime().streams.createStream(descriptor, 1)
     const failed = vi.fn()

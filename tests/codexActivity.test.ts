@@ -21,6 +21,7 @@ import { TranscriptAssembler, type TranscriptStreamState } from '../src/mms/run/
 import { runtimeToolEvent } from '../src/mms/run/transcript/promptRuntime'
 import { diffSides, type AgentActivityItem, type ProviderToolEvent } from '../src/shared/agentActivity'
 import type { ChatMessage } from '../src/shared/types'
+import { fakeDelivery } from './support/deliveryControl'
 
 const item = (value: Record<string, unknown>): ThreadItem => value as unknown as ThreadItem
 const eventOf = (value: Record<string, unknown>, phase: 'start' | 'complete') => codexToolEvent(item(value), phase)!
@@ -335,7 +336,7 @@ describe('Codex activity against a scripted app-server', () => {
     }
   })
 
-  it('a cut steer taken while the run waits for its helpers starts the next turn, and never interrupts it', async () => {
+  it('Send now while the run only waits for its helpers starts the next turn, and never interrupts it', async () => {
     const events: ProviderToolEvent[] = []
     let turns = 0
     const interrupted: string[] = []
@@ -359,31 +360,22 @@ describe('Codex activity against a scripted app-server', () => {
         interruptReply(send, params)
       }
     })
-    let ready = false
-    let steer: { text: string; token: string; cut: boolean } | undefined = { text: 'use pnpm', token: 'drain-1', cut: true }
-    const accepted: string[] = []
-    const returned: string[] = []
+    const delivery = fakeDelivery()
+    let read = 0
     const result = chat(create(s), events, {
-      // Taken once the first turn has completed and only the helper runs.
-      drainSteerEntry: () => {
-        if (!ready) return undefined
-        const entry = steer
-        steer = undefined
-        return entry
-      },
-      steerTaken: () => undefined,
-      onSteer: (text, token) => void accepted.push(`${text}@${token}`),
-      returnSteer: (text) => void returned.push(text),
+      delivery: delivery.port,
+      onSteerRead: () => void (read += 1),
       onTool: (event) => {
         events.push(event)
-        if (event.callId === `helper:${HELPER}` && event.phase === 'start') setTimeout(() => (ready = true), 100)
+        // Offered once the first turn has completed and only the helper runs.
+        if (event.callId === `helper:${HELPER}` && event.phase === 'start') setTimeout(() => delivery.offer('use pnpm', 'interrupt'), 100)
       }
     })
     await expect(result).resolves.toBeDefined()
     expect(turns).toBe(2)
     expect(interrupted.filter((thread) => thread === PARENT)).toEqual([])
-    expect(accepted).toEqual(['use pnpm@drain-1'])
-    expect(returned).toEqual([])
+    expect(delivery.reports).toEqual([['providerOwned', 'batch-1'], ['consumed', 'batch-1']])
+    expect(read).toBe(1)
   })
 
   it('a turn that completes after Stop was requested leaves the plan to Stop: it ends stopped, not done', async () => {

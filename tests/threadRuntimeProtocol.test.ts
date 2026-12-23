@@ -2,14 +2,14 @@
  * Thread runtimes over the protocol: multi-tenant isolation, PTY replay, questions and daemon restart.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
-import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { holdsExecutionLease, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 
 describe('ThreadRuntime over the protocol', () => {
   let home: string
@@ -57,7 +57,6 @@ describe('ThreadRuntime over the protocol', () => {
   it('a terminal on a chat with no project opens while a turn runs and leaves the turn its lease', async () => {
     const thread = mms.threads.createThread('NoProjectTurn')
     const directory = mms.threads.getThreadDir(thread.id)
-    const lease = join(directory, 'execution.lease')
     // A running turn holds the thread's writer lease.
     const turn = tryAcquireExecutionLease(directory, { source: 'orchestrator' })!
     expect(turn).toBeTruthy()
@@ -66,16 +65,17 @@ describe('ThreadRuntime over the protocol', () => {
     writeFileSync(script, 'process.stdin.on("data",(d)=>process.stdout.write("echo:"+d));setInterval(()=>{},1000)')
     const quote = (value: string) => process.platform === 'win32' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/'/g, `'"'"'`)}'`
     const created = await c.request<{ ptyId: string }>('pty.create', {
-      threadId: thread.id, agentId: '__project-shell__:tab-1', command: `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}`
+      threadId: thread.id, agentId: '__project-shell__:tab-1'
     })
+    await c.request('pty.write', { ptyId: created.ptyId, data: `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}\r` })
     expect(mms.ptyManager.isAlive(created.ptyId)).toBe(true)
     await c.request('pty.write', { ptyId: created.ptyId, data: 'typed\r' })
     await vi.waitFor(async () => {
-      const { scrollback } = await c.request<{ scrollback: string }>('pty.scrollback', { ptyId: created.ptyId })
-      expect(scrollback).toContain('echo:typed')
+      const { chunks } = await c.request<{ chunks: Array<{ data: string }> }>('pty.outputSince', { ptyId: created.ptyId, afterSequence: 0 })
+      expect(chunks.map((chunk) => chunk.data).join('')).toContain('echo:typed')
     }, { timeout: 10_000 })
     // The lease is still the turn's.
-    expect(JSON.parse(readFileSync(lease, 'utf8')).token).toBe(turn.owner.token)
+    expect(holdsExecutionLease(directory, turn)).toBe(true)
     releaseExecutionLeaseHandle(turn)
 
     // With the turn over and the terminal still open, the next turn takes the lease at once.
@@ -83,6 +83,19 @@ describe('ThreadRuntime over the protocol', () => {
     expect(next).toBeTruthy()
     releaseExecutionLeaseHandle(next!)
     await c.request('pty.kill', { ptyId: created.ptyId })
+    await c.close()
+  })
+
+  it('a terminal in a project without Git opens in its folder while a turn runs, though the thread asks for a worktree', async () => {
+    const folder = join(home, 'plain'); mkdirSync(folder)
+    const thread = mms.threads.createThread('Plain folder', mms.projects.openProject(folder).id)
+    vi.spyOn(mms.orchestrator, 'isTurnActive').mockReturnValue(true)
+    const turn = tryAcquireExecutionLease(mms.threads.getThreadDir(thread.id), { source: 'orchestrator' })!
+    const c = await client()
+    const { ptyId } = await c.request<{ ptyId: string }>('pty.create', { threadId: thread.id, agentId: '__project-shell__:tab-1' })
+    expect(realpathSync(mms.ptyManager.runningTerminals().find((terminal) => terminal.ptyId === ptyId)!.cwd)).toBe(realpathSync(folder))
+    releaseExecutionLeaseHandle(turn)
+    await c.request('pty.kill', { ptyId })
     await c.close()
   })
 

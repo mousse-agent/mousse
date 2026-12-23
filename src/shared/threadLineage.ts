@@ -211,20 +211,6 @@ function rolledUp(own: ThreadActivityState, below: readonly (ThreadActivityState
 }
 
 /**
- * The activity a thread row shows once its subagents are counted: needing input anywhere below
- * outranks running anywhere below, and either outranks the thread's own state unless that is already
- * needing input. A pause anywhere below comes after running, and a subagent still waiting turns a
- * finished or quiet parent Waiting. Finished or idle subagents add nothing, so a quiet parent stays quiet.
- */
-export function rollUpActivity(
-  threadId: string,
-  threads: readonly LineageThread[],
-  activity: ThreadActivitySnapshot
-): ThreadActivityState {
-  return rolledUp(activity[threadId] ?? 'idle', subagentDescendants(threadId, threads).map((id) => activity[id]))
-}
-
-/**
  * `rollUpActivity` for every thread that has subagents, in one pass over `threads`. Threads without
  * subagents are left out; their own activity is what a row shows.
  */

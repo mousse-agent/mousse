@@ -28,6 +28,7 @@ import { configInstanceStore, ProviderInstanceService } from '../../src/mms/harn
 import type { CodexLaunch, CodexProcess } from '../../src/mms/harness/vendors/codex/CodexAppServerClient'
 import { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import { codexFixtureAccessToken } from '../../src/mms/run/testkit/codexAppServerReplay'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 const stops: Array<() => void> = []
@@ -417,9 +418,9 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], cwd: string)
     },
     sink: {
       text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop,
-      usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop
+      usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
-    control: { drainSteer: () => undefined, heartbeat: noop },
+    control: { delivery: noDelivery(), heartbeat: noop },
     host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
   }
 }

@@ -2,8 +2,6 @@ import { isJsonPointer } from './jsonPointer'
 import { WORKFLOW_MAX_BINDING_DEPTH, WORKFLOW_MAX_ARRAY_ITEMS } from './limits'
 import { isPlainObject } from './util'
 
-export type BindingRefKind = 'input' | 'node' | 'loop' | 'item' | 'index'
-
 export interface InputRefBinding {
   ref: 'input'
   pointer: string

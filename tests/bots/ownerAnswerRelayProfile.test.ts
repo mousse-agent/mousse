@@ -24,6 +24,7 @@ import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { OwnerRelaySource } from '../../src/shared/ownerRelay'
 import type { UserQuestion } from '../../src/shared/types'
+import type { BotCardAnswer } from '../../src/shared/bots/personal/questions'
 import { appTurn } from '../run/appToolsFixture'
 
 vi.setConfig({ testTimeout: 90_000 })
@@ -34,6 +35,7 @@ afterEach(async () => {
 })
 
 const DB: UserQuestion = { id: 'db', prompt: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }] }
+const SIZE: UserQuestion = { id: 'size', prompt: 'How big?', options: [{ id: 's', label: 'Small' }, { id: 'l', label: 'Large' }] }
 const BOT = 'relay-bot'
 
 async function world() {
@@ -43,7 +45,7 @@ async function world() {
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
     MousseConfigStore.loadProfile(home),
-    { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+    { homeDir: home, repoRoot: home, headless: true },
     null,
     home,
     { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID() }
@@ -58,7 +60,7 @@ async function world() {
   const definition: BotDefinition = {
     format: 2, id: BOT, name: 'Relay bot', description: 'test', look: { colour: 'coral', accessory: 'none' },
     owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' }, role: 'test',
-    main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+    main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } },
     context: [], triggers: { manual: true },
     permissions: { tools: [], appTools: [BOT_THREADS_PERMISSION], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }
   }
@@ -69,16 +71,25 @@ async function world() {
   const chatHome = store.registry(BOT)!.homeThreadId!
   // A thread the bot started, asking with question_ask (the same request its MCP tool makes: it takes a relay).
   const job = services.threads.createThread('Fix login', undefined, undefined, { started: true, createdByThreadId: chatHome, startedByBot: { botId: BOT, name: 'Relay bot' } })
-  const ask = () => {
+  const ask = (questions: UserQuestion[] = [DB]) => {
     let source: Record<string, OwnerRelaySource> | undefined
-    const answered = services.questions.requestAnswers([DB], job.id, { onOwnerRelay: (sources) => { source = sources } })
+    const answered = services.questions.requestAnswers(questions, job.id, { onOwnerRelay: (sources) => { source = sources } })
     const requestId = services.questions.listPendingForThread(job.id).at(-1)!.requestId
     return { requestId, answered, source: () => source }
   }
   /** The owner writes in the chat; the chat activation their message is in, with its run moved to running by hand. */
   const ownerWrites = async (text: string, key: string, replyTo?: string) => {
     const { message } = await bots.service.chatSend({ botId: BOT, text, clientRequestId: key, ...(replyTo ? { replyTo } : {}) })
-    const row = store.message(message.id)!
+    return turnOf(message.id)
+  }
+  /** The owner sends a card's answers together, as their window does; the chat turn that starts, running. */
+  const ownerAnswersCard = async (questionId: string, answers: BotCardAnswer[], key: string) => {
+    const { message } = await bots.service.answerQuestion({ botId: BOT, questionId, answers, clientRequestId: key })
+    return turnOf(message.id)
+  }
+  /** The chat turn owner message `messageId` started or joined, its run moved to running by hand. */
+  const turnOf = async (messageId: string) => {
+    const row = store.message(messageId)!
     const activation = store.activation(row.activationId!)!
     await vi.waitFor(() => expect(store.dispatch(activation.id, 1)?.runId).toBeTruthy())
     const runId = store.dispatch(activation.id, 1)!.runId!
@@ -94,7 +105,7 @@ async function world() {
         waiting: () => false, counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
       })
     }))
-    return { message: store.message(message.id)!, activation, runId, threadId }
+    return { message: row, activation, runId, threadId }
   }
   /** The chat turn ends, as its run ending ends it: the owner's next message starts a turn of its own. */
   const end = async (turn: { activation: { id: string }; runId: string }) => {
@@ -121,10 +132,31 @@ async function world() {
     return services.orchestrator.mcpToolRegistry().call(name, args, request)
   }
   const relayRows = () => services.orchestrator.getMessagesForPersistence(job.id).filter((message) => message.ownerRelay)
-  return { home, services, bots, store, job, ask, ownerWrites, show, end, call, relayRows }
+  return { home, services, bots, store, job, ask, ownerWrites, ownerAnswersCard, show, end, call, relayRows }
 }
 
 describe('a relayed owner answer through the real profile', () => {
+  it('a card of two questions: shown as one bubble, answered with one Send, and both answers reach the thread as the owner\'s with one relay', async () => {
+    const w = await world()
+    const words = '  the staging\n  one  '
+    const asked = w.ask([DB, SIZE])
+    const turn = await w.ownerWrites('Anything waiting?', 'c-card')
+    const { questionId } = await w.show(turn, asked.requestId)
+    const answer = await w.ownerAnswersCard(questionId, [{ text: words }, { choice: 'Large' }], 'a-card')
+    const relayed = JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k-card' }, answer.threadId, answer.runId)).text) as Record<string, unknown>
+    expect(relayed).toMatchObject({ ok: true, answered: 'question' })
+    // The thread's agent gets every answer at once: the owner's words exactly, the option they tapped by its id.
+    expect(await asked.answered).toEqual({ db: words, size: 'l' })
+    expect(asked.source()).toEqual({
+      db: { kind: 'typed', botId: BOT, botName: 'Relay bot', messageId: answer.message.id },
+      size: { kind: 'option', botId: BOT, botName: 'Relay bot', messageId: answer.message.id }
+    })
+    expect(w.relayRows()).toHaveLength(1)
+    expect(w.relayRows()[0]!.ownerRelay!.parts!.map((part) => part.text ?? part.option?.label)).toEqual([words, 'Large'])
+    // Once delivered, the card is never relayed again.
+    expect(JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k-card-2' }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: false, reason: 'already_relayed' })
+  })
+
   it('a thread in the trash keeps a forgotten answer to remove until its restore; a reset takes delivered answers out', async () => {
     const w = await world()
     const delivered = async (key: string) => {

@@ -15,7 +15,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { ProfileSwitcher } = await import('../../src/renderer/components/profiles/ProfileSwitcher')
 
 const profiles = [{ id: 'prf_alpha', displayName: 'Work', status: 'active', isDefault: true, revision: 1 }]
-const LINKED: NetEnginePlus = { configured: true, linked: true, plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
+const LINKED: NetEnginePlus = { configured: true, state: 'connected', plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
 
 let host: HTMLDivElement
 let root: Root
@@ -95,7 +95,7 @@ describe('the profile footer with Mousse ID', () => {
     await render()
     await openMenu()
     await act(async () => row('Manage in dashboard')!.click())
-    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work')
+    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/')
     await openMenu()
     await act(async () => row('Sign out')!.click())
     await flush()
@@ -103,7 +103,7 @@ describe('the profile footer with Mousse ID', () => {
   })
 
   it('offers Sign in with Mousse ID when signed out, which opens the Plus page and Devices', async () => {
-    plus = { configured: true, linked: false }
+    plus = { configured: true, state: 'unlinked' }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
     await openMenu()
@@ -115,13 +115,13 @@ describe('the profile footer with Mousse ID', () => {
   })
 
   it('says Signing in… while a sign-in waits, and Mousse ID with a sign in again hint when Plus named no email', async () => {
-    plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
+    plus = { configured: true, state: 'linking', link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
     await openMenu()
     expect(document.querySelector('.profile-account-hint')).toBeNull()
     await act(async () => trigger().click())
-    plus = { configured: true, linked: true }
+    plus = { configured: true, state: 'connected' }
     act(() => root.unmount())
     root = createRoot(host)
     await render()
@@ -135,7 +135,7 @@ describe('the profile footer with Mousse ID', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       const expiresAt = Math.floor(Date.now() / 1000) + 60
-      plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt, browserUrl: 'https://dash.mousse.work/link/r/h' } }
+      plus = { configured: true, state: 'linking', link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt, browserUrl: 'https://dash.mousse.work/link/r/h' } }
       await act(async () => root.render(createElement(ProfileSwitcher, { onSwitched: () => undefined })))
       for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
       expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
@@ -163,7 +163,7 @@ describe('the profile footer with networking off (release E2E, first run)', () =
       }
       if (method === 'netEngine.status')
         return on
-          ? { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plus: { configured: true, linked: false } }
+          ? { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plus: { configured: true, state: 'unlinked' } }
           : { enabled: false, on: false, helper: { state: 'off' }, devices: [], approvals: [] }
       if (method === 'netEngine.plus.signIn') return { browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }
       return {}
@@ -176,5 +176,38 @@ describe('the profile footer with networking off (release E2E, first run)', () =
     const methods = request.mock.calls.map(([method]) => method)
     expect(methods.indexOf('netEngine.enable')).toBeLessThan(methods.indexOf('netEngine.plus.signIn'))
     expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
+  })
+})
+
+describe('the profile footer with a Mousse ID profile (username and picture)', () => {
+  const PICTURE = 'https://plus.test/v1/avatars/7f3a.webp'
+  const shown = (scope: ParentNode) => scope.querySelector<HTMLElement>('.plus-avatar[data-plus-avatar]')
+
+  it('shows the username and the picture, and still never the email', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    expect(trigger().getAttribute('aria-label')).toBe('ada.l, Mousse profile: Work')
+    expect(trigger().querySelector('strong')?.textContent).toBe('ada.l')
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('picture')
+    expect(shown(trigger())?.querySelector('img')?.getAttribute('src')).toBe(PICTURE)
+    await openMenu()
+    const identity = document.querySelector('.profile-account-identity')!
+    expect(identity.querySelector('strong')?.textContent).toBe('ada.l')
+    expect(shown(identity)?.querySelector('img')?.getAttribute('src')).toBe(PICTURE)
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
+  })
+
+  it('shows the default swirl when the picture fails to load, or with no profile', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    await act(async () => shown(trigger())!.querySelector('img')!.dispatchEvent(new Event('error')))
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('default')
+    expect(shown(trigger())?.querySelector('img')?.getAttribute('src')).not.toBe(PICTURE)
+    plus = LINKED
+    act(() => root.unmount())
+    root = createRoot(host)
+    await render()
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('default')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
   })
 })

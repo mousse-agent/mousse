@@ -1,11 +1,11 @@
 /**
  * Which of the owner's devices reach a personal bot (`docs/bots.md`, Two layers). The claim: to a device that is left
  * out, the bot does not exist; a device whose switch is off reaches no bot; only this computer's own window, or a
- * device with Full bot access through its own rows, changes either; a new bot reaches only its own computer (and its maker); a device linked later reaches no bot; and the
+ * device with Full bot access through its own rows, changes either; a new bot reaches only its own computer (and its maker); a device linked later reaches only the bots on every device; and the
  * update's one-time snapshot narrows or widens nothing.
  */
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,18 +19,42 @@ import {
 } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { createBotReach, keepMakerInReach } from '../../../../src/mms/bridge/remote/botReach'
 import { BotStaging } from '../../../../src/mms/bridge/remote/botStaging'
-import { MmsListsSource, type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import type { ListsServices } from '../../../../src/mms/bridge/live/lists'
 import { BotDeviceAccessStore, BOT_DEVICE_ACCESS_FILE } from '../../../../src/mms/bots/definitions/BotDeviceAccessStore'
-import { registerBotDeviceMethods, type BotDevicesSource } from '../../../../src/mms/bots/deviceMethods'
+import { registerBotDeviceMethods, type BotDevicesSource, type BotsForDeviceSource } from '../../../../src/mms/bots/deviceMethods'
 import { NOT_DELIVERED_TEXT } from '../../../../src/mms/bots/chat/BotChatService'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { classifyRoutedMethod } from '../../../../src/shared/bridge/routed'
 import { BRIDGE_REMOTE_METHODS } from '../../../../src/mms/bridge/remote/capabilities'
 import { NET_LOCAL_METHODS } from '../../../../src/shared/net/local'
-import { BOT_DEVICE_METHODS, type BotDeviceAccess } from '../../../../src/shared/bots/personal/deviceAccess'
+import { BOTS_FOR_DEVICE_METHODS, BOT_DEVICE_METHODS, type BotDeviceAccess } from '../../../../src/shared/bots/personal/deviceAccess'
 import { BOT_METHODS } from '../../../../src/shared/bots/personal/methodTable'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
+import { readLists } from '../live/readSource'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
+
+/** The disk under the store: while `full`, no new file can be written, as on a full disk; `plain`, it has no second names. */
+const disk = vi.hoisted(() => ({ full: false, plain: false }))
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>()
+  return {
+    ...real,
+    linkSync: (...args: Parameters<typeof real.linkSync>) => {
+      if (disk.plain) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+      return real.linkSync(...args)
+    }
+  }
+})
+vi.mock('../../../../src/mms/data/AtomicFs', async (original) => {
+  const real = await original<typeof import('../../../../src/mms/data/AtomicFs')>()
+  return {
+    ...real,
+    atomicWriteJsonSync: (...args: Parameters<typeof real.atomicWriteJsonSync>) => {
+      if (disk.full) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+      real.atomicWriteJsonSync(...args)
+    }
+  }
+})
 
 const PHONE = newId('node')
 const LAPTOP = newId('node')
@@ -64,9 +88,11 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.chat.stop': { botId },
     'bots.work.stop': { botId, workId: WORK },
     'bots.chat.markRead': { botId, seq: 1 },
+    'bots.chat.typing': { botId },
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },
     'bots.actions.answer': { botId, actionId: 'action-1', digest: 'digest-1', answer: 'not_now' },
     'bots.questions.answer': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
+    'bots.questions.skip': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000' },
     'bots.chainHold.answer': { botId, holdId: 'bhold_1', answer: 'stop', window: 'person' },
     'bots.secrets.share': { botId, fields: [{ name: 'API_KEY' }], values: ['synthetic-value'], expiry: '1d', window: 'person' },
     'bots.secrets.list': { botId, window: 'person' },
@@ -76,6 +102,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
     'bots.chat.react': { botId, messageId: 'm1', emoji: '👍' },
+    'bots.settings.undo': { botId, messageId: 'm1', window: 'person' },
     'bots.chat.webPicture': { botId, messageId: 'm1', src: 'https://example.com/a.png' },
     'bots.reminders.cancel': { botId, reminderId: REM },
     'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
@@ -87,7 +114,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.memory.export': { botId, dir: tmpdir() },
     'bots.delete': { botId },
     'bots.model.get': { botId },
-    'bots.model.setSlots': { botId, oneWork: true },
+    'bots.model.setSlots': { botId, slots: { work: null } },
     'bots.model.setImage': { botId, pick: null },
     'bots.model.setCustom': { botId, name: 'research', pick: null },
     'bots.chat.clear': { botId },
@@ -103,15 +130,16 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.devices.get': { botId },
     'bots.devices.set': { botId, access: { mode: 'this_computer' } },
     'bots.offers.outcome': { botId, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered' },
+    'bots.browser.control': { botId, tabId: 'a', op: 'take', epoch: 1, documentVersion: 1 },
+    'bots.browser.view': { botId },
     'bots.browser.get': { botId },
-    'bots.browser.open': { botId },
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] },
+    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'show', tabId: 'a' } },
+    'bots.browser.resume': { botId, viewId: 'v1', holdId: 'hold_1', requestId: 'ask_1' },
     'bots.transfer.prepare': { botId, transferId: 'trf_12345678' },
     'bots.transfer.read': { botId, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
     'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' },
-    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } },
-    'bots.browser.resume': { botId, viewId: 'v1', holdId: 'hold_1', requestId: 'ask-1' },
     'bots.fileAccess.get': { botId },
     'bots.fileAccess.set': { botId, change: { remove: 'wholeComputer' }, expectedRevision: 0, window: 'person' }
   }
@@ -146,11 +174,15 @@ function reachOver(store: BotDeviceAccessStore, devices = [PHONE, LAPTOP]) {
     choices: () => store.choices(),
     level: (node) => (off.has(node) ? 'off' : 'full'),
     devices: () => devices,
+    owned: () => ({ devices, complete: true }),
     changes: [(listener) => store.onChange(listener), (listener) => { changes.add(listener); return () => changes.delete(listener) }]
   })
   return {
     reach: { ...reach, devices: async () => [] } as BotReachPort,
-    switchOff: (node: string) => { off.add(node); for (const listener of changes) listener() }
+    switchOff: (node: string) => { off.add(node); for (const listener of changes) listener() },
+    /** A device connected or went: nothing of who reaches what. */
+    connectionMoved: () => { for (const listener of changes) listener() },
+    devices
   }
 }
 
@@ -232,21 +264,35 @@ describe('a bot the device may not reach answers as a bot that is not there', ()
   })
 })
 
+it('says who reaches what changed when it did, and not each time a device connects or goes', () => {
+  const { reach, switchOff, connectionMoved, devices } = reachOver(store, [PHONE])
+  const told = vi.fn()
+  reach.onChange(told)
+  connectionMoved()
+  told.mockClear()
+  for (let n = 0; n < 5; n++) connectionMoved()
+  expect(told).not.toHaveBeenCalled()
+  store.set('b1', { mode: 'chosen', nodes: [PHONE] })
+  expect(told).toHaveBeenCalledTimes(1)
+  switchOff(PHONE)
+  expect(told).toHaveBeenCalledTimes(2)
+  devices.push(LAPTOP)
+  connectionMoved()
+  expect(told).toHaveBeenCalledTimes(3)
+})
+
 describe('lists', () => {
-  it('each device\'s lists carry the bots it reaches; the shared lists only those every device reaches', async () => {
+  it('each device\'s lists carry the bots it reaches, and no others', async () => {
     const everyone = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
     const laptopOnly = (await createBot(f, { name: 'Server keeper', reply: 'Ready.' })).botId
-    const here = (await createBot(f, { name: 'Diary', reply: 'Hi.' })).botId
+    await createBot(f, { name: 'Diary', reply: 'Hi.' })
     onBoth(everyone)
     store.set(laptopOnly, { mode: 'chosen', nodes: [LAPTOP] })
     const { reach } = reachOver(store)
     // Bots made in the same instant list in either order.
-    const ids = (reader?: string) => new MmsListsSource(listsServices(f, reach), undefined, reader ? { reader } : {}).snapshot().bots.map((bot) => bot.id).sort()
+    const ids = (reader: string) => readLists(listsServices(f, reach), reader).bots.map((bot) => bot.id).sort()
     expect(ids(PHONE)).toEqual([everyone])
     expect(ids(LAPTOP)).toEqual([everyone, laptopOnly].sort())
-    expect(ids()).toEqual([everyone])
-    // Another computer's private lists are filtered for it the same way.
-    expect(new MmsListsSource(listsServices(f, reach), undefined, { private: true, reader: PHONE }).snapshot().bots.map((bot) => bot.id)).toEqual([everyone])
   })
 })
 
@@ -288,6 +334,11 @@ describe('who changes it', () => {
     expect(BOT_METHODS['bots.devices.offers'].level).toBe('local')
     expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain('bots.devices.offers')
     expect(classifyRoutedMethod('bots.devices.offers')).toMatchObject({ kind: 'local' })
+    // Nor one device's whole list.
+    for (const method of BOTS_FOR_DEVICE_METHODS) {
+      expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain(method)
+      expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
+    }
     for (const extra of [{ access: { mode: 'all' } }, { devices: [PHONE] }, { mode: 'all' }])
       expect(() => validateRemoteBotParams('bots.update', { botId: 'bot-0123456789ab', name: 'Pip', ...extra })).toThrow(NetError)
     expect(() => validateRemoteBotParams('bots.create', { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy', clientRequestId: 'c1', access: { mode: 'all' } })).toThrow(NetError)
@@ -304,20 +355,35 @@ describe('who changes it', () => {
       store,
       devices: async () => [{ node: PHONE, name: 'Pocket', kind: 'phone' }]
     }
-    registerBotDeviceMethods(domains, () => source)
-    const entry = (domains as unknown as { entries: Map<string, { validate(p: unknown): unknown; handle(c: unknown, p: unknown, b: unknown): Promise<unknown> }> }).entries.get('bots.devices.set')!
+    const device: BotsForDeviceSource = {
+      devices: source.devices,
+      bots: () => f.bots.service.list().bots,
+      access: store,
+      reach: () => ({ deviceReaches: (id, node) => store.get(id).access.mode === 'chosen' && node === PHONE, deviceBlocked: () => false, botsPicked: () => undefined })
+    }
+    registerBotDeviceMethods(domains, async () => ({ bot: source, device }))
+    const entries = (domains as unknown as { entries: Map<string, { validate(p: unknown): unknown; handle(c: unknown, p: unknown, b: unknown): Promise<unknown> }> }).entries
+    const forDevice = entries.get('bots.forDevice.set')!
+    const entry = entries.get('bots.devices.set')!
     const set = (connection: unknown, access: BotDeviceAccess) =>
       entry.handle({ connection }, entry.validate({ botId, access }), { profileId: 'p', epoch: 1 })
     const routed = { id: 'c1', capabilities: new Set(), clientType: 'bridge', bridgeCaller: { node: PHONE, user: 'usr_x', maxPermissionMode: 'full' } }
     for (const connection of [routed, { id: 'c2', capabilities: new Set(), clientType: 'unknown' }, { id: 'c3', capabilities: new Set(), clientType: 'test' }, undefined])
+    {
       await expect(set(connection, { mode: 'chosen', nodes: [PHONE] })).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(forDevice.handle({ connection }, forDevice.validate({ node: PHONE, botIds: [botId] }), { profileId: 'p', epoch: 1 })).rejects.toMatchObject({ code: 'forbidden' })
+    }
     expect(store.get(botId).access).toEqual({ mode: 'this_computer' })
-    // "All my devices" is gone: the list is explicit.
+    // An earlier build's every device, which left out the ones added later, is no choice now.
     expect(() => entry.validate({ botId, access: { mode: 'all' } })).toThrow(expect.objectContaining({ code: 'invalid_params' }))
     await expect(set({ id: 'c4', capabilities: new Set(), clientType: 'gui' }, { mode: 'chosen', nodes: [PHONE] })).resolves.toMatchObject({ access: { mode: 'chosen', nodes: [PHONE] } })
     await expect(set({ id: 'c5', capabilities: new Set(), clientType: 'cli' }, { mode: 'this_computer' })).resolves.toMatchObject({ access: { mode: 'this_computer' } })
     // A device that is not on the account can't be picked.
     await expect(set({ id: 'c6', capabilities: new Set(), clientType: 'gui' }, { mode: 'chosen', nodes: [LAPTOP] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(set({ id: 'c6', capabilities: new Set(), clientType: 'gui' }, { mode: 'every_device', except: [LAPTOP] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(forDevice.handle({ connection: { id: 'c7', capabilities: new Set(), clientType: 'cli' } }, forDevice.validate({ node: PHONE, botIds: [botId] }), { profileId: 'p', epoch: 1 }))
+      .resolves.toMatchObject({ bots: [{ botId, name: 'Penny', on: true }] })
+    expect(store.get(botId).access).toEqual({ mode: 'chosen', nodes: [PHONE] })
   })
 
   it('while the account\'s devices can\'t be read, a device names no other device: refused before it runs, and nothing is saved', async () => {
@@ -346,6 +412,10 @@ describe('who changes it', () => {
     known = [PHONE, LAPTOP]
     expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'chosen', nodes: [LAPTOP] } }, as(PHONE))).toEqual({ ok: true })
     expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'chosen', nodes: [stranger] } }, as(PHONE))).toMatchObject({ code: 'bad_request', details: { reason: 'bot_devices_unknown' } })
+    // Every device from a device: it never leaves itself out, and leaves out only devices of the account.
+    expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'every_device', except: [PHONE, LAPTOP] } }, as(PHONE))).toEqual({ ok: true })
+    expect(store.get(botId).access).toEqual({ mode: 'every_device', except: [LAPTOP] })
+    expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'every_device', except: [stranger] } }, as(PHONE))).toMatchObject({ code: 'bad_request', details: { reason: 'bot_devices_unknown' } })
   })
 })
 
@@ -359,20 +429,19 @@ describe('who changes it', () => {
 describe('a choice made when the bot is made', () => {
   const LOOK = { colour: 'teal', accessory: 'cap' }
   /** Every bot a device's lists carried at any moment something about bots changed: a bot announced, or a choice saved. */
-  function watchLists(reach: BotReachPort, reader?: string) {
+  function watchLists(reach: BotReachPort, reader: string) {
     const seen = new Set<string>()
-    const look = () => { for (const bot of new MmsListsSource(listsServices(f, reach), undefined, reader ? { reader } : {}).snapshot().bots) seen.add(bot.id) }
+    const look = () => { for (const bot of readLists(listsServices(f, reach), reader).bots) seen.add(bot.id) }
     for (const event of ['changed', 'message', 'activity']) f.bots.events.on(event, look)
     store.onChange(look)
     return seen
   }
-  const ids = (reach: BotReachPort, reader: string) => new MmsListsSource(listsServices(f, reach), undefined, { reader }).snapshot().bots.map((bot) => bot.id)
+  const ids = (reach: BotReachPort, reader: string) => readLists(listsServices(f, reach), reader).bots.map((bot) => bot.id)
   const stored = () => (JSON.parse(readFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), 'utf8')) as { bots: Record<string, BotDeviceAccess> }).bots
 
   it('a new bot reaches only its own computer: a device watching its lists never sees it, whatever New bot or an older app sent', async () => {
     const { reach } = reachOver(store)
     const phone = watchLists(reach, PHONE)
-    const everyone = watchLists(reach)
     const asked: Array<[string, Parameters<typeof createBot>[1]]> = [
       ['nothing', { name: 'Diary', reply: 'Hi.' }],
       ['this computer', { name: 'Notes', reply: 'Hi.', access: { mode: 'this_computer' } }],
@@ -382,7 +451,6 @@ describe('a choice made when the bot is made', () => {
     for (const [name, input] of asked) {
       const botId = (await createBot(f, input)).botId
       expect(phone.has(botId), name).toBe(false)
-      expect(everyone.has(botId), name).toBe(false)
       expect(reach.canReach(botId, LAPTOP), name).toBe(false)
       // This computer's window lists it, and its menu has nothing to make private.
       expect(f.bots.service.list().bots.find((bot) => bot.id === botId)?.reach, name).toBe('this_computer')
@@ -463,7 +531,7 @@ describe('what is stored', () => {
     let active: string | undefined = PHONE
     const devices = {
       key: (node: string) => node === PHONE || node === LAPTOP ? device : node,
-      active: (key: string) => key === device ? active : undefined
+      pairings: (key: string) => key === device && active ? [{ node: active, blocked: false }] : []
     }
     new BotDeviceAccessStore(dir, undefined, devices).migrateDeviceKeys()
     const restarted = new BotDeviceAccessStore(dir, undefined, devices)
@@ -474,6 +542,27 @@ describe('what is stored', () => {
     expect(restarted.get(A).access).toEqual({ mode: 'chosen', nodes: [LAPTOP] })
     restarted.forgetDevice(LAPTOP)
     expect(restarted.get(A).access).toEqual({ mode: 'chosen', nodes: [] })
+  })
+
+  it('sets one device\'s bots whole: every other device keeps what it has', () => {
+    const fresh = earlier({ version: 2, bots: {
+      [A]: { mode: 'chosen', nodes: [LAPTOP, PHONE] }, [B]: { mode: 'every_device' }, [C]: { mode: 'every_device', except: [PHONE, LAPTOP] }, [D]: { mode: 'chosen', nodes: [PHONE] }
+    } })
+    const writes = vi.fn()
+    fresh.onChange(writes)
+    fresh.setForDevice(PHONE, [A, B, C, D, E], new Set([C, E]))
+    const stored = () => [A, B, C, D, E].map((id) => new BotDeviceAccessStore(dir).get(id).access)
+    expect(stored()).toEqual([
+      { mode: 'chosen', nodes: [LAPTOP] }, { mode: 'every_device', except: [PHONE] }, { mode: 'every_device', except: [LAPTOP] }, { mode: 'this_computer' }, { mode: 'chosen', nodes: [PHONE] }
+    ])
+    // The same list again writes nothing.
+    fresh.setForDevice(PHONE, [A, B, C, D, E], new Set([C, E]))
+    expect(writes).toHaveBeenCalledTimes(1)
+    // Forgotten, the device is picked for none and left out of none.
+    fresh.forgetDevice(PHONE)
+    expect(stored()).toEqual([
+      { mode: 'chosen', nodes: [LAPTOP] }, { mode: 'every_device' }, { mode: 'every_device', except: [LAPTOP] }, { mode: 'this_computer' }, { mode: 'chosen', nodes: [] }
+    ])
   })
 
   it('the snapshot runs once: a restart, or a device linked since, changes nothing; a bot without a choice after it reaches this computer alone', () => {
@@ -519,17 +608,67 @@ describe('what is stored', () => {
     expect(broken.get('bot-bbbbbbbbbbbb').access).toEqual({ mode: 'this_computer' })
     expect(JSON.parse(readFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), 'utf8'))).toEqual({ version: 2, bots: { 'bot-aaaaaaaaaaaa': { mode: 'chosen', nodes: [PHONE] } } })
   })
+
+  it.each([
+    ['one bot\'s devices', (broken: BotDeviceAccessStore) => broken.set(A, { mode: 'chosen', nodes: [LAPTOP] })],
+    ['one device\'s bots', (broken: BotDeviceAccessStore) => broken.setForDevice(LAPTOP, [A, B], new Set([A]))],
+    ['the one-time snapshot', (broken: BotDeviceAccessStore) => { broken.snapshot([A, B], [PHONE, LAPTOP]) }]
+  ])('a file that can\'t be read stays where it is until its replacement is written: %s that can\'t be saved shares no bot after a restart', (_name, change) => {
+    writeFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), '{ nope')
+    disk.full = true
+    try {
+      expect(() => change(new BotDeviceAccessStore(dir))).toThrow('no space')
+    } finally {
+      disk.full = false
+    }
+    expect(readFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), 'utf8')).toBe('{ nope')
+    const restarted = new BotDeviceAccessStore(dir)
+    expect(restarted.get(A)).toEqual({ access: { mode: 'this_computer' }, unreadable: true })
+    restarted.snapshot([A, B], [PHONE, LAPTOP])
+    for (const bot of [A, B]) expect(restarted.get(bot).access).toEqual({ mode: 'this_computer' })
+    expect(readdirSync(dir).filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
+  })
+
+  it.each([['kept beside under a second name', false], ['on a disk without second names, moved', true]])(
+    'a file this account may not even read is in its place until the new one is on the disk: %s', (_name, plain) => {
+      const path = join(dir, BOT_DEVICE_ACCESS_FILE)
+      const names = () => readdirSync(dir).filter((name) => name.startsWith(BOT_DEVICE_ACCESS_FILE)).sort()
+      const old = JSON.stringify({ version: 2, bots: { [B]: { mode: 'chosen', nodes: [PHONE] } } })
+      writeFileSync(path, old)
+      chmodSync(path, 0o000)
+      Object.assign(disk, { full: true, plain })
+      try {
+        expect(() => new BotDeviceAccessStore(dir, () => 42).set(A, { mode: 'chosen', nodes: [LAPTOP] })).toThrow('no space')
+        expect(names()).toEqual([BOT_DEVICE_ACCESS_FILE])
+        disk.full = false
+        new BotDeviceAccessStore(dir, () => 42).set(A, { mode: 'chosen', nodes: [LAPTOP] })
+      } finally {
+        Object.assign(disk, { full: false, plain: false })
+      }
+      expect(names()).toEqual([BOT_DEVICE_ACCESS_FILE, `${BOT_DEVICE_ACCESS_FILE}.corrupt-42`])
+      expect(new BotDeviceAccessStore(dir).get(A).access).toEqual({ mode: 'chosen', nodes: [LAPTOP] })
+      chmodSync(`${path}.corrupt-42`, 0o600)
+      expect(readFileSync(`${path}.corrupt-42`, 'utf8')).toBe(old)
+    })
+
+  it('no file, beside one an earlier build put aside before it stopped, is not a profile from before the lists: no bot is shared', () => {
+    rmSync(join(dir, BOT_DEVICE_ACCESS_FILE), { force: true })
+    writeFileSync(join(dir, `${BOT_DEVICE_ACCESS_FILE}.corrupt-42`), '{ nope')
+    const restarted = new BotDeviceAccessStore(dir)
+    expect(restarted.get(A)).toEqual({ access: { mode: 'this_computer' }, unreadable: true })
+    expect(restarted.snapshot([A, B], [PHONE, LAPTOP])).toBe(true)
+    for (const bot of [A, B]) expect(new BotDeviceAccessStore(dir).get(bot).access).toEqual({ mode: 'this_computer' })
+  })
 })
 
 function listsServices(fixture: BotFixture, botReach: BotReachPort): ListsServices {
   return {
     threads: Object.assign(new EventEmitter(), { listAllThreads: () => [] }),
     projects: { listProjects: () => [] },
-    orchestrator: Object.assign(new EventEmitter(), { getTurnSnapshot: () => ({}) }),
-    threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => ({}) }),
+    orchestrator: Object.assign(new EventEmitter(), { getTurnState: () => undefined }),
+    threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: () => undefined }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
-    platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },
     personalBots: fixture.bots,
     botReach
   } as unknown as ListsServices

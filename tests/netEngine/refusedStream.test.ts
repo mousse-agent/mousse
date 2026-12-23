@@ -2,8 +2,7 @@
  * A stream the other computer refused before reading it (no room for another ordinary stream on the connection yet:
  * `HelperConnection.incoming` resets it as `refused`, which crosses as `refused_stream`) says nothing about the
  * connection. Nothing ran there, so the call opens again; one still refused when its time runs out is busy, never
- * offline (`peer_offline` is what a person is told as "<computer> is offline."). A subscription refused so ends busy
- * too. Bot calls have places of their own.
+ * offline (`peer_offline` is what a person is told as "<computer> is offline."). Bot calls have places of their own.
  */
 import { describe, expect, it } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
@@ -30,8 +29,6 @@ function pair(refuse: (label: EngineLabel) => boolean, deny: boolean | (() => Er
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     rpc: {
       dispatch: async (method: string) => {
         dispatched.push(method)
@@ -43,10 +40,8 @@ function pair(refuse: (label: EngineLabel) => boolean, deny: boolean | (() => Er
       cancel: async () => undefined
     }
   } as never)
-  // A subscription asks the store only for where it left off.
-  const store = { cursor: () => ({ epoch: 1, seq: 0 }) }
   helloFirst(link.outbound)
-  const client = new EngineClient(link.outbound, { store: store as never, verify: () => undefined })
+  const client = new EngineClient(link.outbound, {})
   return { client, dispatched }
 }
 

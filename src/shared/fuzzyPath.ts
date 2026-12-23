@@ -3,12 +3,6 @@
  * and the renderer can share it.
  */
 
-export interface FuzzyMatch {
-  score: number
-  /** Indexes into the original path of the matched characters, ascending. */
-  positions: number[]
-}
-
 export interface FuzzyRankedPath {
   /** Index into the candidate list. */
   index: number
@@ -143,18 +137,6 @@ function matchInto(queryLower: string, pathLower: string, path: string, scratch:
   }
   for (let k = 0; k < count; k += 1) out[k] = best[k]
   return bestScore
-}
-
-/**
- * Case-insensitive subsequence match. `queryLower` and `pathLower` must be
- * lowercased with {@link lowerPath}; `path` is the original, used for the
- * case-sensitive camelCase boundary bonus.
- */
-export function fuzzyMatchPath(queryLower: string, pathLower: string, path: string): FuzzyMatch | null {
-  if (queryLower.length === 0) return { score: 0, positions: [] }
-  const positions = new Array<number>(queryLower.length).fill(0)
-  const score = matchInto(queryLower, pathLower, path, newScratch(queryLower.length), positions)
-  return score === null ? null : { score, positions }
 }
 
 function pathDepthScore(path: string): number {

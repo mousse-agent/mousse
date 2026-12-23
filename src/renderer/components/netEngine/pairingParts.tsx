@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
-import { ArrowLeft, CircleAlert, CircleCheck } from '../../lib/icons'
+import { CircleAlert, CircleCheck } from '../../lib/icons'
 import { qrSvgPath } from '../../lib/plusQr'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Switch } from '../settings/SettingsRow'
@@ -39,8 +39,8 @@ export type TakeInvite = (<T extends { invitation: string }>(
 /**
  * The invitations a dialog shows, kept above its tabs: a panel that goes away and comes back (another tab, another
  * way and back) gets the same one, even while it is still being made, until it ended. Ended means the daemon listed
- * it among the open invitations once and no longer does (used, expired or revoked). Nothing is ended here: an
- * invitation outlives the dialog, and Active invites lists it.
+ * it among the open invitations once and no longer does (used, expired or revoked). Nothing is ended here: what only
+ * the page showed ends with the page (`useAddPageOpen`).
  */
 export function useInviteKeeper(open: readonly { invitation: string }[] | undefined): TakeInvite {
   const kept = useRef({
@@ -97,58 +97,6 @@ export function AlsoLet({
       <span id={labelId}>Also let {name} use this computer</span>
       <Switch checked={checked} disabled={disabled} labelledBy={labelId} onChange={onChange} />
     </div>
-  )
-}
-
-/** Back, at the start of a dialog's title row. */
-export function BackButton({ onBack }: { onBack: () => void }) {
-  return (
-    <button type="button" className="settings-icon-btn engine-back" aria-label="Back" title="Back" onClick={onBack}>
-      <ArrowLeft size={16} aria-hidden="true" />
-    </button>
-  )
-}
-
-/**
- * The other computer's link under its label, then what to do on the other computer and Continue at the bottom.
- * Text that is not a Mousse link says so.
- */
-export function LinkForm({ onText, hint }: { onText: (text: string) => boolean; hint?: ReactNode }) {
-  const fieldId = useId()
-  const [pasted, setPasted] = useState('')
-  const [notLink, setNotLink] = useState(false)
-  const paste = (event: FormEvent) => {
-    event.preventDefault()
-    setNotLink(!onText(pasted))
-  }
-  return (
-    <form className="engine-pair-form" onSubmit={paste}>
-      <label className="engine-field-label" htmlFor={fieldId}>
-        Link
-      </label>
-      <input
-        id={fieldId}
-        className="settings-input"
-        value={pasted}
-        placeholder="Paste its link"
-        aria-label="Pairing link"
-        onChange={(event) => {
-          setPasted(event.target.value)
-          setNotLink(false)
-        }}
-      />
-      {notLink && (
-        <p role="alert" className="chat-error">
-          This isn’t a link from Mousse.
-        </p>
-      )}
-      <div className="engine-pair-foot">
-        {hint && <span className="engine-hint">{hint}</span>}
-        <button type="submit" className="settings-btn ui-btn-primary" disabled={!pasted.trim()}>
-          Continue
-        </button>
-      </div>
-    </form>
   )
 }
 
@@ -244,15 +192,15 @@ export function Preparing({ helper, ready }: { helper: NetEngineStatus['helper']
   )
 }
 
-export function QrCode({ text }: { text: string }) {
+export function QrCode({ text, size: side = 208 }: { text: string; size?: number }) {
   const { size, path } = useMemo(() => qrSvgPath(text), [text])
   // Dark on white with a quiet zone, so a camera reads it in either theme.
   return (
     <svg
       className="net-plus-qr engine-qr-code"
       viewBox={`0 0 ${size} ${size}`}
-      width={208}
-      height={208}
+      width={side}
+      height={side}
       role="img"
       aria-label="Pairing QR code"
       shapeRendering="crispEdges"

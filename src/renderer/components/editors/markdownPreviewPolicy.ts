@@ -1,5 +1,3 @@
-export type MarkdownPreviewImageDecision = 'allow' | 'block'
-
 const DATA_IMAGE_PATTERN = /^data:image\/[a-z0-9.+-]+(;|,)/i
 
 /** True when a URL would trigger a network, protocol, or renderer-origin fetch. */
@@ -52,13 +50,4 @@ export function resolvePreviewImageSrc(
   if (isExternalOrUnsafePreviewUrl(trimmed)) return null
   if (allowRelative && !trimmed.includes('://')) return trimmed
   return null
-}
-
-export function previewImageDecision(src: string | undefined | null): MarkdownPreviewImageDecision {
-  return resolvePreviewImageSrc(src) ? 'allow' : 'block'
-}
-
-/** Exact source identity: view-mode switches must not rewrite document bytes. */
-export function preserveMarkdownSource(value: string): string {
-  return value
 }

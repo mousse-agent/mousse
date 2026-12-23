@@ -21,7 +21,7 @@ import { lastUsedChatModel } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
-import { listPendingQueue, personSteerRefusal, QueueConflictError } from '../../queue/ThreadMessageQueue'
+import { listVisibleQueue, personSteerRefusal, QueueConflictError } from '../../queue/ThreadMessageQueue'
 import type { MessagePageResult } from '../../data/ThreadDataStore'
 import {
   PHONE_MESSAGES_PAGE_BYTES,
@@ -37,6 +37,7 @@ import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities
 import { validateRemoteParams } from './dto'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
+import { withLegacySettledAtIn } from './legacySettledAt'
 import { resolveThreadProjectPath } from '../../data/resolveActiveProjectPath'
 import type { ChatMessage, OrchestratorSendRequest, QueuedMessage, SubagentWorkspaceBinding, Thread, ThreadStartedFrom } from '../../../shared/types'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
@@ -57,6 +58,8 @@ function queueRow(item: QueuedMessage): Record<string, unknown> {
     order: item.order,
     intent: item.intent,
     state: item.state,
+    // As the queue's snapshot and updates have it: a device reads the list after its own change to the queue.
+    ...(item.heldAfterStop ? { heldAfterStop: true } : {}),
     ...(item.source ? { source: item.source } : {})
   }
 }
@@ -200,10 +203,11 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async execute(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
     const result = await this.executeFor(method, params, caller)
     // A thread a bot started names that bot only to a device that reaches it ("Started by a bot" otherwise).
+    // The phone app reads a thread's archive time only as `settledAt` (`withLegacySettledAt`).
     const reach = this.services.botReach
     // A mutation's result can be replayed from the ledger after a bot's Reach changes.
     const omitAnsweredAs = !reach || !caller || BRIDGE_REMOTE_METHODS[method].mutating
-    const shown = withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs)
+    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs))
     return method === 'storage.usage' ? this.withoutBotThreadNames(shown) : shown
   }
   /**
@@ -279,11 +283,11 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (composer !== undefined) return mmsJson(composer)
     if (method === 'threads.create') {
       // Phones need the new thread to send its first message. The full inventory travels over
-      // the lists stream and can make this reply too large for the phone to read inline.
+      // the live lists and can make this reply too large for the phone to read inline.
       const { thread } = await this.createThread(params, caller)
       return mmsJson({ thread })
     }
-    if (method === 'threads.regenerateTitle' || method === 'threads.setExpiry' || method === 'threads.delete') {
+    if (method === 'threads.regenerateTitle' || method === 'threads.setExpiry' || method === 'threads.setMute' || method === 'threads.setHide' || method === 'threads.delete') {
       // An expected refusal (no title came back, an expired thread, a time out of range, a thread not archived) reaches
       // the phone in words, as `{ ok: false, error }`: a mutating call that throws reports only that it may have happened.
       try {
@@ -600,7 +604,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
-          const item = s.orchestrator.enqueueAndDrain(threadId, input, 'remote', caller)
+          const item = await s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', sentFrom: caller })
           return {
             ok: true,
             item: queueRow(item),
@@ -813,7 +817,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       ? { messages: page.messages, ...(page.earlier ? { earlier: page.earlier } : {}) }
       : newestForSnapshot(s.orchestrator.getMessages(threadId), limits)
     const queue = page
-      ? listPendingQueue(s.threads.loadMessageQueue(threadId)).filter((item) => !item.internal)
+      ? listVisibleQueue(s.runEngine.queue.list(threadId))
       : s.orchestrator.listQueue(threadId)
     return mmsJson(
       {
@@ -875,6 +879,17 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     return this.services.orchestrator.answeredAsSteerRefusal(threadId, { sentFrom: { node: caller } })
   }
 
+  steer(threadId: string, text: string, options: { caller: NodeId; spoken?: true }): boolean {
+    if (!this.remoteThread(threadId) || !text.trim()) return false
+    try {
+      const result = this.services.orchestrator.steerThreadOrEnqueue(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
+      return result.steered || result.queued
+    } catch (error) {
+      console.warn('a remote steer could not reach its turn', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return false
+    }
+  }
+
   async run(
     threadId: string,
     content: string,
@@ -892,13 +907,6 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     return mmsJson(
       await this.services.orchestrator.runRemoteTurn(threadId, content, this.services.threads, {
         signal: control.signal,
-        drainSteer: () => {
-          if (control.drainSteerEntry) {
-            const entry = control.drainSteerEntry()
-            return entry ? [entry] : undefined
-          }
-          return control.drainSteer()
-        },
         onUserInputAccepted: control.onAccepted,
         ...(control.caller ? { sentFrom: { node: control.caller } } : {}),
         ...(control.verifiedOwner === true ? { verifiedOwner: true as const } : {}),

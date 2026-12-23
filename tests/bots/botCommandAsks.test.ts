@@ -49,6 +49,10 @@ describe('a new bot runs commands in auto mode', () => {
     expect(f.store.activation(work.workId)!.status).toBe('waiting_grant')
     expect(cards()).toHaveLength(1)
     expect(cards()[0]!.ask).toMatchObject({ once: true, status: 'open', title: `run \`${outside('project')}\`` })
+    // The work waits on the owner at its card: no live bubble stands for it, and Needs me counts the bot.
+    const { presence } = f.bots.service.get(botId).summary
+    expect(presence).toMatchObject({ state: 'needs_you', line: `Wants to run \`${outside('project')}\``, more: 0, needsYou: true })
+    expect(presence?.lead).toBeUndefined()
   })
 
   it('work that hit a destructive command is carried on by Allow once in the same thread, and the command runs once', async () => {

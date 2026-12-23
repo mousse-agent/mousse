@@ -126,9 +126,11 @@ describe('explicit profile store roots', () => {
     expect(jobsA.getJob(job.id)?.name).toBe('Only A')
     expect(readTickerHeartbeat(a).successAt).not.toBeNull()
     expect(readTickerHeartbeat(b)).toEqual({ heartbeatAt: null, successAt: null })
-    expect(existsSync(join(a, 'line-edits.json'))).toBe(true)
-    expect(existsSync(join(b, 'line-edits.json'))).toBe(false)
+    expect(existsSync(join(a, 'line-edits.db'))).toBe(true)
+    expect(existsSync(join(b, 'line-edits.db'))).toBe(false)
     expect(statsB.getSnapshot()).not.toEqual(statsA.getSnapshot())
+    statsA.close()
+    statsB.close()
   })
 
   /** A profile mock for `finishStop`; `failing` makes one cleanup throw. */

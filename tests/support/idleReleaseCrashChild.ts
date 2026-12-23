@@ -12,7 +12,6 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import type { ChatMessage } from '../../src/shared/types'
 import { claudeAdapter, phase6Daemon } from '../run/phase6Fixture'
 
@@ -30,7 +29,8 @@ const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): 
 
 const daemon = (pid: number) => {
   const adapter = claudeAdapter((input) => {
-    appendFileSync(join(home, 'prompts.log'), `${mode}:${input.prompt}\n`)
+    // The message itself: the first turn after the restart carries the restart note ahead of it.
+    appendFileSync(join(home, 'prompts.log'), `${mode}:${input.prompt.split('\n\n').at(-1)}\n`)
     // A held turn never ends by itself: the process dies with it running.
     if (input.prompt.startsWith('hold')) return new Promise<string>(() => undefined)
     return `reply to ${input.prompt}`
@@ -58,7 +58,7 @@ async function first(): Promise<void> {
   void d.orch.send('hold-b', false, { threadId: b.id, clientRequestId: 'b-1' })
   await waitFor(() => d.orch.isActiveTurnRunning(b.id), 'B turn')
   const queued = await d.orch.send('b-queued', false, { threadId: b.id, clientRequestId: 'b-2' })
-  if (!queued.queued || readDurableQueue(d.store, b.id).length !== 1) throw new Error('B has no queued message')
+  if (!queued.queued || d.engine.queue.list(b.id).length !== 1) throw new Error('B has no queued message')
 
   // A owes a save: something only memory has.
   d.orch.getOrCreateSession(a.id).messages.push({ id: 'a-owed', role: 'user', content: 'a-owed', timestamp: new Date().toISOString() } as ChatMessage)
@@ -93,13 +93,13 @@ async function restart(): Promise<void> {
   const d = daemon(2)
   const { a, b } = JSON.parse((await import('node:fs')).readFileSync(join(home, 'threads.json'), 'utf-8')) as { a: string; b: string }
   d.orch.recoverAndDrainPendingQueues()
-  await waitFor(() => readDurableQueue(d.store, b).length === 0 && d.engine.getActiveRun(b) === null && !d.orch.isActiveTurnRunning(b), 'B drained')
+  await waitFor(() => d.engine.queue.list(b).length === 0 && d.engine.getActiveRun(b) === null && !d.orch.isActiveTurnRunning(b), 'B drained')
   // Nothing more starts.
   await new Promise((resolve) => setTimeout(resolve, 500))
   writeFileSync(join(home, 'result.json'), JSON.stringify({
     a: d.store.loadThreadData(a).messages.map((message) => message.content),
     b: d.store.loadThreadData(b).messages.filter((message) => message.role === 'user').map((message) => message.content),
-    bQueue: readDurableQueue(d.store, b).length,
+    bQueue: d.engine.queue.list(b).length,
     bRuns: d.engine.listRuns(b).map((run) => ({ clientRequestId: run.clientRequestId, status: run.status })),
     bActive: d.engine.getActiveRun(b) !== null
   }))

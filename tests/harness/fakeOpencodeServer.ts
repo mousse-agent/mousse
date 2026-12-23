@@ -10,6 +10,8 @@ import type { OpencodeLaunch, StartedServer } from '../../src/mms/harness/openco
 export interface FakeCall {
   method: string
   path: string
+  /** The query string, `?` included (empty when none). */
+  search: string
   body?: Record<string, unknown>
 }
 
@@ -32,14 +34,32 @@ export interface FakeOpencode {
   onPrompt: (session: FakeSession, body: Record<string, unknown>) => void
   /** Whether a reply with this decision fails (HTTP 500), as from a server that cannot take it. */
   replyFails: (decision: unknown) => boolean
+  /** The answer to a prompt, before `onPrompt` runs (default: 200, the inbox item); an error status refuses it. */
+  promptAnswer: (session: FakeSession, body: Record<string, unknown>) => Promise<{ status: number; value: unknown }> | { status: number; value: unknown }
+  /** What happens on `interrupt` (default: the execution ends `interrupted`); `resume` is the `resume=true` query. */
+  onInterrupt: (session: FakeSession, resume: boolean) => void
+  /** `interrupt` fails (HTTP 500) and nothing is interrupted. */
+  refuseInterrupt?: boolean | 'not_active'
+  /** Holds the answer to `interrupt` until it resolves. */
+  interruptGate?: Promise<void>
+  /** What happens on `DELETE .../inbox/:inboxID` (default: the item is cancelled, `session.inbox.cancelled`). */
+  onInboxCancel: (session: FakeSession, inboxId: string) => void
   /** What happens when a permission request is answered. */
   onReply: (session: FakeSession, requestId: string, body: Record<string, unknown>) => void
+  /** The rules a session's info reports (`permissions`), from the ones it was given (default: those, as OpenCode 2.6 does). */
+  reportedPermissions: (permissions: unknown) => unknown
   models: Array<Record<string, unknown>>
   saved: Array<Record<string, unknown>>
   plugins: Array<Record<string, unknown>>
   /** How many plugin listings come back empty first, as from a server still loading them. */
   pluginsLoadingFor: number
   integrations: Array<Record<string, unknown>>
+  /** The sign-ins it was given (`/api/credential`). */
+  credentials: Array<{ id: string; integrationID: unknown; value: unknown }>
+  /** Runs when a session is asked for one text (`generate`), before the answer. */
+  onGenerate?: () => void
+  /** Holds the answer to a new sign-in until it resolves. */
+  credentialGate?: Promise<void>
   /** A reply of the run of `sessionId`: its text and success. */
   reply(sessionId: string, text: string): void
   close(): Promise<void>
@@ -72,6 +92,11 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
     },
     onPrompt: (session) => fake.reply(session.id, 'ok'),
     onReply: () => {},
+    reportedPermissions: (permissions) => permissions,
+    // The inbox item, under the id the client gave it (`id`) or one of the server's.
+    promptAnswer: (session, body) => ({ status: 200, value: { data: { id: typeof body.id === 'string' ? body.id : `msg_server_${++next}`, sessionID: session.id, type: 'user' } } }),
+    onInterrupt: (session) => fake.emit('session.execution.interrupted', { sessionID: session.id, reason: 'user' }),
+    onInboxCancel: (session, inboxId) => fake.emit('session.inbox.cancelled', { sessionID: session.id, inboxID: inboxId }),
     replyFails: () => false,
     models: [
       { providerID: 'anthropic', id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', enabled: true, variants: [{ id: 'default' }, { id: 'high' }], limit: { context: 200_000, output: 8_000 }, cost: [{ input: 1, output: 5 }] },
@@ -80,6 +105,7 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
     saved: [],
     plugins: [{ id: 'opencode.config.mcp', source: { type: 'builtin' } }],
     pluginsLoadingFor: 0,
+    credentials: [],
     integrations: [{ id: 'anthropic', name: 'Anthropic', connections: [{ id: 'c1' }] }],
     reply: (sessionId, text) => {
       fake.emit('session.execution.started', { sessionID: sessionId })
@@ -95,7 +121,7 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const path = url.pathname
     const body = req.method === 'GET' ? undefined : await readBody(req)
-    calls.push({ method: req.method ?? 'GET', path, ...(body ? { body } : {}) })
+    calls.push({ method: req.method ?? 'GET', path, search: url.search, ...(body ? { body } : {}) })
     const json = (status: number, value?: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' })
       res.end(value === undefined ? '' : JSON.stringify(value))
@@ -121,20 +147,31 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
       return json(200, located(fake.plugins))
     }
     if (req.method === 'GET' && path === '/api/integration') return json(200, located(fake.integrations))
+    if (req.method === 'GET' && path === '/api/credential') return json(200, { data: fake.credentials })
+    if (req.method === 'POST' && path === '/api/credential') {
+      await fake.credentialGate
+      const one = { id: `cred_${++next}`, integrationID: body?.integrationID, value: body?.value }
+      fake.credentials.push(one)
+      return json(200, { data: one })
+    }
+    if (req.method === 'DELETE' && path.startsWith('/api/credential/')) {
+      fake.credentials = fake.credentials.filter((one) => !path.endsWith(`/${one.id}`))
+      return json(204)
+    }
     if (req.method === 'PUT' && path.startsWith('/api/experimental/mcp/')) return json(204)
     if (req.method === 'DELETE' && path.startsWith('/api/experimental/mcp/')) return json(204)
     if (req.method === 'POST' && path === '/api/session') {
       const id = `ses_${++next}`
       const session: FakeSession = { id, body: body ?? {}, permissions: body?.permissions }
       sessions.set(id, session)
-      return json(200, { data: { id, projectID: 'prj_fake' } })
+      return json(200, { data: { id, projectID: 'prj_fake', permissions: fake.reportedPermissions(session.permissions) } })
     }
     const match = /^\/api\/session\/([^/]+)(?:\/(.*))?$/.exec(path)
     const session = match ? sessions.get(decodeURIComponent(match[1]!)) : undefined
     if (match && (!session || session.deleted)) return json(404, { _tag: 'SessionNotFoundError', message: 'Session not found' })
     if (session) {
       const rest = match![2] ?? ''
-      if (req.method === 'GET' && !rest) return json(200, { data: { id: session.id, projectID: 'prj_fake' } })
+      if (req.method === 'GET' && !rest) return json(200, { data: { id: session.id, projectID: 'prj_fake', permissions: fake.reportedPermissions(session.permissions) } })
       if (req.method === 'PATCH' && !rest) {
         if (body?.permissions) session.permissions = body.permissions
         return json(204)
@@ -144,14 +181,28 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
         return json(204)
       }
       if (req.method === 'POST' && rest === 'model') return json(204)
+      if (req.method === 'POST' && rest === 'generate') {
+        fake.onGenerate?.()
+        return json(200, { data: { text: 'OK' } })
+      }
       if (req.method === 'POST' && rest === 'prompt') {
-        json(200, { data: { id: 'inbox_1' } })
-        setImmediate(() => fake.onPrompt(session, body ?? {}))
+        const answer = await fake.promptAnswer(session, body ?? {})
+        json(answer.status, answer.value)
+        if (answer.status === 200) setImmediate(() => fake.onPrompt(session, body ?? {}))
         return
       }
       if (req.method === 'POST' && rest === 'interrupt') {
+        if (fake.refuseInterrupt) return fake.refuseInterrupt === 'not_active' ? json(200, { interrupted: false }) : json(500, {})
+        await fake.interruptGate
         json(200, { interrupted: true })
-        setImmediate(() => fake.emit('session.execution.interrupted', { sessionID: session.id, reason: 'user' }))
+        const resume = url.searchParams.get('resume') === 'true'
+        setImmediate(() => fake.onInterrupt(session, resume))
+        return
+      }
+      const inbox = /^inbox\/([^/]+)$/.exec(rest)
+      if (req.method === 'DELETE' && inbox) {
+        json(204)
+        setImmediate(() => fake.onInboxCancel(session, decodeURIComponent(inbox[1]!)))
         return
       }
       const reply = /^permission\/([^/]+)\/reply$/.exec(rest)

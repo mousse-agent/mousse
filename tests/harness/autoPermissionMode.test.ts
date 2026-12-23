@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_CODE_CAPS, claudeCodeCaps } from '../../src/mms/harness/drivers/claudeCode'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS } from '../../src/mms/harness/drivers/codex'
-import { claudeLockedCaps } from '../../src/mms/harness/claude/locked'
 import { autoPermissionModeAvailable, checkPermissionMode } from '../../src/mms/harness/policy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
@@ -112,10 +111,6 @@ describe('Claude Code\'s auto mode', () => {
     expect(claudeCodeCaps('3.0.0').autoPermissionMode).toBe(true)
     // Everything else about the caps is unchanged.
     expect({ ...claudeCodeCaps('2.1.311'), autoPermissionMode: false }).toEqual(CLAUDE_CODE_CAPS)
-  })
-
-  it('is never offered on a locked entry, which runs bots in Claude Code\'s default mode', () => {
-    expect(claudeLockedCaps(claudeCodeCaps('2.1.311'), { platform: 'linux', cliVersion: '2.1.311', managedPolicy: false }).autoPermissionMode).toBe(false)
   })
 
   it('leaves commands to the auto mode classifier, and keeps asking for them in the stricter modes', () => {

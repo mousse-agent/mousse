@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { MousseConfigStore } from '../config/MousseConfigStore'
 import { MmsProfileServices } from '../MmsProfileServices'
+import { refuseOldProfile } from '../run/db/ProfileDatabase'
+import { openRunStore } from '../run/RunStore'
 import type { MmsOptions } from '../MmsOptions'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
@@ -22,6 +24,14 @@ interface PendingProfileRemoval {
   archivedRevision: number
   archivedRecord: ProfileRecord
   createdAt: string
+}
+
+/** How long to wait before asking again whether a refused archive's work ended; doubles up to the longest. */
+const REOPEN_RETRY_MS = 500
+const REOPEN_RETRY_MAX_MS = 30_000
+
+function isProfileBusy(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'profile_busy'
 }
 
 export interface ProfileHostShared {
@@ -134,7 +144,13 @@ export class ProfileHost {
     this.live.set(record.id, services)
     // Creation and restore publish the active record before startup has finished.
     if (this.daemonReady && services !== this.defaultServices) {
-      await services.start()
+      try {
+        await services.start()
+      } catch (error) {
+        // Let go of, so the next open tries again. A profile that is already closing is left to that.
+        await this.disposeProfile(record.id).catch(() => undefined)
+        throw error
+      }
       this.assertAvailable(record.id)
     }
     return services
@@ -256,7 +272,13 @@ export class ProfileHost {
     const clear = (): void => {
       if (this.lifecycleMutations.get(record.id) === operation) this.lifecycleMutations.delete(record.id)
     }
-    void operation.then(clear, clear)
+    void operation.then(clear, (error: unknown) => {
+      clear()
+      if (!isProfileBusy(error) || !this.draining.has(record.id)) return
+      this.reopenOnceDrained(record.id).catch((cause: unknown) => {
+        console.warn('a profile whose archive or removal was refused did not open again', { profileId: record.id, error: cause instanceof Error ? cause.message : String(cause) })
+      })
+    })
     return operation
   }
 
@@ -276,15 +298,41 @@ export class ProfileHost {
       // lifecycle retry can await it again; it must not create a parallel writer.
       if (drained) {
         this.draining.delete(profileId)
-        if (failed) {
-          let active = false
-          try { active = this.manager.get(profileId).status === 'active' } catch { /* removal completed */ }
-          if (active && !this.stopping) {
-            await this.getProfileServices(profileId).then((services) => services.start())
-            void this.startNetworking(profileId)
-          }
-        }
+        if (failed) await this.reopen(profileId)
       }
+    }
+  }
+
+  /** Opens a profile again that was closed for an archive or a removal that did not happen. */
+  private async reopen(profileId: string): Promise<void> {
+    let active = false
+    try { active = this.manager.get(profileId).status === 'active' } catch { /* removal completed */ }
+    if (!active || this.stopping) return
+    await this.getProfileServices(profileId).then((services) => services.start())
+    void this.startNetworking(profileId)
+  }
+
+  /**
+   * After an archive or a removal was refused because the profile's work did not end in time: its runtime is closing and
+   * takes nothing new, so it is closed to the end once that work ends, and the profile, still active, opens again. The
+   * next archive or removal takes over from here, and starts this again if it is refused too.
+   */
+  private async reopenOnceDrained(profileId: string): Promise<void> {
+    const closing = this.live.get(profileId)
+    const takenOver = (): boolean => this.stopping || this.lifecycleMutations.has(profileId) || this.live.get(profileId) !== closing
+    for (let wait = REOPEN_RETRY_MS; closing && !takenOver(); wait = Math.min(wait * 2, REOPEN_RETRY_MAX_MS)) {
+      try {
+        await closing.stop()
+      } catch (error) {
+        if (!isProfileBusy(error)) throw error
+        await new Promise<void>((resolve) => { setTimeout(resolve, wait).unref() })
+        continue
+      }
+      if (takenOver()) return
+      this.live.delete(profileId)
+      this.cache.delete(profileId)
+      this.draining.delete(profileId)
+      return this.reopen(profileId)
     }
   }
 
@@ -324,6 +372,14 @@ export class ProfileHost {
       ownedActivity: { ...(live?.getOwnedActivity() ?? {}), ...(live?.personalBots ? { bots: live.personalBots.ownedActivity() } : {}) },
       scheduledJobs: live?.scheduled.listJobs().filter((job) => job.enabled).length ?? 0
     }
+  }
+
+  /** Makes an archived profile active again. One that would be refused stays archived. */
+  restore(profileRef: string, expectedRevision: number): ProfileRecord {
+    const { root } = this.manager.getPaths(profileRef)
+    refuseOldProfile(root)
+    openRunStore(root).db.close()
+    return this.manager.restore(profileRef, expectedRevision)
   }
 
   async remove(profileRef: string, expectedRevision: number): Promise<ProfileRemovePreview> {
@@ -522,6 +578,7 @@ export class ProfileHost {
       return this.defaultServices
     }
     const paths = createProfilePaths(this.installation, record.id)
+    refuseOldProfile(paths.root)
     const config = MousseConfigStore.loadProfile(paths.root, this.installationConfig)
     const isDefault = record.id === this.getDefaultProfileId()
     const services = new MmsProfileServices(config, this.shared.options, null, paths.root, {
@@ -536,7 +593,12 @@ export class ProfileHost {
     })
     this.shared.configureServices?.(services)
     services.setDaemonReady(() => this.daemonReady)
-    await services.initialize()
+    try {
+      await services.initialize()
+    } catch (error) {
+      await services.stop().catch(() => undefined)
+      throw error
+    }
     return services
   }
 }

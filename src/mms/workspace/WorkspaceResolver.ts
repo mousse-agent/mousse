@@ -7,8 +7,10 @@ import { PROJECT_FOLDER_REASON, type ThreadPlacement } from './threadPlacement'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from './ThreadWorkspaceManager'
 import { startedInSnapshotStore } from './SnapshotWorkspace'
 import { assertWorktreeFolderConnected } from '../worktree/worktreeLayout'
+import { noteWorktreeUsed } from '../worktree/WorktreeList'
+import { getMousseHomeDir } from '../data/paths'
 import { forgetRepositoryFacts } from '../git/repositoryFacts'
-import { isPreparing, notePreparationClaim, settledPreparation, startNoteWhenReady } from './workspacePreparation'
+import { isPreparing, notePreparationClaim, settledPreparation, startNoteWhenReady, workspaceSettled } from './workspacePreparation'
 
 /** A thread that records its turns in its folder's hidden store, whatever the folder has become since (`unavailableReason`). */
 export const SNAPSHOT_STORE_REASON = 'snapshot-store'
@@ -82,9 +84,15 @@ export class WorkspaceResolver {
     private readonly projectPath: string,
     private readonly placement: ThreadPlacement,
     /** Tells the thread about a restore (`ThreadWorkspaceManager.restore`'s `onNotice`): a line in it, made once per `id`. */
-    private readonly notify?: (notice: { id: string; text: string }) => unknown
+    private readonly notify?: (notice: { id: string; text: string }) => unknown,
+    /**
+     * Takes the note storage cleanup left for the next turn in the worktree (`takeTrimNote`), which is then gone. Given
+     * only where the turn tells the agent its `workspaceNote`, so nothing else uses the note up.
+     */
+    private readonly takeStorageNote?: () => string | undefined
   ) {}
 
+  /** The folder a turn runs in, made or brought back first when it has to be. A terminal waiting for it goes on after. */
   async resolve(
     mode: ChatMode,
     conversationBranchId = 'main',
@@ -93,6 +101,21 @@ export class WorkspaceResolver {
     /** The thread's first message: a worktree made now is named from it in the background (`ThreadWorkspaceManager.provision`). */
     nameFrom?: string,
     /** Each slow step as it begins (the line under Working names it): checking the worktree, making it, or remaking it. */
+    onStep?: (step: TurnSetupStep) => void
+  ): Promise<WorkspaceExecutionContext> {
+    try {
+      return await this.resolveFolder(mode, conversationBranchId, signal, heldThreadLease, nameFrom, onStep)
+    } finally {
+      workspaceSettled(this.threadDirectory)
+    }
+  }
+
+  private async resolveFolder(
+    mode: ChatMode,
+    conversationBranchId: string,
+    signal?: AbortSignal,
+    heldThreadLease?: ThreadLeaseHandle,
+    nameFrom?: string,
     onStep?: (step: TurnSetupStep) => void
   ): Promise<WorkspaceExecutionContext> {
     const manager = new ThreadWorkspaceManager(this.threadDirectory)
@@ -118,7 +141,7 @@ export class WorkspaceResolver {
     }
     if (heldThreadLease && existing?.prepared && this.placement === 'project-folder') {
       if (await manager.releasePrepared(heldThreadLease, undefined, signal) === 'kept') {
-        await manager.separateRenamedPreparation(heldThreadLease)
+        await manager.forgetGonePreparation(heldThreadLease)
       }
       signal?.throwIfAborted()
       existing = undefined
@@ -146,11 +169,13 @@ export class WorkspaceResolver {
       // On a drive that is not connected: the turn waits for it (`DriveNotConnectedError`), and nothing is marked or rebuilt.
       await assertWorktreeFolderConnected(existing.worktreePath)
       const verified = await manager.verify(existing)
-      if (verified.lifecycle === 'missing' && manager.hasReconstructionManifest(existing)) {
+      // Saved, being saved or lost on the worktree list (also one with no record whose folder is gone): brought back now.
+      if (await manager.comesBackOnUse(existing)) {
         onStep?.('restore')
         const restored = await manager.restore(this.projectPath, signal, heldThreadLease, this.notify)
         // The worktree was rebuilt: what the turn read of it before is read again (`repositoryFacts.ts`).
         forgetRepositoryFacts()
+        noteWorktreeUsed(getMousseHomeDir(), restored.worktreePath)
         return manager.executionContext(this.projectPath, restored)
       }
       if (verified.lifecycle !== 'ready') {
@@ -163,7 +188,10 @@ export class WorkspaceResolver {
         return isProjectFolderWorkspace(existing) ? context : { ...context, workspaceNote: worktreeGoneNote(existing.worktreePath, verified.lifecycle, this.projectPath) }
       }
       const context = await manager.executionContext(this.projectPath, verified)
-      return claimNote ? { ...context, startNote: claimNote } : context
+      // Handed to a turn: its last-used stamp in the worktree list (a project folder has no record, so nothing is stamped).
+      noteWorktreeUsed(getMousseHomeDir(), verified.worktreePath)
+      const storageNote = this.takeStorageNote?.()
+      return { ...context, ...(claimNote ? { startNote: claimNote } : {}), ...(storageNote ? { workspaceNote: storageNote } : {}) }
     }
     if (!mutating) {
       const repository = await manager.resolveRepositoryAsync(this.projectPath)

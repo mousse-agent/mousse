@@ -4,7 +4,11 @@
  * (`bots.remote.appletState`), and nothing is saved while it shows from the copy kept here.
  */
 import { EventEmitter } from 'node:events'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppletMount } from '../src/main/applets/AppletRuntimeManager'
 import { newId } from '../src/shared/net'
 
 vi.mock('electron', () => {
@@ -25,14 +29,22 @@ type Handler = (event: unknown, input: unknown) => unknown
 type Emit = (event: { runtimeId: string; threadId: string; revisionId: string; type: string; payload: unknown }) => void
 
 const BOT = `${newId('node')}:bot-0123456789ab`
-const source = { schemaVersion: 1, title: 'Budget', description: '', html: '<p>4000</p>', css: '', js: '', stateVersion: 1 }
+const PICTURE = 'https://pictures.example/house.png'
+const source = { schemaVersion: 1, title: 'Budget', description: '', html: `<p>4000</p><img src="${PICTURE}">`, css: '', js: '', stateVersion: 1 }
 const bundle = { appletId: 'a1', revisionId: 'r1', sourceHash: 'h1', title: 'Budget', description: '', source }
 
 function setup(opened: { state: unknown; readOnly?: true }) {
   const handlers = new Map<string, Handler>()
   const contents = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false, send: vi.fn() })
   const window = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false })
-  const request = vi.fn(async (method: string) => (method === 'bots.remote.applet' ? { bundle, ...opened } : { saved: true }))
+  const request = vi.fn(async (method: string, _params?: unknown): Promise<unknown> => {
+    if (method === 'bots.remote.applet') return { bundle, ...opened }
+    if (method === 'applets.get') return bundle
+    if (method === 'applets.state.get') return { state: undefined }
+    if (method === 'bots.remote.webPicture') return { path: copy }
+    if (method === 'applets.picture') return { mimeType: 'image/png', size: PNG.length, data: PNG.toString('base64') }
+    return { saved: true }
+  })
   const gui = Object.assign(new EventEmitter(), {
     getWindowBindingForSender: () => ({ profileId: 'profile-1', epoch: 1 }),
     request,
@@ -41,19 +53,33 @@ function setup(opened: { state: unknown; readOnly?: true }) {
   registerAppletIpc((channel, handler) => handlers.set(channel, handler), gui as never, () => [window as never])
   // The page main mounts, and what it hears from it.
   const mounted: Array<{ source: unknown; state: unknown }> = []
+  const pictures: Array<NonNullable<AppletMount['pictures']>> = []
   let emit: Emit | undefined
   vi.spyOn(AppletRuntimeManager.prototype, 'mount').mockImplementation(function (this: unknown, input) {
     emit = (this as { emit: Emit }).emit
     mounted.push({ source: input.source, state: input.state })
+    pictures.push(input.pictures!)
     return 'mousse-applet://page'
   })
   const event = { sender: contents, senderFrame: contents.mainFrame }
   const mount = () => handlers.get('applets:mount')!(event, { threadId: 'ignored', appletId: 'a1', revisionId: 'r1', sourceHash: 'h1', bot: { botId: BOT, messageId: 'm1' } }) as Promise<{ runtimeId: string; readOnly?: true }>
   const save = (runtimeId: string, state: unknown) => emit!({ runtimeId, threadId: `bot:${BOT}`, revisionId: 'r1', type: 'state', payload: state })
-  return { request, mounted, mount, save, close: () => window.emit('closed') }
+  const mountThread = () => handlers.get('applets:mount')!(event, { threadId: 't1', appletId: 'a1', revisionId: 'r1', sourceHash: 'h1' }) as Promise<unknown>
+  return { request, mounted, pictures, mount, mountThread, save, close: () => window.emit('closed') }
 }
 
-afterEach(() => vi.restoreAllMocks())
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16, 7)])
+let folder: string
+let copy: string
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), 'mousse-applet-remote-'))
+  copy = join(folder, 'copy')
+  writeFileSync(copy, PNG)
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  rmSync(folder, { recursive: true, force: true })
+})
 
 describe('an applet of another computer’s bot in a window', () => {
   it('is read through that bot by its message, and what it saves goes back there', async () => {
@@ -64,6 +90,11 @@ describe('an applet of another computer’s bot in a window', () => {
     // No thread of this computer is asked for it.
     expect(h.request.mock.calls.map(([method]) => method)).toEqual(['bots.remote.applet'])
     expect(h.mounted).toEqual([{ source, state: { rent: 900 } }])
+
+    // Its picture from the web comes through the message that shows it, from the copy kept here.
+    expect(h.pictures[0]!.addresses).toEqual([PICTURE])
+    expect(await h.pictures[0]!.read(PICTURE)).toEqual({ mimeType: 'image/png', data: new Uint8Array(PNG) })
+    expect(h.request).toHaveBeenLastCalledWith('bots.remote.webPicture', { profileId: 'profile-1', botId: BOT, messageId: 'm1', src: PICTURE })
 
     h.save(runtimeId, { rent: 1200 })
     expect(h.request).toHaveBeenLastCalledWith('bots.remote.appletState', { profileId: 'profile-1', botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { rent: 1200 } })
@@ -78,4 +109,13 @@ describe('an applet of another computer’s bot in a window', () => {
     expect(h.request.mock.calls.map(([method]) => method)).toEqual(['bots.remote.applet'])
     h.close()
   })
+})
+
+it("a thread's applet reads its picture from the web through that thread, by the applet that shows it", async () => {
+  const h = setup({ state: undefined })
+  await h.mountThread()
+  const picture = await h.pictures[0]!.read(PICTURE)
+  expect([picture.mimeType, Buffer.from(picture.data).equals(PNG)]).toEqual(['image/png', true])
+  expect(h.request).toHaveBeenLastCalledWith('applets.picture', expect.objectContaining({ threadId: 't1', appletId: 'a1', revisionId: 'r1', src: PICTURE, offset: 0 }))
+  h.close()
 })

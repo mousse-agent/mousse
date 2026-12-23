@@ -6,7 +6,7 @@ import { speechModelThreads, threadsPerWorker } from '../speechModels/threads'
 import type { LocalTtsWorkerEvent, LocalTtsWorkerRequest } from './localTtsWorker'
 import { NativeTtsSlot, nativeKokoroUnavailable, type TtsWorker } from './nativeSlot'
 import { AudioQueuePlayer, trimSilence, type SpeakOptions } from './playback'
-import { createStreamSegmenter, hasSpokenContent, markdownToSpeechChunks, type SentenceCut, type SpeechChunk, type SpeechPiece } from './speechText'
+import { createStreamSegmenter, hasSpokenContent, markdownToSpeechChunks, speechCapabilitiesFor, type SentenceCut, type SpeechAttachments, type SpeechChunk, type SpeechPiece, type SpeechSurface } from './speechText'
 
 /** WebAssembly workers share one model's thread budget (at most 4), voicing segments in parallel. */
 const POOL_SIZE = 2
@@ -131,6 +131,24 @@ export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () =>
   }
 }
 
+/**
+ * Loads `modelId` now, so a read that starts soon does not wait for it, then leaves it to the usual idle
+ * unload (restarted when it is already loaded). Never touches a model a read is using.
+ */
+export function warmLocalEngine(modelId: LocalTtsModelId, voice?: string): void {
+  const model = findLocalTtsModel(modelId)
+  if (!model || (pool && activeSessions > 0)) return
+  if (pool?.model.id !== model.id) {
+    const lease = {}
+    const workers = ensurePool(model, Infinity, lease)
+    for (const worker of workers) {
+      send(worker, { type: 'speak', id: ++lastRequestId, text: WARM_UP_TEXT, voice: voice ?? model.defaultVoice, speed: 1, cut: { startsMidSentence: false, endsMidSentence: false } })
+    }
+    releaseWorkers(lease, workers, new Map())
+  }
+  scheduleIdleDispose()
+}
+
 /** Drops the loaded model and stops every active read using it. */
 export function disposeLocalEngine(reason = 'The voice model was unloaded while reading'): void {
   cancelIdleDispose()
@@ -144,9 +162,19 @@ export function disposeLocalEngine(reason = 'The voice model was unloaded while 
   }
 }
 
-function chunksFor(model: LocalTtsModel, text: string): SpeechChunk[] {
+function chunksFor(
+  model: LocalTtsModel,
+  text: string,
+  options?: { surface?: SpeechSurface; attachments?: SpeechAttachments; listContinues?: boolean }
+): SpeechChunk[] {
   const english = model.runtime === 'pocket' && model.language !== 'en' ? false : undefined
-  const chunks = markdownToSpeechChunks(text, { english })
+  const chunks = markdownToSpeechChunks(text, {
+    english,
+    surface: options?.surface,
+    attachments: options?.attachments,
+    listContinues: options?.listContinues,
+    capabilities: speechCapabilitiesFor(model)
+  })
   if (!usesEspeak(model)) return chunks
   return chunks
     .map((chunk) => ({ ...chunk, text: espeakSafeText(chunk.text) }))
@@ -168,8 +196,8 @@ interface QueueDriver {
   speed: () => number
   lookahead?: number
   openedByStream?: boolean
-  /** Called in chunk order once a chunk finishes synthesizing. */
-  onReady: (samples: Float32Array, sampleRate: number, chunk: SpeechChunk, isLast: boolean) => void | Promise<void>
+  /** Called in chunk order once a chunk finishes synthesizing, with the speed it was voiced at. */
+  onReady: (samples: Float32Array, sampleRate: number, chunk: SpeechChunk, isLast: boolean, speed: number) => void | Promise<void>
   /** Optional hook before settling (e.g. wait for AudioBufferSourceNode playback to drain). */
   isDrained?: () => boolean
   /** Optional cleanup when the queue settles. */
@@ -192,8 +220,8 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
     }
     const { model, signal, voice, speed, lookahead = LOOKAHEAD_SEGMENTS } = driver
     const chunks = [...initialChunks]
-    const results: Array<{ samples: Float32Array; sampleRate: number } | undefined> = []
-    const inFlight = new Map<number, { index: number; worker: TtsWorker }>()
+    const results: Array<{ samples: Float32Array; sampleRate: number; speed: number } | undefined> = []
+    const inFlight = new Map<number, { index: number; worker: TtsWorker; speed: number }>()
     const busy = new Set<TtsWorker>()
     const lease = {}
     let workers: TtsWorker[] = []
@@ -245,14 +273,15 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
         if (busy.has(worker)) continue
         const chunk = chunks[nextDispatch]
         const id = ++lastRequestId
+        const chunkSpeed = speed()
         busy.add(worker)
-        inFlight.set(id, { index: nextDispatch, worker })
+        inFlight.set(id, { index: nextDispatch, worker, speed: chunkSpeed })
         send(worker, {
           type: 'speak',
           id,
           text: chunk.text,
           voice: voice ?? model.defaultVoice,
-          speed: speed(),
+          speed: chunkSpeed,
           cut: { startsMidSentence: chunk.startsMidSentence, endsMidSentence: chunk.endsMidSentence }
         })
         nextDispatch++
@@ -268,7 +297,7 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
           const chunk = chunks[nextEmit]
           const isLast = feedDone && nextEmit === chunks.length - 1
           results[nextEmit] = undefined
-          if (clip.samples.length > 0) await driver.onReady(clip.samples, clip.sampleRate, chunk, isLast)
+          if (clip.samples.length > 0) await driver.onReady(clip.samples, clip.sampleRate, chunk, isLast, clip.speed)
           nextEmit++
           if (signal.aborted || settled) return
           dispatch()
@@ -292,7 +321,7 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
         settle(new Error(message.message))
         return
       }
-      results[request.index] = { samples: trimSilence(message.samples, message.sampleRate), sampleRate: message.sampleRate }
+      results[request.index] = { samples: trimSilence(message.samples, message.sampleRate), sampleRate: message.sampleRate, speed: request.speed }
       dispatch()
       void emitReady()
     }
@@ -326,11 +355,16 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
 }
 
 /** Speaks `text` with a local model. Starts on the first ready chunk with zero artificial holdback. */
-export function speakWithLocalModel(modelId: LocalTtsModelId, text: string, options: SpeakOptions): Promise<void> {
+export function speakWithLocalModel(
+  modelId: LocalTtsModelId,
+  text: string,
+  options: SpeakOptions,
+  speechOptions?: { surface?: SpeechSurface; attachments?: SpeechAttachments }
+): Promise<void> {
   if (options.signal.aborted) return Promise.resolve()
   const model = findLocalTtsModel(modelId)
   if (!model) return Promise.reject(new Error('This voice model is not available'))
-  const chunks = chunksFor(model, text)
+  const chunks = chunksFor(model, text, speechOptions)
   if (chunks.length === 0) return Promise.resolve()
   const player = new AudioQueuePlayer(options)
   const queue = runLocalQueue(chunks, {
@@ -338,9 +372,9 @@ export function speakWithLocalModel(modelId: LocalTtsModelId, text: string, opti
     signal: options.signal,
     voice: options.voice,
     speed: options.speed,
-    onReady: async (samples, sampleRate, chunk, isLast) => {
+    onReady: async (samples, sampleRate, chunk, isLast, usedSpeed) => {
       if (options.pause.paused) await options.pause.whenPlaying(options.signal)
-      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter, () => queue.notifyDrain())
+      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter / Math.max(1, usedSpeed), () => queue.notifyDrain(), chunk.spans)
     },
     isDrained: () => player.activeCount === 0,
     onDispose: () => player.dispose()
@@ -354,6 +388,8 @@ export interface SynthesizeOptions {
   speed: number
   onClip: (samples: Float32Array, sampleRate: number, cut: SentenceCut) => void | Promise<void>
   lookahead?: number
+  /** `text` is a piece of a longer reply, whose numbered list may have begun before it. */
+  listContinues?: boolean
 }
 
 /** Voices `text` with a local model without playing it, for a paired phone. */
@@ -361,7 +397,7 @@ export function synthesizeWithLocalModel(modelId: LocalTtsModelId, text: string,
   if (options.signal.aborted) return Promise.resolve()
   const model = findLocalTtsModel(modelId)
   if (!model) return Promise.reject(new Error('This voice model is not available'))
-  const chunks = chunksFor(model, text)
+  const chunks = chunksFor(model, text, { listContinues: options.listContinues })
   if (chunks.length === 0) return Promise.resolve()
   return runLocalQueue(chunks, {
     model,
@@ -369,8 +405,8 @@ export function synthesizeWithLocalModel(modelId: LocalTtsModelId, text: string,
     voice: options.voice,
     speed: () => options.speed,
     lookahead: options.lookahead,
-    onReady: (samples, sampleRate, chunk, isLast) =>
-      options.onClip(isLast ? samples : withTrailingGap(samples, sampleRate, chunk.pauseAfter), sampleRate, chunk)
+    onReady: (samples, sampleRate, chunk, isLast, usedSpeed) =>
+      options.onClip(isLast ? samples : withTrailingGap(samples, sampleRate, chunk.pauseAfter / Math.max(1, usedSpeed)), sampleRate, chunk)
   }).done
 }
 
@@ -396,9 +432,9 @@ export function speakWithLocalStream(modelId: LocalTtsModelId, pieces: AsyncIter
         push(chunks)
       }
     },
-    onReady: async (samples, sampleRate, chunk, isLast) => {
+    onReady: async (samples, sampleRate, chunk, isLast, usedSpeed) => {
       if (options.pause.paused) await options.pause.whenPlaying(options.signal)
-      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter, () => queue.notifyDrain())
+      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter / Math.max(1, usedSpeed), () => queue.notifyDrain(), chunk.spans)
     },
     isDrained: () => player.activeCount === 0,
     onDispose: () => player.dispose()

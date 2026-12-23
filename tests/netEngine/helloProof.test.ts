@@ -87,8 +87,6 @@ function serve(owner: Computer, inbound: EngineConnection, proof: HelloProofPort
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {} as never,
     rpc: {
       dispatch: async (method: string) => {
         dispatched.push(method)
@@ -189,10 +187,35 @@ function signedProof(
 }
 
 describe('a proven hello', () => {
+  it.each([false, true])('accepts the other route after a signed hello, automatic first %s', async (automatic) => {
+    const { caller, owner } = pair({ automatic })
+    const first = connect(caller, owner)
+    const dial = (connection: EngineConnection) =>
+      new EngineClient(connection, { proof: caller.proof })
+    const original = dial(first.link.outbound)
+    await original.hello('Caller')
+    const add = (side: Computer, endpoint: string) => side.peers.add({
+      ...(!automatic ? { source: 'account' as const, computerBinding: 'c'.repeat(64) } : {}),
+      endpoint, fingerprint: 'f', grant: '2', name: 'other', state: 'connected', pairedAt: 2
+    }).localId
+    const callerRoute = add(caller, OWNER_ENDPOINT)
+    const ownerRoute = add(owner, CALLER_ENDPOINT)
+    const link = fakeLink({ ownerOnCaller: callerRoute, callerOnOwner: ownerRoute, grant: '2',
+      endpoint: CALLER_ENDPOINT, ownerEndpoint: OWNER_ENDPOINT })
+    serve({ ...owner, row: ownerRoute }, link.inbound, owner.proof)
+    const second = dial(link.outbound)
+    await second.hello('Caller')
+    await expect(call(second)).resolves.toEqual({ ok: 'pullRequests.list' })
+    await expect(call(original)).resolves.toEqual({ ok: 'pullRequests.list' })
+    expect(caller.proof.row(callerRoute)?.pinned).toBe(owner.identity.id())
+    expect(owner.computers.pairingOf(caller.identity.id()!)).toBe(owner.row)
+    expect(owner.peers.serving(ownerRoute)?.grant).toBe('2')
+  })
+
   it('proves both computers to each other, pins both rows and records the aliases', async () => {
     const { caller, owner } = pair()
     const { link, dispatched } = connect(caller, owner)
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await expect(client.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
     expect(caller.computers.computerOf(caller.row)).toBe(owner.identity.id())
     expect(owner.computers.computerOf(owner.row)).toBe(caller.identity.id())
@@ -204,7 +227,7 @@ describe('a proven hello', () => {
     const { caller, owner } = pair({ upgraded: true })
     expect(Buffer.from(caller.peers.get(caller.row)!.ownEnrollment, 'base64url').byteLength).toBe(32)
     const { link } = connect(caller, owner)
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await client.hello('Caller')
     expect(caller.computers.computerOf(caller.row)).toBe(owner.identity.id())
     expect(owner.computers.computerOf(owner.row)).toBe(caller.identity.id())
@@ -253,7 +276,7 @@ describe('a proof is refused, the connection closed and the row marked', () => {
     const { caller, owner } = pair()
     // The caller's connection says the owner is another endpoint than the owner's own: T differs on the two sides.
     const { link } = connect(caller, owner, { ownerEndpoint: 'c'.repeat(64) })
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await expect(client.hello('Caller')).rejects.toMatchObject({ code: 'peer_key_mismatch' })
     expect(caller.peers.get(caller.row)?.proofRefused?.reason).toBe('bad_proof')
     expect(caller.computers.computerOf(caller.row)).toBeUndefined()
@@ -290,7 +313,7 @@ describe('a proof is refused, the connection closed and the row marked', () => {
     const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT, copyOf: owner.dir })
     expect(caller.identity.id()).toBe(owner.identity.id())
     const { link } = connect(caller, owner)
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await expect(client.hello('Caller')).rejects.toMatchObject({ code: 'peer_key_mismatch' })
     expect(caller.peers.get(caller.row)?.proofRefused?.reason).toBe('own_id')
   })
@@ -314,7 +337,7 @@ describe('a peer that sends no proof', () => {
     const { caller, owner } = pair()
     const { link, dispatched } = connect(caller, owner)
     // No proof port: the hello carries no proof, as from a build before proofs.
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+    const client = new EngineClient(link.outbound, {})
     await expect(client.hello('Phone')).resolves.toMatchObject({ name: 'Owner' })
     await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
     expect(dispatched).toEqual(['pullRequests.list'])
@@ -325,7 +348,7 @@ describe('a peer that sends no proof', () => {
   it('an owner from before proofs: the caller goes on unproven when the reply carries none', async () => {
     const { caller, owner } = pair()
     const { link } = connect(caller, owner, { ownerProof: null })
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await client.hello('Caller')
     await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
     expect(caller.computers.computerOf(caller.row)).toBeUndefined()
@@ -335,17 +358,17 @@ describe('a peer that sends no proof', () => {
     const { caller, owner } = pair({ automatic })
     if (!automatic) {
       const first = connect(caller, owner)
-      await new EngineClient(first.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof }).hello('Caller')
+      await new EngineClient(first.link.outbound, { proof: caller.proof }).hello('Caller')
       first.link.cut()
     }
     const second = connect(caller, owner)
-    const plain = new EngineClient(second.link.outbound, { store: {} as never, verify: () => undefined })
+    const plain = new EngineClient(second.link.outbound, {})
     await expect(plain.hello('Caller')).rejects.toMatchObject({ code: 'peer_key_mismatch', details: { reason: 'proof_required' } })
     expect(owner.peers.get(owner.row)?.proofRefused?.reason).toBe('proof_required')
     expect(second.dispatched).toEqual([])
     // The caller's side does the same with an owner that stops proving.
     const third = connect(caller, owner, { ownerProof: null })
-    const client = new EngineClient(third.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(third.link.outbound, { proof: caller.proof })
     await expect(client.hello('Caller')).rejects.toMatchObject({ code: 'peer_key_mismatch', details: { reason: 'proof_required' } })
     expect(caller.peers.get(caller.row)?.proofRefused?.reason).toBe('proof_required')
   })
@@ -402,7 +425,7 @@ describe('the gate’s lifecycle', () => {
     // Its hello timed out on its side: it resets that stream and says hello again on the same connection.
     first.channel.reset('cancelled')
     await new Promise((resolve) => setTimeout(resolve, 20))
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await expect(client.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
     await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
   })
@@ -427,7 +450,7 @@ describe('the gate’s lifecycle', () => {
   it('a caller whose row was pinned while its plain hello was out does not go on unproven (R5)', async () => {
     const { caller, owner } = pair()
     const { link } = connect(caller, owner, { ownerProof: null })
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     const hello = client.hello('Caller')
     // Another connection to the same computer proves it meanwhile.
     expect(caller.computers.pin(caller.row, owner.identity.id()!)).toBe('pinned')
@@ -437,10 +460,26 @@ describe('the gate’s lifecycle', () => {
   it('proves again to a client attached again on a connection already open (R6)', async () => {
     const { caller, owner } = pair()
     const { link } = connect(caller, owner)
-    await new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof }).hello('Caller')
+    await new EngineClient(link.outbound, { proof: caller.proof }).hello('Caller')
     // The helper attached the same transport again: a new client says its proven hello there.
-    const again = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const again = new EngineClient(link.outbound, { proof: caller.proof })
     await expect(again.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
+    await expect(call(again)).resolves.toEqual({ ok: 'pullRequests.list' })
+  })
+
+  it.each([true, false])('gives its control place back on both computers once it is answered (proven %s)', async (proven) => {
+    const { caller, owner } = pair()
+    const { link } = connect(caller, owner)
+    const dial = () => new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, ...(proven ? { proof: caller.proof } : {}) })
+    // Each side of a connection both ways says hello and keeps an access exchange, and a path switch says hello again:
+    // hellos that stayed open would leave no place for what is said later (pairing back, a removal).
+    await dial().hello('Caller')
+    const again = dial()
+    await again.hello('Caller')
+    const access = again.openAccess()
+    await vi.waitFor(() => expect(link.held('mousse.hello')).toEqual({ caller: 1, owner: 1 }))
+    expect(access.isOpen()).toBe(true)
+    await expect(again.pairback({ routes: [] })).resolves.toBeUndefined()
     await expect(call(again)).resolves.toEqual({ ok: 'pullRequests.list' })
   })
 
@@ -453,14 +492,14 @@ describe('the gate’s lifecycle', () => {
       }
     }
     const { link, dispatched } = connect(caller, owner, { ownerProof: failing })
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await expect(client.hello('Caller')).rejects.toBeDefined()
     const after = raw(link.outbound, 'mousse.rpc', rpcCall(8))
     expect((await after.answer).header).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
     expect(dispatched).toEqual([])
     // Another connection is untouched.
     const other = connect(caller, owner)
-    const fine = new EngineClient(other.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const fine = new EngineClient(other.link.outbound, { proof: caller.proof })
     await expect(fine.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
   })
 })
@@ -516,7 +555,7 @@ describe('streams waiting for the hello (the CodeRabbit cases)', () => {
     expect(await refused).toMatchObject({ t: 'error', error: { code: 'rate_limited' } })
     expect(most).toBeLessThanOrEqual(HELD_BYTES)
     // Once the hello is done the first upload is resumed and runs with what it sent.
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await client.hello('Caller')
     await vi.waitFor(() => expect(writes.find((write) => write.stage === stage(1))?.bytes).toBe(sent * chunk.byteLength))
     expect(told[0]).toEqual(['pause', 'resume'])
@@ -538,7 +577,7 @@ describe('streams waiting for the hello (the CodeRabbit cases)', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     dead.reset('cancelled')
     await new Promise((resolve) => setTimeout(resolve, 20))
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await client.hello('Caller')
     await vi.waitFor(() => expect(writes.find((write) => write.stage === stage(4))?.bytes).toBe(chunk.byteLength))
     await new Promise((resolve) => setTimeout(resolve, 30))
@@ -575,8 +614,46 @@ describe('this computer starts as a new one while a hello is proving (CodeRabbit
       }
     }
     const { link } = connect(caller, owner, { ownerProof: resetting })
-    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
     await expect(client.hello('Caller')).rejects.toMatchObject({ code: 'peer_offline' })
     expect(client.state()).toBe('closed')
+  })
+})
+
+describe('account computer name from hello proof', () => {
+  it('replaces the generic platform name on an account row when the peer proves its hostname', async () => {
+    const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT })
+    const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT, automatic: true })
+    let notified = 0
+    const proof = helloProofPort({ identity: owner.identity, peers: owner.peers, endpoint: () => OWNER_ENDPOINT, changed: () => { notified++ } })
+    owner.peers.update(owner.row, { name: 'Linux x64' })
+    const { link } = connect(caller, owner, { ownerProof: proof })
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
+    await client.hello('  agibook\n')
+    expect(owner.peers.get(owner.row)?.name).toBe('agibook')
+    expect(notified).toBe(1)
+  })
+
+  it('caps sanitized hello names to 64 bytes and ignores empty names', () => {
+    const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT, automatic: true })
+    let notified = 0
+    const proof = helloProofPort({ identity: owner.identity, peers: owner.peers, endpoint: () => OWNER_ENDPOINT, changed: () => { notified++ } })
+    owner.peers.update(owner.row, { name: 'Linux x64' })
+    expect(proof.proven(owner.row, 'cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa', '  \n\t ')).toBeUndefined()
+    expect(owner.peers.get(owner.row)?.name).toBe('Linux x64')
+    expect(notified).toBe(0)
+    expect(proof.proven(owner.row, 'cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'h'.repeat(80))).toBeUndefined()
+    expect(owner.peers.get(owner.row)?.name).toBe('h'.repeat(64))
+    expect(notified).toBe(1)
+  })
+
+  it('keeps an existing row name when a non-account pairing proves its hello', async () => {
+    const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT })
+    const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT })
+    owner.peers.update(owner.row, { name: 'Office desktop' })
+    const { link } = connect(caller, owner)
+    const client = new EngineClient(link.outbound, { proof: caller.proof })
+    await client.hello('agibook')
+    expect(owner.peers.get(owner.row)?.name).toBe('Office desktop')
   })
 })

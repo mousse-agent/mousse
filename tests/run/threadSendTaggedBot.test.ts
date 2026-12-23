@@ -157,9 +157,9 @@ describe('thread_send to one of the owner\'s bots', () => {
     expect(await denied(call('thread_send', 'desk', { thread: `bot:${LAPTOP}:far`, content: 'Again.' }))).toMatchObject({ details: { reason: 'computer_offline' }, refused: expect.objectContaining({ code: 'unavailable', retry: 'later' }) })
   })
 
-  it('a tagged bot is reached only by thread_send, and a refusal from the bot comes back naming it', async () => {
+  it('a tagged bot is not reached by thread_wait, and a refusal from the bot comes back naming it', async () => {
     const { call, message } = await world()
-    expect(await denied(call('thread_read', 'desk', { thread: 'bot:b-alpha' }))).toMatchObject({ refused: expect.objectContaining({ code: 'unavailable' }) })
+    expect(await denied(call('thread_wait', 'desk', { thread: 'bot:b-alpha' }))).toMatchObject({ refused: expect.objectContaining({ code: 'unavailable' }) })
     message.mockRejectedValueOnce(Object.assign(new Error('Alpha is paused.'), { code: 'bot_paused' }))
     expect(await denied(call('thread_send', 'desk', { thread: 'bot:b-alpha', content: 'Hello.' }))).toMatchObject({ code: 'mousse_conflict', message: 'Alpha is paused.', details: expect.objectContaining({ conflict: 'bot_paused' }) })
   })

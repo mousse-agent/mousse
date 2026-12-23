@@ -1,4 +1,4 @@
-import type { BotDepth, BotModelPick } from '../../../shared/bots/personal/definition'
+import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotModelOption, BotWorkChoices } from '../../../shared/bots/personal/methods'
 import { isPinned, plainLabel } from '../../../shared/bots/personal/modelSlots'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
@@ -9,7 +9,7 @@ import { modelCatalog } from '../../models/modelCatalog'
 import { UsageLimitTracker } from '../../models/usageLimits'
 import type { BotModelResolution, BotModelResolver, BotPickMiss, BotPickReason, BotRuntimeHold } from '../seams'
 import { botModelCandidates, instanceReady, signInCandidate } from './candidates'
-import { chooseBotModel, effortFor, offeredEfforts, type BotModelCandidate } from './chooseModel'
+import { chooseBotModel, defaultEffortOf, offeredEfforts, selectionOf, type BotModelCandidate } from './chooseModel'
 
 /**
  * The bots' model choice in the daemon (Bot Phase 1 §5.6, #673): `BotEngine` resolves each activation's first dispatch
@@ -26,12 +26,6 @@ export interface BotModelResolverDeps {
   models(instanceId: string): readonly InstanceModel[]
   /** `gateway.canHoldBot` (WP1). */
   hold: BotRuntimeHold
-  /**
-   * Reads an instance's policy facts again (`HarnessGateway.refreshPolicyFacts`). A locked Claude
-   * entry trusts its last "no organisation policy" reading only briefly, so without a fresh reading
-   * `canHoldBot` refuses it and a signed-in runner is skipped.
-   */
-  refresh?(instanceId: string): Promise<void>
   /** Default: the bundled catalog for this Mousse (`modelCatalog()`). */
   catalog?(): ModelCatalog
   now?(): Date
@@ -64,9 +58,9 @@ export class BotModelChooser implements BotModelResolver {
     this.limits = deps.usageLimits ?? new UsageLimitTracker()
   }
 
-  async resolve(input: { botId: string; pick: BotModelPick | null; depth: BotDepth; policy: RunPolicy }): Promise<BotModelResolution> {
+  async resolve(input: { botId: string; pick: BotModelPick | null; policy: RunPolicy }): Promise<BotModelResolution> {
     const now = this.now()
-    const snapshots = await this.freshSnapshots()
+    const snapshots = await this.deps.snapshots()
     const candidates = botModelCandidates({
       snapshots,
       models: (instanceId) => this.deps.models(instanceId),
@@ -79,13 +73,13 @@ export class BotModelChooser implements BotModelResolver {
     // A bot from before picks, as before: a model by name across entries, which falls back to by usage when it is
     // missing or at its limit; a row on which Mousse chooses, by usage (the Settings default first).
     if (input.pick) {
-      const named = chooseBotModel({ mode: 'named', model: input.pick.model, depth: input.depth }, candidates, now)
+      const named = chooseBotModel({ mode: 'named', model: input.pick.model }, candidates, now)
       if ('selection' in named) return named
     } else {
       const chosen = this.defaultCandidate(candidates, now)
-      if (chosen) return { selection: depthSelection(chosen, input.depth) }
+      if (chosen) return selectionOf(chosen)
     }
-    const result = chooseBotModel({ mode: 'auto', depth: input.depth }, candidates, now)
+    const result = chooseBotModel({ mode: 'auto' }, candidates, now)
     if ('problem' in result && result.problem === 'no_provider') {
       const instanceId = signInCandidate({ snapshots, hold: this.deps.hold, policy: input.policy })
       return instanceId ? { problem: 'no_provider', instanceId } : { problem: 'no_provider' }
@@ -156,7 +150,7 @@ export class BotModelChooser implements BotModelResolver {
    * their entry and their own name, with the reasoning levels each offers. The same model on two entries is two options.
    */
   async pickable(): Promise<BotModelOption[]> {
-    const snapshots = await this.freshSnapshots()
+    const snapshots = await this.deps.snapshots()
     const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot.displayName]))
     return this.candidatesOf(snapshots).map((candidate) => this.optionOf(candidate, entries))
   }
@@ -167,7 +161,7 @@ export class BotModelChooser implements BotModelResolver {
    * that can't hold one at all, unless it is off, signed out or not ready.
    */
   async workChoices(): Promise<BotWorkChoices> {
-    const snapshots = await this.freshSnapshots()
+    const snapshots = await this.deps.snapshots()
     const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot.displayName]))
     const candidates = this.candidatesOf(snapshots)
     const unavailable = snapshots
@@ -191,19 +185,11 @@ export class BotModelChooser implements BotModelResolver {
   }
 
   private async holdableCandidates(): Promise<BotModelCandidate[]> {
-    return this.candidatesOf(await this.freshSnapshots())
+    return this.candidatesOf(await this.deps.snapshots())
   }
 
   private candidatesOf(snapshots: readonly InstanceSnapshot[]): BotModelCandidate[] {
     return botModelCandidates({ snapshots, models: (instanceId) => this.deps.models(instanceId), hold: this.deps.hold, policy: REPRESENTATIVE_BOT_POLICY, catalog: this.catalog() })
-  }
-
-  /** The snapshots, with the enabled instances' policy facts read again (every bot check point does). */
-  private async freshSnapshots(): Promise<readonly InstanceSnapshot[]> {
-    const snapshots = await this.deps.snapshots()
-    const refresh = this.deps.refresh
-    if (refresh) await Promise.all(snapshots.filter((snapshot) => snapshot.enabled.effective).map((snapshot) => refresh(snapshot.instanceId).catch(() => undefined)))
-    return snapshots
   }
 
   /** The Settings default among the candidates, when it is there and not at its usage limit. */
@@ -249,14 +235,8 @@ function entryReason(snapshot: InstanceSnapshot): BotPickReason {
 
 /** A pick's selection: its reasoning level while the model offers it, else the model's own default. */
 function pickSelection(candidate: BotModelCandidate, effort: string | undefined): ProviderSelection {
-  const chosen = effort && candidate.efforts.includes(effort) ? effort : effortFor('normal', candidate)
+  const chosen = effort && candidate.efforts.includes(effort) ? effort : defaultEffortOf(candidate)
   return { instanceId: candidate.instanceId, model: candidate.model, ...(chosen ? { effort: chosen } : {}) }
-}
-
-/** By usage on a chosen candidate (the Settings default): the effort the depth gives. */
-function depthSelection(candidate: BotModelCandidate, depth: BotDepth): ProviderSelection {
-  const effort = effortFor(depth, candidate)
-  return { instanceId: candidate.instanceId, model: candidate.model, ...(effort ? { effort } : {}) }
 }
 
 /**

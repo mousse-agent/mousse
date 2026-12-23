@@ -1,10 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { keptCopyRestoreCommand } from '../src/mms/actions/keptCopies'
 import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
-import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
@@ -40,24 +39,25 @@ describe('Git panel Discard keeps a copy', () => {
     f?.dispose()
   })
 
-  it('the pending-changes Discard keeps the snapshot that stands in for the record as one of the thread’s copies, never an ownerless ref', async () => {
+  it('the pending-changes Discard drops nothing when the files could not be read first, then keeps one copy of what it drops', async () => {
     const project = mms.projects.openProject(f.repo)
     const thread = mms.threads.createThread('Worktree thread', project.id)
     const directory = mms.threads.getThreadDir(thread.id)
     const worktree = (await new WorkspaceResolver(directory, thread.id, f.repo).resolve('agent')).workspacePath!
     writeFileSync(join(worktree, 'left.txt'), 'left over\n')
-    // The record of the files cannot be written (an operation of the thread is pending, say): a plain snapshot stands in.
-    vi.spyOn(ThreadActionService.prototype, 'recordOutsideChangesHeld').mockRejectedValueOnce(new Error('an operation is pending'))
-    const result = await client.request<{ backupRef: string; snapshotSha: string; notice: string }>('workspace.discardPendingChanges', { threadId: thread.id, confirmed: true })
-    vi.restoreAllMocks()
-    expect(git(worktree, 'for-each-ref', '--format=%(refname)', 'refs/mousse/discarded/')).toBe('')
-    const kept = preserved(worktree)
-    expect(kept).toHaveLength(2)
-    const index = threadPreservedIndex(directory)
-    for (const ref of kept) expect(index.owns(ref)).toBe(true)
-    const snapshotRef = kept.find((ref) => git(worktree, 'rev-parse', ref) === result.snapshotSha)!
-    expect(git(worktree, 'show', `${snapshotRef}:left.txt`)).toBe('left over')
+    const discard = () => client.request<{ backupRef: string; snapshotSha: string }>('workspace.discardPendingChanges', { threadId: thread.id, confirmed: true })
+    // A file where Mousse keeps its snapshot index: no snapshot can be taken.
+    const blocker = join(git(worktree, 'rev-parse', '--absolute-git-dir'), 'mousse')
+    rmSync(blocker, { recursive: true, force: true }); writeFileSync(blocker, 'in the way\n')
+    await expect(discard()).rejects.toMatchObject({ code: 'discard_unsafe' })
+    expect(readFileSync(join(worktree, 'left.txt'), 'utf8')).toBe('left over\n')
+    expect(preserved(worktree)).toEqual([])
+    rmSync(blocker)
+
+    const result = await discard()
     expect(existsSync(join(worktree, 'left.txt'))).toBe(false)
+    expect(preserved(worktree)).toEqual([result.backupRef])
+    expect(threadPreservedIndex(directory).owns(result.backupRef)).toBe(true)
     restore(worktree, result.backupRef, 'left.txt')
     expect(readFileSync(join(worktree, 'left.txt'), 'utf8')).toBe('left over\n')
   })

@@ -1,7 +1,8 @@
 /**
  * A bot's questions in its chat (`question_ask`, issue #1123), over a real engine and a real `bots.db`: the question is
- * asked through the bot's own tool, shown as its own bubble under the turn's reply, answered by a tap through the
- * registered `bots.questions.answer` handler or by a reply in the owner's words, and moved past by any other message.
+ * asked through the bot's own tool, shown at the end of the turn's reply in the same message (issue #3620, rule 2),
+ * answered by a tap through the registered `bots.questions.answer` handler or by a reply in the owner's words, and moved
+ * past by any other message.
  *
  * What each case covers, by what can happen to a question:
  * - states: open, moved on, answered, withdrawn (stopped turn, wall), redacted (Forget)
@@ -81,6 +82,45 @@ const tap = (questionId: string, choice: string, clientRequestId = `tap-${Math.r
   call<{ message: BotChatMessage; question?: BotChatMessage }>('bots.questions.answer', { botId, questionId, choice, clientRequestId })
 
 describe('a question in the chat', () => {
+  // The needs-you slot shows every open question, not only those of the page a window loaded (`bots.chat.list`'s `open`).
+  it('the newest page brings every open question with it, however old; an older page brings none', async () => {
+    const { bubble } = await asked()
+    for (let n = 0; n < 60; n += 1)
+      f.store.insertMessage({ id: `note-${n}`, botId, at: f.store.now(), author: 'bot', kind: 'notice', text: `Note ${n}`, chips: [], askId: null, error: null, activationId: null, attachments: null, clientRequestId: null } as never)
+    const page = f.bots.service.chatList(botId)
+    expect(page.messages.map((message) => message.id)).not.toContain(bubble.id)
+    expect(page.open?.map((message) => [message.id, message.question?.status])).toEqual([[bubble.id, 'open']])
+    expect(f.bots.service.chatList(botId, { beforeSeq: page.messages[0]!.seq }).open).toBeUndefined()
+    await tap(bubble.question!.questionId, 'Flat A')
+    expect(f.bots.service.chatList(botId).open).toEqual([])
+  })
+
+  it('a turn that asks posts one message: its reply, its questions at the end, and each one\'s answers; a reply in words answers the first still open', async () => {
+    const turn = await chatTurn('Find me a flat to view this week.', 'one')
+    const asks = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: [FLATS, { question: 'Which day suits you?', choices: ['Saturday', 'Sunday'] }] })).text) as { questionIds: string[] }
+    expect(asks.questionIds).toHaveLength(2)
+    await finish(f, turn.payload, 'completed', { text: 'I found two.' })
+    const posted = chatOf(f, botId).filter((message) => message.author === 'bot' && message.activationId === turn.activation.id)
+    expect(posted).toHaveLength(1)
+    const bubble = posted[0]!
+    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('I found two.\n\n1. Which flat should I book a viewing for?\n2. Which day suits you?')
+    expect(bubble.questions?.map((question) => [question.questionId, question.choices.map((choice) => choice.label)])).toEqual([[asks.questionIds[0], ['Flat A', 'Flat B']], [asks.questionIds[1], ['Saturday', 'Sunday']]])
+    // A tap answers its own question; the owner's words on the bubble then answer the one still open, as theirs.
+    await tap(asks.questionIds[0]!, 'Flat A')
+    await finish(f, (await start(f, f.store.laneActivations(botId, 'chat', ['running'])[0]!.id)).payload, 'completed', { text: 'Booking Flat A.' })
+    const typed = await chatTurn('Sunday afternoon', 'typed', bubble.id)
+    expect(f.store.question(asks.questionIds[1]!)).toMatchObject({ status: 'answered', answerMessage: typed.message.id })
+    expect(typed.prepared.prompt).toContain('Which day suits you?')
+  })
+
+  it('a call with more questions than fit asks none, and says how many fit', async () => {
+    const turn = await chatTurn('Plan my week.', 'many')
+    const four = [FLATS, ...['Which day?', 'Which area?', 'Which budget?'].map((question) => ({ question, choices: ['A', 'B'] }))]
+    expect((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: four })).text).toContain('Ask at most 3 questions at once.')
+    const asked = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: four.slice(0, 3) })).text) as { questionIds: string[] }
+    expect(asked.questionIds).toHaveLength(3)
+  })
+
   it('a tapped answer is not the owner’s own words: its turn may use threads but cannot switch models; a typed one can', async () => {
     const { bubble } = await asked({ question: 'Which model should I use?', choices: ['Opus 4.6', 'Something cheaper'] })
     await tap(bubble.question!.questionId, 'Opus 4.6')
@@ -97,19 +137,52 @@ describe('a question in the chat', () => {
     expect(JSON.parse((await tool('use_model', typed.prepared, typed.payload.threadId, { model: 'Opus 4.6', scope: 'now' })).text)).toMatchObject({ ok: true })
   })
 
-  it('a tap while the chat waits at a permission ask leaves the ask open and waits its turn behind it', async () => {
+  it('the owner writing something else closes it: a tap or Skip is refused, nothing queues, and the ask the chat waits at stays open', async () => {
     const { bubble } = await asked()
+    const questionId = bubble.question!.questionId
     const other = await chatTurn('Book the Hackney one for me', 'b1')
     other.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To book it on the site.' })
     await finish(f, other.payload, 'completed', { text: 'I need the browser for that.' })
     expect(f.store.activation(other.activation.id)?.status).toBe('waiting_grant')
-    // The question was moved on by that message, and a tap still answers it.
-    const { message } = await tap(bubble.question!.questionId, 'Flat A')
+    expect(chatOf(f, botId).find((row) => row.id === bubble.id)?.question?.status).toBe('moved_on')
+    const turns = f.store.listActivations(botId).length
+    await expect(tap(questionId, 'Flat A')).rejects.toMatchObject({ code: 'question_closed' })
+    await expect(call('bots.questions.skip', { botId, questionId })).rejects.toMatchObject({ code: 'question_closed' })
+    expect(f.store.listActivations(botId)).toHaveLength(turns)
     expect(chatOf(f, botId).find((row) => row.ask)?.ask?.status).toBe('open')
     expect(f.store.activation(other.activation.id)?.status).toBe('waiting_grant')
-    const queued = f.store.activation(message.activationId!)!
-    expect(queued).toMatchObject({ status: 'queued', lane: 'chat' })
-    expect(queued.idempotencyKey.startsWith('answer:')).toBe(true)
+  })
+
+  it('Skip closes it with no answer: no message, no turn, and its bubble says it was skipped', async () => {
+    const { bubble } = await asked()
+    const questionId = bubble.question!.questionId
+    const rows = chatOf(f, botId).length
+    const { question } = await call<{ question?: BotChatMessage }>('bots.questions.skip', { botId, questionId })
+    expect(question?.question).toMatchObject({ status: 'answered', skipped: true })
+    expect(chatOf(f, botId)).toHaveLength(rows)
+    expect(f.store.laneActivations(botId, 'chat', ['queued', 'running'])).toEqual([])
+    await expect(tap(questionId, 'Flat A')).rejects.toMatchObject({ code: 'question_answered' })
+  })
+})
+
+describe('a reply that asks several questions', () => {
+  // Review R6 and R7: "Other…" under one of them names it, and every answer refreshes the one bubble in every window.
+  it('"Other…" under the second question answers that one, and each answer refreshes the bubble they share', async () => {
+    const turn = await chatTurn('Find me a flat to view this week.', 'pair')
+    const asks = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: [FLATS, { question: 'Which day suits you?', choices: ['Saturday', 'Sunday'] }] })).text) as { questionIds: string[] }
+    await finish(f, turn.payload, 'completed', { text: 'I found two.' })
+    const bubble = chatOf(f, botId).find((message) => message.author === 'bot' && message.activationId === turn.activation.id)!
+    const shown: BotChatMessage[] = []
+    f.bots.events.on('message', ({ message }: { message: BotChatMessage }) => { if (message.id === bubble.id) shown.push(message) })
+    // The words answer the second question, though the first is still open: the reply says which one.
+    const typed = await f.bots.service.chatSend({ botId, text: 'Sunday afternoon', clientRequestId: 'pair-typed', replyTo: bubble.id, questionId: asks.questionIds[1]! })
+    expect(f.store.question(asks.questionIds[1]!)).toMatchObject({ status: 'answered', answerMessage: typed.message.id })
+    expect(f.store.question(asks.questionIds[0]!)?.status).toBe('open')
+    expect(shown.at(-1)?.questions?.map((question) => question.status)).toEqual(['open', 'answered'])
+    // An id this message doesn't show names nothing: the words answer its first question still open.
+    await f.bots.service.chatSend({ botId, text: 'Flat B', clientRequestId: 'pair-unknown', replyTo: bubble.id, questionId: 'q_00000000-0000-4000-8000-000000000000' })
+    expect(f.store.question(asks.questionIds[0]!)?.status).toBe('answered')
+    expect(shown.at(-1)?.questions?.map((question) => question.status)).toEqual(['answered', 'answered'])
   })
 })
 

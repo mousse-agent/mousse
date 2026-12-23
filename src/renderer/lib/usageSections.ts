@@ -16,6 +16,11 @@ export function usageUnsupported(provider: Pick<ProviderUsage, 'status' | 'windo
   return provider.status === 'unavailable' && provider.windows.length === 0 && !provider.credit && provider.message === UNSUPPORTED
 }
 
+/** Local model servers have no subscription quota and are omitted from the Limits page. */
+export function usageOmitted(provider: Pick<ProviderUsage, 'problem'>): boolean {
+  return provider.problem === 'local'
+}
+
 export function usageSection(provider: ProviderUsage): UsageSection {
   if (provider.signedOut) return 'attention'
   // No subscription is a fact about the account, not something to fix: a muted row among Other usage.
@@ -49,7 +54,7 @@ export function attentionReason(provider: ProviderUsage): AttentionReason {
     default: break
   }
   const message = provider.message ?? ''
-  if (/^Not reachable/.test(message)) return { text: 'Not reachable', reconnect: false, rank: 1 }
+  if (/^(Not reachable|Could not reach)/.test(message)) return { text: 'Not reachable', reconnect: false, rank: 1 }
   if (/refresh/i.test(message) && /login|sign/i.test(message)) return { text: 'Login refresh failed', reconnect: true, rank: 0 }
   return { text: 'Usage unavailable', reconnect: false, rank: 1 }
 }
@@ -88,8 +93,10 @@ export function orderAttention<T extends { provider: ProviderUsage }>(rows: read
 
 const SECTION_KEY = 'mousse.usage.section.'
 
+export type RememberedUsageSection = 'trends' | 'other' | 'attention'
+
 /** Whether a section was left open; undefined when the person never chose (its default applies). */
-export function rememberedSectionOpen(section: 'other' | 'attention'): boolean | undefined {
+export function rememberedSectionOpen(section: RememberedUsageSection): boolean | undefined {
   try {
     const value = localStorage.getItem(SECTION_KEY + section)
     return value === 'open' ? true : value === 'closed' ? false : undefined
@@ -98,7 +105,7 @@ export function rememberedSectionOpen(section: 'other' | 'attention'): boolean |
   }
 }
 
-export function rememberSectionOpen(section: 'other' | 'attention', open: boolean): void {
+export function rememberSectionOpen(section: RememberedUsageSection, open: boolean): void {
   try {
     localStorage.setItem(SECTION_KEY + section, open ? 'open' : 'closed')
   } catch {

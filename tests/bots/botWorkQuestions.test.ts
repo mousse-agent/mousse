@@ -6,7 +6,8 @@
  *
  * What each case covers, by what can happen to work that waits on a question:
  * - answers: a tap, a reply in the owner's words on the bubble, the chat passing on what they wrote there
- *   (`question_answer`, from a chat turn their own message or tapped answer started), a second answer from another device
+ *   (`question_answer`, from a chat turn their own message or tapped answer started), a second answer from another device,
+ *   Skip in the needs-you slot (the work carries on without one)
  * - ends: Stop, the grant revoked, a full queue, the question's bubble forgotten; each withdraws the question and says so
  * - Forget of the answer: before the work read it (it waits again), after (it stays with the work, and its copies in the
  *   work's prompt, the captured continuation and the chat's relay call go); of the bubble while the asking turn still
@@ -183,6 +184,22 @@ describe('work that asks', () => {
     expect(f.store.listActivations(botId).filter((row) => row.lane === 'chat')).toHaveLength(chatTurns + 1)
   })
 
+  it('Skip carries the work on without an answer: it hears it was skipped, and nothing is written as the owner’s', async () => {
+    const { workId, work, questionId } = await workThatAsks()
+    await endTurn(work)
+    const rows = chatOf(f, botId).length
+    const { question } = await call<{ question?: BotChatMessage }>('bots.questions.skip', { botId, questionId })
+    await flush()
+    expect(question?.question).toMatchObject({ status: 'answered', skipped: true })
+    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answer: { by: 'owner', skipped: true }, answerMessage: null })
+    expect(chatOf(f, botId)).toHaveLength(rows)
+    expect(f.store.activation(workId)?.status).toBe('running')
+    expect(mainDispatches(workId).at(-1)!.prompt.text).toContain(`Your owner skipped your question "${FLATS.question}" without answering.`)
+    // Closed: neither a tap nor another Skip answers it again.
+    await expect(tap(questionId, 'Flat B')).rejects.toMatchObject({ code: 'question_answered' })
+    await expect(call('bots.questions.skip', { botId, questionId })).rejects.toMatchObject({ code: 'question_answered' })
+  })
+
   it('answering one piece of work’s question carries on only that one', async () => {
     const flats = await workThatAsks('Flat hunt', 'w1')
     await endTurn(flats.work)
@@ -194,6 +211,11 @@ describe('work that asks', () => {
     expect(f.store.activation(flats.workId)).toMatchObject({ status: 'blocked', endReason: 'question' })
     expect(mainDispatches(flats.workId)).toHaveLength(1)
     expect(summary()).toMatchObject({ state: 'needs_you', stateText: `Asked: ${FLATS.question}` })
+    // One presence: it waits on the owner, and the chat's one live bubble is the job that runs, never the one that waits.
+    expect(summary().presence).toEqual({ state: 'needs_you', line: `Asked: ${FLATS.question}`, lead: { activationId: movers.workId, kind: 'work', line: 'Working on Movers' }, more: 0, needsYou: true })
+    // Another activation's failure leaves the bot stuck; the question still waits on the owner, so Needs me still counts it.
+    f.store.setError(botId, { code: 'auth', error: { text: 'Gmail sign-in expired', action: { kind: 'sign_in', label: 'Sign in' } } })
+    expect(summary().presence).toMatchObject({ state: 'stuck', line: 'Needs you: Gmail sign-in expired', needsYou: true })
   })
 })
 

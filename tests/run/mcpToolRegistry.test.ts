@@ -421,13 +421,13 @@ describe('reading and managing other threads (SPEC §15.1)', () => {
   })
 
   /** Every page a reader gets by following the continuation, until it says there is no more. */
-  const allPages = async (read: (args: Record<string, unknown>) => Promise<Record<string, any>>, args: Record<string, unknown>, cursor: 'afterIndex' | 'afterSeq') => {
+  const allPages = async (read: (args: Record<string, unknown>) => Promise<Record<string, any>>, args: Record<string, unknown>, cursor: 'afterSeq') => {
     const pages: Array<Record<string, any>> = []
     let at = 0
     for (;;) {
       const page = await read({ ...args, [cursor]: at })
       pages.push(page)
-      const next = cursor === 'afterIndex' ? page.nextAfterIndex : page.nextAfterSeq
+      const next = page.nextAfterSeq
       if (!page.capped || next === at) return pages
       at = next
     }

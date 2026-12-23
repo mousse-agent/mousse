@@ -1,4 +1,6 @@
-import { join } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { claudeAutoModeDisabled, claudeBypassDisabled } from '../src/mms/harness/vendors/claude/accountSubject'
 import { CLAUDE_AUTO_MODE_DISABLED } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -10,6 +12,11 @@ describe('Claude bypass limit', () => {
     const text = files[path]
     if (text === undefined) throw new Error('ENOENT')
     return text
+  }
+  /** The same, saying that a file is not there as the file system does. */
+  const missing = (files: Record<string, string>) => (path: string) => {
+    if (files[path] === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return files[path]
   }
   const disable = JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } })
   const check = (files: Record<string, string>, options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
@@ -36,6 +43,34 @@ describe('Claude bypass limit', () => {
     expect(check(files, { cwd: '/work/app' })).toBe(true)
     expect(check({ [join('/work/app', '.claude', 'settings.json')]: disable }, { cwd: '/work/app' })).toBe(true)
     expect(check(files, { cwd: '/work/other' })).toBe(false)
+  })
+
+  it('reads the local settings of the main checkout for a turn in a worktree or a subfolder of it', () => {
+    const files = {
+      [join(resolve('/work/tree'), '.git')]: `gitdir: ${resolve('/work/app/.git/worktrees/tree')}\n`,
+      [join(resolve('/work/app/.git/worktrees/tree'), 'commondir')]: '../..\n'
+    }
+    const local = join(resolve('/work/app'), '.claude', 'settings.local.json')
+    for (const cwd of [resolve('/work/tree'), resolve('/work/tree/sub')]) {
+      expect(claudeBypassDisabled({}, { readText: missing(files), home: '/users/me', platform: 'linux', cwd }), cwd).toBe(false)
+      expect(claudeBypassDisabled({}, { readText: missing({ ...files, [local]: disable }), home: '/users/me', platform: 'linux', cwd }), cwd).toBe(true)
+    }
+  })
+
+  it('reads the --settings launch argument and the managed policy\'s drop-ins', () => {
+    const none = { readText: read({}), home: '/users/me', platform: 'linux' as const }
+    expect(claudeBypassDisabled({}, { ...none, launchSettings: disable })).toBe(true)
+    expect(claudeBypassDisabled({}, { ...none, launchSettings: '/nowhere.json' })).toBe(false)
+    const policy = mkdtempSync(join(tmpdir(), 'mousse-claude-policy-'))
+    try {
+      const options = { home: policy, managedFiles: [join(policy, 'managed-settings.json')] }
+      expect(claudeBypassDisabled({}, options)).toBe(false)
+      mkdirSync(join(policy, 'managed-settings.d'))
+      writeFileSync(join(policy, 'managed-settings.d', '10-limits.json'), disable)
+      expect(claudeBypassDisabled({}, options)).toBe(true)
+    } finally {
+      rmSync(policy, { recursive: true, force: true })
+    }
   })
 
   it('reads the files again every time, so an edit applies to the next turn', () => {

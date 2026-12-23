@@ -1,4 +1,5 @@
 import type { NodeId } from '../../../shared/net'
+import type { BotReplyEvent } from '../../../shared/bots/personal/methods'
 import type { BotEventType } from '../../../shared/bridge/refDeclarations'
 import { qualifyId } from '../../../shared/threadRef'
 import type { RemoteBotChatListener, RemoteBotChats } from './RemoteBotChats'
@@ -8,14 +9,8 @@ import { readBotTalkRow, type BotTalkUsage, type BotTalkUsageEvent } from '../..
 /** The events a window hears of a bot of another computer while it shows its chat, named as this computer names it. */
 export type AttachedBotEvent = BotEventType
 
-const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-
 export interface AttachedBotsOptions {
-  chats: Pick<RemoteBotChats, 'open'>
-  /** Whether the bot is listed here and its computer reached now, so its chat stream can be opened. */
-  openable(node: NodeId, botId: string): boolean
-  /** Hears when the listed bots change: a feed arrived, a computer came back or went. */
-  onChange(listener: () => void): () => void
+  chats: Pick<RemoteBotChats, 'open' | 'live' | 'writing'>
   /** Tells this computer's windows. */
   emit(type: AttachedBotEvent, data: Record<string, unknown>): void
   /** How this computer names the computers the bot's computer names (`qualifyBotResult`). */
@@ -28,8 +23,7 @@ interface Held {
   qualified: string
   /** The windows that show it now, by connection. */
   leases: Set<string>
-  handle?: { close(): void }
-  opening?: Promise<void>
+  chat?: { close(): void }
   /** The usage its computer told last (`bots.usage`): undefined before any, null when that computer is too old to tell. */
   usage?: BotTalkUsage | null
   /** The revision of the bot's model rows it told with it, at Full (`BotTalkRow.rows`). */
@@ -37,28 +31,20 @@ interface Held {
 }
 
 const keyOf = (node: NodeId, botId: string): string => `${node}\u0000${botId}`
-/** How soon a chat whose stream ended is opened again, if it is still shown, listed and reached. */
-const REOPEN_MS = 1_000
 
 /**
- * The chats of other computers' bots that this computer's windows have in view. A bot's chat stream (`bridge.bot.open`,
- * through `RemoteBotChats`) is open while at least one window shows the chat, and closed when the last one lets go or
- * goes away, so the bot's computer sends it only while it is looked at. A chat that can't be opened now (its computer
- * is away, its feed has not listed it yet) keeps its windows' leases and opens when the listed bots change.
+ * The chats of other computers' bots that this computer's windows have in view. A bot's chat is followed (through
+ * `RemoteBotChats`) while at least one window shows it, and let go when the last one does or goes away, so the bot's
+ * computer sends it only while it is looked at.
  */
 export class AttachedBots {
   private readonly held = new Map<string, Held>()
   private readonly byLease = new Map<string, Set<string>>()
-  private readonly offChange: () => void
-  private closed = false
 
-  constructor(private readonly options: AttachedBotsOptions) {
-    this.offChange = options.onChange(() => this.reopen())
-  }
+  constructor(private readonly options: AttachedBotsOptions) {}
 
-  /** A window shows the chat of `botId` on `node`. Resolves once its stream is open, or can't be now. */
-  async focus(lease: string, node: NodeId, botId: string): Promise<void> {
-    if (this.closed) return
+  /** A window shows the chat of `botId` on `node`. */
+  focus(lease: string, node: NodeId, botId: string): void {
     const key = keyOf(node, botId)
     let held = this.held.get(key)
     if (!held) this.held.set(key, (held = { node, botId, qualified: qualifyId(node, botId), leases: new Set() }))
@@ -66,12 +52,16 @@ export class AttachedBots {
     let leased = this.byLease.get(lease)
     if (!leased) this.byLease.set(lease, (leased = new Set()))
     leased.add(key)
-    // A window that shows a chat already open here hears the usage its stream told before.
+    if (!held.chat) {
+      held.chat = this.options.chats.open(node, botId, this.listener(held))
+      return
+    }
+    // A window that shows a chat already open here hears what was told before: the usage, and a reply being written.
     if (held.usage !== undefined) this.emitUsage(held)
-    await this.open(held)
+    for (const reply of this.options.chats.writing(node, botId)) this.emitReply(held, reply)
   }
 
-  /** A window no longer shows it: the stream closes when no window does. */
+  /** A window no longer shows it: it is let go when no window does. */
   unfocus(lease: string, node: NodeId, botId: string): void {
     const key = keyOf(node, botId)
     const leased = this.byLease.get(lease)
@@ -96,26 +86,18 @@ export class AttachedBots {
     }
   }
 
-  /** Whether window `lease` shows the chat of `botId` on `node` now, with its stream open. */
+  /** Whether window `lease` shows the chat of `botId` on `node` as it is there now. */
   shows(lease: string, node: NodeId, botId: string): boolean {
-    const key = keyOf(node, botId)
-    return !!this.byLease.get(lease)?.has(key) && !!this.held.get(key)?.handle
+    return !!this.byLease.get(lease)?.has(keyOf(node, botId)) && this.options.chats.live(node, botId)
   }
 
   /** The chats in view, for the tests and the device screens. */
   state(): Array<{ node: NodeId; botId: string; windows: number; open: boolean }> {
-    return [...this.held.values()].map((held) => ({ node: held.node, botId: held.botId, windows: held.leases.size, open: !!held.handle }))
+    return [...this.held.values()].map((held) => ({ node: held.node, botId: held.botId, windows: held.leases.size, open: this.options.chats.live(held.node, held.botId) }))
   }
 
   close(): void {
-    if (this.closed) return
-    this.closed = true
-    this.offChange()
-    for (const held of this.held.values()) {
-      const handle = held.handle
-      held.handle = undefined
-      handle?.close()
-    }
+    for (const held of this.held.values()) held.chat?.close()
     this.held.clear()
     this.byLease.clear()
   }
@@ -123,33 +105,7 @@ export class AttachedBots {
   private release(held: Held): void {
     if (held.leases.size) return
     this.held.delete(keyOf(held.node, held.botId))
-    const handle = held.handle
-    held.handle = undefined
-    handle?.close()
-  }
-
-  /** Opens what windows show and is not open: the listed bots changed, so some may be reachable now. */
-  private reopen(): void {
-    for (const held of this.held.values()) if (!held.handle && !held.opening) void this.open(held)
-  }
-
-  private open(held: Held): Promise<void> {
-    if (this.closed || held.handle || !held.leases.size) return Promise.resolve()
-    if (held.opening) return held.opening
-    if (!this.options.openable(held.node, held.botId)) return Promise.resolve()
-    held.opening = this.options.chats
-      .open(held.node, held.botId, this.listener(held))
-      .then((handle) => {
-        // Let go of meanwhile: the stream closes again at once.
-        if (this.closed || !held.leases.size || this.held.get(keyOf(held.node, held.botId)) !== held) handle.close()
-        else held.handle = handle
-      })
-      // Away, or lost: the lease stays, and the next change of the listed bots tries again if it is listed.
-      .catch(() => undefined)
-      .finally(() => {
-        held.opening = undefined
-      })
-    return held.opening
+    held.chat?.close()
   }
 
   private emitUsage(held: Held): void {
@@ -159,6 +115,21 @@ export class AttachedBots {
   /** Tells the windows an event of `held`'s chat, its references named as its declaration says (`BOT_EVENT_REFS`). */
   private emitOf(held: Held, type: AttachedBotEvent, data: Record<string, unknown>): void {
     this.options.emit(type, qualifyBotEvent(type, data, { node: held.node, qualified: held.qualified, here: this.options.here?.() }))
+  }
+
+  /** Its reply as it is written: only what the window shows of it, the bot named as this computer names it. */
+  private emitReply(held: Held, reply: BotReplyEvent): void {
+    this.emitOf(held, 'bots.reply', {
+      botId: held.botId,
+      messageId: reply.messageId,
+      ...(typeof reply.botMessageActivationId === 'string' ? { botMessageActivationId: reply.botMessageActivationId } : {}),
+      role: reply.role,
+      ...(typeof reply.kind === 'string' ? { kind: reply.kind } : {}),
+      // The bot's words as they are written: its plain thread links name threads of its computer (`BOT_EVENT_REFS`).
+      ...(typeof reply.text === 'string' ? { text: reply.text } : {}),
+      added: reply.added,
+      ...(typeof reply.timestamp === 'string' ? { timestamp: reply.timestamp } : {})
+    })
   }
 
   private listener(held: Held): RemoteBotChatListener {
@@ -177,31 +148,11 @@ export class AttachedBots {
       },
       message: (message) => this.emitOf(held, 'bots.message', { botId, message }),
       row: (bot) => this.emitOf(held, 'bots.changed', { botId, bot }),
-      // The stream opened, or opened again: a window that shows the chat reads it again, for what came while it was shut.
+      // The whole chat came: a window that shows it reads it again, for what came while it was not followed.
       snapshot: () => this.emitOf(held, 'bots.changed', { botId, reread: true }),
       delta: (type, data) => {
-        if (!isRecord(data)) return
-        if (type === 'bots.activity') this.emitOf(held, 'bots.activity', data)
-        // Its reply as it is written: only what the window shows of it, the bot named as this computer names it.
-        else if (type === 'bots.reply' && data.botId === held.botId && typeof data.messageId === 'string' && typeof data.role === 'string' && typeof data.added === 'boolean')
-          this.emitOf(held, 'bots.reply', {
-            botId,
-            messageId: data.messageId,
-            ...(typeof data.botMessageActivationId === 'string' ? { botMessageActivationId: data.botMessageActivationId } : {}),
-            role: data.role,
-            ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
-            // The bot's words as they are written: its plain thread links name threads of its computer (`BOT_EVENT_REFS`).
-            ...(typeof data.text === 'string' ? { text: data.text } : {}),
-            added: data.added,
-            ...(typeof data.timestamp === 'string' ? { timestamp: data.timestamp } : {})
-          })
-      },
-      // The stream ended; the windows' leases stay, and it opens again when the bot is listed and reached.
-      ended: () => {
-        held.handle = undefined
-        if (this.closed || !held.leases.size) return
-        const again = setTimeout(() => this.reopen(), REOPEN_MS)
-        again.unref?.()
+        if (type === 'bots.activity') this.emitOf(held, 'bots.activity', data as Record<string, unknown>)
+        else if (type === 'bots.reply') this.emitReply(held, data as BotReplyEvent)
       }
     }
   }

@@ -1,5 +1,6 @@
 import makeMulticastDns from 'multicast-dns'
 import { isIP } from 'node:net'
+import { readFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { engineLimits } from '../limits'
 import { advertisedAddresses, FOUND_MAX, type FrontMdns } from './front'
@@ -12,6 +13,85 @@ import { advertisedAddresses, FOUND_MAX, type FrontMdns } from './front'
 export const SERVICE = '_mousse._tcp.local'
 const TTL = 120
 const HOST_TTL = 120
+const CACHE_MAX = FOUND_MAX * 2
+
+type CachedSrv = { port: number; target: string; expiresAt: number }
+type MdnsCache = { srv: Map<string, CachedSrv>; hosts: Map<string, Map<string, number>> }
+
+function recordTtlMs(record: Record<string, any>): number {
+  const ttl = typeof record.ttl === 'number' && Number.isFinite(record.ttl) ? record.ttl : TTL
+  return Math.max(0, Math.min(ttl, TTL)) * 1_000
+}
+
+function pruneCache(cache: MdnsCache, now: number): void {
+  for (const [name, entry] of cache.srv) if (entry.expiresAt <= now) cache.srv.delete(name)
+  for (const [host, ips] of cache.hosts) {
+    for (const [ip, expiresAt] of ips) if (expiresAt <= now) ips.delete(ip)
+    if (ips.size === 0) cache.hosts.delete(host)
+  }
+}
+
+function capMap<K, V>(map: Map<K, V>, max: number): void {
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function cachePacket(packet: Packet, cache: MdnsCache, now: number): void {
+  const service = SERVICE.toLowerCase()
+  const list = [...(packet.answers ?? []), ...(packet.additionals ?? [])]
+  if (list.length === 0) return
+  pruneCache(cache, now)
+  for (const record of list) {
+    const name = typeof record.name === 'string' ? record.name.toLowerCase().replace(/\.$/u, '') : ''
+    const ttlMs = recordTtlMs(record)
+    if (record.type === 'PTR' && name === service && ttlMs === 0 && typeof record.data === 'string') {
+      const instance = record.data.toLowerCase().replace(/\.$/u, '')
+      cache.srv.delete(instance)
+    } else if (record.type === 'SRV' && name.endsWith(`.${service}`)) {
+      if (ttlMs === 0) {
+        cache.srv.delete(name)
+        continue
+      }
+      const data = record.data as { port?: unknown; target?: unknown } | undefined
+      if (typeof data?.port === 'number' && typeof data.target === 'string') {
+        cache.srv.set(name, {
+          port: data.port,
+          target: data.target.toLowerCase().replace(/\.$/u, ''),
+          expiresAt: now + ttlMs
+        })
+        capMap(cache.srv, CACHE_MAX)
+      }
+    } else if ((record.type === 'A' || record.type === 'AAAA') && name.endsWith('.local') && typeof record.data === 'string') {
+      const ip = record.data
+      if (!isIP(ip) || (record.type === 'AAAA' && /^fe80:/iu.test(ip))) continue
+      if (ttlMs === 0) {
+        const ips = cache.hosts.get(name)
+        if (ips) {
+          ips.delete(ip)
+          if (ips.size === 0) cache.hosts.delete(name)
+        }
+        continue
+      }
+      const ips = cache.hosts.get(name) ?? new Map<string, number>()
+      ips.set(ip, now + ttlMs)
+      capMap(ips, FOUND_MAX)
+      cache.hosts.set(name, ips)
+      capMap(cache.hosts, CACHE_MAX)
+    }
+  }
+}
+
+function cacheSnapshot(cache: MdnsCache, now: number): Parameters<typeof gather>[1] {
+  pruneCache(cache, now)
+  const srv = new Map<string, { port: number; target: string }>()
+  for (const [name, entry] of cache.srv) srv.set(name, { port: entry.port, target: entry.target })
+  const hosts = new Map<string, Set<string>>()
+  for (const [host, ips] of cache.hosts) hosts.set(host, new Set(ips.keys()))
+  return { srv, hosts }
+}
 
 type Packet = {
   questions?: Array<{ name: string; type: string }>
@@ -129,13 +209,44 @@ export interface Link {
   addresses: { v4: string[]; v6: string[] }
 }
 
-/** The networks mDNS runs on: every interface off loopback with an IPv4 address. */
+const TUNNEL_INTERFACE = /^(?:utun|ppp|tun|tap|wg|ipsec|gif|stf|awdl|llw)/iu
+export const IFF_POINTOPOINT = 0x10
+export const IFF_NOARP = 0x80
+
+/** Reads Linux interface flags from `/sys/class/net/<name>/flags`, or undefined off Linux / when unreadable. */
+function defaultInterfaceFlags(name: string): number | undefined {
+  if (process.platform !== 'linux') return undefined
+  if (!/^[A-Za-z0-9_.:-]+$/u.test(name)) return undefined
+  try {
+    const raw = readFileSync(`/sys/class/net/${name}/flags`, 'utf8').trim()
+    const parsed = Number.parseInt(raw, 16)
+    return Number.isFinite(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** True for a real LAN IPv4 interface: not a tunnel/VPN/point-to-point link and not CGNAT/Tailnet `100.64.0.0/10`. */
+function isLanMdnsLink(name: string, v4: string, netmask: string, flags?: number): boolean {
+  if (TUNNEL_INTERFACE.test(name)) return false
+  if (netmask === '255.255.255.255') return false
+  if (flags !== undefined && (flags & (IFF_POINTOPOINT | IFF_NOARP)) !== 0) return false
+  const num = v4Number(v4)
+  if (num === undefined) return false
+  return ((num & 0xffc00000) >>> 0) !== 0x64400000
+}
+
+/** The networks mDNS runs on: real LAN interfaces off loopback with a non-Tailnet, non-point-to-point IPv4 address. */
 export function eligibleLinks(
-  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+  flagsFor: (name: string) => number | undefined = defaultInterfaceFlags
 ): Link[] {
   const links: Link[] = []
   for (const [name, list] of Object.entries(interfaces)) {
-    const v4 = (list ?? []).filter((one) => !one.internal && one.family === 'IPv4')
+    const flags = flagsFor(name)
+    const v4 = (list ?? []).filter(
+      (one) => !one.internal && one.family === 'IPv4' && isLanMdnsLink(name, one.address, one.netmask, flags)
+    )
     if (v4.length === 0) continue
     const v6 = (list ?? [])
       .filter((one) => !one.internal && one.family === 'IPv6' && !/^fe80:/iu.test(one.address))
@@ -166,6 +277,12 @@ export function onLink(from: string | undefined, link: Pick<Link, 'v4' | 'netmas
   return ((ip & mask) >>> 0) === ((own & mask) >>> 0)
 }
 
+export interface MdnsSendStatus {
+  link: string
+  ok: boolean
+  code?: string
+}
+
 /**
  * mDNS over `multicast-dns`, one socket per network (`eligibleLinks`): each sends its queries and answers out of its
  * own interface, answers only queries from its own network, and lists that interface's addresses, as the helper's own
@@ -175,11 +292,12 @@ export function onLink(from: string | undefined, link: Pick<Link, 'v4' | 'netmas
 export function makeFrontMdns(
   log: (line: string) => void,
   make: (link: Link) => Mdns = defaultMdns,
-  links: () => Link[] = eligibleLinks
+  links: () => Link[] = eligibleLinks,
+  onSendStatus?: (status: MdnsSendStatus) => void
 ): FrontMdns {
   let record: { name: string; port: number } | undefined
   let closed = false
-  const browses = new Set<(packet: Packet) => void>()
+  const cache: MdnsCache = { srv: new Map(), hosts: new Map() }
   /** One open socket per network, with the send error codes it already logged: once each while it stays open. */
   type Held = { link: Link; mdns: Mdns; failed: Set<string> }
   const open = new Map<string, Held>()
@@ -187,15 +305,22 @@ export function makeFrontMdns(
   /**
    * The callback of one send on `link`. A refused send (for example `EHOSTUNREACH` where macOS has not given this app
    * local network access) would otherwise leave no trace: other devices then never find this computer, and its log
-   * says nothing. Logged once per socket and code, with the network's name and the code only, no address. A late
-   * callback of a socket already closed (its network went, maybe to come back with a new socket) is dropped, so it
-   * never hides the new socket's first failure.
+   * says nothing. Reports structured status on every send outcome, and logs each code once per socket with the
+   * network's name and code only, no address. A late callback of a closed socket is dropped.
    */
   const sent =
     (held: Held) =>
     (error?: Error): void => {
-      if (!error || closed || open.get(key(held.link)) !== held) return
+      if (closed || open.get(key(held.link)) !== held) return
+      if (!error) {
+        if (held.failed.size > 0) {
+          held.failed.clear()
+          onSendStatus?.({ link: held.link.name, ok: true })
+        }
+        return
+      }
       const code = (error as NodeJS.ErrnoException).code ?? 'error'
+      onSendStatus?.({ link: held.link.name, ok: false, code })
       if (held.failed.has(code)) return
       held.failed.add(code)
       log(`LAN front: mDNS on ${held.link.name} could not send (${code}); other devices may not find this computer there`)
@@ -221,13 +346,15 @@ export function makeFrontMdns(
       mdns.respond(records(current.name, current.port, TTL, held.link.addresses), sent(held))
     })
     mdns.on('response', (packet) => {
-      for (const listener of browses) listener(packet)
+      if (closed) return
+      cachePacket(packet, cache, Date.now())
     })
     if (record) mdns.respond(records(record.name, record.port, TTL, link.addresses), sent(held))
   }
 
   const closeLink = (held: Held) => {
     open.delete(key(held.link))
+    if (held.failed.size > 0) onSendStatus?.({ link: held.link.name, ok: true })
     // The goodbye goes out before the socket closes.
     if (record) held.mdns.respond(records(record.name, record.port, 0, held.link.addresses), () => undefined)
     setTimeout(() => held.mdns.destroy(), 50).unref?.()
@@ -271,17 +398,10 @@ export function makeFrontMdns(
     browse: (waitMs) =>
       new Promise<string[]>((resolve) => {
         if (closed) return resolve([])
-        const seen = {
-          srv: new Map<string, { port: number; target: string }>(),
-          hosts: new Map<string, Set<string>>()
-        }
-        const listener = (packet: Packet) => gather(packet, seen)
-        browses.add(listener)
         for (const held of open.values())
           held.mdns.query({ questions: [{ name: SERVICE, type: 'PTR' }] }, sent(held))
         const wait = setTimeout(() => {
-          browses.delete(listener)
-          resolve(resolved(seen))
+          resolve(closed ? [] : resolved(cacheSnapshot(cache, Date.now())))
         }, waitMs)
         wait.unref?.()
       }),
@@ -291,7 +411,8 @@ export function makeFrontMdns(
       for (const held of [...open.values()]) closeLink(held)
       record = undefined
       closed = true
-      browses.clear()
+      cache.srv.clear()
+      cache.hosts.clear()
     }
   }
 }

@@ -3,8 +3,6 @@ import { PullRequestWatchError, type PullRequestWatchService } from '../../../gi
 import type { AppToolHost } from './host'
 import { json, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
-export const PULL_REQUEST_WATCH_TOOL_NAMES = ['watch_pull_request', 'unwatch_pull_request'] as const
-
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 
 function threadOf(ctx: ToolCallContext): string {
@@ -30,9 +28,9 @@ export function pullRequestWatchTools(host: AppToolHost): MousseTool[] {
       name: 'watch_pull_request',
       description: [
         'Continuously watch an open pull request for this thread, linking it if needed.',
-        'Mousse wakes this thread (<mousse_notice kind="thread_wake">) on failed checks, all checks passing, new or edited reviews and PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies), merge conflicts, and once on merge or close.',
+        'Mousse wakes this thread (<mousse_notice kind="thread_wake">) on failed checks, all checks passing, new or edited reviews and PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies), merge conflicts, and once when the watch ends: on merge or close, or when Mousse can no longer read the pull request.',
         'Handle existing comments first: only changes after the watch starts wake you.',
-        'After calling this, end your turn. The watch stays on across wakes and restarts until you call unwatch_pull_request, the PR merges or closes, or the thread is stopped or archived.',
+        'After calling this, end your turn. The watch stays on across wakes and restarts until you call unwatch_pull_request, the PR merges or closes, Mousse can no longer read it, or the thread is stopped or archived.',
         'Pass pr as "owner/repo#12" or its GitHub URL, or omit it to watch the PR already linked to this thread (or open for its branch).'
       ].join(' '),
       inputSchema: {
@@ -59,7 +57,7 @@ export function pullRequestWatchTools(host: AppToolHost): MousseTool[] {
           pr = parsed
         }
         try {
-          const result = await watch.startAgentWatch(threadOf(ctx), pr)
+          const result = await watch.startAgentWatch(threadOf(ctx), pr, ctx.turn.runId)
           if (!result.watching) {
             return json({
               ...result,

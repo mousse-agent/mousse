@@ -74,11 +74,12 @@ export function useThreadNode(threadId: string | null | undefined): string | und
  */
 export function useThreadCatchUp(threadId: string | null | undefined): CatchUp & { name?: string; named: boolean } {
   const node = useThreadNode(threadId)
+  const refreshingLocal = useAppStore((s) => !node && s.activeThreadId === threadId && s.transcriptPending && s.messages.length > 0)
   const computer = useComputer(node)
   const freshness = useThreadFreshness(node ? threadId : undefined)
   const status = computer?.status?.kind
   const reachable = !!computer && computer.online !== false && status !== 'offline' && status !== 'update' && status !== 'denied'
-  const catching = !!node && reachable && (freshness?.refreshing === true || computer?.catchingUpSince !== undefined)
+  const catching = refreshingLocal || (!!node && reachable && (freshness?.refreshing === true || computer?.catchingUpSince !== undefined))
   const startedAt = computer?.catchingUpSince
   const [state, setState] = useState<CatchUp & { at?: number }>({ phase: 'idle' })
   const [, setTick] = useState(0)

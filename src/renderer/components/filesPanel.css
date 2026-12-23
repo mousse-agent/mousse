@@ -10,11 +10,11 @@
 .files-crumb:first-child { padding-left: 2px; }
 .files-crumb.current { flex: 0 0 auto; max-width: 100%; color: var(--text-primary); font-weight: 500; }
 .files-crumb-sep { flex: none; color: var(--text-secondary); opacity: 0.5; }
-.files-bar-note { padding: 0 4px; white-space: nowrap; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .files-save-status { padding: 0 4px; white-space: nowrap; font-size: 11px; color: var(--text-secondary); }
 .files-save-status.error, .files-save-status.conflict { color: var(--danger); }
 .files-conflict { display: flex; align-items: center; gap: 8px; }
 .files-conflict-actions { display: flex; gap: 6px; margin-left: auto; }
+.files-read-only { flex: none; padding: 6px 12px; font-size: 12px; color: var(--text-secondary); border-bottom: 1px solid var(--border); }
 
 /* The header row: the title (with Search and Refresh) or the search field (with Close). Both layers share one grid
    cell, so switching never moves the row; the leaving one fades and slides out as the other comes in. */
@@ -310,10 +310,6 @@
 .files-places-separator { flex: none; height: 1px; margin: 4px 5px; background: var(--border); }
 .files-places-note { padding: 7px 10px; font-size: 12px; color: var(--text-secondary); }
 
-/* An image fits the panel, or shows at its own size and scrolls; `safe` keeps a large one's left edge reachable. */
-div.files-image-preview.actual-size { place-items: safe center; }
-.files-image-preview.actual-size img { max-width: none; max-height: none; }
-
 /* A video always fits the panel without scrollbars so high-resolution recordings stay inside the viewport. */
 div.files-video-preview {
   display: flex;
@@ -362,3 +358,17 @@ div.files-video-preview {
 .files-reading-menu .files-reading-btn:focus-visible { outline: none; color: var(--text-primary); background: var(--ui-hover); }
 .files-reading-menu .files-reading-btn.on { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 9%, transparent); }
 .files-reading-menu .files-reading-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* A handed file of another computer's thread, read-only: a bar with its notice and Save as…, then the file. */
+.files-handed { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.files-handed-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.files-handed-notice { min-width: 0; overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.files-handed-bar > .handed-file-save { margin-left: auto; }
+.files-handed .handed-file-save,
+.files-conflict-actions > .handed-file-save { display: inline-flex; align-items: center; gap: 6px; }
+.files-handed-body { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
+.files-handed-body > * { flex: 1 1 0; min-height: 0; }
+.files-handed-body > .pasted-text-preview-cut { flex: none; }
+.files-handed-body .handed-file-viewer-frame,
+.files-handed-body .handed-file-viewer-text { height: auto; }
+.files-handed-body > .handed-file-viewer-state { flex: none; padding: 16px; }

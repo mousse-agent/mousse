@@ -56,7 +56,7 @@ export function agentThreadFingerprint(request: AgentThreadRequest): string {
     ...(request.effort ? [request.effort] : []),
     // The same for a bot's choice of `Thread.hidden`.
     ...(request.hidden !== undefined ? [{ hidden: request.hidden }] : []),
-    ...(request.level || request.slot ? [{ level: request.level, slot: request.slot }] : [])
+    ...(request.slot ? [{ slot: request.slot }] : [])
   ])
 }
 

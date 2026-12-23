@@ -11,7 +11,6 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { goalTools } from '../../src/mms/run/mcp/appTools/goal'
 import type { ToolCallContext } from '../../src/mms/run/mcp/appTools'
 import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
@@ -68,7 +67,7 @@ describe('a thread goal', () => {
 
   const goalOf = (d: Phase6Daemon, threadId: string) => d.store.getThread(threadId)?.goal
   const visibleUserTexts = (d: Phase6Daemon, threadId: string) => d.orch.getMessages(threadId).filter((message) => message.role === 'user' && !message.hidden).map((message) => message.content)
-  const idle = (d: Phase6Daemon, threadId: string) => !d.engine.getActiveRun(threadId) && readDurableQueue(d.store, threadId).length === 0
+  const idle = (d: Phase6Daemon, threadId: string) => !d.engine.getActiveRun(threadId) && d.engine.queue.list(threadId).length === 0
   /** Lets a decision that would queue another turn happen, if it was going to. */
   const settle = () => new Promise((resolve) => setTimeout(resolve, 150))
 
@@ -135,7 +134,7 @@ describe('a thread goal', () => {
 
     d.orch.threadGoal(id, 'set', 'Ship it')
     await waitFor(() => scripted.turns.length === 1, 'the first turn')
-    d.orch.enqueueAndDrain(id, { content: 'Also update the README', mode: 'agent' }, 'gui')
+    await d.orch.enqueueAndDrain(id, { content: 'Also update the README', mode: 'agent' }, { source: 'gui' })
     release()
     await waitFor(() => goalOf(d, id)?.state === 'met' && idle(d, id), 'the goal met')
     await settle()
@@ -144,26 +143,41 @@ describe('a thread goal', () => {
     expect(goalOf(d, id)).toMatchObject({ state: 'met', turns: 2 })
   })
 
-  it('survives a restart as stopped, and the goal turn left in the queue never runs', async () => {
-    const home = newHome()
-    const first = piAdapter(() => 'unused')
-    const d = boot(home, first)
+  /** What a daemon that died mid-goal leaves: the goal working, and its next turn queued on disk. */
+  const crashMidGoal = async (home: string): Promise<string> => {
+    const d = boot(home, piAdapter(() => 'unused'))
     const { id } = thread(d)
-    // What a daemon that died mid-goal leaves: the goal working, and its next turn queued on disk.
     d.store.updateThreadMeta(id, { goal: newGoal('Ship it', 20, new Date().toISOString(), 'goal-before-restart') }, { touch: false })
     d.orch.enqueueForThread(id, { content: CONTINUE_TEXT, mode: 'agent' }, { source: 'goal', internal: true })
     // The thread list writes its entry changes within a second (`STANDALONE_INDEX_WRITE_MS`); a goal that has been
     // working longer than that is in the list a restart reads.
     d.store.flushStandaloneIndex()
     await d.crash()
+    return id
+  }
 
+  // SPEC §12.9: a restart that carries work on carries the goal on too.
+  it('keeps working across a restart that carries work on: its queued turn runs', async () => {
+    const home = newHome()
+    const id = await crashMidGoal(home)
     const second = piAdapter(() => 'continued')
     const again = boot(home, second, {}, true, 2)
+    again.orch.scheduleStartupQueueRecovery()
+    await waitFor(() => second.turns.length >= 1, 'the goal turn left in the queue')
+    expect(second.turns[0]!.prompt).toContain('<mousse_goal>')
+    expect(goalOf(again, id)?.stoppedBy).toBeUndefined()
+  })
+
+  it('survives a restart that does not carry work on (the setting off) as stopped, and the goal turn left in the queue never runs', async () => {
+    const home = newHome()
+    const id = await crashMidGoal(home)
+    const second = piAdapter(() => 'continued')
+    const again = boot(home, second, { resumeAfterRestart: false }, true, 2)
     again.orch.scheduleStartupQueueRecovery()
     await settle()
     await settle()
     expect(goalOf(again, id)).toMatchObject({ state: 'stopped', stoppedBy: 'restart', text: 'Ship it' })
-    expect(readDurableQueue(again.store, id).filter((item) => item.source === 'goal')).toEqual([])
+    expect(again.engine.queue.list(id).filter((item) => item.source === 'goal')).toEqual([])
     expect(second.turns).toHaveLength(0)
 
     again.orch.threadGoal(id, 'continue')

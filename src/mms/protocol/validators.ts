@@ -34,11 +34,6 @@ import { parseCliConfigPatch } from '../harness/cliConfig'
 import { cronProblem } from '../scheduled/computeNextRun'
 import { isMeetingId, MEETING_CHUNK_BYTES, MEETING_SOURCES, type MeetingSegment, type MeetingSource, type MeetingWireChunk } from '../meetings/types'
 import {
-  parseClientCommandResponse,
-  parseServerCommandCancel,
-  parseServerCommandRequest
-} from './connectionCommandValidate'
-import {
   MMS_PROTOCOL_CHUNK_BYTES,
   MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES,
   MMS_PROTOCOL_MAX_ID_LENGTH,
@@ -309,12 +304,6 @@ export function parseEnvelope(raw: unknown): ProtocolEnvelope | null {
       if (typeof raw.code !== 'string' || typeof raw.message !== 'string') return null
       return { kind: 'error', code: raw.code, message: raw.message }
     }
-    case 'server_req':
-      return parseServerCommandRequest(raw)
-    case 'client_res':
-      return parseClientCommandResponse(raw)
-    case 'server_cancel':
-      return parseServerCommandCancel(raw)
     default:
       return null
   }
@@ -1164,13 +1153,7 @@ function assertGuardrailsPatch(value: unknown): void {
 function assertRunsPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.runs')
   for (const key of Object.keys(patch)) {
-    if (key !== 'resumeAfterUsageLimit' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake' && key !== 'steerRelease') throw new Error(`partial.runs.${key} is not allowed`)
-  }
-  // How a held steer is released, per provider instance (docs/design/steer-and-interruptions.md §2.3.2).
-  if (patch.steerRelease !== undefined) {
-    const release = asPlainObject(patch.steerRelease, 'partial.runs.steerRelease')
-    for (const [instanceId, mode] of Object.entries(release))
-      if (mode !== 'best_effort' && mode !== 'strict') throw new Error(`partial.runs.steerRelease.${instanceId} must be best_effort or strict`)
+    if (key !== 'resumeAfterUsageLimit' && key !== 'resumeAfterRestart' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake') throw new Error(`partial.runs.${key} is not allowed`)
   }
   if (patch.newThreadWorktree !== undefined && typeof patch.newThreadWorktree !== 'boolean')
     throw new Error('partial.runs.newThreadWorktree must be a boolean')
@@ -1180,6 +1163,8 @@ function assertRunsPatch(value: unknown): void {
     throw new Error('partial.runs.keepAwake must be a boolean')
   if (patch.resumeAfterUsageLimit !== undefined && typeof patch.resumeAfterUsageLimit !== 'boolean')
     throw new Error('partial.runs.resumeAfterUsageLimit must be a boolean')
+  if (patch.resumeAfterRestart !== undefined && typeof patch.resumeAfterRestart !== 'boolean')
+    throw new Error('partial.runs.resumeAfterRestart must be a boolean')
   if (patch.usageLimitPauseCap !== undefined && (!Number.isInteger(patch.usageLimitPauseCap) || (patch.usageLimitPauseCap as number) < 1 || (patch.usageLimitPauseCap as number) > MAX_USAGE_LIMIT_PAUSE_CAP))
     throw new Error(`partial.runs.usageLimitPauseCap must be a whole number from 1 to ${MAX_USAGE_LIMIT_PAUSE_CAP}`)
   if (patch.goalTurnLimit !== undefined && (!Number.isInteger(patch.goalTurnLimit) || (patch.goalTurnLimit as number) < 1 || (patch.goalTurnLimit as number) > MAX_GOAL_TURN_LIMIT))
@@ -1201,31 +1186,6 @@ function assertAgentAccessPatch(value: unknown): void {
   // An empty string clears the chosen driver; anything else must be an absolute path.
   if (patch.computerDriver !== undefined && patch.computerDriver !== '' && normalizeDriverPath(patch.computerDriver) === undefined)
     throw new Error('partial.agentAccess.computerDriver must be an absolute path')
-}
-
-export function asStringEnvMap(v: unknown, name = 'env'): Record<string, string> {
-  const o = asPlainObject(v, name)
-  const out: Record<string, string> = {}
-  const keys = Object.keys(o)
-  if (keys.length > 64) throw new Error(`${name} has too many keys`)
-  for (const key of keys) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key.length > 128) {
-      throw new Error(`${name} key invalid`)
-    }
-    if (typeof o[key] !== 'string' || (o[key] as string).length > 4096) {
-      throw new Error(`${name}.${key} must be a string ≤4096`)
-    }
-    out[key] = o[key] as string
-  }
-  return out
-}
-
-export function asOptionalStringEnvMap(
-  v: unknown,
-  name = 'env'
-): Record<string, string> | undefined {
-  if (v === undefined || v === null) return undefined
-  return asStringEnvMap(v, name)
 }
 
 export function asAnswersMap(v: unknown): Record<string, string | string[]> {

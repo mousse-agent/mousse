@@ -41,7 +41,7 @@
 .chat-section-heading button.bots-filter-button[aria-expanded='true'] { background: rgba(var(--accent-rgb), .12); color: var(--text-primary); }
 .bots-filter-button[data-set]::after { content: ''; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 
-/* Header: the face with its activity sticker, the name with its presence under it (what it does is in About); one menu. */
+/* Header: the face with its activity sticker, the name with what it does now under it, which opens the list of what it runs; one menu. */
 .bot-header-about { position: relative; flex: none; display: grid; place-items: center; color: inherit; border-radius: 9px; }
 .bot-header-who { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2px; height: 36px; min-width: 0; flex: 1; margin-left: 6px; }
 .bot-header-name { display: block; max-width: 100%; height: 18px; min-height: 0; padding: 0; border: 0; background: none; color: inherit; text-align: left; }
@@ -56,15 +56,20 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 .bot-sticker { position: absolute; right: -7px; bottom: -5px; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; color: var(--text-primary); background: var(--surface-elevated, #2e2f38); box-shadow: 0 0 0 2px var(--bg-primary, #000); pointer-events: none; }
 .bot-sticker[data-kind='typing'] { color: var(--success, #7ec99a); }
 .bot-sticker[data-kind='paused'] { color: var(--text-secondary); }
-/* The presence under the name: quiet words; typing in the success tint, work in the warning tint. */
+/* Under the name: in a bot's chat, what it does now, in its sidebar row's tones (typing green); in a bot's thread header,
+   the thread's project and where it stands. */
 .bot-presence { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; height: 16px; min-height: 0; padding: 0; border: 0; background: none; font-size: 12px; line-height: 16px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bot-presence[data-kind='typing'] { color: var(--success, #7ec99a); }
-.bot-presence[data-kind='busy'] { color: var(--warning, #d4b06a); }
+/* Its words are cut short with an ellipsis, which a flex box doesn't draw. */
+.bot-header-who > .bot-presence { display: block; }
+.bot-presence[data-tone='typing'] { color: var(--success, #7ec99a); }
+.bot-presence[data-tone='working'] { color: var(--bot-state-working, #b49cf0); }
+.bot-presence[data-tone='needs'] { color: var(--warning, #d4b06a); }
+/* With a list to open, the line is a button with a chevron. */
 .bot-presence.is-button { border-radius: 5px; cursor: pointer; }
 .bot-presence.is-button:hover, .bot-presence.is-button[aria-expanded='true'] { color: var(--text-primary); }
-.bot-presence > span { overflow: hidden; text-overflow: ellipsis; }
+.bot-presence.is-button > span { overflow: hidden; text-overflow: ellipsis; }
+.bot-presence.is-button > svg { flex: none; }
 .bot-presence-root { position: relative; display: flex; height: 16px; max-width: 100%; }
-.bot-presence > svg { flex: none; }
 .bot-conversation > .chat-conversation-header { padding-block: 12px; }
 .bot-menu-root { position: relative; margin-left: auto; }
 /* The side panel's toggle, just before the menu: the panel icons the app's other side panes use. It takes the header's free
@@ -111,6 +116,14 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
    easing to 78% on a wide one, and never wider than 1200px. Both gutters are kept so the column stays centred under
    the composer. */
 .bot-conversation { --bot-column: min(calc(100% - 32px), 1200px, max(78%, calc(44% + 510px))); }
+/* The transcript fills the chat column above the composer, and scrolls inside it. */
+.bot-transcript-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 /* The thread's type scale: messages at the chat body size (1rem, 14px), the owner's with a thread prompt's line
    height and the bot's with a reply's; names, times, labels and day lines at the thread's small meta size
    ("Worked for"). */
@@ -118,8 +131,8 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 /* Messages are the thread's own Markdown (.an-markdown sets a reply's rhythm); the owner's bubble keeps a prompt's. */
 .bot-conversation .bot-markdown { font-size: var(--bot-text); }
 .bot-conversation .bot-you-bubble.bot-markdown { line-height: 1.5; }
-.bot-conversation .chat-message-meta { font-size: var(--bot-meta); line-height: 18px; margin-bottom: 4px; }
-.bot-conversation .chat-transcript { padding: 12px 0 14px; scrollbar-gutter: stable both-edges; }
+/* Its scroll controller (useBotTranscriptScroll.ts) keeps the reader's place; the browser's own anchoring would move it twice. */
+.bot-conversation .chat-transcript { padding: 12px 0 14px; scrollbar-gutter: stable both-edges; overflow-anchor: none; }
 /* The transcript fades in over its first 12px and out over its last 12px. Over the solid workspace the fades are two
    bands in its colour (`--pane-backdrop`, polish.css) laid over the transcript's edges, scrollbar included (anchored to
    its box, outside its scrolled content); a mask would make the GPU keep a transcript-sized copy of it, its mask and
@@ -150,6 +163,13 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-system-line > span { max-width: 80%; padding: 2px 10px; border-radius: 999px; font-size: 12px; line-height: 18px; text-align: center; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
 /* A `/` command's result: several lines (`/status`, `/model`) read left to right in a rounded box. */
 .bot-system-line.is-note > span { white-space: pre-line; overflow-wrap: anywhere; text-align: left; border-radius: 10px; }
+/* Settings a bot changed: one a row, with Undo after the last. */
+.bot-settings-line > div { max-width: 80%; padding: 2px 10px; border-radius: 10px; font-size: 12px; line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); overflow-wrap: anywhere; }
+.bot-settings-line p { margin: 0; }
+.bot-settings-line button { padding: 0; border: 0; border-radius: 4px; font: inherit; font-weight: 500; color: var(--text-primary); background: none; cursor: pointer; }
+.bot-settings-line button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
+.bot-settings-line button:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+.bot-settings-line button:disabled { color: var(--text-secondary); cursor: default; }
 .bot-system-line.is-error > span { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
 /* Messages from the owner's other bots, folded behind one such line: the senders' faces, who sent how many, and a
    chevron that turns down while the run is open. */
@@ -162,6 +182,16 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-exchange-chevron { flex: none; transition: transform 150ms ease-out; }
 .bot-exchange-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .bot-exchange-line > button, .bot-exchange-chevron { transition: none; } }
+/* "While you were away" (`awayGroup`): what came while the owner was away, under one quiet line, each update as its
+   opening line that opens into its message. */
+.bot-away-item { display: flex; margin: 4px 0 0; }
+.bot-away-line + .bot-away-item { margin-top: 8px; }
+.bot-away-item > button { display: inline-flex; align-items: center; gap: 6px; max-width: min(80%, 560px); min-width: 0; padding: 4px 8px 4px 10px; border: 0; border-radius: 10px; font: inherit; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); cursor: pointer; transition: color 150ms ease-out; }
+.bot-away-item > button:hover, .bot-away-item > button[aria-expanded="true"] { color: var(--text-primary); }
+.bot-away-item > button:focus-visible { outline: none; color: var(--text-primary); background-image: var(--ui-focus-layer); }
+.bot-away-item > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-away-item > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .bot-away-item > button { transition: none; } }
 
 /* The bot's messages: bubbles on the left, the time in each one's corner. */
 /* A reply keeps a gutter on its right, so it reads as the bot's side; its applets take the whole reply width instead. */
@@ -199,6 +229,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-from-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
 .bot-from-face { flex: none; margin-bottom: 2px; }
 .bot-from-name { display: block; margin-bottom: 1px; font-size: var(--bot-meta); font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour) 62%, var(--text-primary)); }
+.bot-from-meta { font-weight: 400; color: var(--text-secondary); }
 .bot-thread-sender { margin-bottom: 4px; font-size: var(--bot-meta); font-weight: 600; line-height: 18px; }
 .bot-thread-sender .thread-chip:is([data-state='listed']:not([data-archived]), [data-state='unknown']) { color: var(--text-primary); }
 .bot-thread-sender .thread-chip-icon { display: inline-flex; align-items: center; }
@@ -273,7 +304,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
    the chat (useGrowIn), it clips what is below that height; the posted message's foot fades in as it is uncovered. */
 .bot-turn-body { display: grid; }
 .bot-turn-body > * { grid-area: 1 / 1; min-width: 0; }
-.bot-turn-body > .bot-markdown { margin: 0; }
+.bot-turn-body > .bot-markdown, .bot-turn-body > .bot-turn-reply > .bot-markdown { margin: 0; }
 .bot-bubble.is-easing, .bot-message.is-growing-in { box-sizing: border-box; overflow-y: clip; }
 .bot-message.is-growing-in > * { flex-shrink: 0; }
 .bot-message.was-live .bot-bubble-foot { animation: bot-turn-in calc(240ms * var(--ui-motion-scale, 1)) ease-out both; }
@@ -298,6 +329,8 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-typing-glint > span { position: absolute; inset: 0; color: var(--text-primary); transform: translateX(100%); }
 @media (forced-colors: active) { .bot-typing-glint { display: none; } }
 .bot-status-line { margin: 0; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); }
+/* "+2 more": the other things it runs, quieter than the lead's line and never wrapped away from it. */
+.bot-typing-more { flex: none; margin-left: 8px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-tertiary, var(--text-secondary)); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .bot-worked, .bot-worked-chevron { transition: none; } }
 /* An open ask: quick replies under the bubble, the details on demand. */
 .bot-ask-replies { display: flex; flex-direction: column; gap: 6px; max-width: 520px; }
@@ -342,6 +375,19 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-question-options li + li { margin-top: 2px; }
 .bot-question-replies[data-status="moved_on"] .bot-ask-buttons button,
 .bot-question-replies[data-status="defaulted"] .bot-ask-buttons button { color: var(--text-secondary); font-weight: 400; background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
+/* A card of a thread's questions: each question's number (as the bubble's words number it), its answers, and the owner's
+   words when they pick Other…; one Send under them all. A picked answer is lit as a tap being sent is. */
+.bot-card-replies { width: min(520px, 100%); gap: 10px; }
+.bot-card-question { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: start; }
+.bot-card-number { font-size: var(--bot-meta); line-height: 28px; color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
+.bot-card-answers { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bot-card-answers > .bot-question-options { padding: 6px 12px 0; list-style: none; }
+.bot-card-input { box-sizing: border-box; width: 100%; min-height: 30px; max-height: 140px; margin: 0; padding: 6px 12px; border: 0; border-radius: 14px; resize: none; field-sizing: content; font: inherit; font-size: 12.5px; line-height: 18px; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); outline: none; }
+.bot-card-input::placeholder { color: var(--text-secondary); }
+.bot-card-input:focus-visible { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.bot-card-replies[data-status="moved_on"] .bot-ask-buttons button[aria-pressed="true"] { color: var(--surface-strong, #18151c); font-weight: 500; background: var(--accent); }
+.bot-card-send { padding-left: 22px; }
+.bot-card-replies[data-status="moved_on"] .bot-card-send button.is-primary { color: var(--surface-strong, #18151c); background: var(--accent); }
 
 /* The owner's are right-aligned bubbles; in a group, the bubbles under the first square their top corner. */
 .chat-participant-message.bot-you { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; padding-left: 14%; }
@@ -559,6 +605,8 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-picture.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; cursor: default; }
 .bot-picture.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-picture-why { opacity: .75; }
+/* A gallery card's picture from the web that can't be shown: its link and why (BotReplyMedia.tsx, WebPicture). */
+.bot-picture.is-failed.is-linked > .an-md-image-web { flex-wrap: wrap; justify-content: center; max-width: 100%; }
 /* Retry in the box of a picture of another computer that could not be read. */
 .bot-picture-retry { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .bot-picture-retry:hover { background: var(--ui-hover); color: var(--text-primary); }
@@ -606,6 +654,11 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-progress-fill { height: 100%; border-radius: inherit; background: var(--accent); }
 .bot-progress-note { margin: 6px 0 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .bot-gallery { padding-bottom: 4px; }
+/* A layout of the bot's own (`BotHtmlCard`): its frame is a still picture, so clicks, keys and the wheel stay the chat's. */
+.bot-html { width: min(520px, 100%); }
+.bot-html-scroll { overflow: auto hidden; }
+.bot-html-words { margin: 0; white-space: pre-line; }
+.bot-html iframe { display: block; width: 100%; height: 0; border: 0; pointer-events: none; }
 /* An offered message (`bot_offer`): its exact words as written, a pick of this computer's bots and Send, one state line. */
 /* Its Send is a settings button, whose sizes are set only on settings surfaces: the chat sets them here, as the memory tools do. */
 .bot-offer { --space-4: 4px; --space-12: 12px; --settings-control-h: 28px; --settings-fs-small: 12.5px; max-width: 520px; }
@@ -669,7 +722,7 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-notes:empty { display: none; }
 .chat-dialog .bot-new-notes .bot-new-error { margin: 0; padding-top: 0; }
 .bot-new-notes .bot-ghost-button { margin-left: 8px; padding: 2px 9px; }
-/* Runs on: the computer, then the model rows (About's), stacked; with Advanced open they still fit the step's height. */
+/* Runs on: the computer, then the model rows (About's), stacked. */
 .bot-new-runs-on-step { display: flex; flex-direction: column; gap: 4px; }
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
 .bot-new-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
@@ -942,7 +995,7 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-memory-tag:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 15%, transparent); }
 @media (prefers-reduced-motion: no-preference) { .bot-memory-actions { transition: opacity .12s; } }
 /* A bot's model rows (#673, About → Runs on and New bot): a label, then the app's model picker, every picker as wide as
-   the one column they share (the label column is fixed, so Advanced never moves it). The picker reads the settings
+   the one column they share (the label column is fixed). The picker reads the settings
    control tokens, declared here because neither place is inside Settings. */
 .bot-model-picker, .bot-new-runs-on { --bot-row-label: 86px; --settings-control-h: 28px; --settings-fs-small: 12px; --space-8: 8px; }
 .bot-model-rows { display: grid; grid-template-columns: var(--bot-row-label) minmax(0, 1fr); column-gap: 12px; row-gap: 6px; align-items: center; padding: 3px 0; font-size: 12px; }
@@ -951,7 +1004,6 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-model-rows .settings-model-picker { display: flex; width: 100%; }
 .bot-model-rows .settings-model-btn { flex: 1; max-width: none; }
 .bot-model-rows .settings-model-btn-label { flex: 1; text-align: left; }
-.bot-model-advanced { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 3px; font-size: 12px; color: var(--text-secondary); }
 /* About is a narrow panel: a tighter label column, so a model, its level and the entry's icon fit. */
 .bot-about .bot-model-picker { --bot-row-label: 78px; }
 .bot-about .bot-model-rows { column-gap: 8px; }
@@ -971,11 +1023,13 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
    still scrolls, without a bar. */
 /* In the floating layer (usePinnedPopover places it), so --bot-meta is set here, not inherited from the conversation. */
 .bot-work { --bot-meta: 12.5px; width: min(380px, 70vw); max-height: var(--floating-max-height, calc(100vh - 130px)); overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 5px; border-radius: 10px; border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, .14)); background: var(--ui-raised, var(--surface-soft)); box-shadow: var(--ui-raised-shadow, 0 10px 32px rgba(0, 0, 0, .32)); }
-.bot-work-line { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 4px 3px 8px; font-size: var(--bot-meta); color: var(--text-secondary); }
+/* A piece of work: its title, and under it what it does and for how long, as a thread's row has its meta line, so
+   neither cuts the other short; Stop sits at the right of both. */
+.bot-work-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; row-gap: 1px; align-items: center; min-width: 0; padding: 4px 4px 4px 8px; font-size: var(--bot-meta); color: var(--text-secondary); }
 .bot-work-line svg { flex: none; }
-.bot-work-title { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-.bot-work-doing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-work-line button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary); opacity: .7; }
+.bot-work-title { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.bot-work-doing { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.bot-work-line button { grid-column: 2; grid-row: 1 / span 2; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary); opacity: .7; }
 .bot-work-line button:hover { opacity: 1; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-work-list { list-style: none; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; }
 /* The list's Background work: a quiet heading above the bot's running commands. */
@@ -1007,7 +1061,7 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-thread-show:hover:not(:disabled) { opacity: 1; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); color: var(--text-primary); }
 .bot-thread-show:disabled { opacity: .4; cursor: default; }
 /* "Recent": the threads that finished in the last six hours; "See all" lists every one in the sidebar. */
-.bot-thread-recent { display: flex; gap: 5px; margin-top: 8px; }
+.bot-thread-recent, .bot-thread-held { display: flex; gap: 5px; margin-top: 8px; }
 .bot-thread-count { font-variant-numeric: tabular-nums; opacity: .8; }
 .bot-work::-webkit-scrollbar { display: none; width: 0; }
 /* Recent folded under Show more: it opens and closes by its height, and takes no gap while folded. */
@@ -1056,7 +1110,7 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bot-conversation .chat-input-area.bot-input-area .composer {
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer {
   --bot-glint: rgba(255, 255, 255, 0.13);
   --bot-sheen: radial-gradient(125% 90% at 50% -20%, rgba(255, 255, 255, 0.035) 0%, transparent 60%);
   flex-direction: row; flex-wrap: wrap; align-items: flex-end; border-radius: 23px;
@@ -1064,22 +1118,22 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
   background-image: linear-gradient(90deg, transparent, var(--bot-glint), transparent), var(--bot-sheen);
   background-size: 40% 1px, 100% 100%;
 }
-html[data-theme='light'] .bot-conversation .chat-input-area.bot-input-area .composer,
-html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-area .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
+html[data-theme='light'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer,
+html[data-theme='high-contrast'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
 @media (prefers-color-scheme: light) {
-  html[data-theme='system'] .bot-conversation .chat-input-area.bot-input-area .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
+  html[data-theme='system'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
 }
-.bot-conversation .chat-input-area.bot-input-area .composer-attachments { flex: 1 0 100%; border-radius: 22px 22px 0 0; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-attachments { flex: 1 0 100%; border-radius: 22px 22px 0 0; }
 /* A real basis keeps the field and its buttons on one line under a row of attachments. */
-.bot-conversation .chat-input-area.bot-input-area .composer-input-wrap { flex: 1 1 200px; min-width: 0; min-height: 44px; max-height: 176px; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input-wrap { flex: 1 1 200px; min-width: 0; min-height: 44px; max-height: 176px; }
 /* The key hint takes its own line under the field and buttons. */
-.bot-conversation .chat-input-area.bot-input-area .composer-key-hint { flex: 1 0 100%; padding: 0 16px 10px; }
-.bot-conversation .chat-input-area.bot-input-area .composer-input,
-.bot-conversation .chat-input-area.bot-input-area .composer-input-backdrop { padding: 11px 6px 11px 18px; font-size: 14.5px; line-height: 22px; max-height: 176px; }
-.bot-conversation .chat-input-area.bot-input-area .composer-input { height: auto; field-sizing: content; min-height: 44px; border-radius: 0; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-key-hint { flex: 1 0 100%; padding: 0 16px 10px; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input,
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input-backdrop { padding: 11px 6px 11px 18px; font-size: 14.5px; line-height: 22px; max-height: 176px; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input { height: auto; field-sizing: content; min-height: 44px; border-radius: 0; }
 /* In a narrow chat the buttons wrap under the field: they keep to the right edge, under the send button's usual place. */
-.bot-conversation .chat-input-area.bot-input-area .composer-footer { flex: none; gap: 2px; margin-left: auto; padding: 7px 7px 7px 0; border-radius: 0; }
-.bot-conversation .chat-input-area.bot-input-area .composer-footer-left:empty { display: none; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-footer { flex: none; gap: 2px; margin-left: auto; padding: 7px 7px 7px 0; border-radius: 0; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-footer-left:empty { display: none; }
 
 /* The Files pane beside a bot's chat: the file a chip opened. */
 .bot-file-pane { width: min(460px, 42%); flex-shrink: 0; display: flex; flex-direction: column; min-width: 0; border-left: 1px solid rgba(var(--accent-pale-rgb), .12); }
@@ -1204,14 +1258,13 @@ button.bot-reaction:hover, button.bot-reaction:focus-visible { background: color
 
 /* Mousse Dark: the New bot dialog sits near the true-dark canvas, a plain fill without the dialogs' top sheen. */
 /* Mousse Dark: the bot composer's light, and row and menu hovers, take the shared accent tint (--ui-lift, polish.css). */
-html[data-theme='blacksphere-plus'] .bot-conversation .chat-input-area.bot-input-area .composer {
+html[data-theme='blacksphere-plus'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer {
   --bot-glint: color-mix(in srgb, var(--ui-lift) 16%, transparent);
   --bot-sheen: radial-gradient(125% 90% at 50% -20%, color-mix(in srgb, var(--ui-lift) 6%, transparent) 0%, transparent 60%);
 }
 html[data-theme='blacksphere-plus'] .bot-row:not([aria-current='true']):hover,
 html[data-theme='blacksphere-plus'] .bot-hover-anchor[data-open] > .bot-row:not([aria-current='true']),
-html[data-theme='blacksphere-plus'] .bot-menu button:is(:hover, :focus-visible),
-html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { background: color-mix(in srgb, var(--ui-lift) 7.5%, transparent); }
+html[data-theme='blacksphere-plus'] .bot-menu button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--ui-lift) 7.5%, transparent); }
 
 /* Pictures sit in a thin frame of their message's bubble colour, as in a messaging app, so they never melt into the
    dark pane: the owner's in the accent tint of their bubbles, a bot's in its bubble's. 3px of bubble shows around them. */
@@ -1225,3 +1278,31 @@ html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { backgrou
 .bot-transfer-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .bot-transfer-row .ui-select { width: 100%; }
 .bot-sandbox-approvals, .bot-sandbox-forward, .bot-sandbox-allowance { display: inline-flex; align-items: center; gap: 4px; }
+
+/* The needs-you slot above the composer (docs/plans/bot-one-person.md): one thing that waits on the owner at a time,
+   drawn by its own card, and how many more wait after it. It takes no room while nothing waits. */
+.bot-needs-you { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; }
+.bot-needs-you[hidden], .bot-needs-you-item:empty { display: none; }
+/* A question, permission ask, held action, browser step or held messages: one lit card, its line on top. Cards that
+   bring their own surface (a secret, computer use, a thread's approval) sit in the slot as they are. */
+:is(.bot-needs-you-question, .bot-needs-you-ask, .bot-needs-you-action, .bot-needs-you-browser, .bot-needs-you-hold) {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px 14px; border-radius: var(--ui-card-radius);
+  color: var(--text-primary); background: var(--ui-raised); box-shadow: var(--ui-dialog-edge); animation: approval-in .22s ease;
+}
+.bot-needs-you-hold { padding: 4px 4px 4px 0; }
+.bot-needs-you-head { display: flex; align-items: flex-start; gap: 4px; }
+.bot-needs-you-line { flex: 1; min-width: 0; padding-top: 2px; }
+.bot-needs-you-line > .bot-bubble-ask { margin: 0; }
+.bot-needs-you-words { margin: 0; font-size: 13.5px; line-height: 20px; overflow-wrap: anywhere; }
+.bot-needs-you-subwords { margin: 0 0 6px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-needs-you-skip { flex: none; height: 24px; padding: 0 8px; border-radius: 7px; font-size: var(--bot-meta); color: var(--text-secondary); }
+.bot-needs-you-show { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; color: var(--text-secondary); }
+:is(.bot-needs-you-skip, .bot-needs-you-show):hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
+.bot-needs-you-skip:disabled { opacity: .5; }
+.bot-needs-you-more { margin: 0; padding: 0 14px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); }
+.bot-needs-you .bot-ask-replies { max-width: none; }
+.bot-needs-you .cu-setup-card, .bot-needs-you .composer-question-modal.secret-request-card.is-inline { margin: 0; max-width: none; }
+.bot-needs-you .bot-thread-approvals:not(:empty) { margin-bottom: 0; }
+/* "Answering <question>": what is typed goes to the one job question waiting; × writes to the chat instead. */
+.bot-answering > strong { font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { :is(.bot-needs-you-question, .bot-needs-you-ask, .bot-needs-you-action, .bot-needs-you-browser, .bot-needs-you-hold) { animation: none; } }

@@ -40,7 +40,7 @@ Three outcomes short-circuit the graph:
 
 - `tests/support/build.ts`: the CLI, browser worker and crash children are bundled once per source state into this checkout's `node_modules/.cache/mousse-test-builds` and shared by every worker and every run. Use `productBuild()`, `crashChild()`, `cliChild()` or `sharedBuild()`; never read the checkout's `out/` directory from a test.
 - `tests/support/gitBase.ts`: build a private committed base once per file and copy it into each fresh fixture root. Only the copies may gain worktrees, refs or mutable state; linked-worktree bases are rejected.
-- `tests/support/daemon.ts`: `startDaemon()` launches the bundled CLI as a daemon and waits for its owner and runtime records; `runCli()` and `cliJson()` run commands with a timeout and an output bound.
+- `tests/support/daemon.ts`: `startDaemon()` launches the bundled CLI as a daemon and waits until its owner record says where it listens; `runCli()` and `cliJson()` run commands with a timeout and an output bound.
 - `tests/support/phaseTiming.ts`: set `MOUSSE_TEST_PHASE_TIMING=1` to print fixture phase durations as JSON records on stderr. Daemon startup, CLI operations and drain, plus lifecycle host/profile/socket setup and teardown are measured. Arguments, paths and credentials are not logged; observations are silent by default.
 - `tests/support/tmp.ts`: `ownedTemp()` is a canonical temp directory with deferred disposers.
 - `tests/fixtures/electronWithoutGpu.mjs`: every Electron app a test starts calls `runWithoutGpu({ app, BrowserWindow })` before the app is ready. It turns the GPU off (`disableHardwareAcceleration`, `--disable-gpu`, `--disable-gpu-compositing`), turns reduced motion on so the renderer's own rules cut animations short, and fails a passing exit while a window is still open. `tests/electronFixturesWithoutGpu.test.ts` lists every Electron entry point, fails when `tests/` holds one it does not list (an app written into a string in a test included), and parses each to check the call runs at top level before any ready handler. Put a new Electron app in a file under `tests/fixtures/` and add it to that list. Windows stay hidden (`show: false`, offscreen where the page allows it).
@@ -57,11 +57,11 @@ Tests check behaviour. They do not measure frame rates, frame timing, motion, th
 
 Some tests are the only place a real boundary is exercised. Shrink their fixtures, do not delete them, and do not replace the boundary with a fake:
 
-- **Process death and recovery:** `net/chats/{crash,tasks,device}`, `net/store/crash`, `net/bots/local/registration-crash`, `net/spaces/host/process`, `net/spaces/private/tls`, `net/spaces/archive/private-rotation`, `net/identity/keyStore`, `net/enrollment/enrollment`, `net/bridge/dispatch/service`, `net/bridge/remote/remote`, `platformWorkflowDaemonCrash`, `platformWorkflowDurabilityMatrix` and `platformWorkflowSubworkflowRecovery` (the real-kill rows), `platformProfileMigrationCrash`, `platformUnixSocketRecovery`, `platformProcessLifecycle`, `platformManagedBrowserDrain`, `run/daemonEpoch`, `run/runEngineBoot`, `resourceLifecycleAcceptanceDaemon`, `resourceLifecycleQualificationPurgeDaemon`.
-- **The bundled CLI against a real daemon, one per feature:** `net/daemon`, `net/spaces/daemon`, `net/spaces/archive/daemon`, `net/bridge/daemon`, `net/bots/local/daemon`, `net/bots/daemon/reader`, `net/cli/authority-daemon`, `net/cli/relay`, `net/rollback/daemon`, `net/cutover/control`, `platformWorkflowCli`.
-- **Real Electron:** `net/chats/gui-electron` (the only preload isolation test), `net/chats/gui-renderer-lifecycle`, `renderer/*-electron`, `chatUndoFullShell`, `gitFoundationFullShell`, `resourceLifecycleFullShell`, `platformMainBundleImports`.
+- **Process death and recovery:** `net/store/crash`, `net/identity/keyStore`, `net/enrollment/enrollment`, `net/bridge/dispatch/service`, `net/bridge/remote/remote`, `platformWorkflowDaemonCrash`, `platformWorkflowDurabilityMatrix` and `platformWorkflowSubworkflowRecovery` (the real-kill rows), `platformProfileMigrationCrash`, `platformUnixSocketRecovery`, `platformProcessLifecycle`, `platformManagedBrowserDrain`, `run/daemonEpoch`, `run/runEngineBoot`, `resourceLifecycleAcceptanceDaemon`.
+- **The bundled CLI against a real daemon, one per feature:** `net/daemon`, `net/bridge/daemon`, `net/cli/authority-daemon`, `net/cli/relay`, `net/rollback/daemon`, `net/cutover/control`, `platformWorkflowCli`.
+- **Real Electron:** `preloadIsolation-electron` (the only preload isolation test), `renderer/*-electron`, `chatUndoFullShell`, `gitFoundationFullShell`, `resourceLifecycleFullShell`, `platformMainBundleImports`.
 - **Real TLS and sockets:** `net/link/{secureChannel,mux}`, `net/transports/*`, `net/relay/accounting`, `net/sync/integration`, `net/plus/hosted-tls`, `mmsProtocolServer`, `platformMcpLifecycleDrain`.
-- **Real SQLite and the native reader:** `net/store/{store,crash}`, `net/bots/runtime/nativeReader`, `net/bots/permissions/foreign-reader`, `net/chats/approvals`.
+- **Real SQLite:** `net/store/{store,crash}`.
 - **Real Chrome, where the platform allows it:** `platformBrowserWorker.*`, `platformManagedBrowserDrain`, `platformMainBrowserE2E`, `platformScheduledBrowserE2E`.
 - **Named in the Windows CI job** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job.
 
@@ -80,6 +80,7 @@ Some tests are the only place a real boundary is exercised. Shrink their fixture
 - `test` covers the tests in that file whose full name contains the text. Without `test`, the entry covers only the file failing as a whole: it does not load, or its setup or cleanup fails. It never covers a failing test inside the file, so a new failure there still fails the run.
 - `platform` limits an entry to `win32`, `darwin` or `linux`.
 - A test is added only after it was seen failing on the default branch, in the PR that found it.
+- On a Mac, run `node scripts/build-owned-process.mjs` once in a new checkout before you call a terminal test a failure. Without that addon Mousse cannot stop a terminal, and those tests fail.
 - When a listed test passes, `verify.mjs` says so. Remove the entry in that PR.
 - A list that cannot be read counts as empty, and `verify.mjs` says why.
 

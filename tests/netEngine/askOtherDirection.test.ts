@@ -15,8 +15,7 @@ const limits = vi.hoisted(() => {
     MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS: '600',
     MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS: '600',
     MOUSSE_NET_ENGINE_ACCESS_SEEN_MS: '4000',
-    MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS: '8',
-    MOUSSE_NET_ENGINE_ROLE_RETRY_MS: '400'
+    MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS: '8'
   }
   Object.assign(process.env, set)
   return { askMs: 2500, gapMs: 600, seenMs: 4000, seenIds: 8 }
@@ -70,10 +69,10 @@ function crashOnce(on: Computer, step: string): () => boolean {
 
 /**
  * `owner` shows a code and `caller` joins one way: `owner` lets `caller` in and does not use it. Answers each one's
- * id for the other once the exchange is up (the owner's row offers "Use <caller> from here…").
+ * id for the other once the exchange is up (the owner's card offers "Ask for…").
  */
 async function oneWay(fabric: Fabric, owner: Computer, caller: Computer, options: { exchange?: boolean } = {}) {
-  const invite = await owner.dispatch('netEngine.invite', {}, true)
+  const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
   const stop = approveAll(owner)
   let joined: { node: NodeId }
   try {
@@ -108,18 +107,19 @@ describe('asking for the other direction of a one-way pairing', () => {
     const owner = await computer(fabric, 'ask-owner'),
       caller = await computer(fabric, 'ask-caller')
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
-    await eventually(() => expect(device(owner, callerOnOwner)?.other).toEqual({ offer: 'ask' }))
-    expect(device(caller, ownerOnCaller)?.other).toEqual({ offer: 'let' })
+    const there = () => device(owner, callerOnOwner)?.access.there
+    await eventually(() => expect(there()).toEqual({ kind: 'level', level: 'none', lower: [], raise: ['view', 'work', 'full'], ask: { state: 'none' } }))
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'none', change: 'now' })
 
-    await owner.dispatch('netEngine.access.ask', { node: callerOnOwner }, true)
-    expect(device(owner, callerOnOwner)?.other).toEqual({ offer: 'ask', asked: 'waiting' })
+    await owner.dispatch('netEngine.access.ask', { node: callerOnOwner, level: 'work' }, true)
+    expect(there()?.ask).toEqual({ state: 'waiting', level: 'work' })
     const ask = await eventually(() => {
       const asks = caller.mms.netEngine.status().accessAsks ?? []
       expect(asks).toHaveLength(1)
       return asks[0]!
     })
     const ownerName = rowFor(caller, owner)!.name
-    expect(ask).toMatchObject({ node: ownerOnCaller, name: ownerName })
+    expect(ask).toMatchObject({ node: ownerOnCaller, name: ownerName, level: 'work' })
     // Nothing is granted by the request itself.
     if (!REAL_HELPER) expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(false)
 
@@ -149,8 +149,6 @@ describe('asking for the other direction of a one-way pairing', () => {
       // View and chat: not an owner here, so no device list and no removals.
       expect(granted).toMatchObject({ name: ownerName, role: 'view' })
       expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(true)
-      // No peer record: the caller is used over its own connection.
-      expect(fabric.network.peersOf(owner.endpoint)).not.toContain(caller.endpoint)
     }
     expect(rowFor(caller, owner)?.state).toBe('connected')
     expect(rowFor(caller, owner)?.ways).toBeUndefined()
@@ -161,26 +159,91 @@ describe('asking for the other direction of a one-way pairing', () => {
       expect(rowFor(owner, caller)?.ways).toBeUndefined()
       expect(device(owner, callerOnOwner)?.direction).toBeUndefined()
       expect(device(caller, ownerOnCaller)?.direction).toBeUndefined()
-      expect(device(owner, callerOnOwner)?.other).toBeUndefined()
       expect(owner.mms.netEngine.online(callerOnOwner)).toBe(true)
+      // It asked for more than it got: that is answered, and it can ask again.
+      expect(there()).toEqual({ kind: 'level', level: 'view', lower: ['none'], raise: ['work', 'full'], ask: { state: 'none' } })
+      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'view', change: 'now' })
     })
     expect(await accessThere(owner, callerOnOwner)).toMatchObject({ work: false })
     expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ blocked: false })
     // The owner works on the caller over the caller's own connection: it dials nothing.
     expect(dials).toEqual([])
+    // Its helper knows the caller as a device to reach from now on, so a way to it can be added here too.
+    if (!REAL_HELPER) {
+      const address = 'tcp://100.101.7.9:47100'
+      expect(fabric.network.peersOf(owner.endpoint)).toContain(caller.endpoint)
+      await owner.dispatch('netEngine.address.add', { node: callerOnOwner, address }, true)
+      expect(device(owner, callerOnOwner)?.addresses).toEqual([address])
+    }
+  }, 60_000)
 
-    // Either direction is still removed on its own: the owner stops using the caller, the caller still uses it.
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true)
-    expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' })
-    if (!REAL_HELPER) expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
-    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ blocked: false })
+  /** `owner` asks to use `caller`; answers the request as `caller`'s owner sees it. */
+  async function asked(owner: Computer, caller: Computer, callerOnOwner: NodeId) {
+    await eventually(() => expect(device(owner, callerOnOwner)?.access.there).toMatchObject({ kind: 'level', raise: ['view', 'work', 'full'] }))
+    await owner.dispatch('netEngine.access.ask', { node: callerOnOwner, level: 'work' }, true)
+    return eventually(() => {
+      const [ask] = caller.mms.netEngine.status().accessAsks ?? []
+      expect(ask).toBeTruthy()
+      return ask!
+    })
+  }
+
+  const allow = (on: Computer, ask: { node: NodeId; request: string }) =>
+    on.dispatch('netEngine.access.answer', { node: ask.node, request: ask.request, yes: true, access: accessPreset('work').fields }, true)
+
+  it('asks again on the next exchange when the request went with the one it was sent on', async () => {
+    const owner = await computer(fabric, 'lost-owner'),
+      caller = await computer(fabric, 'lost-caller')
+    const { callerOnOwner } = await oneWay(fabric, owner, caller)
+    // The two move to another connection just then: what was being said on this one never gets there.
+    const channel = accessLinks(owner).hosts.get(callerOnOwner)!.channel
+    const send = channel.send.bind(channel)
+    let lost: unknown
+    channel.send = (header, ...rest) => {
+      if (header.t !== 'access.asks' || !header.level) return send(header, ...rest)
+      lost = `${String(header.run)}.${String(header.n)}`
+      channel.end()
+    }
+    const ask = await asked(owner, caller, callerOnOwner)
+    expect(ask.request).toBe(lost)
+    await allow(caller, ask)
+    await eventually(() => expect(owner.mms.netEngine.online(callerOnOwner)).toBe(true))
+  }, 60_000)
+
+  it('opens the ways of the new grant before the other computer hears of it and calls', async () => {
+    const owner = await computer(fabric, 'order-owner'),
+      caller = await computer(fabric, 'order-caller')
+    const { callerOnOwner } = await oneWay(fabric, owner, caller)
+    const ask = await asked(owner, caller, callerOnOwner)
+    // Opening them ends what the helper serves the device at that moment: its first call would go with it.
+    let open = (): void => undefined
+    const held = new Promise<void>((resolve) => (open = resolve))
+    const request = caller.engine.request.bind(caller.engine)
+    let opening = false
+    caller.engine.request = (async (op: string, ...rest: unknown[]) => {
+      if (op === 'grant.set_ways') {
+        opening = true
+        await held
+      }
+      return (request as (...args: unknown[]) => Promise<Record<string, unknown>>)(op, ...rest)
+    }) as typeof caller.engine.request
+    const answered = allow(caller, ask)
+    await eventually(() => expect(opening).toBe(true))
+    // Nor is the request answered by then, whatever else changes there meanwhile.
+    caller.mms.netEngine.access().refresh()
+    await sleep(200)
+    expect(rowFor(owner, caller)?.ways).toBe('in')
+    expect(device(owner, callerOnOwner)?.access.there?.ask).toEqual({ state: 'waiting', level: 'work' })
+    open()
+    await answered
+    await eventually(() => expect(owner.mms.netEngine.online(callerOnOwner)).toBe(true))
   }, 60_000)
 
   it('saves the level before the grant and writes the row after a stop in between', async () => {
     const owner = await computer(fabric, 'stop-owner'),
       caller = await computer(fabric, 'stop-caller')
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
-    await eventually(() => expect(device(caller, ownerOnCaller)?.other).toEqual({ offer: 'let' }))
+    await eventually(() => expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'none', change: 'now' }))
     const view = accessPreset('view').fields
     // The helper's first save fails: the grant is in effect and the repeat saves it.
     fabric.network.storeFailing.set(caller.endpoint, 1)
@@ -212,7 +275,7 @@ describe('asking for the other direction of a one-way pairing', () => {
     ownerAccess.features = () => ['one-way']
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller, { exchange: false })
     await sleep(300)
-    expect(device(caller, ownerOnCaller)?.other).toBeUndefined()
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'none', change: 'offline' })
     expect(() => openExchange(caller, ownerOnCaller)).toThrow()
     expect(() => openExchange(owner, callerOnOwner)).toThrow()
     await expect(
@@ -223,11 +286,13 @@ describe('asking for the other direction of a one-way pairing', () => {
     // The other way round: the caller's app is older, so the owner's row offers no ask.
     const owner2 = await computer(fabric, 'old-owner2'),
       caller2 = await computer(fabric, 'old-caller2')
-    const callerAccess = caller2.mms.netEngine.access() as unknown as { features(): string[] }
+    const callerAccess = caller2.mms.netEngine.access() as unknown as { features(): string[]; ensure(node: NodeId): void }
     callerAccess.features = () => ['one-way']
-    const pair = await oneWay(fabric, owner2, caller2)
+    // It opens no exchange either.
+    callerAccess.ensure = () => undefined
+    const pair = await oneWay(fabric, owner2, caller2, { exchange: false })
     await sleep(300)
-    expect(device(owner2, pair.callerOnOwner)?.other).toBeUndefined()
-    await expect(owner2.dispatch('netEngine.access.ask', { node: pair.callerOnOwner }, true)).rejects.toThrow()
+    expect(device(owner2, pair.callerOnOwner)?.access.there).toEqual({ kind: 'offline', last: 'none', ask: { state: 'none' } })
+    await expect(owner2.dispatch('netEngine.access.ask', { node: pair.callerOnOwner, level: 'work' }, true)).rejects.toThrow()
   }, 60_000)
 })

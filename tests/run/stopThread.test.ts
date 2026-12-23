@@ -596,17 +596,16 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       const s = await scene()
       const orch = s.d.orch as any
       // Queued behind the subagent's running task: a person's message (with its run), a steer that missed its turn
-      // (admitted before the Stop), the internal entry a steer falls back to when its run cannot be created, and two a person queued that name no run
-      // (the composer's queue and a steer sent while another process held the thread).
+      // (admitted before the Stop), the internal entry a steer falls back to when its run cannot be created, and one a person queued that names no run
+      // (the composer's queue).
       const typed = await s.d.orch.send('typed to the worker', false, { threadId: s.childThreadId, source: 'gui', clientRequestId: 'typed', awaitMode: 'ack' })
       const late = orch.enqueueForThread(s.childThreadId, { content: 'late notice' }, { source: 'steer-late' })
       const internal = orch.enqueueForThread(s.childThreadId, { content: 'internal follow-up' }, { source: 'steer-followup', internal: true })
       const nameless = orch.enqueueForThread(s.childThreadId, { content: 'no run' }, { source: 'remote' })
-      const external = orch.enqueueExternalSteer(s.childThreadId, 'steer text', { source: 'protocol-steer' })
-      const ids = () => s.d.store.loadMessageQueue(s.childThreadId).map((item) => item.id).sort()
-      expect(ids()).toEqual([typed.queueItem!.id, late.id, internal.id, nameless.id, external.id].sort())
+      const ids = () => s.d.engine.queue.list(s.childThreadId).map((item) => item.id).sort()
+      expect(ids()).toEqual([typed.queueItem!.id, late.id, internal.id, nameless.id].sort())
       await s.d.orch.stopThread(s.parentId, 'user')
-      expect(ids()).toEqual([typed.queueItem!.id, internal.id, nameless.id, external.id].sort())
+      expect(ids()).toEqual([typed.queueItem!.id, internal.id, nameless.id].sort())
       expect(s.run(typed.runId!).status).toBe('queued')
       // The Stop ended the subagent's turn, so the message waits for the person, through startup recovery too (#917),
       // and runs when they send it.
@@ -618,6 +617,21 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       expect(s.d.orch.promoteQueueItem(s.childThreadId, typed.queueItem!.id)).toEqual({ ok: true })
       await waitFor(() => s.run(typed.runId!).status === 'completed', 'the person\'s message to run', 15_000)
       expect(s.childTurns().some((prompt) => prompt.includes('typed to the worker'))).toBe(true)
+    })
+
+    it('holds everything a person queued on a subagent whose next turn was still being set up', async () => {
+      const s = await scene()
+      for (const content of ['first', 'second']) await s.d.orch.send(content, false, { threadId: s.childThreadId, source: 'gui', clientRequestId: content, awaitMode: 'ack' })
+      let answer = () => {}
+      const folders = vi.spyOn(s.d.orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve('stopped') }))
+      s.gate.child.resolve()
+      await waitFor(() => folders.mock.calls.length > 0, 'the turn of the first message to be set up')
+      await s.d.orch.stopThread(s.parentId, 'user')
+      answer()
+      await waitFor(() => !s.d.orch.isActiveTurnRunning(s.childThreadId), 'the turn to end')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(s.d.orch.listQueue(s.childThreadId).map((item) => [item.content, item.heldAfterStop])).toEqual([['first', true], ['second', true]])
+      expect(s.childTurns()).toHaveLength(1)
     })
   })
 
@@ -642,7 +656,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       const { s, followUp } = await heldBySteer()
       expect(s.task(s.delegation.delegationId).status).toBe('running')
       // The process died after the run was written and before the entry was saved.
-      s.d.store.saveMessageQueue(s.childThreadId, [])
+      s.d.engine.queue.mutate(s.childThreadId, () => [])
       const homeDir = home!
       await s.d.crash()
       const reborn = phase6Daemon(homeDir, [s.adapter])

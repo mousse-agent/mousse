@@ -14,6 +14,8 @@ function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
     clearContext: vi.fn(async () => {}),
     compact: vi.fn(async () => {}),
     fork: vi.fn(async () => {}),
+    sideChat: vi.fn(async () => {}),
+    sideChatsShown: true,
     rename: vi.fn(async () => {}),
     openRename: vi.fn(() => true),
     goal: vi.fn(async () => ({ text: 'Goal: Ship it' })),
@@ -65,5 +67,22 @@ describe('/secform', () => {
     const blank = env()
     await runSlashCommand('/secform 3', blank)
     expect((blank.openSecform as ReturnType<typeof vi.fn>).mock.calls[0]![1].fields).toHaveLength(3)
+  })
+})
+
+describe('/sidechat', () => {
+  const noRun = () => { throw Object.assign(new Error('no run'), { code: 'no_forkable_run' }) }
+  it.each([
+    { case: 'a question', text: '/sidechat what does X mean?', over: {}, outcome: { kind: 'done' }, asked: 'what does X mean?' },
+    { case: 'no question', text: '/sidechat', over: {}, outcome: { kind: 'done' }, asked: undefined },
+    { case: 'a running turn', text: '/sidechat why?', over: { turnActive: true }, outcome: { kind: 'done' }, asked: 'why?' },
+    { case: 'a blank new chat', text: '/sidechat why?', over: { threadId: null }, outcome: { kind: 'refused', message: 'Send a message first, then /sidechat.' } },
+    { case: 'a composer in the side panel', text: '/sidechat why?', over: { sideChatsShown: false }, outcome: { kind: 'refused', message: 'Open this thread in the main view to start a side chat.' } },
+    { case: 'nothing finished to fork', text: '/sidechat why?', over: { sideChat: vi.fn(noRun) }, outcome: { kind: 'refused', message: 'Nothing to fork yet: send this thread a message first.' } },
+    { case: 'the first turn still running', text: '/sidechat why?', over: { turnActive: true, sideChat: vi.fn(noRun) }, outcome: { kind: 'refused', message: 'Nothing to fork yet: wait for the first reply to finish.' } }
+  ])('with $case', async ({ text, over, outcome, asked }) => {
+    const e = env(over as Partial<SlashCommandEnv>)
+    expect(await runSlashCommand(text, e)).toEqual(outcome)
+    if (outcome.kind === 'done') expect(e.sideChat).toHaveBeenCalledExactlyOnceWith('thread-1', asked)
   })
 })

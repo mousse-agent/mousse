@@ -11,10 +11,6 @@ import { botImageSource, isImageFile } from '../../src/renderer/components/bots/
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -107,6 +103,71 @@ describe('images in the bot’s replies', () => {
     await open()
     expect(fake.calls.some(([name]) => name === 'webPicture')).toBe(false)
     expect(transcript().querySelector('img')).toBeNull()
+  })
+})
+
+describe('image files read again', () => {
+  it('reads a file again once for each new hash its messages give, though its size and write time look the same, and never takes turns', async () => {
+    const { loadFileImage } = await import('../../src/renderer/components/bots/fileImageCache')
+    const assetStamp = vi.fn(async () => ({ size: 3, mtimeMs: 1 }))
+    const stamped = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3, mtimeMs: 1 }))
+    installPreload(fake, { fs: { readAsset: stamped, assetStamp } })
+    const path = '/home/me/shots/panel.png'
+    await loadFileImage(path, 'a')
+    await loadFileImage(path, 'a')
+    expect(stamped).toHaveBeenCalledTimes(1)
+    // Written again within the same write time: the newer message's hash reads it again.
+    await loadFileImage(path, 'b')
+    expect(stamped).toHaveBeenCalledTimes(2)
+    // Both messages shown, looking again in turn: each hash was read for, so neither reads it again.
+    await loadFileImage(path, 'a')
+    await loadFileImage(path, 'b')
+    expect(stamped).toHaveBeenCalledTimes(2)
+    // A hash asked for while a read is under way gets one read after it.
+    const under = loadFileImage(path, 'c')
+    const after = loadFileImage(path, 'd')
+    await under
+    await after
+    expect(stamped).toHaveBeenCalledTimes(4)
+  })
+
+  it('reads a file once for a hash asked for twice at once, and keeps a hash whose read failed until a read for it succeeds', async () => {
+    const { loadFileImage } = await import('../../src/renderer/components/bots/fileImageCache')
+    const assetStamp = vi.fn(async () => ({ size: 3, mtimeMs: 1 }))
+    const stamped = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3, mtimeMs: 1 }))
+    installPreload(fake, { fs: { readAsset: stamped, assetStamp } })
+    const path = '/home/me/shots/panel.png'
+    await loadFileImage(path, 'a')
+    // Two messages naming the same new hash at once share one read.
+    await Promise.all([loadFileImage(path, 'b'), loadFileImage(path, 'b')])
+    expect(stamped).toHaveBeenCalledTimes(2)
+    // Written again within the same write time, and the first read for the new hash fails: the retry still reads the
+    // file itself, though its size and write time look the same.
+    stamped.mockRejectedValueOnce(new Error('busy'))
+    await loadFileImage(path, 'c')
+    expect(stamped).toHaveBeenCalledTimes(3)
+    await loadFileImage(path)
+    expect(stamped).toHaveBeenCalledTimes(4)
+    await loadFileImage(path, 'c')
+    expect(stamped).toHaveBeenCalledTimes(4)
+  })
+
+  it('reads a file for a hash asked for during a read that fails right after it, without waiting for that read\'s retries', async () => {
+    const { loadFileImage } = await import('../../src/renderer/components/bots/fileImageCache')
+    const assetStamp = vi.fn(async () => ({ size: 3, mtimeMs: 1 }))
+    const stamped = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3, mtimeMs: 1 }))
+    installPreload(fake, { fs: { readAsset: stamped, assetStamp } })
+    const path = '/home/me/shots/panel.png'
+    await loadFileImage(path, 'a')
+    let fail: (error: Error) => void = () => {}
+    stamped.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const failing = loadFileImage(path, 'b')
+    // A newer message names other bytes while the read for the last ones is under way, and that read then fails.
+    const newer = loadFileImage(path, 'c')
+    fail(new Error('busy'))
+    await failing
+    await newer
+    expect(stamped).toHaveBeenCalledTimes(3)
   })
 })
 

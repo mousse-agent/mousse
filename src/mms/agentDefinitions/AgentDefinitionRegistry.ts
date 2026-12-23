@@ -1,10 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync
-} from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteFileSync, atomicWriteJsonSync, durableExclusiveWriteSync } from '../data/AtomicFs'
 import { AgentDefinitionError } from '../../shared/agents/errors'
@@ -601,10 +595,4 @@ export class AgentDefinitionRegistry {
       updatedAt: record.updatedAt
     }
   }
-}
-
-/** Test helper: remove a profile-root agents tree. Not used in production paths. */
-export function removeAgentDefinitionsRoot(profileRoot: string): void {
-  const root = resolveWithinProfileRoot(profileRoot, 'agents')
-  if (existsSync(root)) rmSync(root, { recursive: true, force: true })
 }

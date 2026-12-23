@@ -1,6 +1,7 @@
 import { outgoingMessageText, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_METHODS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { deviceModeLimit, type DeviceModeLimit } from '../../shared/bridge/deviceLimit'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
@@ -109,6 +110,8 @@ export interface RemoteThreadStarted {
   remoteThreadId: string
   /** The mode the thread was set to there. */
   mode: PermissionMode
+  /** Set when that computer's limit for this one made the mode stricter than the start asked for. */
+  modeLimit?: DeviceModeLimit
   /** `orchestrator.send`'s answer as it came: the caller reads `runId`, `queued` or a refusal from it. */
   sent?: unknown
 }
@@ -172,15 +175,19 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
   if (start.instanceId && (made || start.modelPending))
     await io.call('threads.setModel', { threadId: remoteThreadId, model: { instanceId: start.instanceId, model: start.model ?? '', ...(start.effort ? { effort: start.effort } : {}) }, ...start.mark }, keys.model)
   let mode = createdMode
+  let modeLimit: DeviceModeLimit | undefined
   if (!start.inheritDefault) {
     // That computer refuses a mode above the limit it set for this one, so the mode is first narrowed to that limit.
     const options = await io.call('composer.options', {})
     const permission = isRecord(options) && isRecord(options.permission) ? options.permission : undefined
-    mode = narrowPermissionMode(start.permissionMode, mode, isPermissionMode(permission?.limit) ? permission.limit : undefined)
+    const limit = isPermissionMode(permission?.limit) ? permission.limit : undefined
+    mode = narrowPermissionMode(start.permissionMode, mode, limit)
+    if (mode === limit) modeLimit = deviceModeLimit(start.permissionMode, mode)
     await io.call('threads.setPermissionMode', { threadId: remoteThreadId, mode, ...start.mark }, remoteStartKeys(start.key, mode).mode)
   }
   if (!mode) throw new DomainRpcError('bad_reply', `${io.computerName}'s selected permission mode was not recorded.`)
-  if (!start.message) return { remoteThreadId, mode }
+  const started = { remoteThreadId, mode, ...(modeLimit ? { modeLimit } : {}) }
+  if (!start.message) return started
   const agent = start.mark[ROUTED_AGENT_KEY]
   // Keep the mark fixed across retries. The receiver checks the current device limit when the message arrives.
   const sendMark = agent && createdMode
@@ -195,5 +202,5 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
     ...(start.message.bot && Object.keys(start.mark).length > 0 ? { [ROUTED_AGENT_BOT_KEY]: start.message.bot } : {}),
     ...sendMark
   }, keys.send)
-  return { remoteThreadId, mode, sent }
+  return { ...started, sent }
 }

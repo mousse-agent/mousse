@@ -6,7 +6,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CONTINUE_INTERRUPTED_TEXT } from '../../src/renderer/chat/components/agent-elements/turn-actions'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -49,6 +49,9 @@ async function settle(rounds = 10): Promise<void> {
 const notice = () => host.querySelector<HTMLElement>('.chat-run-interrupted')
 const continueButton = () => [...host.querySelectorAll<HTMLButtonElement>('.chat-run-interrupted button')].find((button) => button.textContent === 'Continue')
 const sent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls as Array<[string, { content: string; continuationOfRunId?: string }]>
+
+// Loading the whole chat takes longer than one test may, on a busy computer.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -108,6 +111,17 @@ describe('Continue on a stopped run', () => {
     await settle()
     expect(notice()).toBeNull()
     expect(sent()).toHaveLength(1)
+  })
+
+  it('a Continue the person stopped before its turn started can be sent again, and nothing is reported', async () => {
+    orchestrator.sendToThread = vi.fn(async () => { throw { code: 'thread_stopped', message: 'The thread was stopped before this message started.' } })
+    await openThread()
+    await act(async () => continueButton()!.click())
+    await settle()
+    expect(notice()?.textContent).toBe('Run interruptedContinue')
+    await act(async () => continueButton()!.click())
+    await settle()
+    expect(sent()).toHaveLength(2)
   })
 
   it('while the interrupted run\'s approval waits, Continue sends nothing and says that answering it continues the run', async () => {

@@ -15,7 +15,6 @@ import type {
   EffectiveAgentGrants,
   ResolvedAgentDefinition
 } from '../../shared/agents/types'
-import type { BrowserRuntimePort } from '../../shared/browser/runtime'
 import type { EffectClass, ExecutionContext, ExecutionPolicySnapshot, ExecutionSource, ExecutionWorkspaceRevision } from '../../shared/execution/types'
 import type { IntegrationActor } from '../../shared/integrations/actor'
 import { MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
@@ -37,6 +36,8 @@ import {
   type WorkflowAgentPin
 } from '../../shared/workflows/agentExecutionBindings'
 import { AgentResolver } from '../agentDefinitions/AgentResolver'
+import { getMousseHomeDir } from '../data/paths'
+import { noteWorktreeUsed } from '../worktree/WorktreeList'
 import type { DefinitionHostBindings } from '../agentDefinitions/definitionRuntime'
 import { StaticAgentIntegrationLookup } from '../agentDefinitions/lookups'
 import {
@@ -47,7 +48,6 @@ import {
 import { atomicWriteJsonSync, durableExclusiveWriteSync } from '../data/AtomicFs'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { assertOwnedPath } from '../profiles/pathSafety'
-import { browserToolCapability, isBrowserAutomationTool } from '../orchestrator/browser'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { WorkflowRecordSnapshot } from '../workflows/registry/WorkflowRegistry'
 import { collectTransitiveWorkflowRecords } from '../workflows/engine/childAdmission'
@@ -113,13 +113,11 @@ function effectForTool(toolId: string, isMcp: boolean): EffectClass {
   const classification = classifyTrustedTool(toolId, isMcp)
   if (classification === 'write' || classification === 'script') return 'write'
   if (classification === 'mcp') return 'external'
-  if (isBrowserAutomationTool(toolId) && classification !== 'read') return 'external'
   return 'read'
 }
 
 function capabilityForTool(toolId: string, isMcp: boolean): string | undefined {
   if (isMcp) return 'mcp.invoke'
-  if (isBrowserAutomationTool(toolId)) return browserToolCapability(toolId)
   const classification = classifyTrustedTool(toolId, false)
   if (classification === 'script') return 'script.trusted-local'
   if (classification === 'ask') return 'human.input'
@@ -210,7 +208,6 @@ function parseOutput(text: string, expectSchema: boolean): unknown {
 export class MmsWorkflowAgents {
   readonly agent: AgentExecutorAdapter = { kind: 'agent', invoke: (request) => this.invoke(request) }
   private stopped = false
-  private browserRuntime?: BrowserRuntimePort
   private readonly root: string
   private readonly canonicalRoot: string
 
@@ -234,11 +231,6 @@ export class MmsWorkflowAgents {
   private originIsLocalOnly(threadId: string): boolean {
     const thread = this.services.threads.getThread(threadId)
     return Boolean(thread && isLocalOnlyThread(thread, this.services.threads.listAllThreads()))
-  }
-
-  /** Root injects the same BrowserRuntimePort bound to OrchestratorService. */
-  setBrowserRuntime(port: BrowserRuntimePort | undefined): void {
-    this.browserRuntime = port
   }
 
   /**
@@ -500,8 +492,7 @@ export class MmsWorkflowAgents {
     }
     const host: AgentRuntimeHostBindings = {
       workspaceRoots: projectPath ? [projectPath] : [],
-      approveToolRequest: () => Promise.resolve({ status: 'denied' }),
-      ...(this.browserRuntime ? { browserRuntime: this.browserRuntime } : {})
+      approveToolRequest: () => Promise.resolve({ status: 'denied' })
     }
     const unsupported = collectUnsupportedRuntimeSettings(resolved, host).filter((item) => {
       return !(item.pointer === '/settings/workspace/mode' && resolved.settings.workspace.mode === 'dedicated_child_worktree')
@@ -567,11 +558,10 @@ export class MmsWorkflowAgents {
     resolved.grants = this.narrowGrants(resolved.grants, policy)
     const workspace = await this.workspace(context, request.idempotencyKey, resolved, signal, request.workspaceMode !== 'shared')
     if (signal.aborted) throw new DomainRpcError('cancelled', 'Workflow agent call cancelled')
-    const host: AgentRuntimeHostBindings & { browserRuntime?: BrowserRuntimePort } = {
+    const host: AgentRuntimeHostBindings = {
       workspaceRoots: [workspace.cwd],
       ...(workspace.kind === 'git-worktree' ? { dedicatedWorktreeRoot: workspace.cwd } : {}),
-      approveToolRequest: (approval) => this.approve(approval, signal),
-      ...(this.browserRuntime ? { browserRuntime: this.browserRuntime } : {})
+      approveToolRequest: (approval) => this.approve(approval, signal)
     }
     try {
       this.writeInvocation({
@@ -626,6 +616,9 @@ export class MmsWorkflowAgents {
         threadDirectory: `${workspace.recordPath}.changes`, branch: workspace.branch, expectedHeadSha: workspace.baseSha
       }, signal) : undefined
     let checkpointed = false
+    // Handed to the agent, and given back in `finally`: last-used stamps in the worktree list (a scratch folder has none).
+    const stampWorktree = (): void => { if (workspace.kind !== 'scratch') noteWorktreeUsed(getMousseHomeDir(), workspace.worktreePath) }
+    stampWorktree()
     try {
       const result = await this.services.orchestrator.runAgentDefinition({
         profileId: context.profileId,
@@ -653,7 +646,7 @@ export class MmsWorkflowAgents {
       })
       let workspaceRevision = await writer?.complete(result.status === 'completed' ? 'completed' : result.status === 'cancelled' ? 'stopped' : 'failed')
       checkpointed = true
-      if (writer && !writer.release()) throw new Error('Workflow workspace writer ownership was lost')
+      writer?.release()
       // A completed worker's result is pinned and reported with its output; nothing is merged into the parent.
       if (result.status === 'completed' && !signal.aborted) {
         const output = parseOutput(result.text, Boolean(request.outputSchema))
@@ -687,7 +680,7 @@ export class MmsWorkflowAgents {
         throw new DomainRpcError('cancelled', 'Workflow agent call cancelled')
       }
       throw error
-    } finally { writer?.release() }
+    } finally { writer?.release(); stampWorktree() }
   }
 
   private applyNode(snapshot: ResolvedAgentDefinition, request: Parameters<AgentExecutorAdapter['invoke']>[0]): ResolvedAgentDefinition {

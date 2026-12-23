@@ -55,7 +55,7 @@ describe('a message never answers a question or approval the turn waits on', () 
     const thread = store.createThread('Asking')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     let settled = false
     const waiter = questions.requestAnswers([question], thread.id).finally(() => { settled = true })
     waiter.catch(() => undefined)
@@ -75,7 +75,7 @@ describe('a message never answers a question or approval the turn waits on', () 
     const thread = store.createThread('Busy')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
 
     const result = await orch.send('hello while busy', false, { threadId: thread.id })
     expect(result.queued).toBe(true)

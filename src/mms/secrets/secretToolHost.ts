@@ -13,7 +13,7 @@ export function createSecretToolHost(input: { vault: SecretVault; requests: Secr
   return {
     prepareFetch: request => prepareSecretFetch(vault, request),
     fetch: request => fetchWithSecret(vault, request),
-    request: (threadId, request, signal, options) => requests.request(threadId, request, { signal, ...(options?.bot ? { detach: false } : {}) }),
+    request: (threadId, request, signal, options) => requests.request(threadId, request, { signal, ...(options?.runId ? { setByRun: options.runId } : {}), ...(options?.bot ? { detach: false } : {}) }),
     endThread: (threadId) => requests.endThread(threadId),
     usableIn: (name, threadId) => vault.usableIn(name, threadId),
     masker: (threadId) => vault.maskerFor(threadId),

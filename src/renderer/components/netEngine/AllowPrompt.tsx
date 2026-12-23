@@ -2,20 +2,13 @@ import { useState, type ReactNode } from 'react'
 import {
   ACCESS_PRESETS,
   accessPreset,
-  shownPresetOf,
-  type AccessPresetFields
+  accessPresetOf,
+  type AccessPresetFields,
+  type AccessPresetId
 } from '../../../shared/net/accessPresets'
 import { groupedId, type NetEngineApproval } from '../../../shared/netEngine/local'
-import type { BotLevel } from '../../../shared/net/local'
-import { Segmented, Switch, type SegmentedOption } from '../settings/SettingsRow'
+import { Switch } from '../settings/SettingsRow'
 import { ChoiceRow } from './pairingParts'
-
-/** The bot level under Customize, as on a device's row in Devices. */
-const BOT_LEVELS: ReadonlyArray<SegmentedOption<BotLevel>> = [
-  { value: 'off', label: 'Off', title: 'Sees none of this computer’s bots.' },
-  { value: 'use', label: 'Use', title: 'Chats with bots, answers their questions, stops them and reads their chats.' },
-  { value: 'full', label: 'Full', title: 'Also sets bots up, pauses, deletes and makes them.' }
-]
 
 /** The single switches Customize opens, each one field of a preset. */
 const SWITCHES: ReadonlyArray<{
@@ -70,7 +63,7 @@ export function LevelPicker({
   busy: boolean
 }) {
   const [customize, setCustomize] = useState(false)
-  const picked = shownPresetOf(fields)
+  const picked = accessPresetOf(fields)
   return (
     <>
       <div className="engine-choice-list" role="radiogroup" aria-label="Access">
@@ -104,16 +97,6 @@ export function LevelPicker({
               />
             </label>
           ))}
-          <div className="engine-allow-switch">
-            <span>Bots</span>
-            <Segmented
-              value={fields.bots}
-              options={BOT_LEVELS}
-              disabled={busy}
-              ariaLabel="Bots"
-              onChange={(bots) => onChange({ ...fields, bots })}
-            />
-          </div>
         </div>
       ) : (
         <p className="engine-hint">
@@ -127,9 +110,6 @@ export function LevelPicker({
   )
 }
 
-/** A preset's fields, to start a level from. */
-export const defaultLevel = (): AccessPresetFields => ({ ...accessPreset('work').fields })
-
 /**
  * "Let <name> use this computer?" on the computer that showed the code: what it may do here, then Not now or Allow.
  * The level is saved before the device is let in.
@@ -140,6 +120,7 @@ export function AllowPrompt({
   onAnswer,
   line,
   showDevice = false,
+  first,
   fields: held,
   onFields,
   question,
@@ -153,6 +134,8 @@ export function AllowPrompt({
   line?: string
   /** Shows the device's short id under the question (Pair with IP, where both computers show it to compare). */
   showDevice?: boolean
+  /** Picked at first: what it could do here before, or asks for; else Work on threads. */
+  first?: AccessPresetFields
   /** The level shown, when the caller keeps it (one per request, so switching devices keeps each one's pick). */
   fields?: AccessPresetFields
   onFields?: (fields: AccessPresetFields) => void
@@ -163,7 +146,7 @@ export function AllowPrompt({
   /** Under the level, above the answers (a phone on the Plus account: "Also allow on"). */
   children?: ReactNode
 }) {
-  const [own, setOwn] = useState<AccessPresetFields>(defaultLevel)
+  const [own, setOwn] = useState<AccessPresetFields>(() => first ?? { ...accessPreset('work').fields })
   const fields = held ?? own
   const setFields = onFields ?? setOwn
   const name = approval.name || 'This device'

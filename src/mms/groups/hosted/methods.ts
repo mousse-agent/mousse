@@ -2,7 +2,7 @@ import type { GroupCreateRequest, HostedGroupMethod } from '../../../shared/grou
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { SpacesTransportError, type HostedGroups } from './HostedGroups'
 
-const FIXED = new Set(['invalid_request', 'unavailable', 'unsupported', 'access_denied', 'not_found', 'storage_unavailable'])
+const FIXED = new Set(['invalid_request', 'unavailable', 'unsupported', 'access_denied', 'not_found', 'storage_unavailable', 'stale_generation'])
 const failure = (error: unknown) => {
   const code = error instanceof SpacesTransportError && FIXED.has(error.code) ? error.code : 'unavailable'
   return new DomainRpcError(code, 'Group request could not be completed')
@@ -22,6 +22,8 @@ export async function hostedCall(hosted: HostedGroups, method: HostedGroupMethod
         return await hosted.status((params as { operationId: string }).operationId)
       case 'groups.hosted.cancel':
         return await hosted.cancel((params as { operationId: string }).operationId)
+      case 'groups.hosted.sync':
+        return await hosted.sync()
       default:
         throw new SpacesTransportError('unsupported')
     }

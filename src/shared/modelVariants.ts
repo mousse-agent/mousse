@@ -57,6 +57,20 @@ export function lowestReasoningLevel(efforts: readonly string[] | undefined): st
   if (!efforts?.length) return undefined
   return REASONING_LEVELS.find((level) => efforts.includes(level)) ?? efforts.find((level) => level !== 'off')
 }
+
+/**
+ * The level a spoken turn runs at instead of `current` (the level it would run at: the saved one, else the model's
+ * default), so a spoken reply starts sooner: the lowest level the model offers. Undefined when the turn keeps
+ * `current`: it is already that low, thinking is off, or the model lists no levels. Never a level above `current`, and
+ * never Ultracode, which a person turns on themselves.
+ */
+export function spokenReasoningLevel(levels: readonly string[], current: string | undefined): string | undefined {
+  const lowest = lowestReasoningLevel(levels)
+  if (!lowest || lowest === 'ultracode' || current === 'off' || current === lowest) return undefined
+  const rank = (level: string): number => (REASONING_LEVELS as readonly string[]).indexOf(level)
+  if (current !== undefined && rank(current) !== -1 && rank(lowest) !== -1 && rank(current) < rank(lowest)) return undefined
+  return lowest
+}
 const SPEED_SUFFIXES = new Set(['fast', 'slow'])
 
 /** Legacy Antigravity advertises Gemini levels as distinct IDs, which must reach ACP intact. */
@@ -327,13 +341,6 @@ export function modelNewnessScore(text: string): number {
   const nums = [...text.matchAll(/\d+/g)].map((match) => Number(match[0]))
   if (nums.length === 0) return 0
   return nums.reduce((score, n, index) => score + n / 1000 ** index, 0)
-}
-
-/** Newest first by digit score (GPT 5.6 above GPT 5.5 / Opus 4.x). */
-export function compareModelsNewestFirst(a: string, b: string): number {
-  const byScore = modelNewnessScore(b) - modelNewnessScore(a)
-  if (byScore !== 0) return byScore
-  return b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' })
 }
 
 /**
@@ -681,27 +688,6 @@ function speedEndpoint(model: LlmModelOption, candidates: ParsedModelVariant[], 
     endpoints.find((variant) => !variant.effort) ?? endpoints[0]
   if (!target) return undefined
   return effort && !target.effort && target.availableEfforts?.includes(effort) ? applyEffortToModelId(target.id, effort) : target.id
-}
-
-/** Resolve a toggle only when the catalog lists both endpoint speeds for this context. */
-export function getModelFastToggle(
-  providerId: string,
-  modelId: string,
-  models: LlmModelOption[]
-): { active: boolean; targetModelId: string } | undefined {
-  const { baseId, effort: effortFromId } = parseThinkingSuffixFromModelId(modelId)
-  const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === baseId)
-  const family = findModelFamily(providerId, models, modelId)
-  if (!model || !family) return undefined
-
-  const current = parseModelVariant(model)
-  const variants = family.variants.filter((variant) => variant.context === current.context)
-  if (!variants.some((variant) => variant.speed === 'fast') ||
-      !variants.some((variant) => variant.speed !== 'fast')) return undefined
-
-  const active = current.speed === 'fast'
-  const target = speedEndpoint(model, variants.filter((variant) => (variant.speed === 'fast') !== active), effortFromId ?? current.effort)
-  return target ? { active, targetModelId: target } : undefined
 }
 
 /** Speeds slowest first; one the list does not know goes last. */

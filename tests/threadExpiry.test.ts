@@ -102,25 +102,6 @@ describe('thread expiry', () => {
     expect(mms.threads.lifecycleStore.get(child.id)?.state).toBe('trashed')
   }, 60_000)
 
-  it('finishes an expiry delete a crash cut short at the next start, instead of putting it back in Archived', async () => {
-    const thread = mms.threads.createThread('Cut short', undefined, undefined, { started: true, expiresAt: new Date(Date.now() + 3_600_000).toISOString() })
-    mms.threads.updateThreadMeta(thread.id, { expiresAt: new Date(Date.now() - 1000).toISOString() })
-    const deletes = (mms as unknown as { threadDeletes: { setIntent(id: string, intent: unknown): void; finishCutShort(): Promise<Array<{ taskId: string; outcome: string }>> } }).threadDeletes
-    // The state a crash leaves between the trash and the purge: the thread in the trash with its expiry intent.
-    deletes.setIntent(thread.id, { human: false, discard: false, at: new Date().toISOString(), expiry: true })
-    await mms.trashThread(thread.id)
-    expect(await deletes.finishCutShort()).toEqual([{ taskId: thread.id, outcome: 'purged' }])
-    expect(mms.threads.lifecycleStore.get(thread.id)?.state).toBe('purged')
-  }, 60_000)
-
-  it('gives the expiry purge authority only to a thread whose own expiry passed', async () => {
-    const thread = mms.threads.createThread('Kept', undefined, undefined, { started: true, expiresAt: new Date(Date.now() + 3_600_000).toISOString() })
-    await mms.trashThread(thread.id)
-    const preview = await mms.lifecycle.cleanup.preview(thread.id)
-    await expect(mms.lifecycle.purge({ taskId: thread.id, operationId: 'op-expiry-1', expectedGeneration: preview.generation, previewDigest: preview.digest, authorization: 'expiry' })).rejects.toThrow(/expiry has passed/)
-    expect(mms.threads.lifecycleStore.get(thread.id)?.state).toBe('trashed')
-  }, 60_000)
-
   it('checks the times it is given, and keeps a subagent with its root', async () => {
     const created = (await gui('threads.create', { name: 'Timed', expiresAt: new Date(Date.now() + 86_400_000).toISOString(), expiryStopsRun: true })) as { thread: { id: string; expiresAt?: string; expiryStopsRun?: true } }
     expect(created.thread.expiresAt).toBeDefined()

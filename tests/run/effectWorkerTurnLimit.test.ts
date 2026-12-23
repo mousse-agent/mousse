@@ -18,8 +18,9 @@ async function waitFor(check: () => boolean, label: string, timeoutMs = 5000): P
 }
 
 /**
- * The service starts at most `maxTurns` provider turns at once (a restart used to start every resumed turn together),
- * claims a person's new message ahead of the rest, and drops none.
+ * The start's backlog (turns enqueued before the worker started or just after it) starts at most `maxTurns` turns at
+ * once: a restart used to start every resumed turn together. Every later turn, and a person's message, starts at once.
+ * A person's new message is claimed ahead of the rest, and none is dropped.
  */
 describe('EffectWorker turn limit', () => {
   let profileHome: string | undefined
@@ -77,7 +78,7 @@ describe('EffectWorker turn limit', () => {
       const run = store.createRun({ threadId, source: 'gui', ...(requestedAt ? { requestedAt } : {}) })
       return outbox.enqueue({ threadId, runId: run.runId, kind: 'turn.start', payload: { threadId, runId: run.runId, source: 'gui' } })
     }
-    return { outbox, worker, started, release, send, running: () => running, peak: () => peak }
+    return { outbox, worker, store, started, release, send, running: () => running, peak: () => peak }
   }
 
   const resumed = (outbox: EffectOutbox, count: number) => {
@@ -101,32 +102,98 @@ describe('EffectWorker turn limit', () => {
     for (let n = 0; n < 18; n++) await waitFor(() => outboxStatus(outbox, `boot-${n}`) === 'succeeded', `boot-${n} settled`)
   })
 
-  it("a person's new message jumps the queue and starts at once, in the one turn kept for it", async () => {
-    const { outbox, worker, started, release, send, peak } = setup({ maxTurns: 4 })
+  it("a person's new messages jump the queue and start at once, while the resumed ones stay held", async () => {
+    const { outbox, worker, started, release, send } = setup({ maxTurns: 4 })
     resumed(outbox, 18)
     worker.start()
     await waitFor(() => started.length === 4, 'the first four')
     send('person')
     await waitFor(() => started.includes('person'), "the person's turn")
-    expect(started).toHaveLength(5)
-    // A second one waits for a free turn, then goes ahead of the resumed ones.
     send('person-2')
+    await waitFor(() => started.includes('person-2'), 'the second message, with five turns running')
     await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(started).not.toContain('person-2')
+    expect(started).toEqual(['boot-0', 'boot-1', 'boot-2', 'boot-3', 'person', 'person-2'])
+    // A resumed turn starts only once the running turns are back under the limit.
     release('boot-0')
-    await waitFor(() => started.includes('person-2'), 'the second message')
-    expect(started[5]).toBe('person-2')
-    expect(peak()).toBe(5)
+    release('person')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(started).toHaveLength(6)
+    release('person-2')
+    await waitFor(() => started.includes('boot-4'), 'the next resumed turn')
+    expect(started).toHaveLength(7)
   })
 
-  it('a subagent, a wake or a bot turn is not a person\'s message and waits its turn', async () => {
-    const { outbox, worker, started } = setup({ maxTurns: 1 })
+  it("with the backlog holding five or more long turns, a person's new and queued messages start at once", async () => {
+    // Long turns past the limit: turns parked on a question let more start, then the questions are answered.
+    const waiting = new Set<string>()
+    const questions = new EventEmitter()
+    const { outbox, worker, store, started, send } = setup({
+      maxTurns: 4,
+      personWaits: {
+        waiting: (threadId) => waiting.has(threadId),
+        subscribe: (onChange) => {
+          questions.on('pending', onChange)
+          return () => questions.off('pending', onChange)
+        }
+      }
+    })
+    for (let n = 0; n < 8; n++) outbox.enqueue({ threadId: `child-${n}`, kind: 'turn.start', payload: { threadId: `child-${n}`, source: 'delegation' } })
+    worker.start()
+    await waitFor(() => started.length === 4, 'the first four')
+    waiting.add('child-0').add('child-1')
+    questions.emit('pending')
+    await waitFor(() => started.length === 6, 'two more beside the two waiting on a person')
+    waiting.clear()
+    questions.emit('pending')
+    expect(worker.activeTurns()).toBe(6)
+
+    send('person')
+    await waitFor(() => started.includes('person'), "the person's new message")
+    // A message the person queued earlier: its run was requested then, its turn.start is enqueued when the queue drains.
+    const queuedRun = store.createRun({ threadId: 'queued', source: 'gui' })
+    const queueItemId = 'queue-item-1'
+    outbox.enqueue({
+      threadId: 'queued',
+      runId: queuedRun.runId,
+      kind: 'turn.start',
+      payload: { threadId: 'queued', runId: queuedRun.runId, source: 'gui', queueItemId, claimOwnerToken: 'token' }
+    })
+    await waitFor(() => started.includes('queued'), "the person's queued message")
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // The background turns still waiting stay held.
+    expect(started.filter((threadId) => threadId.startsWith('child-'))).toHaveLength(6)
+  })
+
+  it('after the start, subagents, wakes, bot turns and a person\'s messages start at once however many turns run', async () => {
+    // No startup window: only what was enqueued before the worker started is the backlog.
+    const { outbox, worker, started, send } = setup({ maxTurns: 4, startupMs: 0 })
+    resumed(outbox, 8)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    worker.start()
+    await waitFor(() => started.length === 4, 'the first four of the backlog')
+    for (let n = 0; n < 3; n++) outbox.enqueue({ threadId: `child-${n}`, kind: 'turn.start', payload: { threadId: `child-${n}`, source: 'delegation' } })
+    outbox.enqueue({ threadId: 'wake', kind: 'turn.start', payload: { kind: 'wake', threadId: 'wake' } })
+    outbox.enqueue({ threadId: 'bot', kind: 'turn.start', payload: { kind: 'bot', threadId: 'bot' } })
+    send('person')
+    const later = ['child-0', 'child-1', 'child-2', 'wake', 'bot', 'person']
+    await waitFor(() => later.every((threadId) => started.includes(threadId)), 'every later turn, with ten running')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(started.filter((threadId) => threadId.startsWith('boot-'))).toEqual(['boot-0', 'boot-1', 'boot-2', 'boot-3'])
+  })
+
+  it("in the start's backlog, a subagent, a wake, an agent's message, a settle notice or a goal turn is not a person's message and waits its turn", async () => {
+    const { outbox, worker, store, started } = setup({ maxTurns: 1 })
     resumed(outbox, 1)
     worker.start()
     await waitFor(() => started.length === 1, 'the first')
     outbox.enqueue({ threadId: 'child', kind: 'turn.start', payload: { threadId: 'child', source: 'delegation' } })
     outbox.enqueue({ threadId: 'wake', kind: 'turn.start', payload: { kind: 'wake', threadId: 'wake' } })
     outbox.enqueue({ threadId: 'agent', kind: 'turn.start', payload: { threadId: 'agent', source: 'gui', agent: { threadId: 'x' } } })
+    // Turns Mousse starts on its own: a settle notice for a parent and a goal's next turn.
+    for (const source of ['thread-notice', 'goal']) {
+      const run = store.createRun({ threadId: source, source })
+      outbox.enqueue({ threadId: source, runId: run.runId, kind: 'turn.start', payload: { threadId: source, runId: run.runId, source } })
+    }
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(started).toEqual(['boot-0'])
   })

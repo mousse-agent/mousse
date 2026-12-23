@@ -365,4 +365,42 @@ describe('reading hello.front', () => {
         ?.addrs
     ).toEqual(['0.0.0.0'])
   })
+
+  it('forwards EHOSTUNREACH link health and clears on recovery or close', async () => {
+    const server = await helperFront()
+    closing.push(() => server.server.close())
+    const updates: Array<Array<{ link: string; code: string }>> = []
+    let sendStatus: ((status: { link: string; ok: boolean; code?: string }) => void) | undefined
+    const mdns: FrontMdns = { advertise: () => undefined, browse: async () => [], close: () => undefined }
+    const lan = new LanFront({
+      log: () => undefined,
+      makeMdns: (cb) => {
+        sendStatus = cb
+        return mdns
+      },
+      onLanHealth: (links) => updates.push(links)
+    })
+    closing.push(() => lan.close())
+    const helper = new Helper()
+    await lan.attach(helper, {
+      port: server.port,
+      token: TOKEN,
+      listenPort: await freePort(),
+      fixed: false,
+      addrs: ['127.0.0.1'],
+      mdns: { name: 'mousse-abcdefghijkl', port: 4000 }
+    })
+    helper.emit({ ev: 'front.mdns', name: 'mousse-abcdefghijkl', port: lan.listenPort()! })
+    sendStatus?.({ link: 'en1', ok: false, code: 'EHOSTUNREACH' })
+    sendStatus?.({ link: 'en1', ok: false, code: 'EHOSTUNREACH' })
+    sendStatus?.({ link: 'en1', ok: true })
+    sendStatus?.({ link: 'en1', ok: false, code: 'EHOSTUNREACH' })
+    lan.close()
+    expect(updates).toEqual([
+      [{ link: 'en1', code: 'EHOSTUNREACH' }],
+      [],
+      [{ link: 'en1', code: 'EHOSTUNREACH' }],
+      []
+    ])
+  })
 })

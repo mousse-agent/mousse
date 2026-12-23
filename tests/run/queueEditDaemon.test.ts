@@ -10,7 +10,6 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { AGENT_MESSAGE_PREFIX, agentMessageText, TURN_TOKEN_KEY } from '../../src/mms/run/mcp/appTools'
@@ -166,7 +165,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const other = thread('Other work')
     const events = (threadId: string, type: string) => d.engine.listEvents(threadId).filter((event) => event.type === type)
     const messages = (threadId: string): ChatMessage[] => d.orch.getOrCreateSession(threadId).messages
-    const queue = (threadId: string): QueuedMessage[] => readDurableQueue(d.store, threadId)
+    const queue = (threadId: string): QueuedMessage[] => d.engine.queue.list(threadId)
     return {
       d, adapter, credentials, server, project, parent, other, thread, events, messages, queue,
       attach: async () => { await server.start(); d.orch.setMcpAttachment(server) },
@@ -220,7 +219,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
   })
 
   describe('receipts', () => {
-    it('survive a daemon restart: a finished command replays its result, and one a crash cut short is finished from its journal entry alone', async () => {
+    it('survive a daemon restart: a finished command replays its result, and one that failed changed nothing and runs when sent again', async () => {
       const w = world(async () => 'ok')
       const actor = { kind: 'agent' as const, threadId: w.parent.id, runId: 'run:caller', toolCallId: 'mcp:t1' }
       const a = w.typed(w.other.id, 'typed a')
@@ -228,25 +227,24 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const command = (host: ReturnType<typeof w.d.orch.mcpToolHost>, key: string, content: string, itemId: string) =>
         host.queueCommand!(w.other.id, { op: 'edit', itemId, content, expectedRevision: host.queueSnapshot!(w.other.id).revision }, { clientRequestId: key, actor })
       const first = command(w.d.orch.mcpToolHost(), 'queue_edit:caller:1', 'a, rewritten', a.id)
-      expect(first).toMatchObject({ outcome: 'edited', itemId: a.id, replayed: false, effectsSettled: true })
+      expect(first).toMatchObject({ outcome: 'edited', itemId: a.id, replayed: false })
 
-      // The daemon dies after the journal entry of a second command and before the queue file changed.
-      const save = vi.spyOn(w.d.store, 'saveMessageQueue').mockImplementationOnce(() => { throw new Error('the daemon died here') })
+      // A second command fails inside its transaction (its audit event cannot be written): nothing of it is kept.
+      const audit = vi.spyOn(w.d.engine.store, 'appendEvent').mockImplementationOnce(() => { throw new Error('the daemon died here') })
       expect(() => command(w.d.orch.mcpToolHost(), 'queue_edit:caller:2', 'b, rewritten', b.id)).toThrow(/died here/)
-      save.mockRestore()
+      audit.mockRestore()
       expect(w.queue(w.other.id).find((item) => item.id === b.id)?.content).toBe('typed b')
-      expect(w.d.engine.store.db.statement("SELECT status FROM queue_commands WHERE command_key = 'queue_edit:caller:2'").get()).toEqual({ status: 'pending' })
+      expect(w.d.engine.store.getReceipt('queue-command:queue_edit:caller:2')).toBeNull()
       await w.d.crash()
 
       const d2 = phase6Daemon(home!, [w.adapter])
       stops.push(async () => { await d2.stop() })
-      d2.orch.recoverQueueCommandsOnBoot()
-      // Finished by the boot, from the entry alone: the edit is in the file, with who made it and the limit it carries.
-      const recovered = readDurableQueue(d2.store, w.other.id).find((item) => item.id === b.id)!
+      // Sent again after the restart, it runs: the edit is in the queue, with who made it and the limit it carries.
+      expect(command(d2.orch.mcpToolHost(), 'queue_edit:caller:2', 'b, rewritten', b.id)).toMatchObject({ outcome: 'edited', itemId: b.id, replayed: false })
+      const recovered = d2.engine.queue.list(w.other.id).find((item) => item.id === b.id)!
       expect(recovered).toMatchObject({ content: agentMessageText(w.parent.id, 'Parent', 'b, rewritten'), origin: { kind: 'agent', threadId: w.parent.id, title: 'Parent' }, permissionMode: 'ask' })
       // The edit's origin says where the agent's words are, so the chat shows them without the label.
       expect(agentMessageWords(recovered.content, recovered.origin)).toBe('b, rewritten')
-      expect(d2.engine.store.db.statement("SELECT status FROM queue_commands WHERE command_key = 'queue_edit:caller:2'").get()).toEqual({ status: 'applied' })
 
       // The retries, with other arguments, return what the commands did; neither changes the queue again.
       const host2 = d2.orch.mcpToolHost()
@@ -255,7 +253,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       // The same key with other fields is a mistake, not a retry: nothing is replayed and nothing changes.
       expect(() => command(host2, 'queue_edit:caller:1', 'something else entirely', a.id)).toThrow(expect.objectContaining({ code: 'request_conflict' }))
       expect(() => command(host2, 'queue_edit:caller:1', 'a, rewritten', b.id)).toThrow(expect.objectContaining({ code: 'request_conflict' }))
-      expect(readDurableQueue(d2.store, w.other.id).map((item) => item.content)).toEqual([
+      expect(d2.engine.queue.list(w.other.id).map((item) => item.content)).toEqual([
         agentMessageText(w.parent.id, 'Parent', 'a, rewritten'),
         agentMessageText(w.parent.id, 'Parent', 'b, rewritten')
       ])
@@ -374,10 +372,6 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.events(fullTarget.id, 'agent.action')).toEqual([])
       // The accepted one is steering, bound to the run it was checked against, and its text reached that run.
       expect(w.queue(askTarget.id)).toEqual([expect.objectContaining({ id: ids.typedAsk, state: 'steering', intent: 'steer', steerRunId: askRun.runId })])
-      const ctl = w.adapter.controls.get(askRun.runId)!
-      const drained = ctl.drainSteerEntry?.()
-      expect(drained?.text).toBe('typed for the ask run')
-      expect(w.d.orch.getOrCreateSession(askTarget.id).drainedExternalSteerIds.has(ids.typedAsk)).toBe(true)
       // The person's own promotion of the agent-written message is held to the same limit.
       expect(() => w.d.orch.promoteQueueItemToSteer(fullTarget.id, ids.agentWritten)).toThrow(expect.objectContaining({ code: 'ceiling_exceeded', details: expect.objectContaining({ callerMode: 'ask', targetMode: 'full' }) }))
       r.release.resolve()
@@ -474,14 +468,12 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.promote)).toBe('ok')
       const session = w.d.orch.getOrCreateSession(w.other.id)
-      // The entry carries what the message was, for the case the item is gone when the turn ends.
-      expect(session.activeTurn!.pendingSteer).toEqual([expect.objectContaining({ itemId: ids.item, mode: 'build', images: [image], byAgent: true })])
-      const entry = session.activeTurn!.pendingSteer[0]
-      const settle = (w.d.orch as unknown as { settleUnreadItems(session: unknown, entries: unknown[], mode: string): void }).settleUnreadItems
-      // An acknowledgement dropped the item while its drain was out: the entry queues it again.
-      w.d.orch.removeQueuedItem(w.other.id, ids.item)
-      settle.call(w.d.orch, session, [entry], 'agent')
-      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ content: 'tidy the cleanup', mode: 'build', images: [image], state: 'pending' })])
+      const runId = session.activeTurn!.runId!
+      // The row is the steer, bound to the run, with its own chat mode and images.
+      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ id: ids.item, intent: 'steer', state: 'steering', steerRunId: runId, mode: 'build', images: [image] })])
+      // The turn never reads it: it comes back as the message it was.
+      ;(w.d.orch as unknown as { returnRunSteers(session: unknown, runId: string): boolean }).returnRunSteers(session, runId)
+      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ id: ids.item, content: 'tidy the cleanup', mode: 'build', images: [image], state: 'pending', intent: 'normal' })])
       release.resolve()
     })
 

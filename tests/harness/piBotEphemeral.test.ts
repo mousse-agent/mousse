@@ -8,7 +8,7 @@
  *
  * Process lane: real Pi children.
  */
-import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
@@ -118,7 +118,7 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     expect(alive(b.spawned[0])).toBe(false)
 
     // The next turn of the same thread: a new process, the conversation so far in its prompt.
-    const second = harness(b.root, { cwd: b.scratch, runId: 'r2', attemptId: 'a2', prompt: 'And again', nativeHistory: 'user: Say hello\nassistant: hello' }, { bot: bot(b.root, b.scratch) })
+    const second = harness(b.root, { cwd: b.scratch, runId: 'r2', attemptId: 'a2', prompt: 'And again', priorHistory: 'user: Say hello\nassistant: hello' }, { bot: bot(b.root, b.scratch) })
     expect((await b.engine.startTurn(second.input, second.sink, second.ctl, second.host)).text).toBe('hello')
     expect(b.spawned).toHaveLength(2)
     expect(b.spawned[1]).not.toBe(b.spawned[0])
@@ -142,3 +142,19 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     expect(b.recorder.requests).toEqual([])
   }, 120_000)
 })
+
+it("leaves nothing of a Group turn in any file: Pi's session, its home or the turn's folders", async () => {
+  const s = await setup(cleanups, { baseEnv: PLANTED, onBotProcess: () => undefined, credentialKind: () => 'api_key' })
+  const root = realpathSync(s.project)
+  const scratch = join(root, '..', 'bot-scratch')
+  mkdirSync(scratch, { recursive: true })
+  writeFileSync(join(root, 'note.txt'), 'a note')
+  s.recorder.respond(script([{ text: 'canary-first', tool: { name: 'read', args: { path: join(root, 'note.txt') } } }, { text: 'canary-answer' }]))
+  const turn = harness(root, { cwd: scratch, prompt: 'canary-asked', unwritten: true }, { bot: bot(root, scratch) })
+  expect((await s.engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).text).toContain('canary-answer')
+  expect(s.recorder.requests).toHaveLength(2)
+  const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => { const path = join(dir, name); return statSync(path).isDirectory() ? files(path) : [path] })
+  const all = files(s.scratch)
+  expect(all.length).toBeGreaterThan(1)
+  expect(all.filter((path) => readFileSync(path).includes('canary-'))).toEqual([])
+}, 60_000)

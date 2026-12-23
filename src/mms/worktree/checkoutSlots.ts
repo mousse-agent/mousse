@@ -69,13 +69,14 @@ async function physicalDisk(path: string): Promise<string> {
 /**
  * The operating system shares the SQLite locks across profiles and processes. An unresolved device takes the
  * installation-wide lock exclusively because it may be any known device. Known devices share that lock and
- * take a slot of their own. Asynchronous waits let a stopped caller leave immediately.
+ * take a slot of their own. Asynchronous waits let a stopped caller leave immediately. A test run names a folder of its
+ * own (`MOUSSE_CHECKOUT_SLOTS_DIR`), so its checkouts and the installed app's never wait for each other.
  */
 export async function withCheckoutSlot<T>(path: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted()
   const disk = await untilAborted(physicalDisk(path), signal)
   const owner = createHash('sha256').update(homedir().toLowerCase()).digest('hex').slice(0, 16)
-  const directory = join(tmpdir(), 'mousse-checkout-slots-' + owner)
+  const directory = process.env.MOUSSE_CHECKOUT_SLOTS_DIR || join(tmpdir(), 'mousse-checkout-slots-' + owner)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const key = createHash('sha256').update(disk).digest('hex').slice(0, 16)
   const gate = sqliteFilePath(join(directory, 'devices.sqlite'))

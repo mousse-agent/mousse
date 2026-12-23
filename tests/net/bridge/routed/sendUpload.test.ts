@@ -27,7 +27,7 @@ import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { routedVersions, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { NetError, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
-import { routedOwner } from './routedFixture'
+import { routedOwner, testClock } from './routedFixture'
 import { pngData } from '../../../support/imageData'
 
 afterEach(async () => {
@@ -82,7 +82,8 @@ describe('a send that takes a long time', () => {
  * into its staging as the engine's host does, a chunk at a time. The link can be cut and brought back.
  */
 async function routedPair(options: { versions?: Record<string, number>; bulk?: boolean; staging?: Record<string, number>; bots?: boolean } = {}) {
-  const owner = await routedOwner({ staging: options.staging ?? {}, ...(options.bots ? { bots: {} } : {}) })
+  // Keep slow-link checkpoints independent of how long the test machine takes to write each chunk.
+  const owner = await routedOwner({ clock: testClock(), staging: options.staging ?? {}, ...(options.bots ? { bots: {} } : {}) })
   const { f, staging } = owner
   const node = 'nod_0123456789abcdefghjkmnpqrs' as NodeId
   let up = true
@@ -112,25 +113,17 @@ async function routedPair(options: { versions?: Record<string, number>; bulk?: b
             hooks.started?.()
             if (hooks.gate) await hooks.gate
             bulk.writes += 1
-            let held = offset
-            const write = staging!.beginWrite(f.callerNode, stage, offset, bytes.length, undefined, {
-              held: (received) => {
-                held = received
-                opts.onHeld?.(received)
-              }
-            })
-            // The link goes, or the caller gives up, after `at` bytes were sent: the owner has written and saved what it
-            // got by then (the bytes past its last save it drops), as the bulk lane's owner would before the stream ends.
-            const ended = async (at: number, error: NetError): Promise<never> => {
-              const save = 256 * 1024
-              await vi.waitFor(() => expect(held).toBeGreaterThanOrEqual(offset + at - ((offset + at) % save)))
+            const write = staging!.beginWrite(f.callerNode, stage, offset, bytes.length, undefined, { held: opts.onHeld })
+            // Finish the writes that reached the owner before the link dropped.
+            const ended = async (error: NetError): Promise<never> => {
+              await write.drained!()
               throw error
             }
             try {
               for (let at = 0; at < bytes.length; at += 32 * 1024) {
                 hooks.chunk?.(at)
-                if (!up) await ended(at, new NetError('peer_offline'))
-                if (opts.signal?.aborted) await ended(at, new NetError('cancelled'))
+                if (!up) await ended(new NetError('peer_offline'))
+                if (opts.signal?.aborted) await ended(new NetError('cancelled'))
                 const part = Buffer.from(bytes.subarray(at, at + 32 * 1024))
                 if (hooks.corrupt && at === 0) {
                   part[0] = part[0]! ^ 1
@@ -175,7 +168,7 @@ describe('a message with images to a thread on another computer', () => {
     const { f, client, node, bulk, hooks, cut, bringBack, thread } = await routedPair()
     const t = thread()
     const send = vi.spyOn(f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    // The link goes after 12 parts (384 KiB) are written; the owner saved every 256 KiB.
+    // The link goes after 12 parts (384 KiB), before the first full batch. Only the first part is saved.
     let cutDone = false
     hooks.chunk = (at) => {
       if (!cutDone && at === 12 * 32 * 1024) {
@@ -187,7 +180,7 @@ describe('a message with images to a thread on another computer', () => {
     await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).resolves.toMatchObject({ runId: 'run-1' })
     expect(send).toHaveBeenCalledTimes(1)
     // Only what was written past the last save went twice.
-    expect(bulk.bytes).toBe(IMAGES_BYTES + (12 - 8) * 32 * 1024)
+    expect(bulk.bytes).toBe(IMAGES_BYTES + (12 - 1) * 32 * 1024)
   }, 120_000)
 
   it('sent again with the same request after it was accepted, is answered with the first receipt and sends nothing', async () => {

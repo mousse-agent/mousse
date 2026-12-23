@@ -105,9 +105,8 @@ export async function startQualificationDaemon(home: string, repoRoot: string, o
     const owner = await awaitQualification(() => {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error('Built qualification daemon exited before admission')
       try {
-        const runtime = JSON.parse(readFileSync(join(home, 'mms.runtime.json'), 'utf8'))
         const record = JSON.parse(readFileSync(join(home, 'mms.owner.json'), 'utf8'))
-        return runtime.pid === child.pid && record.pid === child.pid ? record : undefined
+        return record.pid === child.pid && record.endpoint ? record : undefined
       } catch { return undefined }
     }, Boolean, 40_000)
     rpc = new LocalMmsClient({ homeDir: home, endpoint: owner.endpoint, ownerToken: owner.token,

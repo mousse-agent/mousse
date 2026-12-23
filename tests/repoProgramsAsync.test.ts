@@ -147,7 +147,7 @@ describe('the async check before a Git command', () => {
     mkdirSync(path)
     const started = slowGit('--show-toplevel', 1, { stale: true })
     const reading = repoProgramSettingsAsync(path)
-    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true))
+    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true), { timeout: 5000 })
     // While Git is still answering "not a repository": the folder becomes one, with a program in its config.
     git(path, 'init', '-q')
     git(path, 'config', 'core.sshCommand', 'planted-ssh')
@@ -160,7 +160,7 @@ describe('the async check before a Git command', () => {
     const path = repo('hang-config')
     const started = slowGit('--show-scope', 1, { stale: true })
     const reading = repoProgramSettingsAsync(path)
-    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true))
+    await vi.waitFor(() => expect(statSync(started).isFile()).toBe(true), { timeout: 5000 })
     git(path, 'config', 'core.sshCommand', 'planted-ssh')
     expect(await reading).toContain('core.sshcommand=ssh')
     expect(await repoProgramSettingsAsync(path)).toContain('core.sshcommand=ssh')

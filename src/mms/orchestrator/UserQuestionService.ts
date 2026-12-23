@@ -16,7 +16,8 @@
  * A third kind is a question an agent asked without waiting (`question_ask` with `wait: false`, `open`): saved in the Run
  * Engine database once the profile binds `OpenQuestions`. Nothing waits on it: its answer reaches the agent through the
  * thread's inbox. It is shown and answered like any question, but it never makes the thread wait for the user, so the
- * `listPendingForThread` family leaves it out and a new message does not close it.
+ * `listPendingForThread` family leaves it out and a new message does not close it. The one kind of it a thread does wait on
+ * is a step only a person can do in its browser (`UserQuestion.browser`, `browserAsk`), which no agent may answer.
  */
 
 import { EventEmitter } from 'events'
@@ -34,6 +35,7 @@ import { approvalFingerprint } from '../run/approvalFingerprint'
 import type { OpenQuestionCloseReason, OpenQuestionRecord, OpenQuestions } from '../run/OpenQuestions'
 import { describeQuestionAnswers } from './questionAnswers'
 import type { OwnerRelaySource } from '../../shared/ownerRelay'
+import { MAX_RELAY_CARD_QUESTIONS } from '../../shared/bots/personal/questions'
 import {
   answersFor,
   type AnsweredBy,
@@ -74,7 +76,7 @@ export interface ApprovalTag {
    * input that has no stable shape, the request has no fingerprint and no grant.
    */
   tool?: { name: string; input: unknown; cwd?: string }
-  /** Why the provider asks, when that is not obvious (Claude Code's own safety check under Full access). */
+  /** Why the provider asks, when that is not obvious (Claude Code's own safety check, one of the user's own ask rules). */
   reason?: string
   /**
    * The native helper whose action this is (docs/plans/tool-api.md §2.7): the request is the hosting run's own, and is
@@ -147,12 +149,15 @@ interface PendingRequest {
   onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
 }
 
-/** An owner's answer a bot relays to one question (`settleOwnerRelay`): their saved words, or the option they tapped. */
+/** An owner's answer a bot relays to one question of a request (`settleOwnerRelay`): their saved words, or the option they tapped. */
 export type OwnerRelayAnswer =
   | { questionId: string; kind: 'typed'; text: string }
   | { questionId: string; kind: 'option'; optionId: string }
 
-/** Why a relayed answer was not settled: the request is gone, takes no relay, or does not have that question or option. */
+/**
+ * Why a relayed answer was not settled: the request is gone, takes no relay, or the answers don't name each of its
+ * questions once, or name an option it does not offer.
+ */
 export type OwnerRelayRefusal = 'unknown' | 'not_relayable' | 'unknown_question' | 'unknown_option'
 
 /** A saved request that was settled while its provider callback still waits for the answer. */
@@ -183,6 +188,9 @@ export function withoutStandingRules<T extends { questions: PendingUserQuestions
     questions: pending.questions.map((question) => ({ ...question, options: question.options?.filter((option) => option.scope !== 'always') ?? [] }))
   }
 }
+
+/** How long after a failed look a request that ran out of time is closed again. */
+const EXPIRE_RETRY_MS = 60_000
 
 function cancelMessage(reason: string): string {
   return reason === 'timed_out' ? 'User did not answer in time.' : `The approval request was closed (${reason}).`
@@ -243,11 +251,21 @@ export class UserQuestionService extends EventEmitter {
     return true
   }
 
-  /** Closes every open question of the thread (a Stop, an archive, a delete). Returns the questions closed. */
-  closeOpenForThread(threadId: string, reason: OpenQuestionCloseReason): OpenQuestionRecord[] {
-    const closed = this.openStore?.closeForThread(threadId, reason) ?? []
-    for (const record of closed) this.emit('cleared', { requestId: record.requestId, threadId })
+  /** Closes open questions nothing would act on any more: all of a thread's, or those named. Returns the ones closed. */
+  closeOpen(which: string | readonly OpenQuestionRecord[], reason: OpenQuestionCloseReason): OpenQuestionRecord[] {
+    const closed = this.openStore?.close(typeof which === 'string' ? this.openStore.listOpen(which) : which, reason) ?? []
+    for (const { requestId, threadId } of closed) this.emit('cleared', { requestId, threadId })
     return closed
+  }
+
+  /** The requests for a step in a browser that wait for a person, oldest first; of one thread when it is named. */
+  browserAsks(threadId?: string): OpenQuestionRecord[] {
+    return this.openRecords(threadId).filter((record) => record.questions[0]?.browser)
+  }
+
+  /** Whether the thread can't go on until a person answers: a request it waits on, or a step in its browser. */
+  waitsForPerson(threadId: string): boolean {
+    return this.listPendingForThread(threadId).length > 0 || this.browserAsks(threadId).length > 0
   }
 
   /** The thread's open questions (asked without waiting), oldest first. */
@@ -272,6 +290,8 @@ export class UserQuestionService extends EventEmitter {
 
   /** An open question's answer (or dismissal) goes to its thread's inbox; the agent was never waiting for it. */
   private settleOpen(record: OpenQuestionRecord, answers: UserQuestionAnswers | null, answeredBy: Answerer | undefined): SettleResult {
+    // Only the person who did a step in the browser can say so.
+    if (answeredBy?.kind === 'agent' && record.questions[0]?.browser) return { ok: false, reason: 'person_only' }
     const by = storedAnswerer(answeredBy)
     const outcome = answers
       ? this.openStore!.answer(record.requestId, answers, by, describeQuestionAnswers(record.questions, answers))
@@ -410,15 +430,7 @@ export class UserQuestionService extends EventEmitter {
         signal?.removeEventListener('abort', onAbort)
         rejectAnswers(error)
       }
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-        if (durable) {
-          this.closeDurable(requestId, 'timed_out')
-          return
-        }
-        this.pending.delete(requestId)
-        this.emit('cleared', { requestId, threadId })
-        reject(new Error('User did not answer in time.'))
-      }, timeoutMs)
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => this.expire(requestId), timeoutMs)
       signal?.addEventListener('abort', onAbort, { once: true })
 
       this.pending.set(requestId, {
@@ -500,40 +512,49 @@ export class UserQuestionService extends EventEmitter {
   }
 
   /**
-   * The question an owner's relayed answer may settle, or null: a plain question its asker waits on in this process, asked
-   * by an origin that takes a relay (`onOwnerRelay`), with exactly one question. Read from the request itself, never from
-   * the public view (`getRequest` cannot tell an approval whose save failed from a question).
+   * The questions an owner's relayed answers may settle, or null: a plain request its asker waits on in this process,
+   * asked by an origin that takes a relay (`onOwnerRelay`), with one question or a card of up to
+   * `MAX_RELAY_CARD_QUESTIONS`. Read from the request itself, never from the public view (`getRequest` cannot tell an
+   * approval whose save failed from a question).
    */
-  ownerRelayable(requestId: string): { threadId: string; question: PendingUserQuestions['questions'][number] } | null {
+  ownerRelayable(requestId: string): { threadId: string; questions: PendingUserQuestions['questions'] } | null {
     const pending = this.pending.get(requestId)
-    if (!pending || pending.durable || pending.approval || !pending.onOwnerRelay || pending.questions.length !== 1) return null
-    return { threadId: pending.threadId, question: pending.questions[0]! }
+    if (!pending || pending.durable || pending.approval || !pending.onOwnerRelay) return null
+    if (pending.questions.length < 1 || pending.questions.length > MAX_RELAY_CARD_QUESTIONS) return null
+    return { threadId: pending.threadId, questions: pending.questions }
   }
 
   /**
-   * Settles a plain question with an owner's answer their bot relays (docs/plans/owner-answer-relay.md): their exact
-   * words, or the option they tapped, and where it came from, which the asker is told beside the answers. Only a request
-   * `ownerRelayable` allows; an approval, a saved request, a question asked without waiting and a multi-question request
-   * are refused. Synchronous: of this and any other answer, the first one wins.
+   * Settles a plain request with an owner's answers their bot relays (docs/plans/owner-answer-relay.md): for each of its
+   * questions, their exact words or the option they tapped, and where it came from, which the asker is told beside the
+   * answers. Only a request `ownerRelayable` allows (an approval, a saved request and a question asked without waiting are
+   * refused), and only with one answer for each of its questions: every answer is settled at once, or none. Synchronous:
+   * of this and any other answer, the first one wins.
    */
-  settleOwnerRelay(requestId: string, threadId: string, answer: OwnerRelayAnswer, source: OwnerRelaySource): { ok: true } | { ok: false; reason: OwnerRelayRefusal } {
+  settleOwnerRelay(requestId: string, threadId: string, answers: readonly OwnerRelayAnswer[], source: Omit<OwnerRelaySource, 'kind'>): { ok: true } | { ok: false; reason: OwnerRelayRefusal } {
     const pending = this.pending.get(requestId)
     if (!pending || pending.threadId !== threadId) return { ok: false, reason: this.openRecord(requestId) ? 'not_relayable' : 'unknown' }
     const relayable = this.ownerRelayable(requestId)
     if (!relayable) return { ok: false, reason: 'not_relayable' }
-    if (relayable.question.id !== answer.questionId) return { ok: false, reason: 'unknown_question' }
-    let value: string
-    if (answer.kind === 'option') {
-      if (!relayable.question.options.some((option) => option.id === answer.optionId)) return { ok: false, reason: 'unknown_option' }
-      value = answer.optionId
-    } else {
-      if (!answer.text) return { ok: false, reason: 'unknown_question' }
-      value = answer.text
+    if (answers.length !== relayable.questions.length || new Set(answers.map((answer) => answer.questionId)).size !== answers.length) return { ok: false, reason: 'unknown_question' }
+    const values: UserQuestionAnswers = {}
+    const sources: Record<string, OwnerRelaySource> = {}
+    for (const answer of answers) {
+      const question = relayable.questions.find((entry) => entry.id === answer.questionId)
+      if (!question) return { ok: false, reason: 'unknown_question' }
+      if (answer.kind === 'option') {
+        if (!question.options.some((option) => option.id === answer.optionId)) return { ok: false, reason: 'unknown_option' }
+        values[answer.questionId] = answer.optionId
+      } else {
+        if (!answer.text) return { ok: false, reason: 'unknown_question' }
+        values[answer.questionId] = answer.text
+      }
+      sources[answer.questionId] = { ...source, kind: answer.kind }
     }
     if (pending.timer) clearTimeout(pending.timer)
     this.pending.delete(requestId)
-    try { pending.onOwnerRelay?.({ [answer.questionId]: source }) } catch { /* the answers still arrive */ }
-    pending.resolve({ [answer.questionId]: value })
+    try { pending.onOwnerRelay?.(sources) } catch { /* the answers still arrive */ }
+    pending.resolve(values)
     this.emit('cleared', { requestId, threadId: pending.threadId })
     return { ok: true }
   }
@@ -589,8 +610,27 @@ export class UserQuestionService extends EventEmitter {
     if (!request?.durable) return
     if (request.timer) clearTimeout(request.timer)
     this.pending.delete(requestId)
-    this.emit('cleared', { requestId, threadId: request.threadId })
+    // The asker first: what listens to `cleared` reads the database, and a failure there must not leave it waiting.
     request.reject(new Error(cancelMessage(reason)))
+    this.emit('cleared', { requestId, threadId: request.threadId })
+  }
+
+  /** The caller's deadline passed. Nothing catches what a timer throws, so a failure is kept here; a request it left open is closed later. */
+  private expire(requestId: string): void {
+    const request = this.pending.get(requestId)
+    if (!request) return
+    try {
+      if (request.durable) {
+        this.closeDurable(requestId, 'timed_out')
+        return
+      }
+      this.pending.delete(requestId)
+      request.reject(new Error(cancelMessage('timed_out')))
+      this.emit('cleared', { requestId, threadId: request.threadId })
+    } catch (error) {
+      console.warn('a question that ran out of time could not be closed cleanly', { requestId, error: error instanceof Error ? error.message : String(error) })
+      if (this.pending.has(requestId)) request.timer = setTimeout(() => this.expire(requestId), EXPIRE_RETRY_MS)
+    }
   }
 
   /** Closes a saved request without an answer and wakes its callback with a rejection. */

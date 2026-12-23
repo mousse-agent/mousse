@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 import { acpDriver } from '../../src/mms/harness/drivers/acp'
+import { antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
 import type { Harness } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
@@ -57,5 +58,29 @@ describe('tool result images for an ACP agent', () => {
     await silent.instances.recheck('acp:fake')
     expect(silent.catalog.toolImages('acp:fake', 'm')).toBe(false)
     expect(silent.catalog.promptImages('acp:fake', 'm')).toBe(false)
+  })
+})
+
+describe('tool result images for Antigravity', () => {
+  it('are enabled only for verified gemini-helium and stay off for unverified models', () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-agy-images-'))
+    homes.push(home)
+    const driver = antigravityDriver({ builtIn: () => ({
+      useAgyFinder: () => undefined,
+      setLiveHost: () => undefined,
+      configured: () => true,
+      configuredProvider: () => undefined,
+      llmProvider: () => undefined,
+      models: () => [{ id: 'gemini-helium', label: 'Gemini Helium' }, { id: 'gemini-4-neon', label: 'Gemini 4 Neon' }],
+      modelsRefreshedAt: () => undefined,
+      stop: () => undefined
+    } as never) })
+    let stored: unknown = { antigravity: { driver: 'antigravity', enabled: true, config: {} } }
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const harness = testHarness({ drivers: [driver], instances, profileHome: home })
+    harnesses.push(harness)
+    expect(harness.catalog.toolImages('antigravity', 'gemini-helium')).toBe(true)
+    expect(harness.catalog.toolImages('antigravity', 'gemini-4-neon')).toBe(false)
+    expect(harness.catalog.toolImages('antigravity', 'unknown-model')).toBe(false)
   })
 })

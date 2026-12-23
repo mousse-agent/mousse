@@ -1,11 +1,11 @@
 import { acquireRepositoryLease } from '../git/RepositoryLease'
+import { changeFolder, refuseWhileAgentWorks } from '../git/agentFolders'
 import { gitCancellationScope } from '../git/runGitProcess'
 import { resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/RepositoryIdentity'
 import { hiddenStoreIdentity, inHiddenStore, type HiddenStore } from '../git/hiddenStore'
 import { threadSnapshotStoreAsync } from '../workspace/SnapshotWorkspace'
 import {
-  getExecutionLeasePath,
-  readLeaseOwner,
+  holdsExecutionLease,
   releaseExecutionLeaseHandle,
   waitAcquireExecutionLease,
   type ThreadLeaseHandle
@@ -16,15 +16,14 @@ import { forgetRepositoryFacts } from '../git/repositoryFacts'
 
 const mutationContext = new AsyncLocalStorage<Set<string>>()
 
-/** Whether the current async operation already holds this repository's mutation lease. */
-export function holdsRepositoryMutation(key: string): boolean {
-  return mutationContext.getStore()?.has(key) ?? false
+/** Whether the current async operation already holds this repository's mutation lease; without a key, any repository's. */
+export function holdsRepositoryMutation(key?: string): boolean {
+  const held = mutationContext.getStore()
+  return key === undefined ? held !== undefined : held?.has(key) ?? false
 }
 
 export function assertHeldThreadLease(threadDirectory: string, lease: ThreadLeaseHandle): void {
-  if (resolve(lease.threadDir) !== resolve(threadDirectory) ||
-      resolve(lease.lockPath) !== resolve(getExecutionLeasePath(threadDirectory)) ||
-      lease.owner.pid !== process.pid || readLeaseOwner(lease.lockPath)?.token !== lease.owner.token) {
+  if (!holdsExecutionLease(threadDirectory, lease)) {
     throw new Error('The supplied execution lease does not own this task.')
   }
 }
@@ -42,14 +41,16 @@ function inCallOrder<T>(key: string, step: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Enforces the global lock order: thread execution lease, then repository lease. A folder whose snapshots live in a
+ * Enforces the global lock order: thread execution lease, then repository lease. A `source` of `{ change }` is a change
+ * a person asked for: it also takes its folder between the two, and is refused while an agent works there, at once and
+ * again under the thread's lease (`agentFolders.ts`). A folder whose snapshots live in a
  * hidden store is locked by the store, so the threads that share the folder take turns; the operation then runs with
  * Git going through the store.
  */
 export async function withGitMutationLocks<T>(
   threadDirectory: string,
   repositoryPath: string,
-  source: string,
+  source: string | { change: string },
   operation: (repository: RepositoryIdentity) => Promise<T> | T,
   signal?: AbortSignal,
   heldThreadLease?: ThreadLeaseHandle,
@@ -63,6 +64,8 @@ export async function withGitMutationLocks<T>(
   repositoryWaitMs?: number
 ): Promise<T> {
   if (heldThreadLease) assertHeldThreadLease(threadDirectory, heldThreadLease)
+  const change = typeof source === 'string' ? undefined : source.change
+  if (change) await refuseWhileAgentWorks(repositoryPath)
   const heldRepositories = mutationContext.getStore()
   const start = async (): Promise<{ store: HiddenStore | undefined; repository: RepositoryIdentity; threadLease: Promise<ThreadLeaseHandle> }> => {
     // The thread's own store, read from its record: the same folder may also be a person's repository now.
@@ -70,13 +73,13 @@ export async function withGitMutationLocks<T>(
     const repository = store ? hiddenStoreIdentity(store) : await resolveRepositoryIdentityAsync(repositoryPath, { requireMutationCapability: true })
     if (heldRepositories?.has(repository.key)) throw new Error('Nested repository mutation is not allowed; finish the owning operation first.')
     // Its first attempt runs now, so a free lease goes to the first caller.
-    return { store, repository, threadLease: heldThreadLease ? Promise.resolve(heldThreadLease) : waitAcquireExecutionLease(threadDirectory, { source, signal }) }
+    return { store, repository, threadLease: heldThreadLease ? Promise.resolve(heldThreadLease) : waitAcquireExecutionLease(threadDirectory, { source: change ?? source as string, signal }) }
   }
   // Callers for one thread start waiting for its lease in the order they called, as when the repository was found synchronously.
   const started = heldThreadLease ? await start() : await inCallOrder(resolve(threadDirectory), start)
   const { store, repository } = started
   const threadLease = await started.threadLease
-  try {
+  const run = async (): Promise<T> => {
     const repositoryLease = await acquireRepositoryLease(repository, { signal, maxWaitMs: repositoryWaitMs })
     // What the turn read of its folder before this lease is read again under it: HEAD may have moved while it waited.
     forgetRepositoryFacts()
@@ -90,12 +93,15 @@ export async function withGitMutationLocks<T>(
       const survivors = scope?.survivorsGone()
       // Processes a stopped command left keep the repository locked until they are gone, however long; never released early.
       if (survivors) {
-        // Said in the lease file, so whoever waits is told what keeps it held.
+        // Whoever waits is told what keeps it held.
         repositoryLease.retainFor(scope!.survivorPids())
         void survivors.then(() => repositoryLease.release())
       }
       else repositoryLease.release()
     }
+  }
+  try {
+    return await (change ? changeFolder(repositoryPath, run) : run())
   } finally {
     if (!heldThreadLease) releaseExecutionLeaseHandle(threadLease)
   }

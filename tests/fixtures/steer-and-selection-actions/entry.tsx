@@ -16,7 +16,7 @@ const messages: ChatMessage[] = [
   { id: 'a1', role: 'assistant', content: 'Looking at the failing step first.', timestamp: at(1), turnId: 't1' },
   { id: 's1', role: 'user', content: 'use pnpm, not npm', timestamp: at(2), turnId: 't1', steered: true },
   { id: 's2', role: 'user', content: LONG, timestamp: at(3), turnId: 't1', steered: true },
-  { id: 's3', role: 'user', content: 'The cache key changed yesterday.', timestamp: at(4), turnId: 't1', steered: true, origin: { kind: 'agent', threadId: 'helper', runId: 'run:helper', hops: 1, title: 'Helper' } },
+  { id: 's3', role: 'user', content: 'The cache key changed yesterday.', timestamp: at(4), turnId: 't1', steered: true },
   { id: 'a2', role: 'assistant', content: 'Switched to pnpm and regenerated the lockfile.', timestamp: at(5), turnId: 't1' },
 ] as ChatMessage[]
 
@@ -59,7 +59,7 @@ function Chat() {
   /** Narrows the chat pane, as a split view or a small window would. */
   narrow: (width: number) => flushSync(() => setPaneWidth(`${width}px`)),
   /** Every steer's actions, once Repeat this is among them (the menu shows once the turn's history has arrived). */
-  repeatReady: () => document.querySelectorAll('[data-steered-id] .chat-message-toolbar button[aria-label="Message actions"]').length === 2,
+  repeatReady: () => document.querySelectorAll('[data-steered-id] .chat-message-toolbar button[aria-label="Message actions"]').length === 3,
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   /** Each steered message: its row, its message, its bubble and its actions. */
   steers: () => [...document.querySelectorAll('[data-steered-id]')].map((item) => ({

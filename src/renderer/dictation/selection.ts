@@ -1,9 +1,11 @@
-import { findLocalSttModel, isSttModelId, providerSupportsStt, type DictationSelection, type LocalSttModel, type ProviderSttModel } from '../../shared/dictation'
+import { findLocalSttModel, type DictationSelection, type LocalSttModel } from '../../shared/dictation'
+import { onlineVoiceAbility } from '../../shared/voiceModels'
 import { profilePreferenceKey } from '../lib/profilePreferences'
+import type { SpeechProviderModel } from '../speechModels/SpeechModelPicker'
 
 const PREFERENCE_NAME = 'dictationModel'
 
-export function providerSelection(model: ProviderSttModel): DictationSelection {
+export function providerSelection(model: SpeechProviderModel): DictationSelection {
   return {
     source: 'provider',
     providerId: model.providerId,
@@ -28,7 +30,7 @@ export function parseDictationSelection(value: unknown): DictationSelection | nu
   if (record.source === 'provider') {
     const { providerId, modelId, label } = record
     if (typeof providerId !== 'string' || typeof modelId !== 'string' || !providerId || !modelId) return null
-    if (!providerSupportsStt(providerId) || !isSttModelId(modelId)) return null
+    if (!onlineVoiceAbility(providerId, modelId).listen) return null
     return { source: 'provider', providerId, modelId, label: typeof label === 'string' && label ? label : modelId }
   }
   return null

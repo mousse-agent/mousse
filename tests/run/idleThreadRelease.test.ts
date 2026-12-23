@@ -16,9 +16,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { readOffers } from '../support/deliveryControl'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -53,20 +53,14 @@ class HoldingAdapter implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     let aborted = false
-    const take = (): void => {
-      if (!this.takeSteers || aborted) return
-      const entry = ctl.drainSteerEntry ? ctl.drainSteerEntry() : undefined
-      const text = entry ? entry.text : ctl.drainSteer()
-      if (!text) return
-      this.steers.push(text)
-      ctl.steerTaken?.(entry?.token)
-      sink.steerAccepted(text)
-    }
+    const unregister = readOffers(ctl, (batch) => {
+      if (!this.takeSteers || aborted) return false
+      this.steers.push(batch.text)
+      return true
+    })
     if (this.holdPrompts.has(input.prompt)) {
       await new Promise<void>((resolve) => {
-        const timer = setInterval(take, 5)
         const done = (): void => {
-          clearInterval(timer)
           this.releases.delete(input.prompt)
           this.interrupts.delete(onInterrupt)
           resolve()
@@ -81,7 +75,8 @@ class HoldingAdapter implements ProviderAdapter {
         else input.signal.addEventListener('abort', onInterrupt, { once: true })
       })
     }
-    take()
+    if (!aborted) await ctl.delivery.atBoundary()
+    unregister()
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
@@ -151,7 +146,7 @@ describe('idle threads are released from memory and reload exactly as they were'
     }
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
-    const queue = () => readDurableQueue(d.store, thread.id)
+    const queue = () => d.engine.queue.list(thread.id)
     const pending = () => d.orch.listQueue(thread.id).map((item) => item.content)
     const loaded = () => d.orch.hasSession(thread.id)
     const hold = () => d.orch.releaseHoldReason(thread.id)
@@ -323,7 +318,6 @@ describe('idle threads are released from memory and reload exactly as they were'
       ['drainAfterSettle', () => { session.drainAfterSettle = true; return () => { session.drainAfterSettle = false } }],
       ['abortRequested', () => { session.abortRequested = true; return () => { session.abortRequested = false } }],
       ['stopping', () => { session.stopping = true; return () => { session.stopping = false } }],
-      ['sentAfterStop', () => { session.sentAfterStop.push('x'); return () => { session.sentAfterStop.length = 0 } }],
       ['setupStop', () => { session.setupStop = new AbortController(); return () => { session.setupStop = null } }],
       ['executionLease', () => { session.executionLease = {} as never; return () => { session.executionLease = null } }],
       ['failedConnectionRequest', () => { session.failedConnectionRequest = { content: 'retry' } as never; return () => { session.failedConnectionRequest = null } }],
@@ -332,8 +326,8 @@ describe('idle threads are released from memory and reload exactly as they were'
         return () => { session.messages.pop() }
       }],
       ['queue on disk', () => {
-        w.d.store.saveMessageQueue(w.thread.id, [{ id: 'q1', threadId: w.thread.id, content: 'queued', createdAt: new Date().toISOString(), state: 'pending', intent: 'normal' } as never])
-        return () => w.d.store.saveMessageQueue(w.thread.id, [])
+        w.d.engine.queue.mutate(w.thread.id, () => [{ id: 'q1', threadId: w.thread.id, content: 'queued', createdAt: new Date().toISOString(), state: 'pending', intent: 'normal' } as never])
+        return () => w.d.engine.queue.mutate(w.thread.id, () => [])
       }],
       ['compaction', () => { (orch.compactions as Map<string, unknown>).set(w.thread.id, new AbortController()); return () => { (orch.compactions as Map<string, unknown>).delete(w.thread.id) } }],
       ['title work', () => { (orch.titleWork as Map<string, unknown>).set(w.thread.id, Promise.resolve()); return () => { (orch.titleWork as Map<string, unknown>).delete(w.thread.id) } }],

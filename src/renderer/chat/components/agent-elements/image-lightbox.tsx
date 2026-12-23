@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { modalBackdrop } from "../../../lib/modalBackdrop";
 import { coverMotion } from "../../../lib/offscreenMotion";
 import { createPortal } from "react-dom";
 import {
@@ -30,7 +31,7 @@ export type LightboxImage = {
 export type ImageLightboxProps = {
   /** Whether the overlay is open. */
   open: boolean;
-  /** Close handler — wired to overlay click, X button, and Esc key. */
+  /** Close handler — wired to the X button and the Esc key; a click beside the image does nothing. */
   onClose: () => void;
   /** Full set of images for gallery navigation. */
   images: LightboxImage[];
@@ -80,18 +81,12 @@ export function ImageLightbox({
   }, [open, initialIndex]);
 
   const goToPrevious = useCallback(
-    (event?: React.MouseEvent) => {
-      event?.stopPropagation();
-      setCurrentIndex((prev) => Math.max(0, Math.min(prev, count - 1) - 1));
-    },
+    () => setCurrentIndex((prev) => Math.max(0, Math.min(prev, count - 1) - 1)),
     [count],
   );
 
   const goToNext = useCallback(
-    (event?: React.MouseEvent) => {
-      event?.stopPropagation();
-      setCurrentIndex((prev) => Math.min(count - 1, Math.max(prev, 0) + 1));
-    },
+    () => setCurrentIndex((prev) => Math.min(count - 1, Math.max(prev, 0) + 1)),
     [count],
   );
 
@@ -214,7 +209,7 @@ export function ImageLightbox({
       aria-modal="true"
       aria-label={currentImage.filename ?? "Image"}
       className="image-preview-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm"
-      onClick={onClose}
+      {...modalBackdrop}
       onWheel={handleWheel}
     >
       <button
@@ -230,8 +225,7 @@ export function ImageLightbox({
       </button>
 
       {actions && (
-        // A click on an action is not a click on the backdrop, which closes the preview.
-        <div className="image-preview-actions absolute top-4 right-16 z-10 flex gap-2" onClick={(event) => event.stopPropagation()}>
+        <div className="image-preview-actions absolute top-4 right-16 z-10 flex gap-2">
           {actions(currentImage)}
         </div>
       )}
@@ -255,7 +249,6 @@ export function ImageLightbox({
         {...(currentImage.size ? { width: currentImage.size.width, height: currentImage.size.height } : {})}
         alt={currentImage.filename ?? "Image preview"}
         className="max-w-[calc(100vw-11rem)] max-h-[85vh] object-contain select-none"
-        onClick={(event) => event.stopPropagation()}
         draggable={false}
       />
 

@@ -6,39 +6,35 @@ import { readThreadFilePage, sentThreadFilesRoot, threadAttachmentsRoot } from '
 import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
+import { isRemoteBrowserTabId, parseRemoteBrowserControlAction } from '../../shared/bots/personal/remoteBrowser'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
 import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
 import { requestWorkScope } from '../execution/workScope'
 import { agentMessageWords } from '../../shared/agentMessageWords'
 import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
+import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
-import { PROMPT_HISTORY_VIEW, promptHistoryOf } from '../../shared/promptHistory'
+import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
 import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
-import { listKeptWorktrees } from '../lifecycle/keptWorktrees'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
 import { gitAccessOf, USER_REQUEST_LABELS } from './gitAccess'
-import { folderHead, readWorkspaceRecord, threadHead } from '../workspace/threadHeads'
+import { folderHead, readWorkspaceRecord } from '../workspace/threadHeads'
 import { projectIconFor, readIconFile, resolveStoredIconPath } from '../data/projectIcon'
 import { WALLPAPER_PIECE_MAX_BYTES, WallpaperRefused } from '../appearance/WallpaperStore'
 import { isWallpaperBucket, WALLPAPER_MAX_BYTES, WALLPAPER_UPLOAD_MAX_BASE64, WALLPAPER_UPLOAD_MAX_BYTES } from '../../shared/themes/wallpaperImage'
 import type { ProjectIconChoice } from '../../shared/projectIcon'
-import type { StorageCleanupPlanToken } from '../../shared/storage'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
-import { assertHeldThreadLease, withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import { tryAcquireExecutionLease, waitAcquireExecutionLease, type ThreadLeaseHandle, heartbeatExecutionLease, releaseExecutionLeaseHandle, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner } from '../queue/ThreadExecutionLease'
-import { clearCleanupMarker, DELETED_CHAT_CLEANUP_KEY_PREFIX, readCleanupMarker } from '../lifecycle/StorageCleanupService'
-import { WorktreeRetirementService } from '../lifecycle/WorktreeRetirementService'
+import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
+import { waitAcquireExecutionLease, LeaseBusyError, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
-import { ThreadTerminalWriters } from '../terminals/threadTerminalWriter'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
 import type { Answerer } from '../run/approvalRights'
-import { buildResourceInventory } from '../lifecycle/ResourceInventory'
-import { assertLifecyclePath, isLifecycleIdentity } from '../lifecycle/ResourceLifecycleStore'
+import { isLifecycleIdentity } from '../lifecycle/ResourceLifecycleStore'
 import { ARCHIVE_BEFORE_DELETE } from '../lifecycle/threadDelete'
 /**
  * Method handlers against daemon-owned MousseMainService.
@@ -46,22 +42,22 @@ import { ARCHIVE_BEFORE_DELETE } from '../lifecycle/threadDelete'
  */
 
 import type { MmsProfileServices } from '../MmsProfileServices'
-import { LocalActionGated, type CommandResult } from '../run/RunEngine'
+import type { CommandResult } from '../run/RunEngine'
 import { canUndoNatively } from '../run/policy/featureGates'
 import type { RunOutcome } from '../run/types'
 import { CommandRejection } from '../run/db/RunStoreError'
 import { EFFECT_PAGE_MAX } from '../run/EffectOutbox'
-import { evaluateRestore, restoreDiff, restoreDiffSha, worktreeClaims, type WorkspaceClaim } from '../run/workspace/restoreSafety'
+import { evaluateRestore, worktreeClaims } from '../run/workspace/restoreSafety'
 import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
-import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
+import { PROVIDER_TTS_MAX_CHARS } from '../../shared/voiceModels'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
+import type { StorageWorktreeList } from '../../shared/storage'
 import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
-import { lifecycleForReply } from '../../shared/resourceLifecycle'
-import type { ChatMessage, FileGrepResponse, FileSearchResponse, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
+import type { ChatMessage, FileGrepResponse, FileSearchResponse, FollowedFolder, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
 import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/types'
 import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/personal/terminal'
 import { isBotId } from '../bots/definitions/BotDefinitionStore'
@@ -71,9 +67,9 @@ import type { MousseConfigStore } from '../config/MousseConfigStore'
 import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
-import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
-import { listClaimedQueue, listPendingQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
-import { readDurableQueue } from '../queue/durableQueue'
+import type { DiscardedCopy, GitOperationHandle, StatusReadOptions } from '../git/GitService'
+import { agentWorksIn, changeFolder, refuseWhileAgentWorks } from '../git/agentFolders'
+import { listClaimedQueue, listVisibleQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
@@ -83,7 +79,7 @@ import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSl
 import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
 import { checkoutLinkWithinPermission, readCheckoutLink, repositoryNames } from '../../shared/projectCheckoutLink'
 import { isQuickActionId, readProjectQuickAction, type ProjectQuickActionChange } from '../../shared/quickActions'
-import { projectThreadChoices, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
+import { projectThreadChoices, trimFolderNames, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
   ACCENT_COLORS,
@@ -120,7 +116,6 @@ import {
   asOptionalChatMode,
   asOptionalString,
   asThreadAnsweredAs,
-  asOptionalStringEnvMap,
   asOptionalTaskStatus,
   asScheduledJobPatch,
   asScope,
@@ -134,15 +129,15 @@ import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS,
 import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
 import { isOpenActivityRow } from '../run/restartNote'
-import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_PTY_MAX_COLS, ROUTED_PTY_MAX_ROWS, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
 import { waitOnRun } from '../run/runWait'
-import { messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
+import { hasReadableMessage, messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
+import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type SubagentForkRequest } from '../../shared/subagents'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
-import { threadFolderGoesForGood } from '../data/expiredThreads'
 import { isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { archiveBusyMessage } from '../../shared/archiveBlockers'
@@ -151,7 +146,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { PROJECT_FOLDER_PUBLISH_REASON, PROJECT_FOLDER_REASON, threadPlacement } from '../workspace/threadPlacement'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
-import { settledPreparation } from '../workspace/workspacePreparation'
+import { onWorkspaceSettled, settledPreparation } from '../workspace/workspacePreparation'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { uncommittedLeftBehindNote, WorkspaceResolver } from '../workspace/WorkspaceResolver'
 import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadRecovery } from '../workspace/workspaceRecovery'
@@ -164,25 +159,23 @@ import { runNowRefusal } from '../scheduled/runNowRefusal'
 import { computeNextRun } from '../scheduled/computeNextRun'
 import { BotScheduleError } from '../scheduled/botJobs'
 import { ActionExecutionError, StaleThreadActionRevisionError, ThreadActionService, type RunThreadActionOptions } from '../actions/ThreadActionService'
+import { RestoreReviewRequired } from '../actions/snapshots'
 import { UndoService } from '../actions/UndoService'
 import { UndoRetentionService } from '../actions/UndoRetentionService'
 import { ReceiptRefReleaseService } from '../actions/ReceiptRefReleaseService'
 import { readActions } from '../actions/actionsFile'
 import { releaseSnapshotRefs } from '../actions/SnapshotRefReleaseService'
-import { inThreadSnapshotScopeAsync, snapshotsOffReason } from '../workspace/SnapshotWorkspace'
-import { RedoService } from '../actions/RedoService'
+import { inThreadSnapshotScopeAsync, snapshotsOffReason, startedInSnapshotStore } from '../workspace/SnapshotWorkspace'
 import { CodeRevertService } from '../actions/CodeRevertService'
 import { ConversationBranchService, FIRST_BRANCH_ID } from '../actions/ConversationBranchService'
 import { discardPendingChangesAsync, gitAsync as workspaceGitAsync } from '../actions/git'
 import { IndexLockedError, leftAsItIsText } from '../actions/provenDiscard'
 import { getMousseHomeDir } from '../data/paths'
 import { usageHistoryReader } from '../usageHistory/usageHistoryReader'
-import { nameUsageProjects } from '../usageHistory/usageProjects'
+import { nameUsageProjects, projectRepositoryKeys } from '../usageHistory/usageProjects'
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../../shared/usageHistory'
-import { abortKeptNotice, keepCopy, keepExistingCommit, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
-import { takeSnapshotAsync } from '../actions/snapshots'
+import { abortKeptNotice, keepCopy, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
 import { randomUUID } from 'node:crypto'
-import { STOP_MEETING_RECORDING_MESSAGE } from '../../shared/pill'
 import { ManagedConflictService } from '../actions/ManagedConflictService'
 import { cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
@@ -190,30 +183,31 @@ import { PublishService } from '../actions/PublishService'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../data/AtomicFs'
 import { ensureBuiltInBot } from '../bots/builtIn'
 import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
-import { lexicalGuard, type GuardedPath, type PathGuard, type PathIntent } from '../files/pathGuard'
+import { lexicalGuard, type PathGuard, type PathIntent } from '../files/pathGuard'
 import { PathContainmentError, routedGuardFor } from '../files/routedGuard'
+import { syncProcessGraphicalSession } from '../harness/graphicalSession'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
 import { grepWorkspace } from '../files/WorkspaceGrep'
 import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
 import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
-import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { FILE_ASSET_PIECE_BYTES } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
 import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { listFilesPlaces } from '../files/drives'
 import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '../files/browsedRoot'
 import type { DomainConnectionContext } from './domainRegistry'
 import { DomainRpcError } from './domainRegistry'
+import { saveSettings } from '../settings/saveSettings'
 import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
-import { cachedUsage, CLAUDE_USAGE_ID, readClaudeAccount, readClaudeAccountsPreview, readProviderUsage, recordLimitReading, usageSlotList, usageSlots } from './usageReads'
-import { usageWatch } from './usageWatch'
+import { cachedUsage, CLAUDE_USAGE_ID, recordLimitReading, usageSlotList, usageStore } from '../usage/UsageStore'
 import { limitReadings } from '../usageHistory/limitReadings'
 import { LIMIT_TREND_RANGES, accountTrendProviders } from '../../shared/limitTrends'
 import { WORKFLOW_RUN_CAPABILITY } from '../../shared/workflowRunPlatform'
@@ -237,14 +231,16 @@ function asBotTerminalBot(value: unknown): string {
   return value
 }
 
+/** The size of the view that shows a terminal. */
+function asTerminalSize(p: Record<string, unknown>): { cols: number; rows: number } {
+  return { cols: asBoundedInt(p.cols, 'cols', { min: 1, max: ROUTED_PTY_MAX_COLS }), rows: asBoundedInt(p.rows, 'rows', { min: 1, max: ROUTED_PTY_MAX_ROWS }) }
+}
+
 /** A send's answer as a window is sent it: a queued message's images within the queue's preview budget. */
 function queueItemForClient<T>(sent: T): T {
   const item = (sent as { queueItem?: { images?: Array<{ name: string; mimeType: string; data?: string }> } } | null)?.queueItem
   return item?.images?.length ? { ...sent, queueItem: withImageBudget([item])[0] } : sent
 }
-
-/** The writer holds of open terminals, one per thread and caller (`pty.create`). */
-const threadTerminalWriters = new ThreadTerminalWriters()
 
 export interface HandlerContext {
   mms: MmsProfileServices
@@ -365,8 +361,8 @@ async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnTy
     if (!bot) throw new DomainRpcError('bot_not_found', 'No bot with that id on this computer.')
     return bot
   }
-  const { pick, depth } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
-  const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, depth, policy: REPRESENTATIVE_BOT_POLICY })
+  const { pick } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
+  const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, policy: REPRESENTATIVE_BOT_POLICY })
   const bot = definition()
   if ('problem' in resolved && pick) {
     const message = resolved.problem === 'pick_unavailable' && resolved.missed
@@ -503,8 +499,11 @@ function isPerson(connection: HandlerContext['connection']): boolean {
  * orchestrator without a window's connection) leaves it hidden.
  */
 function showWrittenThread(ctx: HandlerContext, threadId: string): void {
-  if (!isPerson(ctx.connection) || !ctx.mms.threads.getThread(threadId)?.hidden) return
-  ctx.mms.threads.setThreadHidden(threadId, false)
+  if (!isPerson(ctx.connection)) return
+  const thread = ctx.mms.threads.getThread(threadId)
+  if (!thread || (!thread.hidden && !thread.hide)) return
+  ctx.mms.threads.setThreadHide(threadId, null, { clearBotHidden: true })
+  ctx.mms.threadHide?.reschedule()
   ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreadsVersioned().threads })
 }
 
@@ -582,13 +581,20 @@ async function agentMessagesPage(ctx: HandlerContext, threadId: string, p: Recor
   if (problem) throw new DomainRpcError('invalid_params', problem)
   const messages: Array<Record<string, unknown>> = []
   let bytes = 0
+  let hasMore = false
   for (const { text, ...row } of messageRows(all, { afterIndex: index, limit, textOffset, maxChars: textMax })) {
     const shown = { ...row, content: text }
     bytes += Buffer.byteLength(JSON.stringify(shown), 'utf8')
-    if (messages.length > 0 && bytes > ROUTED_AGENT_READ.pageBytes) break
+    if (messages.length > 0 && bytes > ROUTED_AGENT_READ.pageBytes) {
+      hasMore = true
+      break
+    }
     messages.push(shown)
   }
-  return { messages, total: all.length }
+  if (!hasMore && messages.length === limit && messages.length > 0) {
+    hasMore = hasReadableMessage(all, (messages.at(-1)!.index as number) + 1)
+  }
+  return { messages, total: all.length, hasMore }
 }
 const MESSAGES_PAGE_MAX = 500
 /** The most messages a `thread.snapshot` with `newest` returns. */
@@ -603,12 +609,12 @@ function rejectUnknownKeys(p: Record<string, unknown>, allowed: readonly string[
 }
 
 /**
- * SPEC §16.3 review confirmation: the SHA-256 of the diff the review response returned. The bare
+ * SPEC §16.3 review confirmation: the digest of the plan the review response returned. The bare
  * `reviewed: true` of earlier versions confirmed no particular diff and is refused.
  */
 function asReviewedDiffSha(p: Record<string, unknown>): string | undefined {
   if (p.reviewed !== undefined)
-    throw new DomainRpcError('invalid_params', 'reviewed is replaced by reviewedDiffSha: pass the diffSha of the diff you reviewed')
+    throw new DomainRpcError('invalid_params', 'reviewed is replaced by reviewedDiffSha: pass the diffSha of the review you confirm')
   const sha = asOptionalString(p.reviewedDiffSha, 64)
   if (sha !== undefined && !/^[0-9a-f]{64}$/.test(sha)) throw new DomainRpcError('invalid_params', 'reviewedDiffSha must be a SHA-256 hex digest')
   return sha
@@ -652,15 +658,6 @@ function queueRpc<T>(run: () => T): T {
   }
 }
 
-/** What a restore that needs review returns instead of restoring (SPEC §16.3). */
-interface RestoreReview {
-  requiresReview: true
-  diff: string
-  /** SHA-256 of `diff`; a reviewed retry passes it back as `reviewedDiffSha`. */
-  diffSha: string
-  actionId?: string
-}
-
 /**
  * A visible message the person sent to start a turn. The answers to an agent's questions are stored as user messages
  * (`questionAnswers`) but shown as a step of the agent's turn, so Undo never names one as the turn's prompt.
@@ -670,85 +667,78 @@ function isTurnPrompt(message: ChatMessage): boolean {
 }
 
 /**
- * SPEC §16.3 restore gate for a file-restoring action: refuses (`workspace_shared`) unless the
- * thread owns its worktree and no other thread's worktree or live working directory overlaps it
- * (the other threads' workspaces are listed once per evaluation, and only when ownership holds);
- * for a provider whose capabilities are unknown, returns the diff to review with its SHA-256 and
- * appends `restore.review_required` — unless `reviewedDiffSha` names exactly the diff a restore
- * would apply now. Null: go ahead.
+ * SPEC §16.3 restore gate for a file-restoring action: refuses (`workspace_shared`) unless the thread owns its worktree
+ * and no other thread's worktree or live working directory overlaps it (the other threads' workspaces are listed once
+ * per evaluation, and only when ownership holds).
  */
-function restoreGate(
-  ctx: HandlerContext,
-  input: { threadId: string; workspace: ThreadWorkspaceMetadata; target: ThreadAction | undefined; kind: 'undo' | 'revert'; reviewedDiffSha?: string }
-): RestoreReview | null {
-  let others: WorkspaceClaim[] | undefined
-  const otherClaims = (): WorkspaceClaim[] => (others ??= [
-    ...worktreeClaims(ctx.mms.threads.listAllThreads().filter((thread) => thread.id !== input.threadId).flatMap((thread) => {
-      try {
-        return [{ threadId: thread.id, threadDirectory: ctx.mms.threads.getThreadDir(thread.id) }]
-      } catch {
-        return []
-      }
-    })),
-    ...ctx.mms.orchestrator.liveWorkspaceClaims(input.threadId)
-  ])
+function restoreGate(ctx: HandlerContext, threadId: string, workspace: ThreadWorkspaceMetadata): void {
   const decision = evaluateRestore({
-    threadId: input.threadId,
-    caps: ctx.mms.orchestrator.capabilitiesForThread(input.threadId),
-    metadata: input.workspace,
-    others: otherClaims
+    threadId,
+    caps: ctx.mms.orchestrator.capabilitiesForThread(threadId),
+    metadata: workspace,
+    others: () => [
+      ...worktreeClaims(ctx.mms.threads.listAllThreads().filter((thread) => thread.id !== threadId).flatMap((thread) => {
+        try {
+          return [{ threadId: thread.id, threadDirectory: ctx.mms.threads.getThreadDir(thread.id) }]
+        } catch {
+          return []
+        }
+      })),
+      ...ctx.mms.orchestrator.liveWorkspaceClaims(threadId)
+    ]
   })
   if (decision.action === 'refuse') throw new DomainRpcError(decision.reason, decision.message, { conflicts: decision.conflicts })
-  if (decision.action === 'proceed') return null
-  const diff = input.target ? restoreDiff(ctx.mms.threads.getThreadDir(input.threadId), input.workspace.worktreePath, input.target.endSha, input.target.startSha) : ''
-  const diffSha = restoreDiffSha(diff)
-  if (input.reviewedDiffSha === diffSha) return null
-  ctx.mms.runEngine.store.appendEvent({
-    threadId: input.threadId,
-    type: 'restore.review_required',
-    payload: {
-      kind: input.kind,
-      actionId: input.target?.id ?? null,
-      mode: decision.mode,
-      diffBytes: Buffer.byteLength(diff),
-      diffSha,
-      ...(input.reviewedDiffSha !== undefined ? { staleReview: true } : {})
-    }
-  })
-  return { requiresReview: true, diff, diffSha, ...(input.target ? { actionId: input.target.id } : {}) }
 }
 
 /**
  * SPEC §16.3: an undo or revert is its own run on the thread (`source: 'undo' | 'revert'`). `gate`
  * runs under the thread's mutex right before the run is created, so no other run starts between
- * the restore-safety check and the restore; a review it returns comes back as `{ review }` with no
- * run. `outcome` is recorded on the completed run.
+ * the restore-safety check and the restore. `outcome` is recorded on the completed run.
  */
 async function localActionRun<T>(
   ctx: HandlerContext,
   threadId: string,
   source: 'undo' | 'revert' | 'clear' | 'compact',
   action: () => Promise<T>,
-  options: { gate?: () => RestoreReview | null; outcome?: RunOutcome } = {}
-): Promise<{ runId: string; result: T } | { review: RestoreReview }> {
+  options: { gate?: () => void; outcome?: RunOutcome } = {}
+): Promise<{ runId: string; result: T }> {
   const busy = new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
   if (ctx.mms.runEngine.getActiveRun(threadId)) throw busy
-  const gate = options.gate
   try {
-    return await ctx.mms.runEngine.runLocalAction({ threadId, source }, action, {
-      outcome: options.outcome,
-      ...(gate ? {
-        gate: () => {
-          const review = gate()
-          if (review) throw new LocalActionGated(review)
-        }
-      } : {})
-    })
+    return await ctx.mms.runEngine.runLocalAction({ threadId, source }, action, options)
   } catch (error) {
-    if (error instanceof LocalActionGated) return { review: error.value as RestoreReview }
     if (error instanceof CommandRejection && error.reason === 'thread_busy') throw busy
     throw error
   }
+}
+
+/**
+ * SPEC §16.3: an undo or revert of files. Asked without a digest, it answers what it would do to the files now, with no
+ * run; the caller confirms by passing that review's digest back. It runs at once when it would change no file.
+ * `restore` runs the action only while its plan has the digest it is given.
+ */
+async function reviewedRestore<T>(
+  ctx: HandlerContext,
+  input: { threadId: string; workspace: ThreadWorkspaceMetadata; source: 'undo' | 'revert'; reviewedDiffSha: string | undefined; outcome?: RunOutcome },
+  restore: (reviewedDiffSha: string) => Promise<T>
+): Promise<{ runId: string; result: T } | RestoreReview> {
+  await refuseWhileAgentWorks(input.workspace.worktreePath)
+  const gate = () => restoreGate(ctx, input.threadId, input.workspace)
+  const reviewOf = (error: unknown): RestoreReview => {
+    if (error instanceof RestoreReviewRequired) return error.review
+    throw error
+  }
+  let reviewed = input.reviewedDiffSha
+  if (reviewed === undefined) {
+    if (ctx.mms.runEngine.getActiveRun(input.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
+    gate()
+    // No plan has an empty digest, so this only answers with the plan.
+    const review = await restore('').then(() => { throw new Error('A restore ran without its plan.') }, reviewOf)
+    if (review.files.length) return review
+    reviewed = review.diffSha
+  }
+  const confirmed = reviewed
+  return localActionRun(ctx, input.threadId, input.source, () => restore(confirmed), { gate, outcome: input.outcome }).catch(reviewOf)
 }
 
 /** Run-targeted stop/steer (SPEC §6): `ignored` is a valid answer, not an error. */
@@ -801,7 +791,7 @@ const THREAD_BUSY_TEXT = 'The current turn is still running. Try again once it f
 
 /** Another holder of the thread's execution lease (a turn, a sweep) refused this action after its wait. */
 function isLeaseBusy(error: unknown): boolean {
-  return /execution lease busy/i.test(error instanceof Error ? error.message : String(error))
+  return error instanceof LeaseBusyError
 }
 
 /** Recovery and Abort wait for no turn: a running one is said at once, instead of after the lease wait times out. */
@@ -931,12 +921,6 @@ function projectRootContext(ctx: HandlerContext, params: Record<string, unknown>
   return project.path
 }
 
-function assertFileWorkspace(expectedRoot: string | undefined, actualRoot: string | undefined): void {
-  if (expectedRoot !== undefined && (actualRoot === undefined || !samePath(expectedRoot, actualRoot))) {
-    throw new DomainRpcError('file_workspace_changed', 'The workspace changed after this file was opened. Your edits were kept.')
-  }
-}
-
 /** Only a Mousse window on this computer browses and saves files the way the Files panel does. */
 function isLocalWindow(ctx: HandlerContext): boolean {
   return ctx.connection?.clientType === 'gui'
@@ -1019,6 +1003,25 @@ async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, ide
 }
 
 /**
+ * A piece (`offset`, `length`) of the picture from the web at `address`, fetched and kept for this thread by this
+ * service. The caller has proved that something the thread shows names that address as a picture.
+ */
+async function threadWebPicture(ctx: HandlerContext, threadId: string, address: string, p: Record<string, unknown>): Promise<{ mimeType: string; size: number; offset: number; data: string }> {
+  const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+  const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+  let kept
+  try {
+    kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
+  } catch (error) {
+    if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
+    throw error
+  }
+  if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
+  const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+  return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+}
+
+/**
  * A thread's stored reply (an assistant message), from the loaded session or else from the thread's database; refused
  * for a thread that is not (or no longer) there. Undefined for a message that is gone or is not a reply.
  */
@@ -1088,8 +1091,25 @@ async function filesRootContext(ctx: HandlerContext, params: Record<string, unkn
   return isLocalWindow(ctx) ? await localFilesRoot(ctx, params) : projectRootContext(ctx, params)
 }
 
+/**
+ * The file a `files.read` or `files.save` call names: the real path of its folder, and its path in there. A `folder` the
+ * caller sends back from the read that opened the file must still be the one the thread works in.
+ */
+async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, browsedRoot: string | undefined): Promise<{ root: string; folder: string; path: string }> {
+  const root = browsedRoot ?? await filesRootContext(ctx, params)
+  const folder = await realpathNative(root)
+  const opened = asOptionalString(params.folder, 4096)
+  if (opened !== undefined && !samePath(opened, folder)) {
+    throw new DomainRpcError('file_folder_changed', browsedRoot
+      ? 'This folder now leads somewhere else than when this file was opened.'
+      : 'This thread now works in another folder than the one this file was opened from.')
+  }
+  // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
+  return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
+}
+
 /** The calls that take a browsed folder (`root`). */
-const BROWSED_ROOT_METHODS = new Set(['files.list', 'files.read', 'files.readAsset', 'files.writeDirect'])
+const BROWSED_ROOT_METHODS = new Set(['files.list', 'files.read', 'files.readAsset', 'files.save'])
 
 /**
  * The folder the Files panel of this computer's window browses instead of the thread's (`root`), or undefined
@@ -1106,6 +1126,25 @@ function browsedFilesRoot(ctx: HandlerContext, params: Record<string, unknown>):
   const refusal = browsedRootRefusal(root)
   if (refusal) throw new DomainRpcError('invalid_params', refusal)
   return normalizedBrowsedRoot(root)
+}
+
+/**
+ * `files.follow`'s folders: each names a thread, a project or a folder of this computer. One the Files panel may not
+ * browse (a network path, which opening signs in to) is left out, unless it is in a project's own folder.
+ */
+function asFollowedFolders(ctx: HandlerContext, params: unknown): FollowedFolder[] {
+  const listed = isObject(params) ? params.folders : undefined
+  if (!Array.isArray(listed) || listed.length > 2 * GIT_HEADS_MAX) throw new DomainRpcError('invalid_params', 'folders must be a list')
+  return listed.flatMap((each) => {
+    const p = isObject(each) ? each : {}
+    const threadId = asOptionalString(p.threadId, 256)
+    const projectId = asOptionalString(p.projectId, 256)
+    const root = asOptionalString(p.root, 4096)
+    if ([threadId, projectId, root].filter(Boolean).length !== 1) throw new DomainRpcError('invalid_params', 'Each folder names one of threadId, projectId and root')
+    if (root && browsedRootRefusal(root) && !ctx.mms.projects.listProjects().some((project) => root === project.path || root.startsWith(project.path + sep))) return []
+    const paths = p.paths === undefined ? undefined : asStringArray(p.paths, 'paths', { unique: true, maxItems: 10_000, maxItemLen: 4096 })
+    return [{ threadId, projectId, root, files: asOptionalBoolean(p.files, 'files'), paths }]
+  })
 }
 
 /** The folder of a `pullRequests.*` call; a missing or doubled reference is the caller's mistake, not an internal error. */
@@ -1269,17 +1308,15 @@ function notePullRequestStates(ctx: HandlerContext, infos: ReadonlyArray<Pick<Gi
 }
 
 /**
- * Brings a retired worktree back before a handler uses it. A rule or trash retires a checkout but
- * leaves `workspace.json` ready and keeps a reconstruction manifest, so `restore` rebuilds it
- * exactly. Restoring rewrites `workspace.json`, which counts as activity for the inactive rule.
- * Does nothing for a thread that has no workspace or whose checkout is present.
+ * Brings a thread's worktree back before a handler uses it: one saved, being saved or lost on the worktree list
+ * (`comesBackOnUse`). Does nothing for a thread that has no workspace or whose checkout is present.
  */
 async function ensureWorkspaceMaterialized(ctx: HandlerContext, threadId: string, project?: string): Promise<void> {
   const manager = new ThreadWorkspaceManager(ctx.mms.threads.getThreadDir(threadId))
   const workspace = manager.load()
-  // A folder without its `.git` file is what a retirement that failed partway leaves; `restore` sets it aside and rebuilds.
-  // An unfinished rebuild is finished here too, whatever it left at the worktree's path.
-  if (!workspace || workspace.prepared || existsSync(join(workspace.worktreePath, '.git')) && !manager.rebuildUnfinished(workspace) || !manager.hasReconstructionManifest()) return
+  if (!workspace || workspace.prepared) return
+  // Saved, being saved or lost on the worktree list: it comes back now, as it does for a turn.
+  if (!await worktreeNeedsRestore(manager, workspace)) return
   // One restore per thread: calls that arrive together (a focus refresh asks for status, files and the pull request at once) share it.
   const key = ctx.mms.threads.getThreadDir(threadId)
   const running = restoresInFlight.get(key)
@@ -1289,7 +1326,6 @@ async function ensureWorkspaceMaterialized(ctx: HandlerContext, threadId: string
   const restore = (async () => {
     // Files a rebuild had to set aside are named in the thread, with the command that brings each back.
     await manager.restore(projectPath, undefined, undefined, (notice) => ctx.mms.orchestrator.noteThreadUpdate(threadId, notice.text, { messageId: notice.id, kind: 'warning' }))
-    clearCleanupMarker(ctx.mms.threads.lifecycleStore, threadId)
   })().finally(() => { restoresInFlight.delete(key) })
   restoresInFlight.set(key, restore)
   return restore
@@ -1343,7 +1379,6 @@ async function readGit<T>(ctx: HandlerContext, p: Record<string, unknown>, read:
   if (typeof p.workspaceGeneration !== 'number' || typeof p.threadId !== 'string') return read(projectRootContext(ctx, p))
   const threadId = p.threadId
   const known = await ctx.mms.threads.peekThreadLocation(threadId)
-  const retirement = new WorktreeRetirementService(ctx.mms.threads.lifecycleStore)
   const requireReady = (workspace: ThreadWorkspaceMetadata | undefined) => {
     const generation = workspace?.generation ?? 0
     if (!workspace || isProjectFolderWorkspace(workspace) || workspace.lifecycle !== 'ready' || workspace.rebuilding || generation !== p.workspaceGeneration) {
@@ -1351,14 +1386,7 @@ async function readGit<T>(ctx: HandlerContext, p: Record<string, unknown>, read:
     }
     return workspace
   }
-  const check = async () => {
-    const workspace = requireReady(known && await readWorkspaceRecord(known.directory))
-    if (await retirement.rebuildUnfinishedAsync(workspace.threadId, workspace.worktreePath)) {
-      throw new DomainRpcError('workspace_changed', WORKSPACE_CHANGED_MESSAGE, { threadId, generation: workspace.generation ?? 0 })
-    }
-    // A rebuild can finish while its manifest is being checked. Read the generation again afterward.
-    return requireReady(await readWorkspaceRecord(known!.directory))
-  }
+  const check = async () => requireReady(known && await readWorkspaceRecord(known.directory))
   const workspace = await check()
   const root = new ThreadWorkspaceManager(known!.directory).workingFolder(workspace.worktreePath, workspace)
   const result = await read(root, `${threadId}:${p.workspaceGeneration}`)
@@ -1405,7 +1433,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     // Another device is never told a private thread works on a pull request.
     ...(connectionIsLocal(ctx.connection) ? {} : { hidden: (thread: Thread) => !otherComputersSee(ctx.mms.threads)(thread.id, thread) }),
     // A failed start's thread goes through the one delete; with unpublished work it stays in Archived.
-    trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
+    trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
     prepareThread: (thread) => {
       const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
@@ -1459,6 +1487,9 @@ function branchNameSource(ctx: HandlerContext, threadId: string): string | undef
   return first ?? ctx.mms.threads.getThread(threadId)?.name
 }
 
+/** How long the lease is waited for while a worktree is made or brought back: two minutes, as a large one can take. */
+const WORKSPACE_WAIT_MS = 2 * 60_000
+
 /**
  * Makes sure a thread that works in its own worktree has one before a file write, terminal or Git action uses it.
  * A thread in its project's folder (`threadPlacement`) gets none: those actions run in the project folder.
@@ -1476,10 +1507,21 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
   if (!heldThreadLease) {
     await settledPreparation(directory)
     // Only making, claiming or rebuilding the worktree takes the thread's lease. A thread in its project's folder, or one
-    // whose worktree is ready, is used as it is: a Git action does not wait for a terminal open in the thread, which
-    // holds the lease for as long as it runs.
-    if (workspaceNeedsWriter(manager, manager.load(), placement)) {
-      const lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace' })
+    // whose worktree is ready, is used as it is.
+    for (;;) {
+      // A turn that just started makes or brings back the worktree itself and holds the lease until it ends: this waits
+      // for the worktree, not for the turn. Listened for before the record is read, so none is missed.
+      const settled = new AbortController()
+      const forget = onWorkspaceSettled(directory, () => settled.abort())
+      let lease: ThreadLeaseHandle
+      try {
+        if (await worksInPlace(directory, manager, project)) return
+        if (!await workspaceNeedsWriter(manager, manager.load(), placement)) break
+        lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, waitMs: WORKSPACE_WAIT_MS })
+      } catch (error) {
+        if (settled.signal.aborted) continue
+        throw error
+      } finally { forget() }
       try {
         return await ensureOwnedTaskWorkspace(ctx, params, lease)
       } finally {
@@ -1487,6 +1529,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       }
     }
   }
+  if (heldThreadLease && await worksInPlace(directory, manager, project)) return
   const workspace = manager.load()
   if (workspace?.prepared) {
     await new WorkspaceResolver(directory, threadId, project, placement).resolve('agent', 'main', undefined, heldThreadLease, branchNameSource(ctx, threadId))
@@ -1498,9 +1541,8 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
   }
   const stored = manager.load()
   await assertWorktreeFolderConnected(stored?.worktreePath)
-  if (stored && worktreeNeedsRestore(manager, stored)) {
+  if (stored && await worktreeNeedsRestore(manager, stored)) {
     await manager.restore(project, undefined, heldThreadLease, (notice) => ctx.mms.orchestrator.noteThreadUpdate(threadId, notice.text, { messageId: notice.id, kind: 'warning' }))
-    clearCleanupMarker(ctx.mms.threads.lifecycleStore, threadId)
   }
   if ((await manager.verify()).lifecycle !== 'ready') throw new DomainRpcError('workspace_recovery_required', 'Task workspace requires recovery before mutation')
 }
@@ -1510,7 +1552,7 @@ function worktreeLocked(): DomainRpcError {
   return new DomainRpcError('worktree_locked', 'Worktree mode is locked once a workspace is provisioned.')
 }
 
-/** Whether work started in the thread: a turn under way, a message, or a recorded action (a file write, a terminal's). */
+/** Whether work started in the thread: a turn under way, a message, or a recorded action (a file write). */
 function threadStartedWork(ctx: HandlerContext, threadId: string, directory: string): boolean {
   return ctx.mms.orchestrator.isTurnActive(threadId) || ctx.mms.orchestrator.getMessages(threadId).length > 0 || readActions(directory).length > 0
 }
@@ -1518,8 +1560,8 @@ function threadStartedWork(ctx: HandlerContext, threadId: string, directory: str
 /**
  * Whether the thread's workspace keeps it from switching between a worktree and its project folder: a worktree of its
  * own, or a project-folder record of a thread where work started. A project-folder record an empty chat got from a
- * branch switch holds nothing and is dropped by the switch (`dropUnusedProjectFolder`). A terminal on such a chat holds
- * neither the record nor the thread's lease (`terminalBeforeWork`).
+ * branch switch holds nothing and is dropped by the switch (`dropUnusedProjectFolder`). A terminal on such a chat makes
+ * no record (`terminalBeforeWork`).
  */
 function checkoutLocked(ctx: HandlerContext, threadId: string, directory: string, workspace: ThreadWorkspaceMetadata | undefined): boolean {
   if (!workspace || workspace.prepared || (workspace.lifecycle !== 'ready' && workspace.lifecycle !== 'provisioning')) return false
@@ -1530,7 +1572,7 @@ function checkoutLocked(ctx: HandlerContext, threadId: string, directory: string
 /**
  * Whether a terminal opened on the thread starts in its project's folder and leaves the thread's workspace alone: a
  * chat in a project where no work started and that has no worktree of its own (a prepared one is not yet its own). It
- * writes no workspace record or pin and takes no lease, so the checkout stays free until the first send applies it.
+ * writes no workspace record or pin, so the checkout stays free until the first send applies it.
  */
 function terminalBeforeWork(ctx: HandlerContext, threadId: string, directory: string, task: Thread): boolean {
   if (!task.projectId) return false
@@ -1539,16 +1581,24 @@ function terminalBeforeWork(ctx: HandlerContext, threadId: string, directory: st
   return !threadStartedWork(ctx, threadId, directory)
 }
 
-/** A worktree a retirement or rebuild left without its `.git`, or unfinished, that its reconstruction manifest can bring back. */
-function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata): boolean {
-  return (!existsSync(join(workspace.worktreePath, '.git')) || manager.rebuildUnfinished(workspace)) && manager.hasReconstructionManifest(workspace)
+/** A worktree saved, being saved or lost on the worktree list (`comesBackOnUse`). */
+function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata): Promise<boolean> {
+  return manager.comesBackOnUse(workspace)
+}
+
+/**
+ * Whether the thread works in the project folder whatever its placement: a folder without Git, or one the thread started
+ * in with the folder's hidden store (`WorkspaceResolver.resolve`). It never has a worktree or a record of one.
+ */
+async function worksInPlace(directory: string, manager: ThreadWorkspaceManager, project: string): Promise<boolean> {
+  return !manager.load() && (startedInSnapshotStore(directory) || !(await manager.resolveRepositoryAsync(project)).capability.gitBacked)
 }
 
 /** Whether {@link ensureOwnedTaskWorkspace} has a worktree to claim, make or restore, which needs the thread's lease. */
-function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): boolean {
+async function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): Promise<boolean> {
   if (workspace?.prepared) return true
   if (placement === 'project-folder') return false
-  return !workspace || worktreeNeedsRestore(manager, workspace)
+  return !workspace || workspace.lifecycle === 'provisioning' || Boolean(workspace.rebuilding) || await worktreeNeedsRestore(manager, workspace)
 }
 
 /** Refusals that follow from a thread's worktree being the thread's own. Each has a fixed code the GUI can show copy for. */
@@ -1632,7 +1682,7 @@ async function runUserThreadGitAction<T>(
   try {
     const { result, action } = await new ThreadActionService(directory).runCheckpointedAction({
       threadId: workspace.threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
-      workspacePath: root, actor: { kind: 'user' }, allowDirtyInput: true, presentationMessageStart: 0, presentationMessageEnd: 0,
+      workspacePath: root, actor: { kind: 'user' }, changesFolder: true, presentationMessageStart: 0, presentationMessageEnd: 0,
       conversationBoundary: { headEntryId: null }, ...extra
     }, mutate)
     announce(action)
@@ -1644,14 +1694,6 @@ async function runUserThreadGitAction<T>(
     }
     throw error
   }
-}
-
-/**
- * Runs an action that does not move the thread's branch under the thread's Git locks, like push. Without them
- * it would queue inside GitService ahead of a commit that already holds the repository lease and stall it.
- */
-async function underThreadLocks<T>(target: GitMutationTarget, label: string, run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  return target.directory && target.workspace ? withGitMutationLocks(target.directory, target.root, label, run, signal) : run()
 }
 
 /**
@@ -1752,18 +1794,17 @@ const PROJECT_SELECTION_MARKER = 'git-selection-marker.json'
 /**
  * Where the selection of the folder a request names lives: a thread's own worktree keeps an overlay in the thread's
  * folder; any other folder (a project's, or a thread working in it) uses the real index and the project's marker.
- * `write` is set for a change: the marker's folder is then noted for the sweep, a copy of a staged version the change
- * replaces can be kept, and the change refuses while a turn works in the folder.
+ * `write` is set for a change: the marker's folder is then noted for the sweep, and a copy of a staged version the
+ * change replaces can be kept.
  */
 function selectionPlaceFor(ctx: HandlerContext, p: Record<string, unknown>, root: string, write = false): SelectionPlace {
   const threadId = asOptionalString(p.threadId, 256)
   const worktree = threadId ? threadWorktreeDirectory(ctx, threadId) : null
-  const assertIdle = write ? () => assertSelectionIdle(ctx, worktree ? threadId! : null, requestProjectId(ctx, p)) : undefined
-  if (worktree) return { kind: 'thread', overlayFile: join(worktree, THREAD_SELECTION_FILE), ...(assertIdle ? { assertIdle } : {}) }
+  if (worktree) return { kind: 'thread', overlayFile: join(worktree, THREAD_SELECTION_FILE) }
   const projectId = requestProjectId(ctx, p)
   if (!projectId) throw new DomainRpcError('project_not_found', 'The project of this folder is needed for its selection.')
   const owner = write ? projectKeptFilesOwnerFor(ctx, p, root) : projectKeptFilesOwner(profileHome(ctx), projectId)
-  return { kind: 'project', markerFile: join(owner, PROJECT_SELECTION_MARKER), ...(write ? { keepOwner: owner } : {}), ...(assertIdle ? { assertIdle } : {}) }
+  return { kind: 'project', markerFile: join(owner, PROJECT_SELECTION_MARKER), ...(write ? { keepOwner: owner } : {}) }
 }
 
 /** The thread's folder when it works in a worktree of its own that is ready; null for a thread in its project's folder. */
@@ -1774,30 +1815,11 @@ function threadWorktreeDirectory(ctx: HandlerContext, threadId: string): string 
   return workspace && !workspace.prepared && !isProjectFolderWorkspace(workspace) ? directory : null
 }
 
-/**
- * A selection change refuses while a turn works in the folder: the thread's own turn in its worktree, and in a project's
- * folder any thread working there, its chat history work included.
- */
-function assertSelectionIdle(ctx: HandlerContext, threadId: string | null, projectId: string | undefined): void {
-  if (threadId) {
-    if (ctx.mms.orchestrator.isTurnActive(threadId)) throw new DomainRpcError('thread_busy', THREAD_BUSY_TEXT)
-    return
-  }
-  if (!projectId) return
-  for (const thread of ctx.mms.threads.listAllThreads()) {
-    if (thread.projectId !== projectId || threadPlacement(thread) !== 'project-folder') continue
-    if (ctx.mms.orchestrator.isTurnActive(thread.id) || ctx.mms.orchestrator.isConversationHistoryBusy(thread.id)) throw new DomainRpcError('thread_busy', THREAD_BUSY_TEXT)
-  }
-}
-
 /** Tells every view of the folder to read its selection again. */
 function announceSelection(ctx: HandlerContext, p: Record<string, unknown>, place: SelectionPlace): void {
   const threadId = asOptionalString(p.threadId, 256)
-  if (place.kind === 'thread' && threadId) ctx.emitEvent?.('git.selectionChanged', { threadId }, threadId)
-  else {
-    const projectId = requestProjectId(ctx, p)
-    if (projectId) ctx.emitEvent?.('git.selectionChanged', { projectId, ...(threadId ? { threadId } : {}) }, threadId)
-  }
+  const projectId = place.kind === 'thread' && threadId ? undefined : requestProjectId(ctx, p)
+  if (threadId || projectId) ctx.mms.followedFolders.announce({ threadId, projectId, changed: ['git'] })
 }
 
 /** `git.commit`'s and `git.suggestCommitMessage`'s `selection`. */
@@ -1835,7 +1857,7 @@ async function clearProjectSelectionAfter(ctx: HandlerContext, method: string, p
   if (!thread?.projectId || threadPlacement(thread) !== 'project-folder') return
   try {
     await clearMarker(join(projectKeptFilesOwner(profileHome(ctx), thread.projectId), PROJECT_SELECTION_MARKER))
-    ctx.emitEvent?.('git.selectionChanged', { projectId: thread.projectId, threadId: thread.id }, thread.id)
+    ctx.mms.followedFolders.announce({ projectId: thread.projectId, threadId: thread.id, changed: ['git'] })
   } catch {
     /* the marker only remembers "everything left out"; a stale one is cleared by the next index change */
   }
@@ -1849,10 +1871,7 @@ async function clearingSelectionWhenHeadMoves<T>(ctx: HandlerContext, p: Record<
   const marker = threadWorktree(target) ? undefined : selectionMarkerOf(() => selectionPlaceFor(ctx, p, target.root))
   const { result, moved } = await ctx.mms.gitService.clearingMarkerWhenHeadMoves(target.root, marker, work)
   const projectId = moved ? requestProjectId(ctx, p) : undefined
-  if (projectId) {
-    const threadId = asOptionalString(p.threadId, 256)
-    ctx.emitEvent?.('git.selectionChanged', { projectId, ...(threadId ? { threadId } : {}) }, threadId)
-  }
+  if (projectId) ctx.mms.followedFolders.announce({ projectId, threadId: asOptionalString(p.threadId, 256), changed: ['git'] })
   return result
 }
 
@@ -1909,8 +1928,14 @@ function discardOwnerFor(ctx: HandlerContext, p: Record<string, unknown>): strin
   try { return projectId ? projectKeptFilesOwner(profileHome(ctx), projectId) : undefined } catch { return undefined }
 }
 
+/** The folder's Git status, with whether an agent works there: what turns the Git buttons off, here and on other computers. */
+async function gitStatusOf(ctx: HandlerContext, root: string, options?: StatusReadOptions): Promise<GitStatusSnapshot> {
+  const status = await ctx.mms.gitService.getStatus(root, options)
+  return await agentWorksIn(root) ? { ...status, agentWorking: true } : status
+}
+
 async function gitStatusResult(ctx: HandlerContext, root: string, extra: Record<string, unknown> = {}): Promise<{ status: GitStatusSnapshot }> {
-  return { status: await ctx.mms.gitService.getStatus(root), ...extra } as { status: GitStatusSnapshot }
+  return { status: await gitStatusOf(ctx, root), ...extra }
 }
 
 /**
@@ -1927,12 +1952,6 @@ function guardFor(ctx: HandlerContext): PathGuard {
 /** A refusal of the guard is a result with its own code; any other error is left as it is. */
 function refusedPath(error: unknown): unknown {
   return error instanceof PathContainmentError ? new DomainRpcError(error.code, error.message) : error
-}
-
-/** An action that failed only because the guard refused its path (found out as it wrote) is that refusal. */
-function refusalOfAction(error: unknown): never {
-  const cause = error instanceof ActionExecutionError ? error.cause : error
-  throw cause instanceof PathContainmentError ? refusedPath(cause) : error
 }
 
 function containedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read'): string {
@@ -2006,19 +2025,35 @@ function buildSendInput(
   return content
 }
 
-function badPlan(message: string): AppError {
-  return knownAppError({ code: 'storage_plan_invalid', message }, { category: 'invalid', retryable: false })
+/** The id of a row of the Storage page's worktree list, as a client returns it. */
+function asWorktreeRowId(value: unknown): string {
+  return asString(value, 'id', 4096)
 }
 
-/** The token a dry run issued, as a client returns it. Anything else is refused rather than guessed. */
-function asPlanToken(value: unknown): StorageCleanupPlanToken {
-  const raw = isObject(value) ? value : {}
-  const time = (input: unknown, name: string): number => {
-    if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) throw badPlan(`Invalid plan ${name}`)
-    return input
+/** What a confirmed Forget or Remove acts on, as the list showed it (`StorageWorktreeRow.confirm`). */
+function asWorktreeConfirm(value: unknown): string {
+  return asString(value, 'confirm', 65_536)
+}
+
+/** A change from the Storage page's list: only the person, from Settings → Storage, makes one. */
+function assertStorageGui(ctx: HandlerContext): void {
+  if (ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only Settings → Storage can change worktrees')
+}
+
+/**
+ * A Storage page row's action, from the app only. Why it could not be done ("Thread is in use", "This folder is no
+ * longer listed") is the page's to show, so it reaches the app as it is; the reply is the list as it is after, with a
+ * note when the action found nothing to do ("Nothing to trim.").
+ */
+async function worktreeRowAction(ctx: HandlerContext, work: () => Promise<string | void>): Promise<{ list: StorageWorktreeList; notice?: string }> {
+  assertStorageGui(ctx)
+  let notice: string | void
+  try { notice = await work() }
+  catch (error) {
+    if (error instanceof DomainRpcError) throw error
+    throw new DomainRpcError('storage_action_refused', error instanceof Error ? error.message : String(error))
   }
-  if (!Array.isArray(raw.keys) || raw.keys.length > 20_000 || raw.keys.some((key) => typeof key !== 'string' || key.length === 0 || key.length > 512)) throw badPlan('Invalid plan keys')
-  return { issuedAt: time(raw.issuedAt, 'time'), expiresAt: time(raw.expiresAt, 'expiry'), policyDigest: asString(raw.policyDigest, 'policyDigest', 128), keys: raw.keys as string[] }
+  return { list: await ctx.mms.storageCleanup.worktreeRows(), ...(notice ? { notice } : {}) }
 }
 
 /**
@@ -2030,6 +2065,15 @@ function mergeSearchResults(local: ThreadSearchResult[], remote: ThreadSearchRes
   for (const kind of ['thread', 'project', 'message'] as const)
     for (const result of [...local, ...remote]) if (result.matchType === kind) out.push(result)
   return out.slice(0, limit)
+}
+
+/** Merges thread hits and bot chat hits without letting a full page of threads crowd out bot chat matches (or vice versa on small limits). */
+function mergeSearchResultsWithBots(threads: ThreadSearchResult[], bots: ThreadSearchResult[], limit: number): ThreadSearchResult[] {
+  if (!bots.length) return threads.slice(0, limit)
+  if (threads.length + bots.length <= limit) return mergeSearchResults(threads, bots, limit)
+  const reserve = Math.min(bots.length, Math.min(Math.floor(limit / 2), Math.max(5, Math.floor(limit / 4))))
+  const threadCap = Math.max(0, limit - reserve)
+  return mergeSearchResults(threads.slice(0, threadCap), bots.slice(0, limit - Math.min(threads.length, threadCap)), limit)
 }
 
 /** Transcripts a routed search reads: the newest threads, as the agent tool's search does. */
@@ -2054,13 +2098,6 @@ function refuseDelete(ctx: HandlerContext, threadId: string): void {
   if (listed && !listed.archivedAt && !(root && root !== threadId && ctx.mms.threads.getThread(root)?.archivedAt))
     throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
 }
-
-/**
- * Whether a person confirmed the delete, so files that may be the only copy can go with it (`discard`): a window here, or
- * a person on another of the user's devices (a phone, or another computer, whose router passes `discard` from a window only).
- */
-const deleteByPerson = (ctx: HandlerContext): boolean =>
-  ctx.connection?.clientType === 'gui' || ctx.connection?.clientType === 'bridge'
 
 export async function dispatchMethod(
   ctx: HandlerContext,
@@ -2094,23 +2131,10 @@ async function dispatchNamed(ctx: HandlerContext, method: string, params: unknow
 async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'git.heads') checkGitReadParams(method, params)
   if (method === 'threads.delete') {
-    // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
+    // One reading of the lifecycle records for the whole delete: its checks, move and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
     // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
-  }
-  return dispatchAdmittedNow(ctx, method, params)
-}
-
-/**
- * Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
- * the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
- * another computer (a qualified id) is routed to its owner, which stops it there.
- */
-async function dispatchDelete(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
-  if (isObject(params) && isLifecycleIdentity(params.threadId)) {
-    const threadId = params.threadId
-    await deleteStep('stopBeforeDelete', () => ctx.mms.stopThreadBeforeDelete?.(threadId, { human: deleteByPerson(ctx), discard: params.discard === true }))
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchAdmittedNow(ctx, method, params)) : dispatchAdmittedNow(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -2240,14 +2264,15 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 /**
  * Methods that read or write a project folder synchronously (Git, files, the checkout, project config). They
  * wait for the folder's volume first; every other method (Stop, thread metadata, queues, settings) answers
- * at once whatever a folder is waiting for.
+ * at once whatever a folder is waiting for. A send, a Retry and a fork are not here: the turn and the fork check their
+ * folder themselves, once the message is recorded, and say so when it does not answer (`waitForThreadFolders`).
  */
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
-  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
-  'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
+  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.trustSetupFolder',
+  'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
-  'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
+  'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
 /**
  * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` reads a
@@ -2255,9 +2280,6 @@ const FOLDER_METHODS = new Set([
  * folder is never waited for.
  */
 const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view'])
-
-/** Methods that start a turn: like the turn, they wait for a volume that is not answering instead of failing. */
-const WAIT_WHEN_NOT_ANSWERING = new Set(['orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup'])
 
 function readsFolder(method: string): boolean {
   if (FOLDER_FREE_METHODS.has(method)) return false
@@ -2277,7 +2299,7 @@ async function waitForRequestFolders(ctx: HandlerContext, method: string, params
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
   // A volume that stopped answering fails other requests at once, so polls do not pile up behind it.
-  const whenNotAnswering = WAIT_WHEN_NOT_ANSWERING.has(method) ? 'wait' as const : 'fail' as const
+  const whenNotAnswering = 'fail' as const
   let waited: 'ready' | 'stopped' | 'aborted'
   try {
     waited = ctx.mms.orchestrator?.waitForThreadFolders
@@ -2287,7 +2309,7 @@ async function waitForRequestFolders(ctx: HandlerContext, method: string, params
         return 'aborted' as const
       })
   } catch (error) {
-    if (error instanceof FolderNotAnsweringError) throw new DomainRpcError('folder_not_answering', error.message, { volume: error.volume })
+    if (error instanceof FolderNotAnsweringError) throw new DomainRpcError('folder_not_answering', error.message, { volume: error.volume, folder: error.folder })
     throw error
   }
   if (waited === 'stopped') throw new DomainRpcError('thread_stopped', 'The thread was stopped before this request started.', { threadId })
@@ -2478,7 +2500,7 @@ function nextMeetingNotesSendKey(ctx: HandlerContext, meetingId: string, threadI
     )) return undefined
     if (runEngine.outbox.listForRun(runId).some(effect =>
       effect.kind === 'turn.start' && (effect.status === 'pending' || effect.status === 'running')
-    ) || readDurableQueue(threads, threadId).some(item => item.runId === runId)) return undefined
+    ) || runEngine.queue.list(threadId).some(item => item.runId === runId)) return undefined
 
     // Send admission commits before scheduling. A receipt without a delivery must use a fresh key:
     // replaying that receipt just returns the old run, even though nothing will start it.
@@ -2604,6 +2626,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
   } else if (
     method !== 'threads.focus' &&
     method !== 'bots.focus' &&
+    method !== 'bots.remote.browserView' &&
+    method !== 'bots.remote.browserControl' &&
+    method !== 'threads.remote.browserView' &&
+    method !== 'threads.remote.browserControl' &&
     isObject(params) &&
     !((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
   ) {
@@ -2621,7 +2647,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     throw new DomainRpcError('invalid_params', `${method} names another computer.`)
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
-      !['threads.delete', 'threads.inventory', 'threads.focus',
+      !['threads.delete', 'threads.focus',
+        // A thread of another computer's browser, by its qualified id: that computer admits it.
+        'threads.remote.browserView', 'threads.remote.browserControl',
         // Answers "not found" for a thread being deleted, so a window that shows it knows to leave it.
         'threads.get',
         // These name the thread only so a router can find its computer; they worked for a thread being trashed before.
@@ -2722,6 +2750,50 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.botRouter?.folder) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
       return ctx.mms.botRouter.folder(ctx, botId, path)
     }
+    case 'threads.remote.browserView': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (p.tabId !== undefined && !isRemoteBrowserTabId(p.tabId))
+        throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
+      if (!ctx.mms.threadRouter?.browserView)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.threadRouter.browserView(ctx, threadId, p.tabId)
+    }
+    case 'threads.remote.browserControl': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId', 'epoch', 'documentVersion', 'op', 'input', 'requestId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const action = parseRemoteBrowserControlAction(p)
+      if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
+      if (!ctx.mms.threadRouter?.browserControl)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.threadRouter.browserControl(ctx, { threadId, ...action })
+    }
+    case 'bots.remote.browserView': {
+      if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+        throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId'])
+      const botId = asString(p.botId, 'botId', 256)
+      if (p.tabId !== undefined && !isRemoteBrowserTabId(p.tabId))
+        throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
+      if (!ctx.mms.botRouter?.browserView)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.browserView(ctx, botId, p.tabId)
+    }
+    case 'bots.remote.browserControl': {
+      if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+        throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId', 'epoch', 'documentVersion', 'op', 'input', 'requestId'])
+      const botId = asString(p.botId, 'botId', 256)
+      const action = parseRemoteBrowserControlAction(p)
+      if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
+      if (!ctx.mms.botRouter?.browserControl)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.browserControl(ctx, { botId, ...action })
+    }
     case 'bots.remote.webPicture': {
       // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.
       const p = isObject(params) ? params : {}
@@ -2810,17 +2882,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'applets.get':
     case 'applets.state.get':
     case 'applets.state.save':
-    case 'applets.export': {
+    case 'applets.export':
+    case 'applets.picture': {
       if (!isObject(params)) throw new Error('Expected applet request.')
       if (params.profileId !== undefined && params.profileId !== ctx.mms.profileId) throw new Error('Applet profile binding changed.')
-      const allowed = new Set(['profileId', 'threadId', 'appletId', 'revisionId', ...(method === 'applets.state.save' ? ['state'] : []), ...(method === 'applets.export' ? ['format','appearance'] : [])])
+      const allowed = new Set(['profileId', 'threadId', 'appletId', 'revisionId', ...(method === 'applets.state.save' ? ['state'] : []), ...(method === 'applets.export' ? ['format','appearance'] : []), ...(method === 'applets.picture' ? ['src', 'offset', 'length'] : [])])
       if (Object.keys(params).some(key => !allowed.has(key))) throw new Error('Unexpected applet request field.')
       const threadId = asString(params.threadId, 'threadId', 160)
       const appletId = asString(params.appletId, 'appletId', 80)
       const revisionId = asString(params.revisionId, 'revisionId', 80)
-      const messages = ctx.mms.threads.loadThreadData(threadId).messages
-      const visible = messages.some(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && message.presentationParts?.some(part => part.type === 'applet' && part.reference.appletId === appletId && part.reference.revisionId === revisionId))
-      if (!visible) throw new DomainRpcError('applet_unavailable', 'Applet is not available in this conversation.')
+      const checkShown = () => {
+        const messages = ctx.mms.threads.loadThreadData(threadId).messages
+        const visible = messages.some(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && message.presentationParts?.some(part => part.type === 'applet' && part.reference.appletId === appletId && part.reference.revisionId === revisionId))
+        if (!visible) throw new DomainRpcError('applet_unavailable', 'Applet is not available in this conversation.')
+      }
+      checkShown()
+      if (method === 'applets.picture') {
+        // Only an address this applet's own source writes out as a picture, never one a window or a page makes up.
+        const address = webImageAddress(asString(params.src, 'src', 8192))
+        if (!address || !ctx.mms.applets.webPictures(threadId, appletId, revisionId).includes(address)) throw new DomainRpcError('image_not_found', 'That applet shows no such picture.')
+        const piece = await threadWebPicture(ctx, threadId, address, params)
+        // Checked again once it is read, so a thread cleared meanwhile hands nothing over.
+        checkShown()
+        return piece
+      }
       if (method === 'applets.get') return ctx.mms.applets.load(threadId, appletId, revisionId)
       if (method === 'applets.state.get') return {state: ctx.mms.applets.loadState(threadId, appletId, revisionId)}
       if (method === 'applets.state.save') {
@@ -2973,6 +3058,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (!repositories) throw new DomainRpcError('invalid_params', 'Enter up to 32 GitHub repositories as owner/repository')
         change.repositories = repositories
       }
+      if (p.trimFolders !== undefined) {
+        const trimFolders = trimFolderNames(p.trimFolders)
+        if (!trimFolders) throw new DomainRpcError('invalid_params', 'Enter up to 16 folder names, without slashes')
+        change.trimFolders = trimFolders
+      }
       const project = ctx.mms.projects.setSettings(projectId, change)
       const projects = ctx.mms.projects.listProjects()
       ctx.emitEvent?.('projects.updated', { projects })
@@ -3071,23 +3161,29 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(told ? { deleting: true } : {}) })
       const thread = ctx.mms.threads.getThread(threadId)
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // A Mousse window on this computer is also told which of this computer's bots the thread belongs to (its home,
+      // run or context thread, from the bot's own record), so its browser opens in that bot's session. A bot gone for
+      // good owns nothing.
+      if (ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller) {
+        const botId = ctx.mms.personalBots?.liveBotOfThread(threadId)
+        if (botId) return { thread, ownerBot: { botId } }
+      }
       return { thread }
     }
     case 'threads.create': return createThread(ctx, params)
     case 'threads.delete': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
-      // Archive first, then delete: only an archived thread is deleted, and for good. One a delete left in the trash is finished.
+      // Archive first, then delete: only an archived thread is deleted, and for good. Its worktrees are saved and can be
+      // restored from Storage. One a delete left in the trash is finished.
       try {
         refuseDelete(ctx, threadId)
         const lifecycle = await deleteStep('delete', () => ctx.mms.deleteThreadForGood(threadId, {
-          human: deleteByPerson(ctx),
-          discard: asOptionalBoolean(p.discard, 'discard') === true,
           operationId: asOptionalString(p.operationId, 256),
           expectedGeneration: lifecycleExpectedGeneration(p)
         }))
         const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
-        return { threads: listedThreadsFor(ctx, threads), version, lifecycle: lifecycleForReply(lifecycle) }
+        return { threads: listedThreadsFor(ctx, threads), version, lifecycle }
       } finally {
         // Also after a refusal: a thread put back in Archived shows there again.
         ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
@@ -3165,6 +3261,36 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (hidden && !current.startedByBot && !current.createdByThreadId && !current.startedFrom?.agent)
         throw new DomainRpcError('invalid_params', 'Only a thread an agent or a bot started can be hidden.', { threadId })
       const thread = ctx.mms.threads.setThreadHidden(threadId, hidden)
+      const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
+      ctx.emitEvent?.('threads.updated', { threads })
+      return { thread, threads: listedThreadsFor(ctx, threads), version }
+    }
+    case 'threads.setMute': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'muted'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (typeof p.muted !== 'boolean') throw new DomainRpcError('invalid_params', 'muted must be a boolean', { threadId })
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const thread = ctx.mms.threads.setThreadMuted(threadId, p.muted)
+      const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
+      ctx.emitEvent?.('threads.updated', { threads })
+      return { thread, threads: listedThreadsFor(ctx, threads), version }
+    }
+    case 'threads.setHide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'hide'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const current = ctx.mms.threads.getThread(threadId)
+      if (!current) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const rawHide = p.hide
+      if (rawHide !== null) {
+        if (current.lineage) throw new DomainRpcError('invalid_params', 'Subagents cannot be hidden on their own', { threadId })
+        if (current.archivedAt) throw new DomainRpcError('invalid_params', 'An archived thread cannot be hidden', { threadId })
+        const problem = hideRefusal(rawHide)
+        if (problem) throw new DomainRpcError('invalid_params', problem, { threadId })
+      }
+      const thread = ctx.mms.threads.setThreadHide(threadId, rawHide as ThreadHide | null, { clearBotHidden: rawHide === null })
+      ctx.mms.threadHide?.reschedule()
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
@@ -3256,14 +3382,45 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(perThread ? { perThread } : {}),
         ...(titlesOnly ? { titlesOnly } : {})
       })
+      // Personal bot chats live in `bot_messages`, not listed threads; include owner-visible matches unless the
+      // caller asked for thread titles only (the composer's `#` tag picker) or is a remote agent search
+      // (`ctx.routedAgent`). Remote window searches only see bots shared with that device and cap per-bot scan work.
+      const botResults: ThreadSearchResult[] = []
+      if (!titlesOnly && !ctx.routedAgent && ctx.mms.personalBots) {
+        const localCaller = connectionIsLocal(ctx.connection)
+        const remoteNode = !localCaller ? ctx.connection?.bridgeCaller?.node : undefined
+        const canSearchBots = localCaller || Boolean(remoteNode && ctx.mms.botReach)
+        if (canSearchBots) {
+          const allowBot = localCaller ? undefined : (botId: string) => ctx.mms.botReach!.canReach(botId, remoteNode!)
+          const hits = ctx.mms.personalBots.service.searchChats(query, {
+            limit,
+            perBot: perThread,
+            ...(!localCaller ? { maxScanned: 2000 } : {}),
+            allow: allowBot
+          })
+          for (const hit of hits) {
+            botResults.push({
+              threadId: hit.homeThreadId ?? `bot:${hit.botId}`,
+              threadName: hit.botName,
+              botId: hit.botId,
+              matchType: hit.matchType === 'bot' ? 'thread' : 'message',
+              ...(hit.snippet !== undefined ? { snippet: hit.snippet } : {}),
+              ...(hit.messageId !== undefined ? { messageId: hit.messageId } : {})
+            })
+          }
+        }
+      }
+      const localResults = botResults.length
+        ? mergeSearchResultsWithBots(results, botResults, limit)
+        : results
       // A window also searches the user's other computers (each with a short deadline) and is told which it could not.
       const remote =
         ctx.connection?.clientType === 'gui' && ctx.mms.remoteLists && !perThread
           ? await ctx.mms.remoteLists.search(ctx.connection.id, query, limit, { titlesOnly })
           : undefined
-      if (!remote) return { results }
+      if (!remote) return { results: localResults }
       return {
-        results: mergeSearchResults(results, remote.results, limit),
+        results: mergeSearchResults(localResults, remote.results, limit),
         ...(remote.skipped.length ? { skipped: remote.skipped } : {})
       }
     }
@@ -3338,12 +3495,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (pageOnly) {
         // Masked as a loaded thread's messages are: a value registered as a secret after a message was saved too.
         if (page) ctx.mms.orchestrator.maskThreadMessages(threadId, page.messages)
-        const items = ctx.mms.threads.loadMessageQueue(threadId)
+        const items = ctx.mms.runEngine.queue.list(threadId)
         return {
           ...common,
           messages: withNewestImages(page?.messages ?? []),
           ...(page?.earlier ? { earlier: page.earlier } : {}),
-          queue: withTranscript ? withImageBudget(listPendingQueue(items).filter((item) => !item.internal)) : [],
+          queue: withTranscript ? withImageBudget(listVisibleQueue(items)) : [],
           claimed: withImageBudget(listClaimedQueue(items).filter((item) => !item.internal)),
           connectionFailed: rt.connectionFailed,
           ...(page ? { seq: page.seq, epoch: page.epoch } : {})
@@ -3403,19 +3560,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(page.later ? { later: page.later } : {})
       }
     }
-    case 'thread.changesSince': {
-      // What changed in a thread's visible messages since a reader's `seq` (from `thread.snapshot`): an index range in
-      // its database. A thread still on JSON files has no sequence; its reader starts again from a snapshot.
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'seq', 'epoch'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const seq = asBoundedInt(p.seq, 'seq', { min: 0, max: Number.MAX_SAFE_INTEGER })
-      const epoch = asOptionalBoundedInt(p.epoch, 'epoch', { min: 0, max: Number.MAX_SAFE_INTEGER })
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const changes = await ctx.mms.threads.readMessageChanges(threadId, seq, epoch)
-      ctx.mms.orchestrator.maskThreadMessages(threadId, changes.messages)
-      return { ...changes, messages: changes.messages.map(withoutImageBytes) }
-    }
     case 'thread.messageImage': {
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId', 'queueItemId', 'index'])
@@ -3431,7 +3575,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ? await ctx.mms.threads.readMessage(threadId, messageId)
           : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
         : unloaded
-          ? ctx.mms.threads.loadMessageQueue(threadId).find((item) => item.id === queueItemId)
+          ? ctx.mms.runEngine.queue.list(threadId).find((item) => item.id === queueItemId)
           : ctx.mms.orchestrator.listQueue(threadId).find((item) => item.id === queueItemId)
       const image = imageAt(owner, index)
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
@@ -3475,18 +3619,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (!address) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
           return address
         }
-        const address = await shown()
-        let kept
-        try {
-          kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
-        } catch (error) {
-          if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
-          throw error
-        }
-        if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
-        const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+        const piece = await threadWebPicture(ctx, threadId, await shown(), p)
         await shown()
-        return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+        return piece
       }
       const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const reply = unloaded
@@ -3599,8 +3734,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const directory = ctx.mms.threads.getThreadDir(threadId)
       const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest) => {
         await settledPreparation(directory)
-        // Refused at once, without waiting for the lease a terminal open in the thread holds: the window then makes a
-        // new thread for the send.
+        // Refused at once, without waiting for the thread's lease: the window then makes a new thread for the send.
         const shown = ctx.mms.threads.getThread(threadId)
         if (shown && shown.worktreeEnabled !== enabled && checkoutLocked(ctx, threadId, directory, new ThreadWorkspaceManager(directory).load())) {
           if (!latest()) return shown
@@ -3622,7 +3756,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
             if (checkoutLocked(ctx, threadId, directory, workspace) || !await manager.dropUnusedProjectFolder(threadId, lease)) throw worktreeLocked()
             workspace = manager.load()
           }
-          if (enabled && workspace?.prepared) await manager.separateRenamedPreparation(lease)
+          if (enabled && workspace?.prepared) await manager.forgetGonePreparation(lease)
           if (!latest()) return ctx.mms.threads.getThread(threadId)!
           const updated = ctx.mms.threads.setThreadWorktreeEnabled(threadId, enabled)
           if (picked) rememberPick(ctx, threadId, { worktreeEnabled: enabled })
@@ -3786,6 +3920,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         forceQueue,
         clientRequestId,
         awaitMode,
+        ...(fromLocalWindow(ctx) && awaitMode !== 'ack' ? { fromComposer: true as const } : {}),
         ...(steer ? { steer: true, steerRunId } : {}),
         actor: questionAnswerer(ctx),
         // A turn from another computer never runs looser than that computer's limit here, however the thread is set.
@@ -3838,7 +3973,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Prefer mid-turn steer; fall back to external enqueue when no local turn.
       const limit = deviceLimit(ctx)
-      const result = ctx.mms.orchestrator.steerThreadOrEnqueueExternal(threadId, text, {
+      const result = ctx.mms.orchestrator.steerThreadOrEnqueue(threadId, text, {
         source: admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol-steer'),
         // Text that cannot join the running turn waits as a turn of its own, at no more than the device's limit.
         ...(limit ? { permissionMode: limit } : {}),
@@ -3848,25 +3983,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       noteSentFrom(ctx, threadId)
       if (result.steered || result.queued) showWrittenThread(ctx, threadId)
       return { ok: result.steered || result.queued, steered: result.steered, queued: result.queued }
-    }
-    case 'orchestrator.steerNow': {
-      // Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the hold the click was shown for. Only a
-      // person sends it: a window on this computer, or one on another of the user's computers (a routed call). The CLI
-      // and agents have no Send now: it ends a command another caller's turn runs.
-      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Send now is only for a person at a Mousse window')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'runId', 'holdGeneration', 'itemIds', 'clientRequestId'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const runId = asString(p.runId, 'runId', 256)
-      const holdGeneration = asOptionalBoundedInt(p.holdGeneration, 'holdGeneration', { min: 1, max: Number.MAX_SAFE_INTEGER })
-      if (holdGeneration === undefined) throw new DomainRpcError('invalid_params', 'holdGeneration is required')
-      if (!Array.isArray(p.itemIds) || p.itemIds.length > 100) throw new DomainRpcError('invalid_params', 'itemIds must be a list of at most 100 ids')
-      const itemIds = p.itemIds.map((id, index) => asString(id, `itemIds[${index}]`, 256))
-      const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-      await ctx.mms.orchestrator.unarchiveOnSend(threadId)
-      ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
-      const result = await ctx.mms.orchestrator.steerNow({ threadId, runId, holdGeneration, itemIds, clientRequestId })
-      return { ...runCommandResponse(result, runId), clientRequestId }
     }
     case 'orchestrator.retrySetup': {
       // Retry on a thread whose worktree could not be set up (`Thread.setupFailure`): its kept message, sent once.
@@ -3909,7 +4025,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A run named with a thread is that thread's, or there is none.
       const threadId = asOptionalString(p.threadId, 256)
       if (!run || (threadId !== undefined && run.threadId !== threadId)) throw new DomainRpcError('run_not_found', 'Run not found', { runId })
-      return { run }
+      // What the run runs on, once its turn started: a computer that follows it shows that, never its own default.
+      const bound = ctx.mms.runEngine.bindingForRun(runId)
+      if (!bound) return { run }
+      const model = storedSelection(ctx, { instanceId: bound.instanceId, llmProvider: '', model: bound.model, ...(bound.effort ? { effort: bound.effort } : {}) })
+      const name = ctx.mms.harness?.modelName(model.instanceId, model.model)
+      return { run, model: { ...model, ...(name ? { name } : {}) } }
     }
     case 'runs.events': {
       const p = isObject(params) ? params : {}
@@ -3932,11 +4053,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const timeoutMs = asOptionalBoundedInt(p.timeoutMs, 'timeoutMs', { min: 0, max: ROUTED_RUN_WAIT_MAX_MS }) ?? ROUTED_RUN_WAIT_MAX_MS
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       if (runId !== undefined && ctx.mms.runEngine.getRun(runId)?.threadId !== threadId) throw new DomainRpcError('run_not_found', 'Run not found', { runId })
+      // The wait ends when its caller goes away, and when the profile closes: an archive waits for every request.
+      const signal = AbortSignal.any([ctx.mms.requestShutdownSignal, ...(ctx.connection?.lifetime ? [ctx.connection.lifetime] : [])])
       return waitOnRun({
         engine: ctx.mms.runEngine,
         waitingOnPerson: (id) => ctx.mms.questions.listPendingForThread(id).length,
         queued: (id) => ctx.mms.orchestrator.queuedCount(id)
-      }, { threadId, ...(runId ? { runId } : {}), timeoutMs, resultMaxChars: THREAD_RESULT_MAX_CHARS, ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {}) })
+      }, { threadId, ...(runId ? { runId } : {}), timeoutMs, resultMaxChars: THREAD_RESULT_MAX_CHARS, signal })
     }
     case 'runs.effects': {
       // The newest effects of the thread (at most EFFECT_PAGE_MAX), oldest first; `before` pages back.
@@ -4016,16 +4139,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'thread.fork': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat'])
+      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat'])
       const sourceThreadId = asString(p.sourceThreadId, 'sourceThreadId', 256)
       const atRunOrdinal = p.atRunOrdinal === 'latest_stable'
         ? 'latest_stable' as const
         : asOptionalBoundedInt(p.atRunOrdinal, 'atRunOrdinal', { min: 1, max: Number.MAX_SAFE_INTEGER })
       const title = asOptionalString(p.title, 256)
       const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-      if (p.seedFrom !== undefined && p.seedFrom !== 'checkpoint' && p.seedFrom !== 'current_head')
-        throw new DomainRpcError('invalid_params', "seedFrom must be 'checkpoint' or 'current_head'")
-      const seedFrom = p.seedFrom as 'checkpoint' | 'current_head' | undefined
       if (p.sideChat !== undefined && typeof p.sideChat !== 'boolean') throw new DomainRpcError('invalid_params', 'sideChat must be a boolean')
       const sideChat = p.sideChat === true
       const source = ctx.mms.threads.getThread(sourceThreadId)
@@ -4035,7 +4155,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'An incognito chat can only be forked from a Mousse window on its own computer')
       // A side chat lives in its parent's panel; a side chat has no panel of its own to hold one.
       if (sideChat && isSideChatThread(source)) throw new DomainRpcError('invalid_params', 'A side chat cannot have side chats of its own.')
-      const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({ sourceThreadId, atRunOrdinal, title, clientRequestId, seedFrom, ...(sideChat ? { sideChat } : {}) }))
+      const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({ sourceThreadId, atRunOrdinal, title, clientRequestId, ...(sideChat ? { sideChat } : {}) }))
       if (!forked.replayed) ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
       return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed }
     }
@@ -4073,8 +4193,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // the revision is checked against. `open` is false while a merge-back keeps the queue from taking messages.
       const snapshot = ctx.mms.orchestrator.queueSnapshot(threadId)
       return {
-        items: withImageBudget(snapshot.items),
-        claimed: withImageBudget(snapshot.claimed),
+        items: withImageBudget(listVisibleQueue([...snapshot.items, ...snapshot.claimed, ...(snapshot.uncertain ?? [])])),
+        claimed: withImageBudget(snapshot.claimed.filter((item) => item.intent !== 'steer')),
         revision: snapshot.revision,
         open: snapshot.open,
         ...(snapshot.blockedReason ? { blockedReason: snapshot.blockedReason } : {})
@@ -4095,10 +4215,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), spoken: true }
         : prepared
       // A queued message from another computer carries that computer's limit: it runs later, at no more than that.
-      const item = ctx.mms.orchestrator.enqueueForThread(
+      const item = await ctx.mms.orchestrator.enqueueAndDrain(
         threadId,
         input,
-        { source, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
+        // The sender's id stays on the item, so the device that sent it knows its message in the queue.
+        { source, clientRequestId: asOptionalString(p.requestId, 64), ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
@@ -4165,6 +4286,33 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
       })
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+    }
+    case 'queue.interrupt': {
+      // Send now on a live turn's waiting steers: the wait the click was shown for (`SteerWaitState.waitRev`).
+      // Only a person sends it: a window on this computer, or one on another of the user's computers (a routed call).
+      // The CLI and agents have no Send now: it ends what another caller's turn runs.
+      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Send now is only for a person at a Mousse window')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'runId', 'waitRev'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const runId = asString(p.runId, 'runId', 256)
+      const waitRev = asOptionalBoundedInt(p.waitRev, 'waitRev', { min: 1, max: Number.MAX_SAFE_INTEGER })
+      if (waitRev === undefined) throw new DomainRpcError('invalid_params', 'waitRev is required')
+      ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
+      return ctx.mms.orchestrator.interruptSteer({ threadId, runId, waitRev })
+    }
+    case 'queue.resolveUncertain': {
+      // A person's answer to a queued message whose delivery is uncertain (`QueuedMessage.state` `uncertain`).
+      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Only a person decides what becomes of a message that may have been delivered')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'itemId', 'action', 'clientRequestId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const itemId = asString(p.itemId, 'itemId', 256)
+      if (p.action !== 'resend' && p.action !== 'dismiss') throw new DomainRpcError('invalid_params', 'action must be resend or dismiss')
+      const action = p.action
+      const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
+      const result = queueRpc(() => ctx.mms.orchestrator.resolveUncertainQueueItem(threadId, itemId, action, clientRequestId))
+      return { ...result, items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'orchestrator.contextUsage': {
       const p = isObject(params) ? params : {}
@@ -4256,6 +4404,62 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       return { threadId, ...(await ctx.mms.orchestrator.stopSubagents(threadId)) }
     }
+    case 'subagents.fork': {
+      // A person starts a forked subagent of the thread, such as a review by another model (issue #3456). It runs on
+      // exactly the agent, model and level given, read-only unless `readOnly: false`, and never starts a turn of the
+      // thread or blocks its queue. A refusal comes back as `{ started: false, code, message }`.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'prompt', 'instanceId', 'model', 'effort', 'title', 'headEntryId', 'atRunOrdinal', 'excerpt', 'readOnly', 'clientRequestId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      if (p.headEntryId !== undefined && p.atRunOrdinal !== undefined) throw new DomainRpcError('invalid_params', 'Give headEntryId or atRunOrdinal, not both')
+      let excerpt: SubagentForkRequest['excerpt']
+      if (p.excerpt !== undefined && p.excerpt !== null) {
+        if (!isObject(p.excerpt)) throw new DomainRpcError('invalid_params', 'excerpt must be an object with text')
+        rejectUnknownKeys(p.excerpt, ['text', 'messageId'])
+        const messageId = asOptionalString(p.excerpt.messageId, 256)
+        excerpt = { text: asString(p.excerpt.text, 'excerpt.text', SUBAGENT_FORK_EXCERPT_MAX_CHARS), ...(messageId ? { messageId } : {}) }
+      }
+      const effort = asOptionalString(p.effort, 64)?.trim()
+      const title = asOptionalString(p.title, 256)?.trim()
+      const headEntryId = asOptionalString(p.headEntryId, 256)
+      const atRunOrdinal = asOptionalBoundedInt(p.atRunOrdinal, 'atRunOrdinal', { min: 1, max: Number.MAX_SAFE_INTEGER })
+      const readOnly = asOptionalBoolean(p.readOnly, 'readOnly')
+      const clientRequestId = asOptionalClientRequestId(p.clientRequestId)
+      return asRpcRejection(() => ctx.mms.orchestrator.startForkedSubagent({
+        threadId,
+        prompt: asString(p.prompt, 'prompt'),
+        instanceId: asString(p.instanceId, 'instanceId', 256).trim(),
+        model: asString(p.model, 'model', 256).trim(),
+        ...(effort ? { effort } : {}),
+        ...(title ? { title } : {}),
+        ...(headEntryId ? { headEntryId } : {}),
+        ...(atRunOrdinal !== undefined ? { atRunOrdinal } : {}),
+        ...(excerpt ? { excerpt } : {}),
+        ...(readOnly !== undefined ? { readOnly } : {}),
+        ...(clientRequestId ? { clientRequestId } : {})
+      }))
+    }
+    case 'subagents.attachTakeaway': {
+      // A subagent's takeaway for its parent: delivered once with the parent's next sent message, never blocking its queue.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'childThreadId', 'text', 'clientRequestId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const clientRequestId = asOptionalClientRequestId(p.clientRequestId)
+      return asRpcRejection(() => ctx.mms.orchestrator.attachSubagentTakeaway({
+        threadId,
+        childThreadId: asString(p.childThreadId, 'childThreadId', 256),
+        text: asString(p.text, 'text', SUBAGENT_TAKEAWAY_MAX_CHARS * 2),
+        ...(clientRequestId ? { clientRequestId } : {})
+      }))
+    }
+    case 'subagents.cancelTakeaway': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'transferId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      return asRpcRejection(() => ctx.mms.orchestrator.cancelSubagentTakeaway({ threadId, transferId: asString(p.transferId, 'transferId', 256) }))
+    }
     case 'threads.backgroundWork': {
       // What the thread runs in the background besides its subagents (the composer's status row).
       const p = isObject(params) ? params : {}
@@ -4281,14 +4485,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         inbox: engine.inbox,
         store: engine.store,
         thread: (id: string) => ctx.mms.threads.getThread(id),
-        hasPendingQuestion: (id: string) => ctx.mms.questions.listPendingForThread(id).length > 0,
+        hasPendingQuestion: (id: string) => ctx.mms.questions.waitsForPerson(id),
         // A remote subagent's computer, and what it does there: a question waiting there reads as needing input, not queued.
         remote: (id: string) => ctx.mms.orchestrator.remoteSubagentOverlay(id),
         hasWake: (id: string) => ctx.mms.orchestrator.hasThreadWake(id)
       }
       // Subagents whose thread is gone come apart from `subagents`, so a client that does not know them lists only
       // live ones; the transcript still draws their cards from them.
-      return { threadId, subagents: buildSubagentView(sources, threadId), removed: buildRemovedSubagentView(sources, threadId) }
+      return {
+        threadId,
+        subagents: buildSubagentView(sources, threadId),
+        removed: buildRemovedSubagentView(sources, threadId)
+      }
     }
     case 'agents.list': {
       const p = isObject(params) ? params : {}
@@ -4349,29 +4557,33 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Another computer whose terminal switch is on (the routed row's check) sees every terminal of the thread, as a
       // window here does. A window of this computer sees who holds each one that another computer opened, so the owner
       // can tell and stop it.
+      const shown = await ctx.mms.ptyManager.shownIn(threadId)
       const ptys = ctx.mms.ptyManager.list(threadId)
-        .map((entry) => { const holder = held?.holderOf(entry.ptyId); return holder && !routed ? { ...entry, heldBy: { node: holder.node, name: holder.name, openedAt: holder.openedAt } } : entry })
+        .map((entry) => {
+          const holder = routed ? undefined : held?.holderOf(entry.ptyId)
+          return {
+            ...entry,
+            ...shown.get(entry.ptyId),
+            ...(holder ? { heldBy: { node: holder.node, name: holder.name, openedAt: holder.openedAt } } : {})
+          }
+        })
       return { ptys }
     }
     case 'pty.create': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
       const agentId = asString(p.agentId, 'agentId', 256)
-      // A terminal opened from another computer (whose terminal switch is on: the routed row's check) takes a folder,
-      // command, shell arguments and variables as one opened here does: it is a shell on this computer as the owner either
-      // way. Its folder is held to the thread's, as a window's is.
+      // A terminal opened from another computer (whose terminal switch is on: the routed row's check) is the person's own
+      // shell on this computer, as one opened here is. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
       let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
-      const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
-      const env = asOptionalStringEnvMap(p.env, 'env')
-      const shellArgs =
-        p.shellArgs === undefined
-          ? undefined
-          : asStringArray(p.shellArgs, 'shellArgs', { maxItems: 32, maxItemLen: 1024 })
+      // Linux: a shell started now belongs to the desktop as it is now, so what runs in it finds the clipboard and windows.
+      await syncProcessGraphicalSession()
+      const options = { threadId, screen: ctx.connection?.bridgeCaller?.node, ...(p.cols === undefined ? {} : asTerminalSize(p)), ...(label ? { label } : {}) }
       const task = threadId !== '__unbound__' ? ctx.mms.threads.getThread(threadId) : undefined
       if (threadId !== '__unbound__' && !task) throw new DomainRpcError('thread_not_found', 'Task not found for terminal', { threadId })
       const directory = task ? ctx.mms.threads.getThreadDir(threadId) : undefined
@@ -4390,23 +4602,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (!projectPath) throw new DomainRpcError('thread_has_no_folder', 'Task has no project workspace')
         let folder = projectPath
         if (p.cwd !== undefined) { try { folder = assertEpisodePath(projectPath, cwd) } catch { folder = projectPath } }
-        // Admitted like a terminal that takes the lease: not while the thread is trashed or deleted.
-        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), command, { threadId, env, shellArgs, ...(label ? { label } : {}) }))
+        // Not while the thread is trashed or deleted.
+        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), options))
         routed?.onTerminalCreated?.(ptyId)
         ctx.mms.threadRuntimes.registerPty(threadId, ptyId)
         return { ptyId, ptys: ctx.mms.ptyManager.list(threadId) }
       }
-      if (directory) await settledPreparation(directory)
       const manager = directory ? new ThreadWorkspaceManager(directory) : undefined
-      // A project terminal cannot bypass a task's writer ownership by naming its checkout.
-      if (!task) for (const candidate of ctx.mms.threads.listAllThreads()) {
-        const owned = new ThreadWorkspaceManager(ctx.mms.threads.getThreadDir(candidate.id)).load()
-        const roots = [owned?.worktreePath, join(ctx.mms.threads.getThreadDir(candidate.id), 'terminal-workspace')].filter((root): root is string => !!root && existsSync(root))
-        for (const root of roots) {
-          try { assertEpisodePath(root, cwd); throw new DomainRpcError('task_terminal_required', 'Use a task-bound terminal for an owned task workspace') }
-          catch (error) { if (String(error).includes('task-bound terminal')) throw error }
-        }
-      }
       const terminalFolder = (metadata: ThreadWorkspaceMetadata | undefined): void => {
         const projectPath = task?.projectId ? resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId) : undefined
         if (!metadata) {
@@ -4419,38 +4621,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           cwd = assertEpisodePath(metadata.worktreePath, cwd)
         }
       }
-      // A thread with no project and no workspace has nothing for its terminal to checkpoint or undo: the shell runs in
-      // the thread's scratch folder, so it takes no writer lease. It opens while a turn runs, and a prompt sent while it
-      // stays open runs at once (#1389). Admission still refuses a trashed or deleted thread.
-      const scratchOnly = !!task && !task.projectId && !manager?.load()
-      // The thread's terminals (from this computer, or from one other computer) are one writer under one lease: the
-      // first takes it and starts the terminal turn, the others join, and the last to end checkpoints and releases.
-      const member = directory && !scratchOnly ? await threadTerminalWriters.join(`${resolve(directory)}|${routed ? `node:${routed.node}` : 'local'}`, {
-        acquire: () => tryAcquireExecutionLease(directory, { source: 'task-terminal' }),
-        busy: () => new DomainRpcError('workspace_busy', leaseBusyMessage(readLeaseOwner(getExecutionLeasePath(directory)), 'Task writer is busy; wait for it to finish before opening a terminal')),
-        begin: async (lease) => {
-          if (task?.projectId) await ensureOwnedTaskWorkspace(ctx, { threadId }, lease)
-          const metadata = manager?.load()
-          terminalFolder(metadata)
-          if (!metadata) return async () => undefined
-          const actions = new ThreadActionService(directory)
-          const actionOptions = { threadId, turnId: `terminal:${randomUUID()}`, conversationBranchId: metadata.conversationBranchId, workspacePath: metadata.worktreePath,
-            actor: { kind: 'user' as const }, heldThreadLease: lease, presentationMessageStart: 0, presentationMessageEnd: 0,
-            conversationBoundary: { headEntryId: null },
-            externalEffects: [{ kind: 'unknown' as const, reversible: false as const, description: 'Interactive terminal commands may affect external services or ignored files.' }] }
-          // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
-          const startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
-          // What `beginTurn` checks of the start, read right after the snapshot without blocking; `beginTurn` then runs no Git.
-          const startCheck = await actions.checkTurnStart(actionOptions.workspacePath, startSha)
-          actions.beginTurn(actionOptions, startSha, startCheck)
-          return async (end) => { await actions.checkpointExistingTurn(actionOptions, startSha, end) }
-        },
-        release: (lease) => { releaseExecutionLeaseHandle(lease) },
-        // A terminal joining the hold is admitted like one taking the lease: not while the thread is trashed or deleted.
-        admit: (lease) => withThreadLifecyclePath(directory, 'execution', () => assertHeldThreadLease(directory, lease))
-      }) : undefined
-      let ptyId: string
-      // Sets up the folder and starts the shell; synchronous, so a lease-free terminal runs it inside the admission check.
+      // Sets up the folder and starts the shell; synchronous, so it runs inside the admission check.
       const open = (): string => {
         const metadata = manager?.load()
         terminalFolder(metadata)
@@ -4467,15 +4638,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           mkdirSync(cwd, { recursive: true })
           cwd = assertEpisodePath(directory!, binding.workspaceRelativePath)
         }
-        return ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}),
-          ownership: member ? { assert: () => assertHeldThreadLease(directory!, member.lease), heartbeat: () => { heartbeatExecutionLease(member.lease) },
-            settled: () => member.leave() } : undefined
-        })
+        // A thread's folder is kept by `opening` below. A terminal of no thread is seen by cleanup only once it runs, right
+        // after this, so it does not start in a worktree cleanup has already said goes.
+        if (!task && ctx.mms.worktreeList.leaving(cwd)) throw new DomainRpcError('folder_missing', 'That worktree is being put away, so the terminal cannot start in it.', { threadId })
+        return ctx.mms.ptyManager.create(agentId, startable(cwd), options)
       }
+      // A terminal is the person's own shell: it takes no lease, records no action and never waits for a turn. It waits only
+      // while its thread's folder is being made or brought back, and cleanup keeps the folder from the moment it is asked for.
+      const opened = task ? ctx.mms.ptyManager.opening(threadId) : undefined
+      let ptyId: string
       try {
-        ptyId = scratchOnly ? withThreadLifecyclePath(directory!, 'execution', open) : open()
-        member?.started()
-      } catch (error) { if (member) await member.leave(); throw error }
+        if (task?.projectId) await ensureOwnedTaskWorkspace(ctx, { threadId })
+        // Not while the thread is trashed or deleted.
+        ptyId = directory ? withThreadLifecyclePath(directory, 'execution', open) : open()
+      } finally { opened?.() }
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       // `__unbound__` is used by project terminals opened without an active
@@ -4499,9 +4675,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'pty.resize': {
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
-      const cols = asBoundedInt(p.cols ?? 80, 'cols', { min: 1, max: 512 })
-      const rows = asBoundedInt(p.rows ?? 24, 'rows', { min: 1, max: 256 })
-      ctx.mms.ptyManager.resize(ptyId, cols, rows)
+      const { cols, rows } = asTerminalSize(p)
+      ctx.mms.ptyManager.resize(ptyId, cols, rows, ctx.connection?.bridgeCaller?.node, p.use === true)
       return { ok: true }
     }
     case 'pty.kill': {
@@ -4533,16 +4708,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       return ctx.mms.ptyManager.lookup(ptyId)
     }
-    case 'pty.scrollback': {
-      const p = isObject(params) ? params : {}
-      const ptyId = asOptionalString(p.ptyId, 256)
-      const threadId = asOptionalString(p.threadId, 256)
-      if (ptyId) {
-        return { ptyId, scrollback: ctx.mms.ptyManager.getScrollback(ptyId) }
-      }
-      const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
-      return { scrollbacks }
-    }
     case 'pty.agentRead': {
       // An agent's `terminal_read` from another computer: this computer's own read, its secrets hidden here.
       const p = isObject(params) ? params : {}
@@ -4559,7 +4724,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       const afterSequence = asAfterSequence(p.afterSequence)
-      return ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence)
+      return { ...ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence), ...ctx.mms.ptyManager.usedOn(ptyId, ctx.connection?.bridgeCaller?.node) }
     }
     // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, made if it is
     // missing. The call names the bot and nothing about where or how the shell runs, so neither a window here nor another
@@ -4576,7 +4741,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!routed && !ctx.mms.personalBots?.botName(botId)) throw new DomainRpcError('bot_not_found', 'That bot is not on this computer.', { botId })
       const folder = ctx.mms.botFilesFolder(botId)
       mkdirSync(folder, { recursive: true })
-      const ptyId = ctx.mms.ptyManager.create(agentId, folder, undefined, { threadId: botTerminalOwner(botId) })
+      await syncProcessGraphicalSession()
+      const ptyId = ctx.mms.ptyManager.create(agentId, folder, { threadId: botTerminalOwner(botId), screen: routed?.node, ...(p.cols === undefined ? {} : asTerminalSize(p)) })
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       return { ptyId, folder } satisfies BotTerminalCreated
@@ -4594,7 +4760,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const mine = found.alive && found.threadId === botTerminalOwner(botId)
       if (method === 'pty.bot.isAlive') return { alive: mine, ptyId }
       if (!mine) throw new DomainRpcError('pty_not_found', 'That terminal has ended.', { ptyId })
-      if (method === 'pty.bot.outputSince') return ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence))
+      const screen = ctx.connection?.bridgeCaller?.node
+      if (method === 'pty.bot.outputSince') return { ...ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence)), ...ctx.mms.ptyManager.usedOn(ptyId, screen) }
       if (method === 'pty.bot.write') {
         if (typeof p.data !== 'string') throw new Error('data must be a string')
         if (p.data.length > 256_000) throw new Error('data exceeds max size')
@@ -4602,7 +4769,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return { ok: true }
       }
       if (method === 'pty.bot.resize') {
-        ctx.mms.ptyManager.resize(ptyId, asBoundedInt(p.cols ?? 80, 'cols', { min: 1, max: 512 }), asBoundedInt(p.rows ?? 24, 'rows', { min: 1, max: 256 }))
+        const { cols, rows } = asTerminalSize(p)
+        ctx.mms.ptyManager.resize(ptyId, cols, rows, screen, p.use === true)
         return { ok: true }
       }
       // Stopped by a person here (not by the device that opened it): the audit says so.
@@ -5022,15 +5190,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'settings.set': {
       const p = isObject(params) ? params : {}
       const partial = asSettingsPartial(p.partial) as MousseSettingsUpdate
-      if (partial.pill?.enabled === false && ctx.mms.meetings.isActive())
-        throw new DomainRpcError('meeting_recording', STOP_MEETING_RECORDING_MESSAGE)
-      // A default model chosen here carries its name, for the CLI and devices that have no listing of it.
-      const chosen = partial.provider
-      if (chosen?.model && !chosen.name && ctx.mms.harness) {
-        const instanceId = chosen.instanceId ?? ctx.mms.settings.get().provider.instanceId
-        if (instanceId) partial.provider = { ...chosen, name: ctx.mms.harness.modelName(instanceId, chosen.model) }
-      }
-      const settings = ctx.mms.settings.set(partial)
+      const settings = saveSettings(ctx.mms, partial)
       // Computer use's switch or chosen driver changed: a Not now on a setup card no longer stands, and open cards update.
       const access = partial.agentAccess as Record<string, unknown> | undefined
       if (access && (Object.hasOwn(access, 'computerUse') || Object.hasOwn(access, 'computerDriver'))) ctx.mms.orchestrator.computerUseSetup().settingsChanged()
@@ -5092,6 +5252,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           themes: THEME_OPTIONS,
           accentColors: ACCENT_COLORS,
           llmProviders,
+          voiceModels: ctx.mms.providerAuth.voiceModels(llmProviders),
           agentTypes,
           botProviders: botProviderOptions(llmProviders, holdable)
         }
@@ -5114,20 +5275,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       for (const provider of providers) recordLimitReading(ctx.mms, provider)
       return { ...usage, providers, fetchedAt: new Date().toISOString() }
     }
-    // The usage page's progressive reads (`usageReads.ts`): every provider it shows first, with its
+    // The usage page's progressive reads (`UsageStore`): every provider it shows first, with its
     // last reading; then one provider (or one proxy sign-in) at a time, each within its own deadline.
     // Both answer only a window or the CLI on this computer, like the proxy key methods below.
     case 'providers.usageSlots': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
-      return { slots: usageSlots(ctx.mms, usageSlotList(ctx.mms)) }
+      return { slots: usageStore(ctx.mms).slotsWithCache(usageSlotList(ctx.mms)) }
     }
     // A window shows a bot header's usage ring for this provider: it is read every 5 minutes while some window asks
-    // (`usageWatch.ts`), and each reading reaches every window as `providers.usage`. Answers with the last reading.
+    // (`UsageStore`), and each reading reaches every window as `providers.usage`. Answers with the last reading.
     case 'providers.watchUsage': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
-      const watched = usageWatch(ctx.mms).watch(providerId)
+      const watched = usageStore(ctx.mms).watch(providerId)
       const cached = watched ? cachedUsage(ctx.mms, providerId) : undefined
       return { watched, ...(cached ? { cached } : {}) }
     }
@@ -5152,20 +5313,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const agent = typeof p.agent === 'string' && Object.hasOwn(USAGE_AGENT_LABELS, p.agent) ? p.agent as UsageAgentId : undefined
       const history = await usageHistoryReader(ctx.mms.getHomeDir()).history({ range, ...(timeZone ? { timeZone } : {}), ...(agent ? { agent } : {}) })
       // Folders, projects and sessions stay on this computer: another one gets the totals only.
-      if (!connectionIsLocal(ctx.connection)) return { ...history, sources: history.sources.map((source) => ({ ...source, path: '' })), projects: [], topSessions: [] }
-      const threadsFor = (ids: string[]) => {
-        let map: Map<string, string>
-        try {
-          map = ctx.mms.runEngine.store.threadsForSessions(ids)
-        } catch {
-          map = new Map()
-        }
-        for (const [sessionId, threadId] of ctx.mms.antigravity?.threadsForSessions(ids) ?? []) {
-          if (!map.has(sessionId)) map.set(sessionId, threadId)
-        }
-        return map
-      }
-      return nameUsageProjects(history, ctx.mms.projects.listProjects(), threadsFor, (id) => ctx.mms.threads.getThread(id)?.name)
+      const visibleHistory = { ...history }
+      delete visibleHistory.localProjectSessions
+      if (!connectionIsLocal(ctx.connection)) return { ...visibleHistory, sources: history.sources.map((source) => ({ ...source, path: '' })), projects: [], topSessions: [] }
+      const projects = ctx.mms.projects.listProjects()
+      return nameUsageProjects(history, projects, await projectRepositoryKeys(projects), (ids) => ctx.mms.threadsForSessions(ids), (id) => ctx.mms.threads.getThread(id))
     }
     case 'providers.getUsageFor': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
@@ -5175,13 +5327,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const preview = p.preview === true
       if (providerId === CLAUDE_USAGE_ID && (accountId !== undefined || preview)) {
         if (accountId !== undefined) {
-          const account = await readClaudeAccount(ctx.mms, accountId)
+          const account = await usageStore(ctx.mms).readClaudeAccount(accountId)
           return { ...(account ? { account } : {}) }
         }
-        const provider = await readClaudeAccountsPreview(ctx.mms)
+        const provider = await usageStore(ctx.mms).readClaudePreview()
         return { ...(provider ? { provider } : {}) }
       }
-      const provider = await readProviderUsage(ctx.mms, providerId)
+      const provider = await usageStore(ctx.mms).readProvider(providerId)
       return { ...(provider ? { provider } : {}) }
     }
     // Uses one of a provider's limit-reset credits (Codex), asked for by the usage page on this computer only.
@@ -5202,9 +5354,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
       const key = asString(p.key, 'key', 1024)
-      if (providerId === CLAUDE_USAGE_ID) return ctx.mms.claudeSubscription.setUsageProxyKey(key)
+      if (providerId === CLAUDE_USAGE_ID) {
+        const result = await ctx.mms.claudeSubscription.setUsageProxyKey(key)
+        if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+        return result
+      }
       if (!ctx.mms.harness) throw new Error('Providers are not ready yet')
-      return ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      const result = await ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+      return result
     }
     case 'providers.clearUsageProxyKey': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A usage proxy key is cleared on its own computer')
@@ -5212,6 +5370,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const providerId = asString(p.providerId, 'providerId', 128)
       if (providerId === CLAUDE_USAGE_ID) ctx.mms.claudeSubscription.clearUsageProxyKey()
       else ctx.mms.harness?.instances.clearUsageProxyKey({ kind: 'device' }, providerId)
+      usageStore(ctx.mms).invalidate(providerId)
       return { ok: true }
     }
     case 'providers.getSubscriptionUsage': {
@@ -5471,7 +5630,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const inFlight = liveCheckpointTest(lookup.threadDirectory)
       const metadata = stored && lookup.projectPath && !provisioning ? await manager.verify(stored, { inFlight }) : stored
       // Never restores: the hover card and the active-project lookup call this for passive reads.
-      const marker = stored && !provisioning && !await access(stored.worktreePath).then(() => true, () => false) ? readCleanupMarker(ctx.mms.threads.lifecycleStore, lookup.threadId) : undefined
+      const gone = stored && !provisioning && !await access(stored.worktreePath).then(() => true, () => false)
+      // Saved and removed by storage cleanup: the worktree list says when.
+      const saved = gone ? await ctx.mms.worktreeList.atPath(stored.worktreePath) : undefined
+      const marker = saved?.state.kind === 'saved' || saved?.state.kind === 'sweeping'
+        ? { retiredAt: saved.state.at, rule: 'worktree-unused' as const }
+        : undefined
       // What the thread waits on, for the banner and the CLI; absent while nothing does. A thread recording into a hidden
       // store (no Git of its own) is read through `loadOrSnapshotAsync`, so it shows the banner too.
       const recovery = provisioning ? undefined : await threadRecovery(lookup.threadDirectory, lookup.projectPath, { inFlight })
@@ -5529,33 +5693,28 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId', 'confirmed'])
       if (p.confirmed !== true) throw new DomainRpcError('confirmation_required', 'Discarding changes needs the user’s confirmation.')
       const operation = threadOperationContext(ctx, p)
-      if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath)
       const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
       // The project folder's uncommitted changes are the person's own; this button only ever cleans a thread's worktree.
       if (isProjectFolderWorkspace(workspace)) throw new DomainRpcError('thread_in_project_folder', 'This chat works in the project folder, whose uncommitted changes are yours; Mousse does not discard them.')
       if (!workspace || workspace.prepared || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
+      await refuseWhileAgentWorks(workspace.worktreePath)
+      if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
       // Everything uncommitted goes, the results of the thread's turns included. The files as they are now are recorded
       // as a snapshot first (the turns' receipts keep theirs), and a copy stays for the thread's Undo window.
-      return await withGitMutationLocks(operation.threadDirectory, workspace.worktreePath, 'discard-pending-changes', async () => {
-        let before: string
-        // The files are recorded first. When the record cannot be written (a pending operation), a plain snapshot stands in,
-        // kept as one of the thread's copies so it expires with them; when either fails, nothing is discarded. The copy of
-        // what is dropped is made inside `discardPendingChanges`, before any reset.
-        try { before = (await new ThreadActionService(operation.threadDirectory).recordOutsideChangesHeld({ threadId: workspace.threadId, conversationBranchId: workspace.conversationBranchId, workspacePath: workspace.worktreePath })).startSha }
-        catch {
-          try { before = (await takeSnapshotAsync(workspace.worktreePath, { reason: 'before discard', threadId: workspace.threadId })).sha }
-          catch (error) { throw new DomainRpcError('discard_unsafe', `Nothing was discarded: the files could not be recorded first (${(error as Error).message.split(/\r?\n/)[0]}).`) }
-          try { await keepExistingCommit({ owner: operation.threadDirectory, top: workspace.worktreePath, operationType: 'git-discard', sha: before }) }
-          catch (error) { throw new DomainRpcError('discard_unsafe', `Nothing was discarded: the files could not be kept first (${(error as Error).message.split(/\r?\n/)[0]}).`) }
-        }
+      return await withGitMutationLocks(operation.threadDirectory, workspace.worktreePath, { change: 'discard-pending-changes' }, async () => {
+        // The files as they are are snapshotted first; when that fails, nothing is discarded. The copy of what is dropped is
+        // made inside `discardPendingChanges`, before any reset.
+        const start = await new ThreadActionService(operation.threadDirectory).snapshotStartHeld({ threadId: workspace.threadId, workspacePath: workspace.worktreePath })
+          .catch((error: unknown) => ({ startSha: '', uncaptured: (error as Error).message.split(/\r?\n/)[0] }))
+        if (start.uncaptured) throw new DomainRpcError('discard_unsafe', `Nothing was discarded: the files could not be recorded first (${start.uncaptured}).`)
         const kept = await discardPendingChangesAsync(workspace.worktreePath, (top, scope) => keepCopy({ owner: operation.threadDirectory, top, operationType: 'git-discard', action: 'Discard', ...scope }))
           .catch((error: unknown) => {
             if (error instanceof IndexLockedError) throw new DomainRpcError('git_index_locked', error.message, { path: error.lock })
             throw error instanceof KeepCopyRefusedError ? new DomainRpcError(error.code, error.message, { paths: error.paths }) : error
           })
         const left = leftAsItIsText(kept.left)
-        return { backupRef: kept.ref, snapshotSha: before, notice: keptCopyNotice(kept), ...(left ? { left } : {}) }
+        return { backupRef: kept.ref, snapshotSha: start.startSha, notice: keptCopyNotice(kept), ...(left ? { left } : {}) }
       })
     }
     case 'actions.list': {
@@ -5729,21 +5888,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const latest = new ThreadActionService(operation.threadDirectory).latest(branchId)
       const reviewedDiffSha = asReviewedDiffSha(p)
-      let gate: (() => RestoreReview | null) | undefined
-      if (latest?.scope !== 'conversation') {
-        if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('undo_boundary_unavailable', 'This prompt has no eligible recorded Undo boundary.')
-        // SPEC §16.3: files are restored only in an owned, unshared worktree; unknown capabilities review first.
-        gate = () => restoreGate(ctx, { threadId: operation.threadId, workspace, target: latest, kind: 'undo', reviewedDiffSha })
-      }
       // SPEC §13.2: a provider that rolls its own session back would undo natively; none does yet.
       const caps = ctx.mms.orchestrator.capabilitiesForThread(operation.threadId)
-      const undoStrategy = caps && canUndoNatively(caps) ? 'native_rollback' as const : 'checkpoint' as const
-      const ran = await localActionRun(ctx, operation.threadId, 'undo', async () =>
-        latest?.scope === 'conversation'
-          ? new ConversationActionService(operation.threadDirectory).apply(branchId, 'undo', operation.currentGeneration, expectedTurnId, validate, restore)
-          : await new UndoService(operation.threadDirectory).undoLatest(branchId, workspace!.worktreePath, undefined, operation.currentGeneration, restore, 'undo', expectedTurnId, validate),
-      { gate, outcome: { undoStrategy } })
-      if ('review' in ran) return ran.review
+      const outcome = { undoStrategy: caps && canUndoNatively(caps) ? 'native_rollback' as const : 'checkpoint' as const }
+      if (latest?.scope !== 'conversation' && workspace?.lifecycle !== 'ready') throw new DomainRpcError('undo_boundary_unavailable', 'This prompt has no eligible recorded Undo boundary.')
+      // Such a turn changed no files, so what was confirmed was another turn's.
+      if (latest?.scope === 'conversation' && reviewedDiffSha !== undefined) throw new DomainRpcError('undo_target_changed', 'The latest turn is not the one you were asked about. Nothing was changed. Ask for Undo again.')
+      const ran = latest?.scope === 'conversation'
+        ? await localActionRun(ctx, operation.threadId, 'undo', async () =>
+          new ConversationActionService(operation.threadDirectory).apply(branchId, 'undo', operation.currentGeneration, expectedTurnId, validate, restore), { outcome })
+        : await reviewedRestore(ctx, { threadId: operation.threadId, workspace: workspace!, source: 'undo', reviewedDiffSha, outcome }, (reviewed) =>
+          new UndoService(operation.threadDirectory).undoLatest(branchId, workspace!.worktreePath, undefined, operation.currentGeneration, restore, 'undo', expectedTurnId, validate, reviewed))
+      if (isRestoreReview(ran)) return ran
       const { runId, result: action } = ran
       ctx.emitEvent?.('actions.updated', { threadId: operation.threadId, action }, operation.threadId)
       return { action, runId }
@@ -5755,12 +5911,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath)
       const workspace = await new ThreadWorkspaceManager(operation.threadDirectory).loadOrSnapshotAsync()
       if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
-      const target = new ThreadActionService(operation.threadDirectory).get(actionId)
-      const reviewedDiffSha = asReviewedDiffSha(p)
-      const ran = await localActionRun(ctx, operation.threadId, 'revert', () =>
-        new CodeRevertService(operation.threadDirectory).revertCode(actionId, workspace.worktreePath, operation.currentGeneration),
-      { gate: () => restoreGate(ctx, { threadId: operation.threadId, workspace, target, kind: 'revert', reviewedDiffSha }) })
-      if ('review' in ran) return ran.review
+      const ran = await reviewedRestore(ctx, { threadId: operation.threadId, workspace, source: 'revert', reviewedDiffSha: asReviewedDiffSha(p) }, (reviewed) =>
+        new CodeRevertService(operation.threadDirectory).revertCode(actionId, workspace.worktreePath, operation.currentGeneration, reviewed))
+      if (isRestoreReview(ran)) return ran
       const { runId, result: action } = ran
       return { action, runId }
     }
@@ -5784,9 +5937,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath ?? undefined)
       if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
-      const action = await new RedoService(operation.threadDirectory).redoLatest(branchId, workspace.worktreePath, operation.currentGeneration, (original) => {
+      const action = await new UndoService(operation.threadDirectory).undoLatest(branchId, workspace.worktreePath, undefined, operation.currentGeneration, (original) => {
         if (original.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, original.presentationMessageStart, original.presentationMessageEnd, original.conversationBoundary)
-      })
+      }, 'redo')
       return { action }
     }
     case 'actions.fork': {
@@ -5843,6 +5996,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!loaded || loaded.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
       // Refused at once while a turn runs (the locks would wait for it), and again under the locks below. A switch
       // that stopped is finished first; the branch being left is read after it.
+      await refuseWhileAgentWorks(loaded.worktreePath)
       assertHistoryIdle(ctx, operation.threadId)
       await recoverBranchSwitch(ctx, operation.threadId, operation.threadDirectory, loaded.worktreePath)
       // Recovery is Mousse's own write: the generation the caller checked against moves past it.
@@ -5952,6 +6106,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       try {
         aborted = await new ManagedConflictService(operation.threadDirectory).abort(record.operationType === 'publish' ? operation.projectPath : workspace!.worktreePath, operationId)
       } catch (error) {
+        if (error instanceof AppError && error.code === 'thread_busy') throw error
         // Why the merge could not be aborted is for the person to read in the banner or the CLI.
         throw new DomainRpcError(isLeaseBusy(error) ? 'thread_busy' : 'abort_failed', isLeaseBusy(error) ? THREAD_BUSY_TEXT : recoveryErrorText(error))
       }
@@ -5978,6 +6133,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
       if (isProjectFolderWorkspace(workspace)) throw new DomainRpcError('thread_in_project_folder', PROJECT_FOLDER_PUBLISH_REASON)
       if (!workspace || workspace.prepared || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
+      await refuseWhileAgentWorks(workspace.worktreePath)
       // The thread's name is the commit message in the primary checkout, where the person's own history reads it.
       const message = ctx.mms.threads.getThread(operation.threadId)?.name?.trim() || undefined
       return await new PublishService(operation.threadDirectory).publish(workspace.worktreePath, operation.projectPath, targetBranch, undefined, { message, expectedSourceSha: asOptionalString(p.expectedSourceSha, 64), expectedTargetSha: asOptionalString(p.expectedTargetSha, 64), expectedJournalRevision: asOptionalBoundedInt(p.expectedJournalGeneration, 'expectedJournalGeneration', { min: 0, max: Number.MAX_SAFE_INTEGER }) ?? operation.currentGeneration, operationId: asOptionalString(p.operationId, 256) })
@@ -6006,16 +6162,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'files.read': {
       const p = isObject(params) ? params : {}
       return await fileCall(ctx, async () => {
-        const root = browsedRoot ?? await filesRootContext(ctx, p)
-        const expectedRoot = asOptionalString(p.expectedRoot, 4096)
-        const localWindow = isLocalWindow(ctx) && !ctx.connection?.bridgeCaller
-        const bindRoot = localWindow && (p.bindRoot === true || expectedRoot !== undefined)
-        const workspaceRoot = bindRoot ? await realpathNative(root) : undefined
-        assertFileWorkspace(expectedRoot, workspaceRoot)
-        // Held inside the folder as the window spells it (a tab names its file by that path); read from its real path.
-        const path = requiredContainedPath(ctx, root, p.path)
-        const includeCanonicalPath = p.includeCanonicalPath === true && localWindow
-        return { path, ...await ctx.mms.fileService.readFileDetails(workspaceRoot ?? root, path, guardFor(ctx), includeCanonicalPath), ...(workspaceRoot ? { workspaceRoot } : {}) }
+        const opened = await openedFile(ctx, p, browsedRoot)
+        const includeCanonicalPath = isLocalWindow(ctx) && !ctx.connection?.bridgeCaller
+        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx), includeCanonicalPath) }
       })
     }
     case 'files.readAsset': {
@@ -6031,129 +6180,46 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return { path, ...piece, offset, data: Buffer.from(data).toString('base64') }
       })
     }
-    case 'files.writeDirect': {
-      // The editor's save on this computer: it writes the file as it is and records no action, so unlike
-      // `files.write` it has no 512 KiB limit and nothing to Undo; a save is limited only by the 4 MiB request frame. Not for other computers.
-      if (!isLocalWindow(ctx)) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer saves files directly')
+    case 'files.save': {
+      // The one save of an opened file, from a window here and from another computer: the file as typed, with no action
+      // recorded and no lock, so a running turn never holds it up. It takes back what `files.read` answered (`folder`
+      // and `revision`) and writes nothing when either is no longer so.
       const p = isObject(params) ? params : {}
-      const expectedProfileId = asOptionalString(p.expectedProfileId, 256)
-      if (expectedProfileId && expectedProfileId !== ctx.mms.profileId) {
-        throw new DomainRpcError('profile_mismatch', 'Profile changed while saving; the file was not written')
-      }
       // An empty file is a valid save, so this is not `asString`.
       if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
-      if (saveExceedsRequest(p.content)) throw new DomainRpcError('file_too_large', SAVE_TOO_LARGE_MESSAGE)
+      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save. Nothing was written.')
       const content = p.content
+      const revision = asString(p.revision, 'revision', 128)
+      asString(p.folder, 'folder', 4096)
       return await fileCall(ctx, async () => {
-        const expectedRoot = asOptionalString(p.expectedRoot, 4096)
-        const threadId = asOptionalString(p.threadId, 256)
-        if (!browsedRoot && threadId && expectedRoot === undefined) {
-          if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-          throw new DomainRpcError('workspace_binding_required', 'Reopen this file in a current Mousse window before saving.')
-        }
-        // The file was read from the thread's worktree, so a retired one comes back before it is written.
-        if (!browsedRoot) await materializeRequestedWorkspace(ctx, p)
-        const root = browsedRoot ?? await localFilesRoot(ctx, p)
-        const workspaceRoot = expectedRoot === undefined ? undefined : await realpathNative(root)
-        assertFileWorkspace(expectedRoot, workspaceRoot)
-        // Held inside the folder as the window spells it (a tab names its file by that path); written at its real path.
-        const path = requiredContainedPath(ctx, root, p.path)
+        const { root, folder, path } = await openedFile(ctx, p, browsedRoot)
         if (browsedRoot) {
           // A folder the person browsed to is any folder of this computer: Git's own files, the Mousse data
           // folders and the folders of the user's sign-ins and keys are never saved into from there.
-          const refusal = browsedSaveRefusal(resolve(root, path), [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()])
+          // Both by the name the person browsed and by the folder it leads to, which is the one written into.
+          const dataFolders = [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()]
+          const refusal = browsedSaveRefusal(resolve(root, path), dataFolders) ?? browsedSaveRefusal(resolve(folder, path), dataFolders)
           if (refusal) throw new DomainRpcError('path_protected', refusal)
         }
-        const lines = await ctx.mms.fileService.writeFile(workspaceRoot ?? root, path, content)
-        ctx.mms.lineEditStats.record('manual', lines)
-        return { path }
-      })
-    }
-    case 'files.write': {
-      const p = isObject(params) ? params : {}
-      const threadId = asOptionalString(p.threadId, 256)
-      const directory = threadId && ctx.mms.threads.getThread(threadId) ? ctx.mms.threads.getThreadDir(threadId) : undefined
-      if (directory) await settledPreparation(directory)
-      const lease = directory ? await waitAcquireExecutionLease(directory, { source: 'task-file-write' }) : undefined
-      try {
-        await ensureOwnedTaskWorkspace(ctx, p, lease)
-        const root = projectRootContext(ctx, p)
         const guard = guardFor(ctx)
-        const wanted = asString(p.path, 'path', 4096)
-        // Checked once, before the action is recorded, so a refused path leaves no action behind. What the repository says about
-        // hooks and configuration is looked up first, without blocking the daemon.
-        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
-        let guarded: GuardedPath
-        try {
-          guarded = guard.resolve(root, wanted, 'write')
-        } catch (error) {
-          throw refusedPath(error)
-        }
-        const path = guarded.relative
-        // Another computer sends a large file ahead of the call (a staged value, at most what staging holds); every other caller keeps the 512 KiB limit.
-        const content = asString(p.content, 'content', ctx.connection?.bridgeCaller ? ROUTED_STAGE_ITEM_BYTES : 512 * 1024)
-        if (threadId) {
-          const operation = threadOperationContext(ctx, p)
-          const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
-          if (workspace) {
-            if (workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Task workspace requires recovery before saving.')
-            const actions = new ThreadActionService(operation.threadDirectory)
-            const latest = actions.latest(workspace.conversationBranchId)
-            const { result: lineEdits, action } = await actions.runCheckpointedAction({
-              threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
-              workspacePath: root, heldThreadLease: lease, actor: { kind: 'user' }, expectedJournalRevision: operation.currentGeneration,
-              presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null }
-            }, () => ctx.mms.fileService.writeFile(root, path, content, guard, guarded)).catch(refusalOfAction)
-            // Covers daemon-side writers only: desktop saves and agent edits never reach this method
-            // (the search index refreshes on its own 15 s stale rule).
-            getWorkspaceIndexRegistry().invalidate(root)
-            ctx.emitEvent?.('actions.updated', { threadId, action }, threadId)
-            return { path, lineEdits, receiptId: action.receiptId }
-          }
-        }
-        const lineEdits = await ctx.mms.fileService.writeFile(root, path, content, guard, guarded).catch(refusalOfAction)
-        getWorkspaceIndexRegistry().invalidate(root)
-        return { path, lineEdits }
-      } finally {
-        if (lease) releaseExecutionLeaseHandle(lease)
-      }
-    }
-    case 'files.save': {
-      // The Files panel's save from another computer, the counterpart of `files.writeDirect` for a window here: the
-      // file as typed, with no action recorded (the turn's Undo stays as it is) and no execution lease, so a running
-      // turn or an open terminal never holds it up. It saves into the folder the routed `files.read` reads the thread's
-      // files from, held there by the routed guard. Every other caller keeps `files.write`.
-      if (!ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only another of your computers saves a file with files.save')
-      const p = isObject(params) ? params : {}
-      asString(p.threadId, 'threadId', 256)
-      // An empty file is a valid save, so this is not `asString`. A large file arrives staged, at most what staging holds.
-      if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
-      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save from another computer. Nothing was written.')
-      const content = p.content
-      return await fileCall(ctx, async () => {
-        const root = await filesRootContext(ctx, p)
-        const guard = guardFor(ctx)
-        const wanted = asString(p.path, 'path', 4096)
+        // For another computer the name as it was asked for, not where it leads: the guard checks both, and a protected
+        // name can be a link. A window's name may be a full path through a link, so it is taken inside its folder.
+        const name = guard.contained ? asString(p.path, 'path', 4096) : path
         // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
-        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
-        let guarded: GuardedPath
-        try {
-          guarded = guard.resolve(root, wanted, 'write')
-        } catch (error) {
-          throw refusedPath(error)
-        }
-        const lines = await ctx.mms.fileService.writeFile(root, guarded.relative, content, guard, guarded)
-        ctx.mms.lineEditStats.record('manual', lines)
-        getWorkspaceIndexRegistry().invalidate(root)
-        return { path: guarded.relative }
+        await guard.prepare?.(folder, name, 'write').catch(() => undefined)
+        const saved = await ctx.mms.fileService.saveFile(folder, name, content, revision, guard)
+        ctx.mms.lineEditStats.record('manual', saved.lineEdits)
+        return { path, revision: saved.revision }
       })
     }
-    case 'files.stat': {
-      const p = isObject(params) ? params : {}
-      await materializeRequestedWorkspace(ctx, p)
-      const root = projectRootContext(ctx, p)
-      return { stat: await ctx.mms.fileService.stat(root, requiredContainedPath(ctx, root, p.path), guardFor(ctx)) }
+    case 'files.follow': {
+      // The folders a window shows, all of them each time: watched until it says otherwise or its connection ends.
+      const { connection } = ctx
+      if (!isLocalWindow(ctx) || !connection || connection.bridgeCaller) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer follows folders')
+      const folders = asFollowedFolders(ctx, params)
+      const again = isObject(params) && asOptionalBoolean(params.again, 'again')
+      await ctx.mms.followedFolders.follow(connection.id, folders, { lifetime: connection.lifetime, again })
+      return { ok: true }
     }
     case 'files.search': {
       const p = isObject(params) ? params : {}
@@ -6215,11 +6281,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           projects[projectId] = project ? await folderHead(project.path) : { error: 'Project not found' }
         }),
         ...ids('threadIds').map(async (threadId) => {
-          const retirement = new WorktreeRetirementService(ctx.mms.threads.lifecycleStore)
-          threads[threadId] = await threadHead(ctx.mms.getProfileHomeDir(), async () => {
-            const known = await ctx.mms.threads.peekThreadLocation(threadId)
-            return known && { directory: known.directory, placement: known.thread ? threadPlacement(known.thread) : undefined }
-          }, retirement, typeof p.attempt === 'number')
+          threads[threadId] = await ctx.mms.threadHead(threadId, typeof p.attempt === 'number')
         })
       ])
       return { projects, threads } satisfies GitHeadsResult
@@ -6227,7 +6289,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     // The Git panel's reads never set a worktree up or bring a retired one back: a folder not on disk reads as missing.
     case 'git.status': {
       const p = isObject(params) ? params : {}
-      const status = await readGit(ctx, p, (root, shareKey) => ctx.mms.gitService.getStatus(root, { shareKey, fresh: typeof p.attempt === 'number' }))
+      const status = await readGit(ctx, p, (root, shareKey) => gitStatusOf(ctx, root, { shareKey, fresh: typeof p.attempt === 'number' }))
       // How long a Discard here keeps its copy, for the confirmation to say: the owner's Undo window.
       const owner = discardOwnerFor(ctx, p)
       return { status: owner ? { ...status, discardKeptForMs: keptCopyWindowMs(owner) } : status }
@@ -6277,15 +6339,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const selection = asCommitSelection(p.selection)
       const thread = threadWorktree(target)
       const place = selectionPlaceFor(ctx, p, target.root, true)
-      // Only a chosen commit refuses while a turn works there; the others keep their rules.
-      const chosenPlace = selection?.mode === 'chosen' ? place : { ...place, assertIdle: undefined }
       if (thread) {
         // A thread's commits are recorded one by one with the actions that made them, so an amend is refused before Git runs.
         if (amend) throw gitThreadRules.create('git_amend_in_thread')
         // Committed through the user's hooks as one commit; a rejected commit is recorded as a failed action.
         await followedGitAction(ctx, p, target.root, 'commit', (request, signal) =>
-          runUserThreadGitAction(ctx, thread, { signal }, () => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, 'Commit'), message, { all: true, expectedBranch, ...(selection ? { selection } : {}), place: chosenPlace, ...request })))
-      } else await followedGitAction(ctx, p, target.root, 'commit', (request) => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, amend ? 'Amend the last commit' : 'Commit'), message, { amend, expectedBranch, ...(selection ? { selection } : {}), place: chosenPlace, ...request }))
+          runUserThreadGitAction(ctx, thread, { signal }, () => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, 'Commit'), message, { all: true, expectedBranch, ...(selection ? { selection } : {}), place, ...request })))
+      } else await followedGitAction(ctx, p, target.root, 'commit', (request) => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, amend ? 'Amend the last commit' : 'Commit'), message, { amend, expectedBranch, ...(selection ? { selection } : {}), place, ...request }))
       announceSelection(ctx, p, place)
       return gitStatusResult(ctx, target.root)
     }
@@ -6293,23 +6353,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const target = await gitMutationTarget(ctx, p)
       const expectedBranch = asOptionalString(p.expectedBranch, 512)
-      const { root, directory, workspace: metadata } = target
+      const { root, workspace } = target
       // A thread's own branch goes to its pull request's branch when that is provably the same repository (never a client's choice).
       const threadId = asOptionalString(p.threadId, 256)
-      const prTarget = metadata && threadId ? await pullRequestPushTarget(ctx, threadId, root) : null
-      let notice: string | undefined
+      const prTarget = workspace && threadId ? await pullRequestPushTarget(ctx, threadId, root) : null
       const toPullRequest = prTarget?.remote && prTarget.branch ? { toRemote: prTarget.remote, toBranch: prTarget.branch } : {}
-      await followedGitAction(ctx, p, root, 'push', (request, signal) => {
-        if (!metadata || !directory) return ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...request })
-        return withGitMutationLocks(directory, root, 'user-git-push', async () => {
-          const manager = new ThreadWorkspaceManager(directory)
-          if ((await manager.verify()).lifecycle !== 'ready' || manager.load()?.headSha !== metadata.headSha) throw new DomainRpcError('task_revision_changed', 'Task revision changed before push; refresh the reviewed revision')
-          // A push sends commits. Files that are not committed are not in them, and they are not a reason to hold the commits back.
-          const uncommitted = (await workspaceGitAsync(root, ['status', '--porcelain', '--untracked-files=all'])).split(/\r?\n/).filter(Boolean).length
-          await ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...toPullRequest, ...request })
-          if (uncommitted) notice = uncommittedNotPushedNotice(uncommitted)
-        }, signal)
-      })
+      await followedGitAction(ctx, p, root, 'push', (request) => ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...toPullRequest, ...request }))
+      // A push sends commits. A thread's files that are not committed are not in them, and it says so.
+      const uncommitted = workspace ? (await workspaceGitAsync(root, ['status', '--porcelain', '--untracked-files=all']).catch(() => '')).split(/\r?\n/).filter(Boolean).length : 0
+      const notice = uncommitted ? uncommittedNotPushedNotice(uncommitted) : undefined
       return gitStatusResult(ctx, root, notice ? { notice } : {})
     }
     case 'git.suggestCommitMessage': {
@@ -6366,7 +6418,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'git.fetch': {
       const p = isObject(params) ? params : {}
       const target = await gitMutationTarget(ctx, p)
-      const result = await followedGitAction(ctx, p, target.root, 'fetch', (request, signal) => underThreadLocks(target, 'user-git-fetch', () => ctx.mms.gitService.fetch(target.root, gitUserAction(ctx, 'Fetch'), request), signal))
+      const result = await followedGitAction(ctx, p, target.root, 'fetch', (request) => ctx.mms.gitService.fetch(target.root, gitUserAction(ctx, 'Fetch'), request))
       return gitStatusResult(ctx, target.root, { ...result })
     }
     case 'git.pull': {
@@ -6471,8 +6523,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const target = await gitMutationTarget(ctx, p)
       const [path] = await gitPaths(ctx, target.root, [asString(p.path, 'path', 4096)])
       const place = selectionPlaceFor(ctx, p, target.root, true)
-      // Before a snapshot is taken for the recorded action: a running turn refuses at once.
-      place.assertIdle?.()
       // Owned as a Discard's copy is: a thread's revert, in its worktree or its project's folder, is a recorded action of
       // the person and the thread keeps the copy; the person's own checkout keeps it for the project.
       const thread = recordedThreadTarget(ctx, p, target)
@@ -6490,7 +6540,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const target = await gitMutationTarget(ctx, p)
       const revertId = asString(p.revertId, 'revertId', 128)
       const place = selectionPlaceFor(ctx, p, target.root, true)
-      place.assertIdle?.()
       const thread = recordedThreadTarget(ctx, p, target)
       const owner = thread?.directory ?? projectKeptFilesOwnerFor(ctx, p, target.root)
       // A revert recorded while the thread stood otherwise in its project's folder is in the other journal.
@@ -6539,13 +6588,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const projectId = asString(p.projectId, 'projectId', 256)
       const project = ctx.mms.projects.getProject(projectId)
       if (!project) throw new Error(`Project not found: ${projectId}`)
-      if (await ctx.mms.gitService.isRepo(project.path)) throw new Error('This project is already a Git repository.')
       const visibility = asString(p.visibility, 'visibility', 16)
       if (visibility !== 'private' && visibility !== 'public') throw new Error('visibility must be private or public')
-      const result = await ctx.mms.gitService.github.createRepository(project.path, {
-        name: asString(p.name, 'name', 100),
-        visibility
-      }, gitUserAction(ctx, 'Create GitHub repository'))
+      const result = await changeFolder(project.path, async () => {
+        if (await ctx.mms.gitService.isRepo(project.path)) throw new Error('This project is already a Git repository.')
+        return ctx.mms.gitService.github.createRepository(project.path, { name: asString(p.name, 'name', 100), visibility }, gitUserAction(ctx, 'Create GitHub repository'))
+      })
       return { result }
     }
     case 'github.cloneRepository': {
@@ -6553,10 +6601,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       for (const key of Object.keys(p)) {
         if (!['repository', 'destination'].includes(key)) throw new Error(`${key} is not allowed`)
       }
-      const destination = await ctx.mms.gitService.github.cloneRepository({
-        repository: asString(p.repository, 'repository', 512),
-        destination: asString(p.destination, 'destination', 4096)
-      }, gitUserAction(ctx, 'Clone repository'))
+      const input = { repository: asString(p.repository, 'repository', 512), destination: asString(p.destination, 'destination', 4096) }
+      const destination = await changeFolder(input.destination, () => ctx.mms.gitService.github.cloneRepository(input, gitUserAction(ctx, 'Clone repository')))
       const project = ctx.mms.projects.openProject(destination)
       await refreshProjectOrigin(project, readProjectRemotes(project.path))
       const projects = ctx.mms.projects.listProjects()
@@ -6599,12 +6645,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
       }
       // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
-      // thread's messages link.
+      // thread is linked to or its messages link.
       const threadId = asOptionalString(p.threadId, 256)
       if (threadId !== undefined) {
-        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-        if (!await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
-          throw new DomainRpcError('pull_request_not_linked', 'No message of that thread links this pull request.', { threadId })
+        const thread = ctx.mms.threads.getThread(threadId)
+        if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        if (!sameLinkedPullRequest(thread.pullRequest, { host, nameWithOwner, number }) && !await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
+          throw new DomainRpcError('pull_request_not_linked', 'That thread is not linked to this pull request, and none of its messages link it.', { threadId })
       }
       const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
       notePullRequestStates(ctx, [detail])
@@ -6854,51 +6901,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const viewer = folder && status.state !== 'off' ? await ctx.mms.gitService.codeHost.viewerLogin(folder) : null
       return { status: { ...status, viewer } }
     }
-    case 'threads.inventory': {
-      const p = isObject(params) ? params : {}
-      const local = connectionIsLocal(ctx.connection)
-      const see = otherComputersSee(ctx.mms.threads)
-      const store = ctx.mms.threads.lifecycleStore
-      if (p.threadId === undefined) {
-        // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
-        // deleting, is never in Recently deleted for anyone, nor is an incognito chat.
-        const lifecycles = store.list().filter((record) =>
-          !record.purge?.expired && !threadFolderGoesForGood(record.location) && (local || see(record.taskId)))
-        const taskNames: Record<string, string> = {}
-        for (const record of lifecycles) {
-          try {
-            const path = join(record.location, 'meta.json'); assertLifecyclePath(record.location, path)
-            if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).size > 1024 * 1024) continue
-            const meta = JSON.parse(readFileSync(path, 'utf8'))
-            if (meta.id === record.taskId && typeof meta.name === 'string' && meta.name.trim()) taskNames[record.taskId] = meta.name
-          } catch { /* Missing/invalid metadata remains identified by the stable task ID. */ }
-        }
-        return {
-          lifecycles: lifecycles.map(lifecycleForReply),
-          taskNames,
-          trashPolicy: ctx.mms.lifecycle.cleanup.policy(),
-          trashSweepStatus: ctx.mms.lifecycle.cleanup.sweepStatus()
-        }
-      }
-      const threadId = asString(p.threadId, 'threadId', 256)
-      // A thread another device may not see answers as one that isn't here.
-      const hidden = !local && !see(threadId)
-      if (hidden || !store.get(threadId)) {
-        if (hidden) throw new Error(`Thread not found: ${threadId}`)
-        ctx.mms.threads.getThreadDir(threadId)
-      }
-      const lifecycle = store.require(threadId)
-      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle) }
-    }
-    case 'storage.policy': {
-      const cleanup = ctx.mms.lifecycle.cleanup
-      return { trash: cleanup.policy(), trashSweepStatus: cleanup.sweepStatus(), policy: ctx.mms.storagePolicy.policy(), clockSuspended: ctx.mms.storageCleanup.clockSuspended(), reviewRecommended: ctx.mms.storagePolicy.reviewPending() }
-    }
-    // The notice about the recommended rules is dismissed; the rules stay as they are.
-    case 'storage.reviewDismiss': {
-      ctx.mms.storagePolicy.dismissReview(ctx.connection?.clientType === 'gui')
-      return { reviewRecommended: false }
-    }
+    case 'storage.policy':
+      return { policy: ctx.mms.storagePolicy.policy() }
     case 'storage.configure': {
       const p = isObject(params) ? params : {}
       const policy = ctx.mms.storagePolicy.configure(p.policy, ctx.connection?.clientType === 'gui')
@@ -6912,29 +6916,54 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       if (p.folder !== null && typeof p.folder !== 'string') throw new DomainRpcError('bad_request', 'folder must be a path or null')
       try {
-        return { status: await chooseWorktreeFolder(ctx.mms.settings, ctx.mms.getProfileHomeDir(), ctx.mms.getHomeDir(), p.folder, () => recordedWorktreePaths(ctx.mms.threads.lifecycleStore, () => listKeptWorktrees(ctx.mms.getProfileHomeDir()))) }
+        return { status: await chooseWorktreeFolder(ctx.mms.settings, ctx.mms.getProfileHomeDir(), ctx.mms.getHomeDir(), p.folder, () => recordedWorktreePaths(ctx.mms.worktreeList)) }
       } catch (error) {
         if (error instanceof WorktreeFolderRefused) throw new DomainRpcError('invalid_worktree_folder', error.message)
         throw error
       }
     }
-    // Any local client may run it: it only applies rules a person already configured.
-    // With a `token` from the dry run it removes only what that plan named, and only if it is still eligible.
+    // "Clean up now": any local client may run it; it only applies rules a person already configured. Answers the list.
     case 'storage.cleanup.run': {
-      const p = isObject(params) ? params : {}
       // After the start's lifecycle pass, which finishes and checks the same records.
       await ctx.mms.untilStartupLifecycleDone()
-      const plan = p.token === undefined ? undefined : asPlanToken(p.token)
-      if (plan?.keys.some((key) => key.startsWith(DELETED_CHAT_CLEANUP_KEY_PREFIX)) && !deleteByPerson(ctx))
-        throw new DomainRpcError('forbidden', 'Confirm cleanup of deleted threads in the Mousse app.')
-      return { report: await ctx.mms.storageCleanup.run('manual', plan ? { plan } : undefined) }
+      await ctx.mms.storageCleanup.run('manual')
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
     }
-    // Dry run: what a run would remove or keep now. Changes nothing, so it is open to any local client too.
-    // The token is what a confirmed run is bounded by.
-    case 'storage.cleanup.plan':
-      return await ctx.mms.storageCleanup.planWithToken()
-    case 'storage.cleanup.lastReport':
-      return { report: ctx.mms.storageCleanup.lastReport() }
+    // The Storage page's list of worktrees by state, and folders Mousse did not make. Reads only.
+    case 'storage.worktrees':
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    // A row's actions. Each answers the list as it is after.
+    case 'storage.worktrees.restore': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, async () => {
+        await ctx.mms.untilStartupLifecycleDone()
+        await ctx.mms.storageCleanup.restoreWorktree(asWorktreeRowId(p.id), (threadId) => ensureWorkspaceMaterialized(ctx, threadId))
+      })
+    }
+    case 'storage.worktrees.trim': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.trimWorktree(asWorktreeRowId(p.id)))
+    }
+    case 'storage.worktrees.keepReady': {
+      const p = isObject(params) ? params : {}
+      if (typeof p.keepReady !== 'boolean') throw new DomainRpcError('bad_request', 'keepReady must be true or false')
+      const keepReady = p.keepReady
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.keepWorktreeReady(asWorktreeRowId(p.id), keepReady))
+    }
+    case 'storage.worktrees.forget': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.forgetWorktree(asWorktreeRowId(p.id), asWorktreeConfirm(p.confirm)))
+    }
+    case 'storage.worktrees.remove': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id), asWorktreeConfirm(p.confirm)))
+    }
+    // The profile's browser sessions (`profileBrowserPartitions`), for this computer's window to clear their cache.
+    case 'storage.browserPartitions': {
+      if (!connectionIsLocal(ctx.connection) || ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only a window on this computer reads its browser sessions')
+      rejectUnknownKeys(isObject(params) ? params : {}, [])
+      return { partitions: ctx.mms.browserPartitions() }
+    }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
     case 'storage.usage': {

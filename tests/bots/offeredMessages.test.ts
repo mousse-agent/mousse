@@ -15,7 +15,7 @@
  *   private or gone, a blocked computer and the hour's limit are each refused with nothing kept; an offer the copy lacks
  *   is read from the Mac, or refused while the Mac is offline; a second Send while one reads it is busy
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { BotRouter, offeredRowId } from '../../src/mms/bridge/routed/BotRouter'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
@@ -28,6 +28,7 @@ import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
+import { botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { OFFERED_ROW_PREFIX, type BotOfferCard } from '../../src/shared/bots/personal/offers'
 import { qualifyId } from '../../src/shared/threadRef'
 import { botFixture, chatOf, createBot, flush, start, type BotFixture } from './botFixture'
@@ -109,7 +110,7 @@ beforeEach(async () => {
       row: (node: NodeId, botId: string) => (listed && node === mac.node && botId === loki ? { name: 'Loki', node, botId } : undefined),
       rows: () => [],
       onChange: () => () => undefined,
-      chats: { open: vi.fn(), messages: () => copy() }
+      chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => copy() }
     } as never,
     localBots: () => pc.f.bots.service,
     online: () => macOnline,
@@ -167,6 +168,7 @@ describe('the owner sends an offered message from the PC', () => {
     const kept = keptOnPc(alpha)
     expect(kept).toHaveLength(1)
     expect(kept[0]).toMatchObject({ id: offeredRowId(mac.node, loki, card.offerId), author: 'bot', kind: 'notice', text: '**Message from your bot Loki on Mac mini**, sent by you\n\n> Build 412 fails:\n>   login page, step 3.' })
+    expect(botMessageFrom(kept[0]!)).toEqual({ name: 'Loki', computer: 'Mac mini', offered: true, message: 'Build 412 fails:\n  login page, step 3.' })
     // The bot's memory keeps it as from outside, and nothing runs.
     expect(pc.f.journal.find((entry) => entry.sourceKey === `bm:${kept[0]!.id}`)).toMatchObject({ external: true, who: 'tool' })
     expect(pc.f.store.listActivations(alpha)).toHaveLength(turnsBefore)

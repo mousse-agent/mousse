@@ -15,7 +15,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -96,7 +95,7 @@ describe('Stop latency', () => {
       if (state.threadId === thread.id) phases.push(state.phase)
     })
     const running = () => d.orch.getOrCreateSession(thread.id).isTurnRunning()
-    const pending = () => readDurableQueue(d.store, thread.id).filter((item) => item.state === 'pending').map((item) => item.content)
+    const pending = () => d.engine.queue.list(thread.id).filter((item) => item.state === 'pending').map((item) => item.content)
     return { d, adapter, thread, phases, running, pending }
   }
 
@@ -122,7 +121,7 @@ describe('Stop latency', () => {
     expect(w.adapter.turns[2]!.prompt).toContain('queued before the Stop')
   })
 
-  it('leaves a message sent with Queue queued behind a stopped turn, as before', async () => {
+  it('runs a message sent with Queue after the Stop once the stopped turn has ended: the Stop does not hold it', async () => {
     const w = world()
     await w.d.orch.send(HOLD, false, { threadId: w.thread.id, clientRequestId: 'hold', awaitMode: 'ack' })
     await waitFor(() => w.adapter.holding, 'the turn to reach the provider')
@@ -130,8 +129,8 @@ describe('Stop latency', () => {
     const queued = await w.d.orch.send('queue this', false, { threadId: w.thread.id, clientRequestId: 'queued', forceQueue: true, awaitMode: 'ack' })
     expect(queued.queued).toBe(true)
     w.adapter.release()
-    await waitFor(() => !w.running(), 'the stopped turn to end')
-    expect(w.adapter.turns).toHaveLength(1)
-    expect(w.pending()).toEqual(['queue this'])
+    await waitFor(() => w.adapter.turns.length === 2 && !w.running(), 'the queued message to run')
+    expect(w.adapter.turns[1]!.prompt).toContain('queue this')
+    expect(w.pending()).toEqual([])
   })
 })

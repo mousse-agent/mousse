@@ -52,7 +52,7 @@ function provision(home: string) {
 }
 
 describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () => {
-  it('keeps invitation and join actions off hosted-only profiles until desktop supports them', async () => {
+  it('offers invitation and join actions to hosted-only profiles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spaces-hosted-'))
     const groups = new GroupService('hosted', root, vi.fn())
     try {
@@ -61,8 +61,9 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       expect(provisionHostedProfile(root, [issuer.getPublicKey('hex')])).toBe(true)
       expect(await groups.listed()).toContain('groups.join.preview')
       const caps = await groups.capabilities()
-      expect(caps.filter((op) => op.startsWith('groups.join') || op === 'groups.invite')).toEqual([])
-      await expect(groups.call('groups.join.preview', { locator: 'L' })).rejects.toMatchObject({ code: 'unsupported' })
+      expect(caps).toEqual(
+        expect.arrayContaining(['groups.invite', 'groups.join.preview', 'groups.join', 'groups.join.status', 'groups.join.cancel'])
+      )
       expect(caps).toContain('groups.open')
       expect(await groups.listed()).toContain('groups.pass.supply')
     } finally {
@@ -84,7 +85,9 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           ...GROUP_BOT_METHODS,
           ...GROUP_SERVER_METHODS,
           ...GROUP_TRANSFER_METHODS,
-          'groups.watch'
+          'groups.watch',
+          'groups.messages.meta',
+          'groups.send.mentions'
         ]
           // The smoke server is at 127.0.0.1: invitations need an address others can reach.
           .filter((op) => op !== 'groups.invite')
@@ -93,11 +96,13 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       // The full version 2 list: what a window gets, plus hosted Groups, `groups.unwatch` and
       // `groups.watch.mentions`, which MMS uses itself or does not forward yet (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(47)
+      expect(listed).toHaveLength(52)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
           'groups.create.status',
+          'groups.hosted.clear',
+          'groups.hosted.sync',
           'groups.invite',
           'groups.issuers.set',
           'groups.pass.supply',

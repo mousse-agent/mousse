@@ -19,6 +19,17 @@ function isCredential(value: unknown): value is Credential {
     typeof value.access === 'string' && typeof value.expires === 'number' && Number.isFinite(value.expires)
 }
 
+/** True when a credential update changes account identity or key (not a routine OAuth access-token refresh). */
+function credentialIdentityChanged(previous: Credential | undefined, next: Credential): boolean {
+  if (!previous || previous.type !== next.type) return true
+  if (next.type === 'api_key' && previous.type === 'api_key') {
+    return previous.key !== next.key || JSON.stringify(previous.env ?? {}) !== JSON.stringify(next.env ?? {})
+  }
+  const prevId = (previous as unknown as Record<string, unknown>).credentialId
+  const nextId = (next as unknown as Record<string, unknown>).credentialId
+  return prevId !== nextId
+}
+
 export class FileCredentialStore implements CredentialStore {
   private data = new Map<string, Credential>()
   private chain: Promise<unknown> = Promise.resolve()
@@ -27,7 +38,8 @@ export class FileCredentialStore implements CredentialStore {
 
   constructor(
     private readonly path: string,
-    private readonly codec: SecretCodec = createSecretCodec()
+    private readonly codec: SecretCodec = createSecretCodec(),
+    private readonly onChange?: (providerId: string) => void
   ) {
     this.load()
   }
@@ -129,6 +141,9 @@ export class FileCredentialStore implements CredentialStore {
       const updated = new Map(this.data)
       updated.set(providerId, structuredClone(next))
       this.persist(updated)
+      if (credentialIdentityChanged(current, next)) {
+        try { this.onChange?.(providerId) } catch { /* a listener must not break credential persistence */ }
+      }
       return this.get(providerId)
     })
   }
@@ -139,6 +154,7 @@ export class FileCredentialStore implements CredentialStore {
       const updated = new Map(this.data)
       updated.delete(providerId)
       this.persist(updated)
+      try { this.onChange?.(providerId) } catch { /* a listener must not break credential persistence */ }
     })
   }
 }

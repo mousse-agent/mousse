@@ -22,10 +22,7 @@ export interface InstallationPaths {
   readonly mousseConf: string
   readonly authJson: string
   readonly ownerJson: string
-  readonly runtimeJson: string
   readonly unixSocket: string
-  readonly stopRequestJson: string
-  readonly pidFile: string
   readonly providersDir: string
   readonly repositoriesDir: string
   readonly browserBinariesDir: string
@@ -62,6 +59,7 @@ export interface ProfilePaths {
   /** Everything Mousse Extensions keeps for this profile: registries, catalog cache, package blobs, state, sessions. */
   readonly extensionsDir: string
   readonly lineEditsJson: string
+  readonly lineEditsDb: string
 }
 
 export function createInstallationPaths(homeDir: string): InstallationPaths {
@@ -76,10 +74,7 @@ export function createInstallationPaths(homeDir: string): InstallationPaths {
     mousseConf: join(canonicalHome, 'mousse.conf'),
     authJson: join(canonicalHome, 'auth.json'),
     ownerJson: join(canonicalHome, 'mms.owner.json'),
-    runtimeJson: join(canonicalHome, 'mms.runtime.json'),
     unixSocket: unixSocketPath(canonicalHome),
-    stopRequestJson: join(canonicalHome, 'mms.stop.request.json'),
-    pidFile: join(canonicalHome, 'mms.pid'),
     providersDir: join(canonicalHome, 'providers'),
     repositoriesDir: join(canonicalHome, 'repositories'),
     browserBinariesDir: join(canonicalHome, 'browser-binaries'),
@@ -128,19 +123,8 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
     mcpOAuthDir: join(root, 'secrets', 'mcp-oauth'),
     agentConfigsDir: join(root, 'agent-configs'),
     extensionsDir: join(root, 'extensions'),
-    lineEditsJson: join(root, 'line-edits.json')
+    lineEditsJson: join(root, 'line-edits.json'),
+    lineEditsDb: join(root, 'line-edits.db')
   }
   return Object.freeze(paths)
-}
-
-export function assertInstallationHome(paths: InstallationPaths, candidate: string): string {
-  const canonical = canonicalizeHome(candidate)
-  const same =
-    process.platform === 'win32'
-      ? canonical.toLowerCase() === paths.homeDir.toLowerCase()
-      : canonical === paths.homeDir
-  if (!same) {
-    throw new ProfilePathError('Path is not the installation home', { home: paths.homeDir, path: canonical })
-  }
-  return paths.homeDir
 }

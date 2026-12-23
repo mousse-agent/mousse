@@ -8,7 +8,7 @@ import { AgentDefinitionRegistry, AgentResolver, StaticAgentIntegrationLookup, S
 import { registerAgentDefinitionMethods, type AgentDefinitionDomainServices } from '../src/mms/agentDefinitions/registerMethods'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
-import { createAgentDefinitionsClient } from '../src/renderer/services/agentDefinitionsClient'
+import { createAgentDefinitionsClient } from './fixtures/agent-platform/agentDefinitionsClient'
 
 const roots: string[] = []
 function services(profileId: string): AgentDefinitionDomainServices {
@@ -58,6 +58,16 @@ describe('Agent Editor domain bridge', () => {
     expect(published.revision).toBe(saved.semanticHash)
     expect((await c.get({ profileId: 'profile-a', id: created.id })).systemPrompt).toBe('Edited source')
     expect((await c.list({ profileId: 'profile-a' }))[0].visual).toEqual(saved.visual)
+  })
+
+  it('lists the published name next to the draft name, so Create Group never shows a name that was not published', async () => {
+    const { client } = fixture(), c = client('profile-a')
+    const created = await c.create(input())
+    expect((await c.list({ profileId: 'profile-a' }))[0].publishedName).toBeUndefined()
+    await c.publish({ profileId: 'profile-a', id: created.id, expectedDraftHash: created.draftHash })
+    const { settings } = input()
+    await c.saveDraft({ profileId: 'profile-a', id: created.id, expectedDraftHash: created.draftHash, settings: { ...settings, identity: { ...settings.identity, name: 'Renamed' } } })
+    expect((await c.list({ profileId: 'profile-a' }))[0]).toMatchObject({ name: 'Renamed', publishedName: 'Fixture' })
   })
 
   it("publish refuses a primary the gateway's check refuses, whichever client publishes, and checks only on request", async () => {

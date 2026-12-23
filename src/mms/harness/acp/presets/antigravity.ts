@@ -24,18 +24,24 @@ export const ANTIGRAVITY_LABEL = 'Antigravity'
 export const ANTIGRAVITY_NATIVE_STEER_FROM = '1.5.0'
 
 /**
- * The agent publishes no usage: the base ACP capabilities. `steer` stays `interrupt_restart`
- * although a 1.5 `agy` takes a steer into the running prompt (`ANTIGRAVITY_QUIRKS.nativeSteerFrom`): `native` would let
- * the engine push a subagent's notice into a running turn as a prompt of its own (SPEC §14.3). A person's steer waits for a running tool either way, and Send now cuts it in; how is the session's choice.
+ * The agent publishes no usage: the base ACP capabilities, with a person's steer taken mid-turn (`native`): a 1.5
+ * `agy` folds a prompt sent during a running one into that work without cancelling its tools
+ * (`ANTIGRAVITY_QUIRKS.nativeSteerFrom`). An older agent, or one that refused such a prompt, takes it at the prompt's
+ * end instead (the session refuses the offer until then). An agent's note or a notice waits for a tool boundary, so a
+ * subagent's prompt is never pushed into a running tool. A read-only child is held read-only (`enforced`): `agy` asks
+ * Mousse before it changes anything and sends its file writes through Mousse, and a read-only subagent's turn answers
+ * those itself (`acp/readOnlyChild.ts`), whatever the thread's permission mode. Seen on agy 1.6.1 in Full access
+ * (`tests/live/antigravityBotTurn.test.ts`): `write_file` asked as `edit` and `run_command` as `execute`, both refused,
+ * and `read_file` read without asking.
  */
-export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = ACP_BASE_CAPABILITIES
+export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = Object.freeze({ ...ACP_BASE_CAPABILITIES, humanSteerMode: 'native', childPolicy: 'enforced' })
 
 /**
  * Client fs with the workspace check, `session/resume` for saved sessions, its exact protocol
  * version, the `model` option with the account's listed models only, its own steer from 1.5.0,
- * and background commands/subagents with out-of-turn reactive wakeups.
+ * background commands/subagents with out-of-turn reactive wakeups, and thread-scoped MCP server names.
  */
-export const ANTIGRAVITY_QUIRKS: AcpQuirks = Object.freeze({ clientFs: true, preferResume: true, strictProtocol: true, modelConfigId: 'model', nativeSteerFrom: ANTIGRAVITY_NATIVE_STEER_FROM, backgroundWork: true, verificationNotice: true, errorNotice: true })
+export const ANTIGRAVITY_QUIRKS: AcpQuirks = Object.freeze({ clientFs: true, preferResume: true, strictProtocol: true, modelConfigId: 'model', nativeSteerFrom: ANTIGRAVITY_NATIVE_STEER_FROM, backgroundWork: true, verificationNotice: true, errorNotice: true, threadScopedMcp: true })
 
 /** The method `authenticate` signs in with, eagerly, before the first `session/new`. */
 export const ANTIGRAVITY_AUTH_METHOD = 'oauth-personal'
@@ -367,7 +373,7 @@ export function antigravityLoginLauncher(options: AntigravityLaunchOptions): Ant
     child.once('exit', (code) => end(code))
     return {
       answer: (text) => { if (!ended) child.stdin.write(`${text}\n`) },
-      stop: () => { if (!ended) tree.kill() }
+      stop: () => { if (!ended) void tree.kill() }
     }
   }
 }

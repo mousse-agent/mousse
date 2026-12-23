@@ -1,24 +1,23 @@
 /**
- * Two real daemons linked over a real Net session: `owner` runs the threads and `caller` is the
- * computer whose window works on them. The caller's router is switched on, the owner lets other
+ * Two real daemons paired and connected over the engine (`Fabric`, with its fake helpers): `owner` runs the threads and
+ * `caller` is the computer whose window works on them. The caller's router is switched on, the owner lets other
  * computers work on its threads, and a call is made the way the protocol server makes it, as a `gui`
  * connection of the caller.
  */
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { expect, onTestFinished, vi } from 'vitest'
-import { MousseMainService } from '../../../../src/mms/MousseMainService'
+import type { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
-import type { ThreadStreamAdapter } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
+import type { EngineCaller } from '../../../../src/mms/net/contracts'
+import type { NodePolicyChange } from '../../../../src/mms/net/store/nodePolicy'
 import type { DomainConnectionContext } from '../../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import type { NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
+import { Fabric } from '../../../netEngine/checks/harness'
 import { PI, piAdapter, type Script } from '../../../run/phase6Fixture'
 
 export const cleanups: Array<() => void | Promise<void>> = []
@@ -36,34 +35,23 @@ export function scriptTurns(mms: MousseMainService, script: Script): void {
   )
 }
 
-/** Holds a real turn at the scripted provider until the test releases it. */
+/**
+ * Holds every real turn at the scripted provider until the test releases them. `entered` is the first one held, whichever
+ * thread it is in; a test with more than one waits for the run it means with `holds`.
+ */
 export function holdTurn(mms: MousseMainService, reply: string) {
   const entered = Promise.withResolvers<string>()
+  const held = new Set<string>()
   const done = Promise.withResolvers<void>()
   onTestFinished(() => done.resolve())
   scriptTurns(mms, async ({ runId }) => {
+    held.add(runId)
     entered.resolve(runId)
     await done.promise
     return reply
   })
-  return { entered: entered.promise, release: () => done.resolve() }
-}
-
-async function profile(startDaemon: boolean): Promise<MousseMainService> {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'bridge-router-')))
-  const mms = await MousseMainService.create({
-    homeDir: home,
-    repoRoot: home,
-    headless: true,
-    requireOwnership: false
-  })
-  homeOf.set(mms, home)
-  cleanups.push(
-    () => { try { rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }) } catch { /* a database file the system still holds is left to the temp folder */ } },
-    () => mms.stop()
-  )
-  if (startDaemon) await mms.start()
-  return mms
+  const holds = (runId: string) => vi.waitFor(() => expect(held.has(runId), `the turn of ${runId} has started`).toBe(true), { timeout: 20_000 })
+  return { entered: entered.promise, holds, release: () => done.resolve() }
 }
 
 export interface ProtocolEvent {
@@ -75,39 +63,91 @@ export interface ProtocolEvent {
 export type ClientType = 'gui' | 'cli' | 'bridge' | 'test'
 
 export async function linked({ startDaemons = false } = {}) {
-  const owner = await profile(startDaemons),
-    caller = await profile(startDaemons)
-  await owner.net.request('net.init', { listen: true })
-  await owner.net.request('net.protect', { passphrase: 'bridge-router-owner' })
-  const invite = (await owner.net.request('bridge.invite', {})) as { invite: string }
-  await caller.net.request('bridge.join', { invite: invite.invite })
-  await caller.net.request('net.protect', { passphrase: 'bridge-router-caller' })
-  const node = owner.net.runtime().identity.self()!.node as NodeId,
-    callerNode = caller.net.runtime().identity.self()!.node as NodeId
-  await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 15_000 })
-  await owner.net.request('bridge.workOnThreads', { enabled: true })
-  const networking = (on: boolean) => {
-    ;(caller.net as unknown as { config: { enabled: boolean } }).config.enabled = on
+  const fabric = new Fabric()
+  // A lost connection is dialled again by the helper itself, as the real one does.
+  fabric.network.keeper = { told: async () => undefined }
+  cleanups.push(() => fabric.close())
+  const computer = async (name: string) => {
+    const made = await fabric.computer(name)
+    homeOf.set(made.mms, made.home)
+    if (startDaemons) await made.mms.start()
+    return made
   }
+  const owner = await computer('owner'),
+    caller = await computer('caller')
+  const { ownerOnCaller: node, callerOnOwner: callerNode, grant } = await fabric.pair(owner, caller)
+  await fabric.connect(caller, node)
+  return {
+    ...linkOf({ owner: owner.mms, caller: caller.mms, node, callerNode, events: caller.events }),
+    fabric,
+    ownerComputer: owner,
+    callerComputer: caller,
+    /** The caller's own id, as it knows itself. */
+    callerSelf: caller.mms.net.runtime().identity.self()!.node as NodeId,
+    /** The caller as the owner's checks see it on each of its calls. */
+    callerHere: {
+      source: 'engine',
+      node: callerNode,
+      user: owner.mms.net.runtime().identity.self()!.user,
+      grant,
+      endpoint: caller.endpoint
+    } satisfies EngineCaller,
+    /** The caller's connection to the owner, for a call made below its router. */
+    session: () => caller.mms.netEngine.client(node),
+    /** What the owner lets the caller do, changed in the owner's own window. */
+    policy: (change: NodePolicyChange) => owner.dispatch('bridge.policy', { node: callerNode, ...change }, true),
+    /** The owner's "Work on threads from other devices" switch. */
+    workOnThreads: (enabled: boolean) => owner.dispatch('netEngine.workOnThreads', { enabled }, true),
+    /** The connection between them is lost, as a path that went; it comes back by itself. */
+    dropLink: () => fabric.network.cut(owner.endpoint, caller.endpoint),
+    /** Runs `work` while the owner is out of reach, as when it sleeps, and connects to it again after. */
+    whileAway: async <T>(work: () => Promise<T>): Promise<T> => {
+      await fabric.away(owner)
+      try {
+        await vi.waitFor(() => expect(caller.mms.netEngine.computerStatus(node)?.kind).toBe('offline'), { timeout: 15_000 })
+        return await work()
+      } finally {
+        await fabric.back(owner)
+        await fabric.connect(caller, node)
+      }
+    },
+    /** The caller's Networking switch; on again, it is connected to the owner when this resolves. */
+    networking: async (on: boolean): Promise<void> => {
+      if (!on) return caller.mms.netEngine.disable()
+      await fabric.back(caller)
+      await fabric.connect(caller, node)
+    }
+  }
+}
 
-  // The sequence of the caller's event ring, as the protocol server numbers it.
-  let sequence = 0
-  caller.protocolSequence = () => sequence
-  const events: ProtocolEvent[] = []
-  caller.events.on('protocol:event', ((event: ProtocolEvent) => {
-    sequence += 1
-    events.push(event)
-  }) as (data: unknown) => void)
-
-  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes; threads: ThreadStreamAdapter }
+/** What a test does with two linked daemons, whichever networking links them. */
+export function linkOf({
+  owner,
+  caller,
+  node,
+  callerNode,
+  events
+}: {
+  owner: MousseMainService
+  caller: MousseMainService
+  /** The owner, as the caller knows it. */
+  node: NodeId
+  /** The caller, as the owner knows it. */
+  callerNode: NodeId
+  /** What the caller's windows heard. */
+  events: ProtocolEvent[]
+}) {
+  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
+  /** What the caller's routed client is made with, for a client of a test that changes one part of it. */
+  const clientDeps = (): RoutedClientDeps => (router.client as unknown as { deps: RoutedClientDeps }).deps
   /**
    * The owner's status as the caller's routed client reads it, the one gate of every call to it: `kind` from now on,
    * changed with `becomes` (which wakes a call waiting for it), back to the real one with `restore`.
    */
   const statusIs = (kind: ComputerStatusKind) => {
-    const deps = (router.client as unknown as { deps: RoutedClientDeps }).deps
+    const deps = clientDeps()
     let current = kind
     const waiting: Array<() => void> = []
     const wake = (): void => {
@@ -137,6 +177,7 @@ export async function linked({ startDaemons = false } = {}) {
       becomes(next: ComputerStatusKind): void {
         current = next
         wake()
+        router.client.statusChanged(node)
       },
       /** How many calls wait for its status to change. */
       waiting: (): number => waiting.length,
@@ -144,6 +185,7 @@ export async function linked({ startDaemons = false } = {}) {
         status.mockRestore()
         changed.mockRestore()
         wake()
+        router.client.statusChanged(node)
       }
     }
   }
@@ -171,17 +213,16 @@ export async function linked({ startDaemons = false } = {}) {
     caller,
     node,
     callerNode,
-    networking,
     events,
     router,
     client,
+    clientDeps,
     statusIs,
     connection,
     dispatch,
     thread,
     qualified,
     insideOwner,
-    ownerThreads: () => insideOwner.threads,
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {

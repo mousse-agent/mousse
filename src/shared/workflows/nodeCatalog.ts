@@ -64,10 +64,6 @@ export type WorkflowEffectClass = 'pure' | 'read' | 'write' | 'external' | 'unkn
 
 export type WorkflowJoinPolicy = 'all-success' | 'collect-results' | 'first-success'
 
-export type WorkflowLoopFailPolicy = 'fail-fast' | 'collect-errors'
-
-export type ScriptExecutionMode = 'trusted-local' | 'sandboxed'
-export type ScriptRuntime = 'node' | 'python' | 'powershell' | 'bash'
 export type FileInputSource = 'thread-workspace' | 'artifact' | 'staged'
 export type FileInputRewrite = 'relative-staged-paths'
 
@@ -637,11 +633,4 @@ export function isWorkflowNodeType(value: unknown): value is WorkflowNodeType {
 export function getNodeCatalogEntry(type: string): NodeCatalogEntry | undefined {
   if (!isWorkflowNodeType(type)) return undefined
   return WORKFLOW_NODE_CATALOG[type]
-}
-
-export function nodeTypeRequiresCapability(
-  type: WorkflowNodeType,
-  granted: ReadonlySet<string>
-): string[] {
-  return WORKFLOW_NODE_CATALOG[type].requiredCapabilities.filter((cap) => !granted.has(cap))
 }

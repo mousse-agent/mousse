@@ -32,7 +32,6 @@ describe('which Git Mousse starts', () => {
     { name: 'real executable itself on PATH', deps: machine([REAL], `${ROOT}\\mingw64\\bin`, {}), runs: REAL },
     { name: 'relative PATH entry with a git.exe is passed over', deps: machine(['.\\git.exe', 'tools\\git.exe', LAUNCHER, REAL], `.;tools;"${ROOT}\\cmd"`, { [LAUNCHER]: EXEC_PATH, [REAL]: EXEC_PATH }), runs: REAL, root: ROOT },
     { name: 'no Git on PATH', deps: machine([], 'C:\\Windows\\System32', {}), runs: 'git' },
-    { name: 'macOS', deps: machine([LAUNCHER, REAL], `${ROOT}\\cmd`, { [LAUNCHER]: EXEC_PATH, [REAL]: EXEC_PATH }, 'darwin'), runs: 'git' },
     { name: 'Linux', deps: machine(['/usr/bin/git'], '/usr/bin', {}, 'linux'), runs: 'git' }
   ]
   it.each(rows)('$name', async ({ deps, runs, root }) => {

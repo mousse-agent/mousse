@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
-import { botActiveThreads, botCardStatus } from './botChatShape'
+import { botActiveThreads, presenceRow } from './botChatShape'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
 import { BotThreadLine } from './BotPresence'
 import { hasTooltipTarget } from '../AppTooltip'
 
@@ -11,8 +12,8 @@ const CLOSE_DELAY_MS = 180
 
 /**
  * A bot's row in the sidebar with its hover card: resting on the row opens a card to its right, top edges aligned, with
- * the bot's name, its status in words and the threads it works on now (`botActiveThreads`, the same threads the line
- * under its name counts). A thread opens in the bot's chat pane. The card opens only while the bot works on threads, and
+ * the bot's name, its presence in words (the line its sidebar row shows, "Free to chat" when free) and the threads it
+ * works on now (`botActiveThreads`). A thread opens in the bot's chat pane. The card opens only while the bot works on threads, and
  * stays while the pointer moves onto it.
  */
 export function BotHoverCard({ bot, children }: { bot: BotSummary; children: ReactNode }) {
@@ -58,7 +59,7 @@ export function BotHoverCard({ bot, children }: { bot: BotSummary; children: Rea
         onPointerEnter={clear} onPointerLeave={leave}>
         <div className="bot-hover-head">
           <span className="bot-hover-name">{bot.name}</span>
-          <span className="bot-hover-status">{botCardStatus(bot)}</span>
+          <span className="bot-hover-status">{hoverStatus(bot)}</span>
         </div>
         <ul className="bot-work-list" aria-label="Threads it works on">
           {threads.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} tooltip={false} />)}
@@ -67,4 +68,10 @@ export function BotHoverCard({ bot, children }: { bot: BotSummary; children: Rea
       document.body
     )}
   </div>
+}
+
+/** The card's status line: the bot's presence as its row says it, and "Free to chat" while it is free with nothing to say. */
+function hoverStatus(bot: BotSummary): string {
+  const row = presenceRow(summaryPresence(bot))
+  return row.resting ? 'Free to chat' : row.text
 }

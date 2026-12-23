@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { BOT_MCP_MAX_RESULT_CHARS, BotMcp, callForBot, failureText, looksLikeMousse } from '../../src/mms/bots/mcp/BotMcp'
-import { ClaudeLockedGate, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { ClaudeBotGate, type ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { FileMcpOAuthProvider } from '../../src/mms/integrations/mcp/McpOAuthProvider'
 import type { McpCallRequest } from '../../src/mms/run/mcp/appTools/registry'
 import type { AppToolTurn } from '../../src/mms/run/mcp/appTools/types'
@@ -166,7 +166,7 @@ describe('a server that hangs, fails, is signed out or was removed', () => {
   it('down, signed out, removed, switched off and a cut result each read plainly, with none of the raw error', async () => {
     expect(failureText('GitHub', Object.assign(new Error('fetch failed: ECONNREFUSED 127.0.0.1:9'), { category: 'unreachable' }))).toBe('GitHub isn\'t answering: Mousse couldn\'t reach it. Carry on without it, and say so in your report.')
     expect(failureText('GitHub', Object.assign(new Error('MCP server "GitHub" requires OAuth. Use "Connect" in Settings to sign in.'), { category: 'auth-required' })))
-      .toBe('GitHub needs your owner to sign in to it again in Mousse (Settings → MCP). Don\'t ask for it: carry on without it, and say so in your report.')
+      .toBe('GitHub needs your owner to sign in to it again in Mousse (Settings → MCP).')
     expect(failureText('GitHub', new Error('MCP server is no longer configured.'))).toMatch(/^GitHub isn't set up in Mousse any more/)
     expect(failureText('GitHub', new Error('MCP tool is not enabled for this actor.'))).toBe('GitHub is switched off in Mousse now, so its tools can\'t be used. Carry on without it, and say so in your report.')
     expect(failureText('GitHub', Object.assign(new Error('spawn C:\\Users\\me\\tools\\gh-mcp.exe ENOENT'), { category: 'missing-executable' }))).toBe('GitHub couldn\'t start on this computer. Carry on without it, and say so in your report.')
@@ -375,8 +375,8 @@ describe('the bots\' listing of the profile\'s servers', () => {
 
 describe('Claude Code\'s grant gate on a bot turn with MCP tools', () => {
   function gate(authority: BotAuthority) {
-    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
-    return new ClaudeLockedGate(turn, true)
+    const turn: ClaudeBotTurn = { authority, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
+    return new ClaudeBotGate(turn, true)
   }
   it('an offered relay tool is checked as an MCP call; any other relay name is no call of the bot\'s', () => {
     const allowed = bot(['srv-github::list_issues'], [listIssues])

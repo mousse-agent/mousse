@@ -107,6 +107,8 @@ describe('the ledger in the bot engine', () => {
       await flush()
       // Held, not said: no turn starts and no line stands in for it.
       expect(noticeTurns().map((row) => row.status)).toEqual(['queued', 'queued'])
+      // What a thread did comes from outside, also when the owner's own turn asked for the work.
+      expect(noticeTurns().map((row) => row.readOutside)).toEqual([true, true])
       for (const [jobId, threadId] of [[told, 't9'], [read, 't10']]) {
         expect(chatOf(f, botId).filter((message) => message.kind === 'run_report' && message.text.includes(`mousse://thread/${threadId}`))).toEqual([])
         expect(f.store.job(jobId)).toMatchObject({ state: 'failed', line: failure.reason })

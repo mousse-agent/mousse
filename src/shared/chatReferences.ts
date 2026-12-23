@@ -1,7 +1,6 @@
 import { threadLink } from './threadLink'
 
 export const MOUSSE_REFERENCE_MIME = 'application/x-mousse-reference'
-export const MOUSSE_FILE_SCHEME = 'mousse-file:'
 
 export type ChatReferenceKind = 'file' | 'folder' | 'project' | 'thread' | 'terminal' | 'browser' | 'agent' | 'review-comment'
 
@@ -97,12 +96,6 @@ export function capReviewExcerpt(excerpt: string): string {
   return cut ? `${text}\n${EXCERPT_MARKER}` : text
 }
 
-/** The turn id inside a `turn:<turnId>` review scope, or undefined for other scopes. */
-export function turnIdOfScope(reviewScope: string | undefined): string | undefined {
-  if (!reviewScope?.startsWith('turn:')) return undefined
-  return reviewScope.slice('turn:'.length) || undefined
-}
-
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
@@ -171,7 +164,7 @@ export function setReferenceDragData(dataTransfer: Pick<DataTransfer, 'setData' 
 }
 
 /** The line under referenced threads: each is a pointer to read with the thread tools, not its content. */
-export const THREAD_REFERENCE_NOTE = 'A thread above is a pointer, not its content: read it with thread_read (its Thread ID), view "summary" first, then "recent", and "messages" only as far as this request needs.'
+export const THREAD_REFERENCE_NOTE = 'Use the Thread ID above with thread_read and choose the view that answers this request.'
 
 const BLOCK_RE = /\n?\[Mousse references data="([^"]+)"\]\n[\s\S]*?\n\[\/Mousse references\]\s*/g
 

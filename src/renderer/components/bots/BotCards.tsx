@@ -6,13 +6,15 @@ import { BotLink, KeyValueRows } from './BotFiles'
 import { BotReplyMedia } from './BotReplyMedia'
 import type { ReplyImage } from './botReplyImages'
 import { BotAutomationRow } from './BotStartedCards'
+import { BotHtmlCard } from './BotHtmlCard'
 import { BotOfferRow } from './BotOfferCard'
 import { BotSandboxCardRow } from './BotSandboxSettings'
 
 /**
- * The cards on a bot's message (`show_card`, issue #1123), each drawn from the app's own components: the bot sends text
- * and numbers only, never HTML, style or script. Facts look as a reply's list of bold keys does; a gallery shows its
- * pictures as a reply's pictures, with the same preview. An unknown card is left out.
+ * The cards on a bot's message (`show_card`, issue #1123), each drawn from the app's own components, except a layout of
+ * the bot's own HTML, which a closed-off frame draws (`BotHtmlCard`). Facts look as a reply's list of bold keys does; a gallery shows its
+ * pictures, from the bot's files folder or the web, as a reply's pictures, with the same preview. An unknown card is
+ * left out.
  */
 
 /**
@@ -69,9 +71,14 @@ function ProgressCard({ card }: { card: BotProgressCard }) {
   </section>
 }
 
-function GalleryCard({ card }: { card: BotChatGalleryCard }) {
+function GalleryCard({ card, messageId }: { card: BotChatGalleryCard; messageId?: string }) {
   // A picture of a bot of another computer is known by its place there (`remote`) until its copy here is read.
-  const images: ReplyImage[] = card.files.map((file) => ({ key: file.remote ?? file.path, path: file.path, name: file.caption ?? file.name, ...(file.remote ? { place: file.remote } : {}) }))
+  const images: ReplyImage[] = card.files.map((file) => {
+    const name = file.caption ?? file.name
+    return file.web
+      ? { key: `web:${file.web}`, web: { messageId: messageId ?? '', src: file.web }, name }
+      : { key: file.remote ?? file.path, path: file.path, name, ...(file.remote ? { place: file.remote } : {}) }
+  })
   return <section className="bot-card bot-gallery" aria-label={card.title ?? 'Pictures'}>
     {card.title && <p className="bot-card-title">{card.title}</p>}
     <BotReplyMedia images={images} />
@@ -91,7 +98,8 @@ export function BotCards({ cards, botId, messageId, seq, at, remote = false }: {
       if (card.type === 'facts') return <FactsCard key={index} card={card} />
       if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
       if (card.type === 'progress') return <ProgressCard key={index} card={card} />
-      if (card.type === 'gallery') return <GalleryCard key={index} card={card} />
+      if (card.type === 'gallery') return <GalleryCard key={index} card={card} {...(messageId !== undefined ? { messageId } : {})} />
+      if (card.type === 'html') return <BotHtmlCard key={index} card={card} place={index} {...(botId !== undefined ? { botId } : {})} {...(messageId !== undefined ? { messageId } : {})} />
       if (card.type === 'sandbox') return botId ? <BotSandboxCardRow key={index} botId={botId} card={card} {...(messageId !== undefined ? { cardKey: `${messageId}#${index}` } : {})} /> : null
       if (card.type === 'offer') return botId ? <BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} {...(at !== undefined ? { at } : {})} /> : null
       return null
@@ -101,8 +109,8 @@ export function BotCards({ cards, botId, messageId, seq, at, remote = false }: {
 
 /**
  * The files a message's galleries show, which its own picture strip leaves to them: each by its path, or a bot of
- * another computer's by its place there (`remote`).
+ * another computer's by its place there (`remote`). One on the web is no file of the message.
  */
 export function galleryPaths(cards: readonly BotChatCard[] | undefined): ReadonlySet<string> {
-  return new Set((cards ?? []).flatMap((card) => (card.type === 'gallery' ? card.files.map((file) => file.remote ?? file.path) : [])))
+  return new Set((cards ?? []).flatMap((card) => (card.type === 'gallery' ? card.files.flatMap((file) => (file.web ? [] : [file.remote ?? file.path])) : [])))
 }

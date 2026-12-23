@@ -2,11 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { assertLifecyclePath, ResourceLifecycleStore, validateResourceInventory } from '../src/mms/lifecycle/ResourceLifecycleStore'
+import { assertLifecyclePath, ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
-import type { ResourceInventorySnapshot } from '../src/shared/resourceLifecycle'
 
 const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
@@ -105,15 +104,6 @@ describe('stable task lifecycle storage and admission', () => {
       expect(() => store.captureAdmission('identity', `${location}-sibling`)).toThrow('location changed')
       expect(canonicalize).not.toHaveBeenCalled()
     } finally { canonicalize.mockRestore() }
-  })
-
-  it('rejects unknown retention claims and claims without source records', () => {
-    const inventory: ResourceInventorySnapshot = { schemaVersion: 1, profileId: 'p', taskId: 't', generation: 1, observedAt: '', blockers: [], sources: [{ id: 's', path: '/source', digest: 'digest', status: 'verified' }], resources: [{ id: 'r', kind: 'git-ref', identity: 'refs/mousse/test', ownerTaskId: 't', materialization: 'unknown', sourceIds: ['s'], claims: [{ schemaVersion: 1, kind: 'undo', sourceId: 's', ownerTaskId: 't', condition: 'retained action' }] }] }
-    expect(() => validateResourceInventory(inventory)).not.toThrow()
-    ;(inventory.resources[0]!.claims[0] as { kind: string }).kind = 'future-pin'
-    expect(() => validateResourceInventory(inventory)).toThrow('Unknown retention')
-    inventory.resources[0]!.claims[0]!.kind = 'undo'; inventory.sources = []
-    expect(() => validateResourceInventory(inventory)).toThrow('source')
   })
 
   it('rejects altered immutable completion receipts and unowned operation paths', async () => {

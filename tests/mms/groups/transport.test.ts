@@ -52,6 +52,30 @@ afterEach(() => {
 })
 
 describe('profile child transport', () => {
+  it('tells the windows when an account leaves an idle client, and sends nothing for a window before its own next list', async () => {
+    const { child, groups, changed } = setup()
+    const first = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, result: page }))
+    await first
+    await groups.retire()
+    expect(changed).toHaveBeenCalledExactlyOnceWith('disconnect')
+    const [mine, other] = [new AbortController().signal, new AbortController().signal]
+    await expect(groups.call('groups.send', send, mine)).rejects.toMatchObject({ code: 'unavailable' })
+    const again = groups.call('groups.list', {}, mine)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 3, result: page }))
+    await again
+    // Another window has not heard of the change yet: what this one listed releases nothing there.
+    await expect(groups.call('groups.send', send, other)).rejects.toMatchObject({ code: 'unavailable' })
+    const sent = groups.call('groups.send', send, mine)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(4))
+    child.receive(frame({ re: 4, result: receipt }))
+    await expect(sent).resolves.toEqual(receipt)
+    await groups.close()
+  })
+
   it('shares one handshake, accepts split frames and sends one request at a time', async () => {
     const { child, groups, start, changed } = setup()
     const first = groups.call('groups.list', {})
@@ -215,5 +239,65 @@ describe('profile child transport', () => {
     await expect(retry).resolves.toEqual(receipt)
     expect(changed).toHaveBeenCalledTimes(2)
     await groups.close()
+  })
+  it('lets groups.pass.supply finish when active requests already hit the cap', async () => {
+    const child = new Child()
+    const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
+    groups.setPassBroker(async () => {
+      await groups.managed('groups.pass.supply', {
+        spaceId: '1'.repeat(32),
+        purpose: 'open',
+        origin: 'https://node.example',
+        serverKey: '04' + '2'.repeat(128),
+        pass: 'aa',
+        expires: Date.now() + 60_000
+      })
+    })
+    const calls = Array.from({ length: 8 }, () => groups.call('groups.list', {}))
+    child.receive(
+      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.pass.supply'] } })
+    )
+    await Promise.resolve()
+    // Call 1 gets pass_required while all 8 slots are occupied.
+    child.receive(frame({ ev: 'pass.needed', purpose: 'open', spaceId: '1'.repeat(32) }))
+    child.receive(frame({ re: 2, error: 'pass_required' }))
+    // Respond to the remaining 7 calls first (re: 3..9), then pass.supply (re: 10), then retry (re: 11).
+    for (let id = 3; id <= 9; id++) {
+      await Promise.resolve()
+      child.receive(frame({ re: id, result: page }))
+    }
+    await new Promise((r) => setTimeout(r, 0))
+    const supply = child.requests.find((r) => (r as { op: string }).op === 'groups.pass.supply') as
+      | { id: number }
+      | undefined
+    expect(supply).toBeDefined()
+    child.receive(frame({ re: supply!.id, result: { ok: true } }))
+    await new Promise((r) => setTimeout(r, 0))
+    const retryReq = child.requests.at(-1) as { id: number; op: string }
+    expect(retryReq.op).toBe('groups.list')
+    child.receive(frame({ re: retryReq.id, result: page }))
+    await expect(Promise.all(calls)).resolves.toHaveLength(8)
+    await groups.close()
+  })
+  it('refuses non-empty mentions unless the client advertises groups.send.mentions', async () => {
+    const mentionId = '1'.repeat(32)
+    const withMentions: GroupSend = { ...send, mentions: [mentionId] }
+    const without = setup()
+    const denied = without.groups.call('groups.send', withMentions)
+    without.child.receive(hello)
+    await expect(denied).rejects.toMatchObject({ code: 'unsupported' })
+    expect(without.child.requests).toHaveLength(1)
+    await without.groups.close()
+
+    const supported = setup()
+    const sent = supported.groups.call('groups.send', withMentions)
+    supported.child.receive(
+      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send', 'groups.send.mentions'] } })
+    )
+    await Promise.resolve()
+    expect(supported.child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.send', input: withMentions }])
+    supported.child.receive(frame({ re: 2, result: receipt }))
+    await expect(sent).resolves.toEqual(receipt)
+    await supported.groups.close()
   })
 })

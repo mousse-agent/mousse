@@ -19,9 +19,7 @@ import type {
   ThreadActivityState,
   ThreadRowPayload,
   TurnState,
-  TurnStateSnapshot,
-  BrowserElementAttachment,
-  BrowserTabState
+  TurnStateSnapshot
 } from '../../shared/types'
 import { parseChatReference, type ChatReference } from '../../shared/chatReferences'
 import { queueEditDraftsForStorage, queueEditDraftsFromStorage, type QueueEditDraft } from '../lib/queuedContent'
@@ -35,6 +33,7 @@ import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
+import { withTakenCopy } from '../lib/sentCopies'
 import { sameSentMessage } from '../lib/routedSendContent'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH } from '../lib/resizerKeys'
 import { savedMainAreaWidth } from '../lib/panelSplit'
@@ -43,7 +42,7 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
-import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
+import { MAX_SAVED_THREAD_PANELS, hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
 
 /** What the command palette leads with when it opens. */
@@ -416,6 +415,7 @@ export function sameThreadSnapshot(a: Thread[], b: Thread[]): boolean {
       left.firstSendPending !== right.firstSendPending ||
       // Why its last message did not start: saved without touching `updatedAt`; each failure has its own time.
       left.setupFailure?.at !== right.setupFailure?.at ||
+      left.setupFailure?.passed !== right.setupFailure?.passed ||
       // Why the archive its agent asked for was kept: saved without touching `updatedAt`; each has its own time.
       left.archiveKept?.at !== right.archiveKept?.at ||
       // A thread of another computer going offline (or coming back) changes its row.
@@ -538,7 +538,7 @@ export interface AppState {
   /** What the palette leads with: `messages` is Search everything, with commands last (the rail's search opens it so). Kept on close. */
   paletteMode: PaletteMode
   setPaletteOpen: (open: boolean, mode?: PaletteMode) => void
-  /** New project (the title bar's Add project): clone, make or add a project. Not persisted. */
+  /** New project (New project… under the title bar's pencil): clone, make or add a project. Not persisted. */
   newProjectOpen: boolean
   /** Starting mode when New project opens; unset shows all choices. */
   newProjectHint: 'clone' | 'new' | null
@@ -552,7 +552,9 @@ export interface AppState {
    */
   threadsSidebarView: SidebarTab
   setThreadsSidebarView: (view: SidebarTab) => void
-  /** Projects or Threads, whichever the sidebar showed last: where it goes when a thread opens from the Chats workspace. */
+  /** Shows a thread list for now (a reveal, not the person's choice): `lastThreadListView` stays as it is. */
+  revealThreadsSidebarView: (view: ThreadListTab) => void
+  /** Projects or Threads, whichever the person picked last: where the sidebar goes when a thread opens from the Chats workspace. */
   lastThreadListView: ThreadListTab
   /** The order the Threads tab's rows were last dragged into (thread ids, top first); see `sortThreadFeed`. */
   threadFeedOrder: string[]
@@ -575,7 +577,10 @@ export interface AppState {
   /** Each thread's side panel, saved as the thread is left (`threadPanels`). */
   panelByThread: Record<string, SavedThreadPanel>
   forgetThreadPanel: (threadId: string) => void
-  /** Thread side card preference. On at every launch; deliberately kept out of the per-profile workspace. */
+  /** Each bot's durable side panel state (open, durable view, width) in this profile. */
+  botPanelById: Record<string, SavedBotPanel>
+  setBotPanel: (botId: string, patch: Partial<SavedBotPanel>) => void
+  /** Thread side card preference, persisted per profile and thread. */
   sideCardOn: boolean
   setSideCardOn: (sideCardOn: boolean) => void
   /** Whether the full-width thread area measured wide enough for the side card. Null until measured. */
@@ -623,9 +628,6 @@ export interface AppState {
   /** The Documents tab last selected in each thread (`'__standalone__'` without one). */
   activeDocumentTabByThread: Record<string, string>
   chatMode: ChatMode
-  browserTabs: BrowserTabState[]
-  browserActiveTabByThread: Record<string, string>
-  browserElementAttachmentsByThread: Record<string, BrowserElementAttachment[]>
   /** Workspace choices for each new-chat draft, isolated by profile. */
   composerWorkspaceDrafts: Record<string, ComposerWorkspace>
   /** The project last picked for a new thread here (none: no project), so New thread opens in it again. */
@@ -652,6 +654,13 @@ export interface AppState {
   setWorkspacePending: (profileId: string, threadId: string | null, pending: boolean) => void
   /** Text drafts keyed by their hidden or started thread id. */
   composerDrafts: Record<string, string>
+  /**
+   * Messages sent while the window was reconnecting, by request id, that wait to be sent again: shown in the transcript,
+   * not in the composer, but saved with their thread's draft so a reload or a restart meanwhile puts them back there.
+   */
+  sendsAwaitingReconnect: Record<string, { profileId: string; threadId: string | null; text: string }>
+  holdSendAwaitingReconnect: (id: string, profileId: string, threadId: string | null, text: string) => void
+  releaseSendAwaitingReconnect: (id: string) => void
   /** Durable rich references staged in each composer. */
   composerReferences: Record<string, ChatReference[]>
   /** Open edits of queued messages, by thread; saved with the workspace without images or a save in flight. */
@@ -670,7 +679,8 @@ export interface AppState {
   /** Threads whose transcript is only its newest part: the older messages are loaded on request. */
   earlierByThread: Record<string, EarlierMessages>
   /** Puts a page of older messages in front of the shown transcript and records what is still left. */
-  applyEarlierMessages: (threadId: string, messages: ChatMessage[], earlier: EarlierMessages | undefined) => void
+  /** Puts the page asked for with the cursor `asked` in front; one whose place moved meanwhile is dropped. */
+  applyEarlierMessages: (threadId: string, asked: string, messages: ChatMessage[], earlier: EarlierMessages | undefined) => void
   /**
    * The selected thread's transcript is still on its way: the switch found nothing cached and the thread has
    * started, so an empty `messages` does not mean an empty thread. The chat holds back its empty page until it lands.
@@ -708,7 +718,7 @@ export interface AppState {
    * Shows the held thread now: a cached one once the frame that highlights its row has been drawn, or one whose view is
    * slow (another computer, a busy service), which then waits with an empty transcript.
    */
-  showOpeningThread: (threadId: string) => void
+  showOpeningThread: (threadId: string, refreshing?: boolean) => void
   /** A message (or a change to one) of the thread being opened, which arrived before its view. */
   holdOpeningMessage: (threadId: string, message: ChatMessage) => void
   /** The selected (or held) thread's transcript will not arrive (its select failed): stop waiting for it. */
@@ -720,12 +730,15 @@ export interface AppState {
   failLoadedTranscript: (threadId: string, reason?: string, kind?: ComputerFailureKind) => void
   setMessages: (messages: ChatMessage[]) => void
   applyThreadMessages: (snapshot: ThreadMessagesSnapshot, profileId: string | null) => void
-  addMessage: (message: ChatMessage) => void
+  /** Adds to the shown transcript, or to the one kept for `threadId` when that thread is not shown (`undefined`: the shown one). */
+  addMessage: (message: ChatMessage, threadId?: string | null) => void
   /**
    * Takes message `id` out of thread `threadId`'s transcript, shown or kept for a later visit (`null`: the chat
    * with no thread). For a copy painted at send whose send did not go ahead.
    */
   dropMessage: (threadId: string | null, id: string) => void
+  /** The service took the message shown as copy `id`: it stops looking pending. Nothing when its saved message is in. */
+  markMessageTaken: (threadId: string | null, id: string) => void
   updateMessage: (message: ChatMessage) => void
   /** Several updates of the selected thread in one store write (one frame of a stream). */
   updateMessages: (messages: ChatMessage[]) => void
@@ -791,34 +804,21 @@ export interface AppState {
     patch: Partial<Pick<ProjectTerminalTab, 'ownerThreadId' | 'ptyId' | 'cwd' | 'exited' | 'title' | 'quickAction' | 'attached'>>
   ) => void
   openDocument: (title: string, markdown: string) => string
-  /** Shows a thread's applet in the side panel's Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a thread's applet in the open thread's Documents tab, reusing its tab there when it is already open. The applet
+   * may be of a thread shown beside the open one (a side chat, a subagent).
+   */
   openAppletDocument: (threadId: string, reference: AppletReference) => string
-  /** Shows a file a thread's agent wrote as a diff in the Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a file a thread's agent wrote as a diff in the open thread's Documents tab, reusing its tab there when it is
+   * already open. The thread may be a side chat of the open one.
+   */
   openTurnFileDiff: (threadId: string, path: string, title: string) => string
   closeDocumentTab: (tabId: string) => void
   /** Selects a Documents tab in the active thread. */
   setActiveDocumentTab: (tabId: string) => void
   setChatMode: (mode: ChatMode) => void
   activateProfile: (profileId: string) => void
-  /** `local`: this computer's tab in a thread of another computer (`BrowserTabState.local`). */
-  addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean; bot?: boolean; botHolder?: 'bot'; agentOpened?: boolean }) => string
-  /** Create a default tab only when none are visible for this thread (incl. pinned). Idempotent. */
-  ensureBrowserTab: (ownerThreadId: string | null) => string
-  /**
-   * A page of tab `openerId` opened `url` as a new tab: right after the opener and the tabs it opened before, with the
-   * opener's thread, session and privacy. `activate`: it takes the opener's place wherever the opener is on screen.
-   * Null when the opener is gone.
-   */
-  openTabBeside: (openerId: string, input: { url: string; activate: boolean }) => string | null
-  /** Closing the tab on screen shows the tab that opened it, if it is still open, else another of the thread's. */
-  closeBrowserTab: (id: string) => void
-  /** Closes the tabs these threads own; tabs kept in every thread stay. */
-  closeThreadBrowserTabs: (threadIds: readonly string[]) => void
-  updateBrowserTab: (id: string, patch: Partial<Omit<BrowserTabState, 'id'>>) => void
-  setActiveBrowserTab: (threadId: string | null, id: string) => void
-  addBrowserElementAttachment: (threadId: string | null, attachment: BrowserElementAttachment) => void
-  removeBrowserElementAttachment: (threadId: string | null, id: string) => void
-  clearBrowserElementAttachments: (threadId: string | null) => void
   setComposerDraft: (threadId: string | null, value: string) => void
   clearComposerDraft: (threadId: string | null) => void
   addComposerReference: (threadId: string | null, reference: ChatReference) => void
@@ -975,6 +975,18 @@ export function reconcileMessageSnapshot(
   return sortMessagesDeterministic([...merged.values()])
 }
 
+/**
+ * What `held` keeps beside `page`, a long thread's newest part that begins at `boundary`. When it does not hold that
+ * row, nothing says its older rows reach up to the page, so they go: "Load earlier messages" brings them back with
+ * whatever lies between. What arrived since the page was read stays, and so does a prompt sent from here and not
+ * saved yet.
+ */
+function heldBesidePage(held: ChatMessage[], page: readonly ChatMessage[], boundary: string): ChatMessage[] {
+  const first = page[0]
+  if (!first || held.some((message) => message.id === boundary)) return held
+  return held.filter((message) => message.timestamp >= first.timestamp || message.id.startsWith('optimistic:'))
+}
+
 const workspaceStorage = createJSONStorage(() =>
   typeof window !== 'undefined'
     ? window.localStorage
@@ -987,9 +999,9 @@ const workspaceStorage = createJSONStorage(() =>
 
 const STANDALONE_KEY = '__standalone__'
 
-/** The thread a Documents tab belongs to. */
+/** The thread whose panel holds a Documents tab: the one it was opened in, else the one its content is of. */
 export function documentTabThread(tab: DocumentTab): string | null {
-  return tab.applet?.threadId ?? tab.turnFile?.threadId ?? tab.ownerThreadId ?? null
+  return tab.ownerThreadId ?? tab.applet?.threadId ?? tab.turnFile?.threadId ?? null
 }
 
 /** The Documents tabs a thread's panel shows. */
@@ -1005,15 +1017,58 @@ export function shownDocumentTab(state: Pick<AppState, 'documentTabs' | 'activeD
 }
 
 const personalWorkspaceKeys = [
-  'projectTerminalTabs', 'activeProjectTerminalTabByThread', 'browserTabs',
-  'browserActiveTabByThread', 'browserElementAttachmentsByThread', 'mainView',
-  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
-  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
+  'projectTerminalTabs', 'activeProjectTerminalTabByThread',
+  'mainView',
+  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
+  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
 let profileActivated = false
+
+/** Bot panel views; only `DURABLE_BOT_PANEL_VIEWS` are persisted to disk. */
+export type SavedBotPanelView = 'browser' | 'files' | 'settings'
+export interface SavedBotPanelTab {
+  id: number
+  view: SavedBotPanelView | 'terminal' | 'thread' | 'extensionPanel' | null
+  terminal?: string
+  session?: string
+}
+export interface SavedBotPanel {
+  open: boolean
+  /** Full ordered live tabs in memory; reduced to durable views/selection at workspace serialization. */
+  tabs?: SavedBotPanelTab[]
+  active?: number
+  width?: number | null
+}
+
+const DURABLE_BOT_PANEL_VIEWS: ReadonlySet<string> = new Set<SavedBotPanelView>(['browser', 'files', 'settings'])
+
+/** Strips transient tabs (terminal, thread, extensionPanel, picker) and their identifiers for disk storage/load. */
+function durableBotPanel(panel: SavedBotPanel): SavedBotPanel {
+  const width = savedMainAreaWidth(panel.width)
+  const rawTabs = Array.isArray(panel.tabs) ? panel.tabs : []
+  const tabs: SavedBotPanelTab[] = rawTabs
+    .filter((tab): tab is SavedBotPanelTab => Boolean(tab && typeof tab === 'object' && typeof tab.id === 'number' && Number.isFinite(tab.id) && typeof tab.view === 'string' && DURABLE_BOT_PANEL_VIEWS.has(tab.view)))
+    .map((tab) => ({ id: tab.id, view: tab.view }))
+  const active = tabs.some((tab) => tab.id === panel.active) ? panel.active : tabs[0]?.id
+  return {
+    open: Boolean(panel.open),
+    ...(tabs.length ? { tabs, active } : {}),
+    ...(width !== null ? { width } : {})
+  }
+}
+
+function serializeBotPanels(botPanelById: Record<string, SavedBotPanel>): Record<string, SavedBotPanel> {
+  const out: Record<string, SavedBotPanel> = {}
+  for (const [id, panel] of Object.entries(botPanelById)) {
+    if (!panel || typeof panel !== 'object') continue
+    const durable = durableBotPanel(panel)
+    if (durable.open || durable.tabs?.length || durable.width !== undefined) out[id] = durable
+  }
+  return out
+}
 
 /** The view a fresh profile starts on; the empty main area shows the surface picker until one opens. */
 const DEFAULT_MAIN_VIEW: MainView = 'browser'
@@ -1057,6 +1112,7 @@ export function registerComposerDraftFlush(flush: () => void): () => void {
 function saveWorkspaceBeforeLeaving(): void {
   for (const flush of [...composerDraftFlushes]) flush()
   flushPersonalWorkspaceSave()
+  saveWarmDrafts()
 }
 
 function flushPersonalWorkspaceSave(): void {
@@ -1077,6 +1133,50 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
   if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
 }
 
+// What was typed since the warm view showed, by thread, until it is saved. This window is not bound to a profile yet, so
+// only these drafts are written, into the workspace saved for the profile the view shows (`savePersonalWorkspace` writes
+// all of it once the profile is bound).
+let warmDrafts: { profileId: string; typed: Record<string, string> } | null = null
+let warmDraftTimer: ReturnType<typeof setTimeout> | null = null
+
+function noteWarmDrafts(state: AppState, previous: AppState): void {
+  // The update that shows the view loads the saved drafts; what differs after it was typed here.
+  if (!state.warmView || state.warmView !== previous.warmView || state.composerDrafts === previous.composerDrafts) return
+  warmDrafts ??= { profileId: state.warmView.profileId, typed: {} }
+  for (const key of new Set([...Object.keys(previous.composerDrafts), ...Object.keys(state.composerDrafts)])) {
+    if (state.composerDrafts[key] !== previous.composerDrafts[key]) warmDrafts.typed[key] = state.composerDrafts[key] ?? ''
+  }
+  if (warmDraftTimer === null) warmDraftTimer = setTimeout(saveWarmDrafts, DRAFT_PERSIST_THROTTLE_MS)
+}
+
+function saveWarmDrafts(): void {
+  if (warmDraftTimer !== null) {
+    clearTimeout(warmDraftTimer)
+    warmDraftTimer = null
+  }
+  const typed = warmDrafts
+  warmDrafts = null
+  if (!typed || typeof window === 'undefined') return
+  try {
+    const key = `mousse-profile-${typed.profileId}-workspace`
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { composerDrafts?: Record<string, string> }
+    const composerDrafts = Object.fromEntries(Object.entries({ ...saved.composerDrafts, ...typed.typed }).filter(([, text]) => text))
+    window.localStorage.setItem(key, JSON.stringify({ ...saved, composerDrafts }))
+  } catch { /* quota/private mode */ }
+}
+
+/** The drafts as saved: each thread's own, then the messages of it still waiting to be sent again after a reconnect. */
+function draftsWithSendsAwaitingReconnect(profileId: string, drafts: Record<string, string>, waiting: AppState['sendsAwaitingReconnect']): Record<string, string> {
+  const entries = Object.values(waiting).filter((entry) => entry.profileId === profileId)
+  if (!entries.length) return drafts
+  const saved = { ...drafts }
+  for (const { threadId, text } of entries) {
+    const key = threadId ?? '__blank__'
+    saved[key] = [saved[key], text].filter(Boolean).join('\n\n')
+  }
+  return saved
+}
+
 function savePersonalWorkspace(state: AppState): void {
   if (draftSaveTimer !== null) {
     clearTimeout(draftSaveTimer)
@@ -1085,8 +1185,17 @@ function savePersonalWorkspace(state: AppState): void {
   draftSaveState = null
   if (typeof window === 'undefined') return
   try {
-    // Open edits are saved without their images, which could be too large for this storage.
-    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key, key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]]))
+    // Open edits are saved without their images, and bot panels without transient session tabs/ids.
+    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [
+      key,
+      key === 'queueEditDrafts'
+        ? queueEditDraftsForStorage(state.queueEditDrafts)
+        : key === 'botPanelById'
+          ? serializeBotPanels(state.botPanelById)
+          : key === 'composerDrafts'
+            ? draftsWithSendsAwaitingReconnect(state.profileId, state.composerDrafts, state.sendsAwaitingReconnect)
+            : state[key]
+    ]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
     const active = state.activeThreadId
     const panelThreadId = active && (hasThreadPanel(state) || state.panelByThread[active]) ? active : null
@@ -1099,9 +1208,6 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
   let next = {
     projectTerminalTabs: [],
     activeProjectTerminalTabByThread: {},
-    browserTabs: [],
-    browserActiveTabByThread: {},
-    browserElementAttachmentsByThread: {},
     // The saved tab and workspace are restored as they were: the tab may show a list other than the open workspace's.
     threadsSidebarView: 'projects' as SidebarTab,
     lastThreadListView: 'projects' as ThreadListTab,
@@ -1129,6 +1235,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     threadsSidebarOpen: true,
     mainAreaOpen: false,
     panelByThread: {} as Record<string, SavedThreadPanel>,
+    botPanelById: {} as Record<string, SavedBotPanel>,
+    sideCardOn: true,
     sideCardCollapsed: {} as Record<string, boolean>,
     chatsSidebarCollapsed: {} as Record<string, boolean>,
     chatMode: DEFAULT_CHAT_MODE
@@ -1140,6 +1248,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
         const { panelThreadId, ...saved } = JSON.parse(raw)
         // Saved as off for every profile before grouping by status became the default, so it is not read back.
         delete saved.threadFeedByStatus
+        // Browser elements picked in the old in-app browser: nothing shows or sends them any more.
+        delete saved.browserElementAttachmentsByThread
         const panels = saved.panelByThread as Record<string, SavedThreadPanel> | undefined
         if (typeof panelThreadId === 'string') {
           saved.panelByThread = {
@@ -1148,7 +1258,9 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
               open: saved.mainAreaOpen,
               view: saved.mainView,
               openedSurfaceKinds: saved.openedSurfaceKinds,
-              viewedPullRequest: saved.viewedPullRequest
+              viewedPullRequest: saved.viewedPullRequest,
+              width: saved.mainAreaWidth,
+              sideCardOn: saved.sideCardOn
             }
           }
         }
@@ -1158,7 +1270,11 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
           saved.mainAreaOpen = panel?.open ?? false
           saved.openedSurfaceKinds = panel?.openedSurfaceKinds ?? []
           saved.viewedPullRequest = panel?.viewedPullRequest ?? null
+          saved.mainAreaWidth = savedMainAreaWidth(panel?.width)
+          saved.sideCardOn = typeof panel?.sideCardOn === 'boolean' ? panel.sideCardOn : true
         }
+        // Saved before only a tab click wrote it: the Threads tab was then also the list view used last.
+        if (saved.lastThreadListView === undefined && saved.threadsSidebarView === 'threads') saved.lastThreadListView = 'threads'
         next = sanitizeSavedWorkspace({ ...next, ...saved })
       }
       if (!Array.isArray(next.threadFeedOrder)) next.threadFeedOrder = []
@@ -1168,23 +1284,29 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       if (typeof next.lastNewThreadNode !== 'string') next.lastNewThreadNode = null
       next.newThreadPicks = readNewThreadPicks(next.newThreadPicks)
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
+      if (typeof next.sideCardOn !== 'boolean') next.sideCardOn = true
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
       // Subagent tabs are kept only for the life of this window. Restore the rest of the thread's panel.
       next.panelByThread = Object.fromEntries(Object.entries(next.panelByThread).filter(([, panel]) => panel).map(([id, panel]) => {
         const { mainView, openedSurfaceKinds } = sanitizeSavedWorkspace({ mainView: panel.view, openedSurfaceKinds: panel.openedSurfaceKinds ?? [panel.view] })
-        return [id, { ...panel, view: mainView, openedSurfaceKinds }]
+        return [
+          id,
+          {
+            ...panel,
+            view: mainView,
+            openedSurfaceKinds,
+            ...('width' in panel ? { width: savedMainAreaWidth(panel.width) } : {}),
+            ...(typeof panel.sideCardOn === 'boolean' ? { sideCardOn: panel.sideCardOn } : {})
+          }
+        ]
       }))
+      if (!next.botPanelById || typeof next.botPanelById !== 'object' || Array.isArray(next.botPanelById)) next.botPanelById = {}
+      next.botPanelById = serializeBotPanels(next.botPanelById)
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }
   return next
 }
-
-/**
- * Browser tabs opened since the window started. Tabs restored from an earlier session are not in it: their pages
- * load when first shown (BrowserPanel), so restored tabs do not each start a page renderer at launch.
- */
-export const browserTabsOpenedThisSession = new Set<string>()
 
 export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels((set, get) => ({
   profileId: 'default',
@@ -1265,8 +1387,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set({ openingThreadId: id, ...workspace })
     return 'held'
   },
-  showOpeningThread: (threadId) =>
-    set((s) => (s.openingThreadId === threadId ? switchPatch(s, threadId) : s)),
+  showOpeningThread: (threadId, refreshing) =>
+    set((s) => s.openingThreadId === threadId
+      ? { ...switchPatch(s, threadId), ...(refreshing ? { transcriptPending: true } : {}) }
+      : s),
   holdOpeningMessage: (threadId, message) => {
     if (get().openingThreadId !== threadId) return
     const held = openingEarly?.threadId === threadId ? openingEarly.messages : []
@@ -1328,8 +1452,35 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     delete panelByThread[threadId]
     return {
       panelByThread,
-      ...(active ? { mainAreaOpen: false, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null } : {})
+      ...(active ? { mainAreaOpen: false, mainAreaWidth: null, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null, sideCardOn: true } : {})
     }
+  }),
+  botPanelById: {},
+  setBotPanel: (botId, patch) => set((state) => {
+    const prev = state.botPanelById[botId]
+    const open = patch.open ?? prev?.open ?? false
+    const tabs = patch.tabs !== undefined ? patch.tabs : prev?.tabs
+    const active = patch.active !== undefined ? patch.active : prev?.active
+    const width = patch.width !== undefined ? savedMainAreaWidth(patch.width) : (prev?.width ?? null)
+    if (
+      prev &&
+      prev.open === open &&
+      prev.active === active &&
+      (prev.width ?? null) === width &&
+      samePlainData(prev.tabs ?? [], tabs ?? [])
+    ) return state
+    const botPanelById = { ...state.botPanelById }
+    delete botPanelById[botId]
+    if (open || (tabs && tabs.length > 0) || width !== null) {
+      botPanelById[botId] = {
+        open,
+        ...(tabs && tabs.length > 0 ? { tabs, active } : {}),
+        ...(width !== null ? { width } : {})
+      }
+      const keys = Object.keys(botPanelById)
+      for (const key of keys.slice(0, Math.max(0, keys.length - MAX_SAVED_THREAD_PANELS))) delete botPanelById[key]
+    }
+    return { botPanelById }
   }),
   sideCardOn: true,
   sideCardFits: null,
@@ -1397,13 +1548,12 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   documentTabs: [],
   activeDocumentTabByThread: {},
   chatMode: DEFAULT_CHAT_MODE,
-  browserTabs: [],
-  browserActiveTabByThread: {},
-  browserElementAttachmentsByThread: {},
   reviewIgnoreWhitespace: false,
   setReviewIgnoreWhitespace: (reviewIgnoreWhitespace) => set({ reviewIgnoreWhitespace }),
   threadsSidebarView: 'projects',
-  setThreadsSidebarView: (threadsSidebarView) => set({ threadsSidebarView }),
+  // A tab the person picks is the list view they come back to; Chats is not a list view.
+  setThreadsSidebarView: (view) => set(view === 'chats' ? { threadsSidebarView: view } : { threadsSidebarView: view, lastThreadListView: view }),
+  revealThreadsSidebarView: (threadsSidebarView) => set({ threadsSidebarView }),
   lastThreadListView: 'projects',
   threadFeedOrder: [],
   setThreadFeedOrder: (threadFeedOrder) => set({ threadFeedOrder }),
@@ -1434,6 +1584,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return { workspacePending }
   }),
   composerDrafts: {},
+  sendsAwaitingReconnect: {},
+  holdSendAwaitingReconnect: (id, profileId, threadId, text) =>
+    set((s) => ({ sendsAwaitingReconnect: { ...s.sendsAwaitingReconnect, [id]: { profileId, threadId, text } } })),
+  releaseSendAwaitingReconnect: (id) =>
+    set((s) => {
+      if (!(id in s.sendsAwaitingReconnect)) return s
+      const sendsAwaitingReconnect = { ...s.sendsAwaitingReconnect }
+      delete sendsAwaitingReconnect[id]
+      return { sendsAwaitingReconnect }
+    }),
   composerReferences: {},
   queueEditDrafts: {},
   queueDraftNotices: {},
@@ -1479,12 +1639,14 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       return { queueEditDrafts, queueDraftNotices }
     }),
   earlierByThread: {},
-  applyEarlierMessages: (threadId, messages, earlier) =>
+  applyEarlierMessages: (threadId, asked, messages, earlier) =>
     set((s) => {
+      // The transcript begins elsewhere now: this page would leave a hole after it, and no way to load what is missing.
+      // Nor for a thread no longer open: its rows have nowhere to go, so the page is asked for again when it is.
+      if (s.activeThreadId !== threadId || s.earlierByThread[threadId]?.before !== asked) return s
       const earlierByThread = { ...s.earlierByThread }
       if (earlier) earlierByThread[threadId] = earlier
       else delete earlierByThread[threadId]
-      if (s.activeThreadId !== threadId) return { earlierByThread }
       const have = new Set(s.messages.map((message) => message.id))
       const merged = sortMessagesDeterministic([...messages.filter((message) => !have.has(message.id)), ...s.messages])
       rememberMessages(threadId, merged)
@@ -1542,12 +1704,19 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       if (messages === s.messages && !s.transcriptPending) return s
       return { messages, transcriptPending: false }
     }),
-  addMessage: (message) =>
+  addMessage: (message, threadId) => {
+    if (threadId && threadId !== get().activeThreadId) {
+      // One message is not a transcript to open from: a thread whose copy is gone shows it once it is read again.
+      const kept = messageCache.get(threadId)
+      if (kept) rememberMessages(threadId, upsertMessage(kept, message))
+      return
+    }
     set((s) => {
       const messages = upsertMessage(s.messages, message)
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
       return { messages }
-    }),
+    })
+  },
   dropMessage: (threadId, id) => {
     const kept = threadId ? messageCache.get(threadId) : undefined
     if (threadId && kept?.some((message) => message.id === id)) {
@@ -1559,6 +1728,17 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((s) => {
       if (s.activeThreadId !== threadId || !s.messages.some((message) => message.id === id)) return s
       const messages = s.messages.filter((message) => message.id !== id)
+      if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
+      return { messages }
+    })
+  },
+  markMessageTaken: (threadId, id) => {
+    const kept = threadId ? messageCache.get(threadId) : undefined
+    if (threadId && kept) messageCache.set(threadId, withTakenCopy(kept, id))
+    set((s) => {
+      if (s.activeThreadId !== threadId) return s
+      const messages = withTakenCopy(s.messages, id)
+      if (messages === s.messages) return s
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
       return { messages }
     })
@@ -1691,8 +1871,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       promotedComposerDraft: id,
       composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
       composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
-      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id),
-      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id)
+      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id)
     })
     return show
   },
@@ -1721,7 +1900,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const warm = warmTranscript?.threadId === view.threadId ? warmTranscript.messages : null
       if (warm) warmTranscript = null
       // A view whose messages are not a list adds none: the window keeps what it shows (#3092).
-      const reconciled = reconcileMessageSnapshot(warm ? s.messages.filter((message) => !warm.has(message)) : s.messages, Array.isArray(view.messages) ? view.messages : [])
+      const incoming = Array.isArray(view.messages) ? view.messages : []
+      const held = warm ? s.messages.filter((message) => !warm.has(message)) : s.messages
+      const boundary = view.earlier ? parseCursor(view.earlier.before).id : undefined
+      const reconciled = reconcileMessageSnapshot(boundary === undefined ? held : heldBesidePage(held, incoming, boundary), incoming)
       const messagesUnchanged = sameMessageSnapshot(s.messages, reconciled)
       // The cache keeps the array the store shows, so an unchanged view never holds a second copy of the transcript.
       const messages = messagesUnchanged ? s.messages : reconciled
@@ -1734,7 +1916,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // Older messages this window already loaded stay: a view that stops at the same boundary again
       // (a reconnect) does not bring the "load earlier" prompt back for them.
       // This window keeps one message per id (`reconcileMessageSnapshot`), so the boundary is found by the cursor's id.
-      const boundary = view.earlier ? parseCursor(view.earlier.before).id : undefined
       const loadedBeyond = Boolean(had && boundary !== undefined && s.messages.findIndex((message) => message.id === boundary) > 0)
       const next = loadedBeyond ? had : view.earlier
       let earlierByThread = s.earlierByThread
@@ -1869,7 +2050,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openAppletDocument: (threadId, reference) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.applet?.threadId === threadId &&
       tab.applet.profileId === state.profileId &&
       tab.applet.reference.revisionId === reference.revisionId)
@@ -1877,8 +2060,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title: reference.title, markdown: '', applet: { threadId, profileId: s.profileId, reference } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title: reference.title, markdown: '', ownerThreadId, applet: { threadId, profileId: s.profileId, reference } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -1886,14 +2069,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openTurnFileDiff: (threadId, path, title) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.turnFile?.threadId === threadId && tab.turnFile.profileId === state.profileId && tab.turnFile.path === path)
     const id = open?.id ?? crypto.randomUUID()
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title, markdown: '', turnFile: { threadId, profileId: s.profileId, path } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title, markdown: '', ownerThreadId, turnFile: { threadId, profileId: s.profileId, path } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -1934,6 +2119,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     // lists and transcript replace it as they arrive.
     const keepsWarmView = !profileActivated && state.warmView?.profileId === profileId
     if (profileActivated) savePersonalWorkspace(state)
+    else saveWarmDrafts()
     profileActivated = true
     messageCache.clear()
     messageCacheOrder.splice(0)
@@ -1994,169 +2180,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       activeDocumentTabByThread: {}
     }
   }),
-  addBrowserTab: (ownerThreadId, options) => {
-    const id = crypto.randomUUID()
-    browserTabsOpenedThisSession.add(id)
-    const key = ownerThreadId ?? '__standalone__'
-    set((s) => ({
-      browserTabs: [...s.browserTabs, {
-        id,
-        ownerThreadId,
-        url: 'about:blank',
-        title: 'New tab',
-        zoomFactor: 1,
-        deviceToolbarOpen: false,
-        devicePreset: 'responsive',
-        ...(options?.local ? { local: true as const } : {}),
-        ...(options?.bot && ownerThreadId ? { bot: true as const, ...(options.botHolder ? { botHolder: options.botHolder } : {}) } : {}),
-        ...(options?.agentOpened && ownerThreadId ? { agentOpened: true as const } : {})
-      }],
-      browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
-    }))
-    return id
-  },
-  ensureBrowserTab: (ownerThreadId) => {
-    // Atomic check-and-add so React Strict Mode double-effects cannot create two blanks.
-    let ensuredId = ''
-    set((s) => {
-      const existing = s.browserTabs.find(
-        (tab) => tab.ownerThreadId === ownerThreadId || tab.ownerThreadId === null
-      )
-      if (existing) {
-        ensuredId = existing.id
-        const key = ownerThreadId ?? '__standalone__'
-        if (s.browserActiveTabByThread[key] === existing.id) return s
-        return {
-          browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: existing.id }
-        }
-      }
-      const id = crypto.randomUUID()
-      ensuredId = id
-      browserTabsOpenedThisSession.add(id)
-      const key = ownerThreadId ?? '__standalone__'
-      return {
-        browserTabs: [
-          ...s.browserTabs,
-          {
-            id,
-            ownerThreadId,
-            url: 'about:blank',
-            title: 'New tab',
-            zoomFactor: 1,
-            deviceToolbarOpen: false,
-            devicePreset: 'responsive'
-          }
-        ],
-        browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
-      }
-    })
-    return ensuredId
-  },
-  openTabBeside: (openerId, input) => {
-    let openedId: string | null = null
-    set((s) => {
-      const at = s.browserTabs.findIndex((tab) => tab.id === openerId)
-      if (at === -1) return s
-      const opener = s.browserTabs[at]
-      // After the opener and the run of tabs it opened before, as a browser places a link's new tab.
-      let insert = at + 1
-      while (insert < s.browserTabs.length && s.browserTabs[insert].openerTabId === openerId) insert += 1
-      const id = crypto.randomUUID()
-      openedId = id
-      browserTabsOpenedThisSession.add(id)
-      const tab: BrowserTabState = {
-        id,
-        ownerThreadId: opener.ownerThreadId,
-        url: input.url,
-        title: input.url,
-        zoomFactor: 1,
-        deviceToolbarOpen: false,
-        devicePreset: 'responsive',
-        ...(opener.local ? { local: true as const } : {}),
-        // A page the bot drives opened it: the bot has it too.
-        ...(opener.bot ? { bot: true as const, ...(opener.botHolder === 'bot' ? { botHolder: 'bot' as const } : {}) } : {}),
-        openerTabId: openerId
-      }
-      const browserTabs = [...s.browserTabs.slice(0, insert), tab, ...s.browserTabs.slice(insert)]
-      if (!input.activate) return { browserTabs }
-      // Shown wherever its opener is on screen; an opener out of sight (an agent's page) opens it behind.
-      const browserActiveTabByThread = { ...s.browserActiveTabByThread }
-      for (const [key, activeId] of Object.entries(browserActiveTabByThread)) if (activeId === openerId) browserActiveTabByThread[key] = id
-      return { browserTabs, browserActiveTabByThread }
-    })
-    return openedId
-  },
-  closeBrowserTab: (id) =>
-    set((s) => {
-      const closed = s.browserTabs.find((tab) => tab.id === id)
-      const browserTabs = s.browserTabs.filter((tab) => tab.id !== id)
-      const browserActiveTabByThread = { ...s.browserActiveTabByThread }
-      const opener = closed?.openerTabId ? browserTabs.find((tab) => tab.id === closed.openerTabId) : undefined
-      for (const [key, activeId] of Object.entries(browserActiveTabByThread)) {
-        if (activeId !== id) continue
-        const owner = key === '__standalone__' ? null : key
-        const shows = (tab: BrowserTabState) => tab.ownerThreadId === owner || tab.ownerThreadId === null
-        browserActiveTabByThread[key] = (opener && shows(opener) ? opener.id : browserTabs.find(shows)?.id) ?? ''
-      }
-      return { browserTabs, browserActiveTabByThread }
-    }),
-  closeThreadBrowserTabs: (threadIds) =>
-    set((s) => {
-      const owners = new Set(threadIds)
-      const browserTabs = s.browserTabs.filter((tab) => tab.ownerThreadId === null || !owners.has(tab.ownerThreadId))
-      if (browserTabs.length === s.browserTabs.length) return s
-      const browserActiveTabByThread = { ...s.browserActiveTabByThread }
-      for (const threadId of owners) delete browserActiveTabByThread[threadId]
-      return { browserTabs, browserActiveTabByThread }
-    }),
-  updateBrowserTab: (id, patch) =>
-    set((s) => {
-      const index = s.browserTabs.findIndex((tab) => tab.id === id)
-      if (index === -1) return s
-      const current = s.browserTabs[index]
-      const next = { ...current, ...patch }
-      const unchanged = (Object.keys(patch) as Array<keyof typeof patch>).every(
-        (key) => Object.is(current[key], next[key])
-      )
-      if (unchanged) return s
-      const browserTabs = s.browserTabs.slice()
-      browserTabs[index] = next
-      return { browserTabs }
-    }),
-  setActiveBrowserTab: (threadId, id) =>
-    set((s) => ({
-      browserActiveTabByThread: {
-        ...s.browserActiveTabByThread,
-        [threadId ?? '__standalone__']: id
-      }
-    })),
-  addBrowserElementAttachment: (threadId, attachment) =>
-    set((s) => {
-      const key = threadId ?? '__standalone__'
-      return {
-        browserElementAttachmentsByThread: {
-          ...s.browserElementAttachmentsByThread,
-          [key]: [...(s.browserElementAttachmentsByThread[key] ?? []), attachment]
-        }
-      }
-    }),
-  removeBrowserElementAttachment: (threadId, id) =>
-    set((s) => {
-      const key = threadId ?? '__standalone__'
-      return {
-        browserElementAttachmentsByThread: {
-          ...s.browserElementAttachmentsByThread,
-          [key]: (s.browserElementAttachmentsByThread[key] ?? []).filter((item) => item.id !== id)
-        }
-      }
-    }),
-  clearBrowserElementAttachments: (threadId) =>
-    set((s) => ({
-      browserElementAttachmentsByThread: {
-        ...s.browserElementAttachmentsByThread,
-        [threadId ?? '__standalone__']: []
-      }
-    })),
   setComposerWorkspaceDraft: (threadId, workspace) => set((state) => {
     const key = threadId ?? '__blank__'
     const composerWorkspaceDrafts = { ...state.composerWorkspaceDrafts }
@@ -2220,7 +2243,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
 // blocks the main thread with a synchronous JSON.stringify + localStorage.setItem.
 // Clearing a draft (e.g. on send), profile switches, other workspace edits, and window close/hide flush immediately.
 useAppStore.subscribe((state, previous) => {
-  if (!profileActivated) return
+  if (!profileActivated) {
+    noteWarmDrafts(state, previous)
+    return
+  }
   if (state.profileId !== previous.profileId) {
     savePersonalWorkspace(state)
     return
@@ -2232,7 +2258,7 @@ useAppStore.subscribe((state, previous) => {
       break
     }
   }
-  if (otherChanged) {
+  if (otherChanged || state.sendsAwaitingReconnect !== previous.sendsAwaitingReconnect) {
     savePersonalWorkspace(state)
     return
   }
@@ -2269,21 +2295,6 @@ export function deletedThreadIds(previous: AppState, state: AppState): string[] 
 useAppStore.subscribe((state, previous) => {
   const gone = deletedThreadIds(previous, state).filter((id) => id in state.queueEditDrafts || id in state.queueDraftNotices)
   if (gone.length) state.forgetQueueEdits(gone)
-})
-
-/** Threads archived since the last list: they were listed without `archivedAt` and now have it. */
-export function newlyArchivedThreadIds(previous: AppState, state: AppState): string[] {
-  if (state.threads === previous.threads || state.profileId !== previous.profileId) return []
-  const wasOpen = new Set(previous.threads.filter((thread) => !thread.archivedAt).map((thread) => thread.id))
-  return state.threads.filter((thread) => thread.archivedAt && wasOpen.has(thread.id)).map((thread) => thread.id)
-}
-
-// An archived or deleted thread's browser tabs close, so their pages stop using memory.
-useAppStore.subscribe((state, previous) => {
-  const gone = [...deletedThreadIds(previous, state), ...newlyArchivedThreadIds(previous, state)]
-  if (gone.length && state.browserTabs.some((tab) => tab.ownerThreadId !== null && gone.includes(tab.ownerThreadId))) {
-    state.closeThreadBrowserTabs(gone)
-  }
 })
 
 /**

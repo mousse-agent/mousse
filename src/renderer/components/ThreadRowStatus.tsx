@@ -1,7 +1,8 @@
 import { memo, useSyncExternalStore } from 'react'
-import { CircleAlert, CircleCheck, CircleDotDashed, Clock, Loader2, Lock, MessageQuestion, Pause, Pencil, Shield } from '../lib/icons'
+import { BellOff, CircleAlert, CircleCheck, CircleDotDashed, Clock, Loader2, Lock, MessageQuestion, Pause, Pencil, Shield } from '../lib/icons'
 import { formatPauseUntil } from '../../shared/pauseDisplay'
 import { expiresInLabel } from '../../shared/threadExpiry'
+import { hideUntilLabel, type ThreadHide } from '../../shared/threadHide'
 import { isThreadActivityActive, type Thread, type ThreadActivitySnapshot, type ThreadActivityState, type TurnPause } from '../../shared/types'
 import { threadStatus, type ThreadLinkStatus } from '../../shared/threadAttention'
 import { isSubagentThread, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
@@ -9,6 +10,7 @@ import { pausedStatusLabel } from '../lib/pausedRun'
 import { archiveBusyMessage, archiveKeptLine, type ThreadArchiveKept } from '../../shared/archiveBlockers'
 import { archiveTime } from '../lib/archiveBlockers'
 import { useAppStore } from '../stores/appStore'
+import { useThreadFilterStore } from '../stores/threadFilterStore'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 
 /**
@@ -47,7 +49,12 @@ interface RowStatusProps {
   archiveKept?: ThreadArchiveKept
   /** It has a secret card open (`Thread.openSecretRequests`), even after its agent stopped waiting on it. */
   secretWaiting?: boolean
+  /** Its computer is offline: Working is only the last thing known, so it is not shown. */
+  offline?: boolean
 }
+
+/** The status a row shows: Working is dropped while the thread's computer is offline, as nothing says it still works. */
+const knownStatus = (status: ThreadLinkStatus, offline: boolean): ThreadLinkStatus => (offline && status === 'working' ? 'quiet' : status)
 
 /** The words of a thread's mark while a secret card of it is open. */
 export const SECRET_WAITING_TITLE = 'Waiting for your secret'
@@ -63,9 +70,9 @@ const showsArchiveKept = (kept: ThreadArchiveKept | undefined, status: ThreadLin
  * The mark in the gap before a Projects tree row's title: what the thread is doing, else its unsent draft (which
  * outranks Done: the draft is what the person left to come back to). Nothing for a quiet thread with no draft.
  */
-export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId, activity, live, awaitsApproval, setupFailed, archiveKept, secretWaiting = false, draft = false }: RowStatusProps & { draft?: boolean }) {
+export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId, activity, live, awaitsApproval, setupFailed, archiveKept, secretWaiting = false, offline = false, draft = false }: RowStatusProps & { draft?: boolean }) {
   countRender(`SidebarStatus:${threadId}`)
-  const status = threadStatus(useRowActivity(threadId, activity, live), awaitsApproval)
+  const status = knownStatus(threadStatus(useRowActivity(threadId, activity, live), awaitsApproval), offline)
   const animateWorking = useAppStore((s) => status === 'working' && s.sidebarAnimations)
   const pause = useOwnPause(threadId)
   // When the limit resets moves with the clock; the other icons show no time.
@@ -172,6 +179,23 @@ export const ThreadExpiryIcon = memo(function ThreadExpiryIcon({ expiresAt, size
   )
 })
 
+/** Quiet muted indicator on a thread row. */
+export const ThreadMutedIcon = memo(function ThreadMutedIcon({ size }: { size: number }) {
+  return (
+    <span className="thread-muted-icon" title="Muted">
+      <BellOff size={size} strokeWidth={2} aria-label="Muted" />
+    </span>
+  )
+})
+
+/** Subtle status label shown in the Hidden filter view. */
+export const ThreadHiddenLabel = memo(function ThreadHiddenLabel({ hide, hidden }: { hide?: ThreadHide; hidden?: boolean }) {
+  const showHidden = useThreadFilterStore((s) => s.hidden)
+  useAgeClock(showHidden && hide?.mode === 'until')
+  if (!showHidden || (!hide && !hidden)) return null
+  return <span className="thread-hidden-status">{hideUntilLabel(hide)}</span>
+})
+
 /** What a paused thread's status says when its icon already says Paused: when its limit resets, else Paused. */
 function pausedTerseLabel(pause: Pick<TurnPause, 'until' | 'estimated'> | undefined, nowMs: number): string {
   return pause && !pause.estimated ? `until ${formatPauseUntil(pause.until, nowMs)}` : 'Paused'
@@ -185,14 +209,14 @@ function pausedTerseLabel(pause: Pick<TurnPause, 'until' | 'estimated'> | undefi
  * states that need the person or went wrong keep their word. `icon: false` leaves the icon out: a Projects tree row
  * shows it in the gap before its title.
  */
-export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activity, live, awaitsApproval, updatedAt, withAge = false, setupFailed, archiveKept, linkStatus, terse = false, icon = true, secretWaiting = false }: RowStatusProps & { updatedAt?: string; withAge?: boolean; linkStatus?: ThreadLinkStatus; terse?: boolean; icon?: boolean }) {
+export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activity, live, awaitsApproval, updatedAt, withAge = false, setupFailed, archiveKept, linkStatus, terse = false, icon = true, secretWaiting = false, offline = false }: RowStatusProps & { updatedAt?: string; withAge?: boolean; linkStatus?: ThreadLinkStatus; terse?: boolean; icon?: boolean }) {
   countRender(`SidebarStatus:${threadId}`)
   useAgeClock(true)
   const shown = useRowActivity(threadId, activity, live)
   const startedAt = useAppStore((s) => s.turnStates[threadId]?.startedAt)
   const pause = useOwnPause(threadId)
-  const age = threadAge(isThreadActivityActive(shown) ? startedAt ?? updatedAt : updatedAt)
-  const status: ThreadLinkStatus = linkStatus ?? threadStatus(shown, awaitsApproval)
+  const age = threadAge(isThreadActivityActive(shown) && !offline ? startedAt ?? updatedAt : updatedAt)
+  const status = knownStatus(linkStatus ?? threadStatus(shown, awaitsApproval), offline)
   // Chat thread links share this card layout but have their own motion.
   const animateWorking = useAppStore((s) => status === 'working' && (linkStatus !== undefined || s.sidebarAnimations))
   const settledAge = withAge && age && age !== 'now' ? ` ${age}` : ''

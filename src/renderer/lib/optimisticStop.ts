@@ -17,11 +17,14 @@ export interface StopRequest {
   requestedAt: number
 }
 
-/** The state shown at the click: the turn's own state, stopped. Undefined when there is nothing to stop. */
+/**
+ * The state shown at the click: the turn's own state, stopped, or idle for one that has not started (the chat has
+ * nothing of it to show as stopped). Undefined when there is nothing to stop.
+ */
 export function stoppedAtClick(current: TurnState | undefined, now = new Date()): TurnState | undefined {
   if (!current || !isTurnStoppable(current)) return undefined
   const { activeMessageId: _shownMessage, pause: _pause, ...rest } = current
-  return { ...rest, phase: 'stopped', updatedAt: now.toISOString() }
+  return { ...rest, phase: current.phase === 'queued' ? 'idle' : 'stopped', updatedAt: now.toISOString() }
 }
 
 /**

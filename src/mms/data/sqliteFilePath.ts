@@ -12,3 +12,13 @@ export function sqliteFilePath(path: string, platform: NodeJS.Platform = process
   if (platform !== 'win32' || path === '' || path === ':memory:' || path.startsWith('file:')) return path
   return win32.toNamespacedPath(win32.resolve(path))
 }
+
+/**
+ * The `file:` URI that opens an existing database file for reading and writing: unlike a plain path, SQLite reports a
+ * missing file instead of creating it. The name is the one `sqliteFilePath` gives, so long paths and network shares
+ * work here too. It is not `pathToFileURL`'s form: that puts a share's server where SQLite accepts only `localhost`.
+ */
+export function existingSqliteFileUri(path: string, platform: NodeJS.Platform = process.platform): string {
+  const escaped = sqliteFilePath(path, platform).replace(/[%?#]/g, (character) => encodeURIComponent(character))
+  return `file:${escaped}?mode=rw`
+}

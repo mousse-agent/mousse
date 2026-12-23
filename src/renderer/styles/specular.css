@@ -9,7 +9,6 @@
 :where(
   .app .chat-input-area .composer:not(.chat--empty *),
   .app .chat-input-area .bgi,
-  .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
   .ui-tab.active,
@@ -38,7 +37,7 @@
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
-  .chat-avatar[class*='chat-color-']:not(.group),
+  .chat-avatar[class*='chat-color-'],
   .composer-idle-chip,
   .changes-primary,
   .changes-secondary,
@@ -51,7 +50,6 @@
 :is(
   .app .chat-input-area .composer:not(.chat--empty *),
   .app .chat-input-area .bgi,
-  .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
   .ui-tab.active,
@@ -80,7 +78,7 @@
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
-  .chat-avatar[class*='chat-color-']:not(.group),
+  .chat-avatar[class*='chat-color-'],
   .composer-idle-chip,
   .changes-primary,
   .changes-secondary,
@@ -103,7 +101,6 @@
 html:not([data-theme='high-contrast']) :is(
   .app .chat-input-area .composer:not(.chat--empty *),
   .app .chat-input-area .bgi,
-  .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
   .ui-tab.active,
@@ -132,7 +129,7 @@ html:not([data-theme='high-contrast']) :is(
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
-  .chat-avatar[class*='chat-color-']:not(.group),
+  .chat-avatar[class*='chat-color-'],
   .composer-idle-chip,
   .changes-primary,
   .changes-secondary,
@@ -171,7 +168,7 @@ html[data-theme='light'] {
   }
 }
 
-html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .chat-list-row.active, .bot-row[aria-current='true']) {
+html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .bot-row[aria-current='true']) {
   position: relative;
   border-color: transparent;
   outline-color: transparent;
@@ -181,7 +178,7 @@ html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, 
     50% 0 / 200% 100% no-repeat;
 }
 
-html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .chat-list-row.active, .bot-row[aria-current='true'])::after {
+html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .bot-row[aria-current='true'])::after {
   content: '';
   position: absolute;
   inset: 0;

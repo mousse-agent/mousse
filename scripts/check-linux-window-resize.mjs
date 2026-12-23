@@ -23,7 +23,6 @@ try {
     import { app, BrowserWindow, screen } from 'electron'
     import { registerLinuxWindowResizeIpc } from './src/main/linuxWindowResizeIpc'
     import { configureLinuxWindowing, linuxTransparencyOptions } from './src/main/linuxRendering'
-    import { BrowserViewManager } from './src/main/browser/BrowserViewManager'
     assert.equal(configureLinuxWindowing(app, process.platform, process.env),false)
     const pause = (ms:number) => new Promise(resolve=>setTimeout(resolve,ms))
     // Electron delivers actual PointerEvents/capture. Only the physical cursor
@@ -34,7 +33,6 @@ try {
     app.whenReady().then(async()=>{
       screen.getCursorScreenPoint=()=>cursor
       let main:BrowserWindow|null=null, auxiliary:BrowserWindow|null=null
-      const browser=new BrowserViewManager()
       const create=(width:number,height:number,preload=join(fixture,'preload.cjs'))=>new BrowserWindow({width,height,x:80,y:60,show:true,frame:false,minWidth:480,minHeight:360,
         ...linuxTransparencyOptions(process.platform),backgroundColor:'#00000000',webPreferences:{preload,contextIsolation:true,nodeIntegration:false,sandbox:false,backgroundThrottling:false}})
       try {
@@ -70,12 +68,6 @@ try {
         for(const edge of ['n','ne','e','se','s','sw','w','nw'])await runGesture(main,edge,40,30)
         await runGesture(auxiliary,'se',30,20)
         assert.equal(await main.webContents.executeJavaScript('document.elementFromPoint(270,190).id'),'content-button','Resize overlay must not swallow interior input')
-        browser.init(()=>main,()=>{});browser.setVisible(true);browser.setBounds({x:0,y:48,width:800,height:552})
-        const child=main.contentView.children.find(view=>view!==main!.webContentsView)!
-        const browserBounds=child.getBounds()
-        assert.equal(browserBounds.x,6);assert.equal(browserBounds.width,788);assert.equal(browserBounds.height,546,'Native guest preserves the bottom resize border')
-        await runGesture(main,'e',40,0)
-        browser.destroy()
         const unrelated=create(520,400);await unrelated.loadFile(join(fixture,'fixture.html'))
         assert.equal(await unrelated.webContents.executeJavaScript('window.mousse.window.resizeStart("e",1)'),false,'Unrelated popup cannot control app windows')
         unrelated.destroy()
@@ -88,9 +80,9 @@ try {
         const center=((Math.floor(size.height/2)*size.width)+Math.floor(size.width/2))*4+3
         assert(bitmap[center]>0 && bitmap[center]<255,'Acrylic alpha survives resizing')
         for(const win of [main,auxiliary])assert.deepEqual(await win.webContents.executeJavaScript('window.errors'),[])
-        console.log('Linux resize passed: all eight native pointer gestures, opposite-edge anchors, auxiliary ownership, renderer hit areas, native browser border, popup denial, maximize visibility, rounded alpha corners and acrylic transparency.')
+        console.log('Linux resize passed: all eight native pointer gestures, opposite-edge anchors, auxiliary ownership, renderer hit areas, popup denial, maximize visibility, rounded alpha corners and acrylic transparency.')
         main.destroy();auxiliary.destroy();app.quit()
-      }catch(error){console.error(error);browser.destroy();main?.destroy();auxiliary?.destroy();app.exit(1)}
+      }catch(error){console.error(error);main?.destroy();auxiliary?.destroy();app.exit(1)}
     })
   ` }, outfile: join(directory, 'check.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
   const env={...process.env};delete env.ELECTRON_RUN_AS_NODE

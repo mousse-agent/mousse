@@ -51,6 +51,29 @@ describe('resolveThreadNotification', () => {
   })
 })
 
+describe('NotificationThreadIndex mute suppression', () => {
+  it('returns null when the thread or its resolved parent is muted', () => {
+    const index = new NotificationThreadIndex()
+    index.note('p', [
+      { id: 'muted', name: 'Muted thread', muted: true },
+      { id: 'muted-child', name: 'Helper', lineage: subagentOf('muted') },
+      { id: 'loud', name: 'Loud thread' },
+      { id: 'loud-child', name: 'Loud helper', lineage: subagentOf('loud') }
+    ])
+    for (const kind of ['completed', 'question', 'idle'] as const) {
+      expect(index.resolve('p', 'muted', kind)).toBeNull()
+      expect(index.resolve('p', 'muted-child', kind)).toBeNull()
+    }
+    expect(index.resolve('p', 'loud', 'completed')).toEqual({ threadId: 'loud', threadName: 'Loud thread' })
+    expect(index.resolve('p', 'loud-child', 'question')).toEqual({
+      threadId: 'loud',
+      parentName: 'Loud thread',
+      viaThreadId: 'loud-child',
+      threadName: 'Loud thread'
+    })
+  })
+})
+
 describe('NotificationThreadIndex', () => {
   const list = [{ id: 'parent', name: 'Parent' }, { id: 'child', name: 'Child', lineage: subagentOf('parent') }]
 

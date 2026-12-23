@@ -176,11 +176,12 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     peer: SyncSession['peer'],
     signal: AbortSignal,
     progress: (data: unknown) => void | Promise<void>,
-    session?: { carrier?: string }
+    session?: { carrier?: string; connection?: AbortSignal }
   ): Promise<unknown> {
     return this.dispatch(message.method, message.params, message.idem, {
       id: message.id,
       caller: peer,
+      connection: session?.connection,
       ...(session?.carrier ? { carrier: session.carrier } : {}),
       signal,
       deadlineAt: this.options.clock.now() + message.deadlineMs,
@@ -270,7 +271,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       // A result for the owner's own devices (a long thread, a big list) may have more nodes than a wire message
       // carries; it then goes out as an artifact, like one with too many bytes.
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
-      if (controller.signal.aborted && !method.finishesOnCancel) {
+      const finishesOnCancel = method.finishesOnCancel
+      if (controller.signal.aborted && !(typeof finishesOnCancel === 'function' ? finishesOnCancel(result) : finishesOnCancel)) {
         this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
           error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
         })

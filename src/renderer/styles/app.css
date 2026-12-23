@@ -336,7 +336,9 @@ html.platform-darwin .titlebar-left {
   height: calc(var(--titlebar-height) * 0.32);
 }
 
-.icon-btn-titlebar:hover:not(:disabled) {
+/* A title bar button whose menu is open keeps its hover look while the pointer is on the menu. */
+.icon-btn-titlebar:hover:not(:disabled),
+.icon-btn-titlebar[aria-haspopup='menu'][aria-expanded='true'] {
   background: rgba(var(--accent-rgb), 0.16);
   color: var(--text-primary);
 }
@@ -564,7 +566,9 @@ html.platform-darwin .titlebar-left {
   display: inline-flex;
   align-items: center;
   gap: 0;
-  flex-shrink: 0;
+  /* More tabs make every tab narrower, down to its icon and a letter or two; the strip scrolls only after that. */
+  flex-shrink: 1;
+  min-width: 52px;
   padding: 0;
   border-radius: 6px;
   font-size: 13px;
@@ -587,8 +591,14 @@ html.platform-darwin .titlebar-left {
   font: inherit;
 }
 
+.main-view-tab.active {
+  min-width: 76px;
+}
+
 .main-view-tab-select {
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   padding: 6px 8px 6px 10px;
 }
 
@@ -603,13 +613,25 @@ html.platform-darwin .titlebar-left {
   padding: 0;
   border-radius: 4px;
   justify-content: center;
+  flex-shrink: 0;
   opacity: 0.55;
 }
 
-/* One close button in the strip: the selected tab's, plus the hovered or focused one. The others
-   keep their space so the strip does not move. */
+/* One close button in the strip: the selected tab's, plus the hovered or focused one. Another tab's lies over the end
+   of its name, which fades out under it: the name has that room otherwise, and the strip does not move. A tab with
+   controls of its own after the name (reading a file aloud) keeps the close button beside them. */
+.main-view-tab:not(.active) .main-view-tab-select + .main-view-tab-close {
+  position: absolute;
+  right: 0;
+}
+
 .main-view-tab:not(.active):not(:hover):not(:focus-within) .main-view-tab-close {
   opacity: 0;
+  pointer-events: none;
+}
+
+.main-view-tab:not(.active):is(:hover, :focus-within) .main-view-tab-select:has(+ .main-view-tab-close) {
+  mask-image: linear-gradient(to left, transparent 22px, #000 38px);
 }
 
 .main-view-tab-close:hover,
@@ -653,7 +675,31 @@ html.platform-darwin .titlebar-left {
 
 /* A browser tab names its page (its title, else its host), cut short with an ellipsis. */
 .main-view-tab.is-browser .main-view-tab-label {
-  max-width: 22ch;
+  max-width: 18ch;
+}
+
+.main-view-tab-icon {
+  flex-shrink: 0;
+}
+
+.main-view-tab-image {
+  border-radius: 3px;
+  object-fit: contain;
+}
+
+.main-view-tab-activity {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+}
+
+.main-view-tab-activity.is-working {
+  background: var(--accent);
+}
+
+.main-view-tab-activity.is-asked {
+  background: var(--warning, #d97706);
 }
 
 /* A narrow panel (the side pane opens at 440px) keeps every tab's name, cut short; only a terminal's folder goes. */
@@ -667,27 +713,7 @@ html.platform-darwin .titlebar-left {
     max-width: 12ch;
   }
 
-  /* Tabs cut their names shorter before the strip has to scroll, so the add button stays in view; each keeps its
-     icon and a letter or two. Only the selected tab (or one reached from the keyboard) keeps a close button, so the
-     others' names get its room; middle-click still closes any tab. */
-  .main-view-tab {
-    flex-shrink: 1;
-    min-width: 52px;
-  }
-
-  .main-view-tab.active {
-    min-width: 76px;
-  }
-
-  .main-view-tab-select {
-    flex: 1 1 auto;
-    overflow: hidden;
-  }
-
-  .main-view-tab-close {
-    flex-shrink: 0;
-  }
-
+  /* Only the selected tab (or one reached from the keyboard) has a close button; middle-click still closes any tab. */
   .main-view-tab:not(.active):not(:focus-within) .main-view-tab-close {
     display: none;
   }
@@ -826,6 +852,12 @@ html.platform-darwin .titlebar-left {
   background: var(--ui-raised, var(--surface-raised, #1c1c1c));
   border: 1px solid color-mix(in srgb, var(--text-primary) 10%, transparent);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.surface-menu-separator {
+  height: 1px;
+  margin: 4px 10px;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
 }
 
 .surface-menu-popover .surface-menu-list {
@@ -1312,6 +1344,12 @@ html[data-chat-width='full'] .chat {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.composer-notice[data-wrap] .composer-notice-text {
+  padding: 4px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /*
@@ -3897,8 +3935,9 @@ button.sent-quote-pill:focus-visible {
   background: var(--terminal-bg);
 }
 
+/* The terminal paints its own background (`xtermTheme`); xterm's stylesheet puts black behind it. */
 .terminal-container .xterm-viewport {
-  background-color: var(--terminal-bg) !important;
+  background-color: transparent !important;
 }
 
 /* Geist Mono's ligatures shrink a run of '-' or '.', and xterm measures each character's cell from such a run: every
@@ -4186,18 +4225,16 @@ html[data-theme='high-contrast'] {
   position: relative;
 }
 
-/* One muted line and Restart shell, centred over the closed terminal. */
-.terminal-exited-overlay {
-  position: absolute;
-  inset: 0;
+/* One muted line and Restart shell, under what the closed terminal still shows. */
+.terminal-ended {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background: rgba(var(--surface-base-rgb), 0.85);
+  padding: 8px 12px;
   font-size: 12.5px;
   color: var(--text-muted);
-  z-index: 2;
 }
 
 /* Another of the user's computers has a terminal open on this thread: who, and a way to stop it. */

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { MessagesSquare } from '../../lib/icons'
 import { ipcErrorLine } from '../../lib/errorText'
 import { useBotsStore } from '../../stores/botsStore'
-import { useComposerNotice, type ComposerNoticeProps } from '../ComposerNotice'
+import { ComposerNotice, type ComposerNoticeProps } from '../ComposerNotice'
+import { NeedsYouItem } from './BotNeedsYouSlot'
 import type { BotChainHoldView } from '../../../shared/bots/personal/chat'
 
 type BotChainHoldAnswer = 'continue' | 'stop'
@@ -50,7 +51,7 @@ export function botChainHoldNotice(input: {
 }
 
 /**
- * What a bot holds past the limit between bots (issue #1443), as its chat composer's notice: nothing waiting is sent or
+ * What a bot holds past the limit between bots (issue #1443), in its chat's needs-you slot: nothing waiting is sent or
  * set until the owner answers here.
  */
 export function BotChainHoldNotice({ botId, botName, hold }: { botId: string; botName: string; hold?: BotChainHoldView }) {
@@ -66,6 +67,7 @@ export function BotChainHoldNotice({ botId, botName, hold }: { botId: string; bo
     catch (failure) { setError(ipcErrorLine(failure) || 'The held messages could not be changed.') }
     finally { setBusy(null) }
   }
-  useComposerNotice(hold ? botChainHoldNotice({ hold, botName, busy, error, onAnswer: (choice) => void answer(choice), onDismissError: () => setError(null) }) : null)
-  return null
+  return <NeedsYouItem itemKey={`hold:${hold?.holdId ?? ''}`}>
+    {hold ? <div className="bot-needs-you-hold"><ComposerNotice {...botChainHoldNotice({ hold, botName, busy, error, onAnswer: (choice) => void answer(choice), onDismissError: () => setError(null) })} /></div> : null}
+  </NeedsYouItem>
 }

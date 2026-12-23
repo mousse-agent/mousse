@@ -23,8 +23,12 @@ import { antigravityAdapter } from '../../src/mms/harness/drivers/antigravity'
 import type { AcpTurnClient as AntigravityClient } from '../../src/mms/harness/drivers/acp/adapter'
 import { ClaudeSubscriptionAdapter, type ClaudeSubscriptionClient } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
+import { AcpSessions, type SavedAcpSession } from '../../src/mms/harness/acp/session'
+import { NO_QUIRKS } from '../../src/mms/harness/acp/quirks'
+import { shareAntigravityTurns } from '../../src/mms/harness/acp/presets/antigravity/shared'
 import { acpMcpServers, claudeMcpServers, MOUSSE_MCP_TOKEN_ENV, stdioBridgeCli } from '../../src/mms/run/mcp/attachment'
 import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const homes: string[] = []
@@ -48,7 +52,7 @@ const input = (overrides: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: '/work', instanceId: 'claude-subscription', model: 'sonnet', llmProvider: 'claude-subscription',
   modelPinned: true, mode: 'agent', prompt: 'hello', messages: [], signal: new AbortController().signal, ...overrides
 })
-const control = { drainSteer: () => undefined, heartbeat: () => undefined }
+const control = { delivery: noDelivery(), heartbeat: () => undefined }
 
 describe('Claude subscription attachment', () => {
   it('the Claude adapter passes the server, its turn token and the session text only when the bridge attaches one, and leaves AGENTS.md to Claude Code', async () => {
@@ -459,17 +463,135 @@ describe('Antigravity attachment', () => {
     const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn() }
     await antigravity.chat({ ...chat, prompt: 'first', mcp: MCP, orchestrationInstructions: 'GUIDE' })
     const created = sent.find((frame) => frame.method === 'session/new')!
-    expect(created.params.mcpServers).toEqual([{ name: 'mousse', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-secret' }] }])
+    expect(created.params.mcpServers).toEqual([{ name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-secret' }] }])
     expect(prompts(sent)[0]).toBe('<mousse_orchestration_instructions>\nGUIDE\n</mousse_orchestration_instructions>\n\nfirst')
 
     // After a revocation the thread's token changes: the session is reopened (resumed) with the new
-    // one; the guidance is not repeated.
+    // one; the guidance is not repeated and the thread's server name stays stable.
     antigravity.commitConversation('t', 'history-1')
     sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
+    await antigravity.chat({ ...chat, prompt: 'second', headEntryId: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
     const resumed = sent.find((frame) => frame.method === 'session/resume')!
-    expect(resumed.params.mcpServers).toEqual([{ name: 'mousse', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-2' }] }])
+    expect(resumed.params.mcpServers).toEqual([{ name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-2' }] }])
     expect(prompts(sent)).toEqual(['second'])
+    await antigravity.stop()
+  })
+
+  it('keeps thread-scoped Mousse and relay server names stable across new, load and resume, and leaves non-scoped ACP bare', async () => {
+    const relay = { url: 'http://127.0.0.1:4567/mcp/relay', revision: 'rev-1' }
+    const makeSessions = (quirks: typeof NO_QUIRKS, loadSession: boolean, sent: Sent[]) => {
+      const saved = new Map<string, SavedAcpSession>()
+      const sessions = new AcpSessions({
+        label: 'TestACP',
+        defaultInstanceId: 'test-acp',
+        questions: new UserQuestionService(),
+        quirks,
+        store: { saved: (id) => saved.get(id), setSaved: (id, value) => (value ? saved.set(id, value) : saved.delete(id)), models: () => [], setModels: () => {} },
+        launchGeneration: () => 0,
+        signInGeneration: () => 0,
+        markSignedOut: vi.fn(),
+        signInRequiredMessage: 'Sign in first',
+        connect: () => {
+          const abort = new AbortController()
+          return {
+            child: { exitCode: 0, signalCode: null, kill: () => true },
+            connection: {
+              signal: abort.signal,
+              close: () => abort.abort(new Error('closed')),
+              agent: {
+                request: async (method: string, params: Record<string, unknown>) => {
+                  sent.push({ method, params })
+                  if (method === 'initialize') return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } }
+                  if (method === 'session/new') return { sessionId: 's-1' }
+                  if (method === 'session/load' || method === 'session/resume') return {}
+                  if (method === 'session/prompt') return { stopReason: 'end_turn' }
+                  return {}
+                },
+                notify: async () => undefined
+              }
+            }
+          }
+        }
+      })
+      return sessions
+    }
+
+    const expected = (mousse: string, relayName: string, token: string) => [
+      { name: mousse, type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] },
+      { name: relayName, type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] }
+    ]
+
+    // Scoped with session/load
+    const loadSent: Sent[] = []
+    const loadSessions = makeSessions({ ...NO_QUIRKS, threadScopedMcp: true }, true, loadSent)
+    await loadSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'one', onText: vi.fn(), mcp: { ...MCP, relay } })
+    loadSessions.commitConversation('t', 'h-1')
+    await loadSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'two', headEntryId: 'h-1', onText: vi.fn(), mcp: { ...MCP, token: 'tok-2', relay } })
+    expect(loadSent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-secret'))
+    expect(loadSent.find((frame) => frame.method === 'session/load')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-2'))
+    await loadSessions.stop()
+
+    // Scoped with session/resume fallback (loadSession: false)
+    const resumeSent: Sent[] = []
+    const resumeSessions = makeSessions({ ...NO_QUIRKS, threadScopedMcp: true }, false, resumeSent)
+    await resumeSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'one', onText: vi.fn(), mcp: { ...MCP, relay } })
+    resumeSessions.commitConversation('t', 'h-1')
+    await resumeSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'two', headEntryId: 'h-1', onText: vi.fn(), mcp: { ...MCP, token: 'tok-2', relay } })
+    expect(resumeSent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-secret'))
+    expect(resumeSent.find((frame) => frame.method === 'session/resume')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-2'))
+    await resumeSessions.stop()
+
+    // Non-scoped ACP preset stays bare
+    const bareSent: Sent[] = []
+    const bareSessions = makeSessions(NO_QUIRKS, true, bareSent)
+    await bareSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'one', onText: vi.fn(), mcp: { ...MCP, relay } })
+    bareSessions.commitConversation('t', 'h-1')
+    await bareSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'two', headEntryId: 'h-1', onText: vi.fn(), mcp: { ...MCP, token: 'tok-2', relay } })
+    expect(bareSent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual(expected('mousse', 'mousse-relay', 'tok-secret'))
+    expect(bareSent.find((frame) => frame.method === 'session/load')!.params.mcpServers).toEqual(expected('mousse', 'mousse-relay', 'tok-2'))
+    await bareSessions.stop()
+  })
+
+  it('gives two Antigravity threads sharing one process distinct server names with each thread\'s own bearer', async () => {
+    const sent: Sent[] = []
+    let processes = 0
+    let nextSession = 0
+    const connect = shareAntigravityTurns(() => {
+      processes += 1
+      const abort = new AbortController()
+      return {
+        child: { exitCode: 0, signalCode: null, kill: () => true },
+        connection: {
+          signal: abort.signal,
+          close: () => abort.abort(new Error('closed')),
+          agent: {
+            request: async (method: string, params: Record<string, unknown>) => {
+              sent.push({ method, params })
+              if (method === 'initialize') return { protocolVersion: PROTOCOL_VERSION, agentInfo: { name: 'agy', version: '1.6.1' }, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} } } }
+              if (method === 'session/new') return { sessionId: `agy-s-${++nextSession}`, configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }] }] }
+              if (method === 'session/prompt') return { stopReason: 'end_turn' }
+              return {}
+            },
+            notify: async () => undefined
+          }
+        }
+      }
+    }, () => 'shared-key')
+    const { antigravity, workspace } = service(true, sent, connect as never)
+    const relay = { url: 'http://127.0.0.1:4567/mcp/relay', revision: 'rev-1' }
+    await antigravity.chat({ threadId: 'thread-a', cwd: workspace, model: 'm1', prompt: 'a', onText: vi.fn(), mcp: { url: MCP.url, token: 'tok-a', relay } })
+    await antigravity.chat({ threadId: 'thread-b', cwd: workspace, model: 'm1', prompt: 'b', onText: vi.fn(), mcp: { url: MCP.url, token: 'tok-b', relay } })
+    expect(processes).toBe(1)
+    const created = sent.filter((frame) => frame.method === 'session/new')
+    expect(created).toHaveLength(2)
+    expect(created[0].params.mcpServers).toEqual([
+      { name: 'mousse_8b983fb92d2e', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-a' }] },
+      { name: 'mousse-relay_8b983fb92d2e', type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: 'Bearer tok-a' }] }
+    ])
+    expect(created[1].params.mcpServers).toEqual([
+      { name: 'mousse_fd470a2df359', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-b' }] },
+      { name: 'mousse-relay_fd470a2df359', type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: 'Bearer tok-b' }] }
+    ])
     await antigravity.stop()
   })
 
@@ -505,7 +627,7 @@ describe('Antigravity attachment', () => {
     const { antigravity, workspace } = service(false, sent)
     await antigravity.chat({ threadId: 't', cwd: workspace, model: 'm1', prompt: 'go', onText: vi.fn(), mcp: MCP })
     const [server] = sent.find((frame) => frame.method === 'session/new')!.params.mcpServers as Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>
-    expect(server.name).toBe('mousse')
+    expect(server.name).toBe('mousse_e3b98a4da31a')
     expect(server.args.slice(-4)).toEqual(['engine', 'mcp-stdio', '--url', MCP.url])
     expect(server.args).not.toContain(MCP.token)
     expect(server.env).toContainEqual({ name: MOUSSE_MCP_TOKEN_ENV, value: MCP.token })

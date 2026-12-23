@@ -17,7 +17,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { ROUTED_AGENT_METHODS } from '../../../../src/shared/bridge/routed'
+import { ROUTED_AGENT_METHODS, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import type { BotAuthority, BotThreads } from '../../../../src/shared/bots/personal/authority'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../../../src/mms/bots/ownerAsks'
 import { qualifyId } from '../../../../src/shared/threadRef'
@@ -131,11 +131,16 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), link: expect.stringContaining(qualifyId(t.node, far!.id)), firstMessage: 'sent', runId: expect.any(String), replayed: false })
+    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), link: `mousse://thread/${t.owner.computer.id()}:${far!.id}`, firstMessage: 'sent', runId: expect.any(String), replayed: false })
     // There: in the project that is the same repository, recorded as started by this agent, and held to the launcher's
     // Auto narrowed to the limit that computer set for this one (Auto-accept edits).
     expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'accept_edits', startedFrom: { node: t.callerNode, agent: { thread: thread.id, mode: 'accept_edits' } } })
     expect(far!.createdByThreadId).toBeUndefined()
+    // The agent and the person are told that this is that computer's limit, not what was asked, and where it is changed.
+    expect(out.body).toMatchObject({ permissionMode: 'accept_edits', modeLimit: { asked: 'auto', got: 'accept_edits', by: name } })
+    expect(out.body.note).toContain(`not Auto: the most ${name} lets this computer use.`)
+    const told = () => t.caller.orchestrator.getMessages(thread.id).filter((message) => message.role === 'system' && message.kind === 'warning').map((message) => message.content)
+    expect(told()).toEqual([expect.stringContaining(`You can change that on ${name}, in Settings → Devices.`)])
     // A handoff (#2004): an agent's thread shows in that computer's sidebar.
     expect(far!.hidden).toBeUndefined()
     // The first message runs there as the agent's: source mcp, the sender stored, in the narrowed mode.
@@ -158,7 +163,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     const rows = (await t.dispatch('threads.list', {})).threads as Thread[]
     expect(launchedThreadsOf(rows, thread.id).map((row) => row.id)).toEqual([qualifyId(t.node, far!.id)])
     const row = rows.find((entry) => entry.id === qualifyId(t.node, far!.id))!
-    const filter = { query: '', projectId: null, botIds: [], computerIds: [], archived: false }
+    const filter = { query: '', projectIds: null, botIds: [], computerIds: [], archived: false }
     const context = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
     expect(threadInFilter(row, { ...filter, show: 'all' }, context)).toBe(true)
     expect(threadInFilter(row, { ...filter, show: 'all', query: 'Linux tests' }, context)).toBe(true)
@@ -255,7 +260,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     const client = t.client()
     const actual = client.versions.bind(client)
     vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
-      ...(await actual(node, session)), 'threads.create': ROUTED_AGENT_METHODS['threads.create']!
+      ...(await actual(node, session)), 'threads.create': ROUTED_METHODS['threads.create'].since!.hidden! - 1
     }))
     const out = await create({ computer: t.node, clientRequestId: 'unsupported-hidden' })
     expect(out.isError).toBe(true)
@@ -333,6 +338,8 @@ describe('thread_create on another computer (issue #1160)', () => {
     it('not allowed there: that computer lets no agent of this one work on it', async () => {
       const body = await refusal({}, {}, () => policy.set(t.callerNode, { agentReach: 'none' }))
       expect(body).toMatchObject({ code: 'computer_not_allowed', refused: { code: 'scope_denied', retry: 'never' } })
+      // Which computer holds it, at what access level, and where a person changes it.
+      expect(body.message).toMatch(/gives this computer “Custom” access, which does not let agents here change any thread there\. A person can change it on .+, in Settings → Devices/)
     }, 120_000)
 
     it('outdated: a computer that does not know the agent mark gets no unmarked call', async () => {
@@ -348,12 +355,12 @@ describe('thread_create on another computer (issue #1160)', () => {
     }, 120_000)
 
     it('not shared: that computer stopped sharing its threads with this one', async () => {
-      await t.owner.net.request('bridge.workOnThreads', { enabled: false })
+      await t.workOnThreads(false)
       try {
         const shared = await refusal({})
         expect(shared).toMatchObject({ code: 'computer_not_shared' })
       } finally {
-        await t.owner.net.request('bridge.workOnThreads', { enabled: true })
+        await t.workOnThreads(true)
       }
     }, 120_000)
 
@@ -546,7 +553,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(chat.id)
     expect(far).toMatchObject({ startedByBot: { botId: 'bot-pip', name: 'Pip', node: t.callerNode } })
-    expect(threadInFilter(far!, { query: '', show: 'bots', projectId: null, botIds: [], computerIds: [], archived: false }, { groupOf: (id) => id, projectName: () => undefined, botName: () => undefined })).toBe(true)
+    expect(threadInFilter(far!, { query: '', show: 'bots', projectIds: null, botIds: [], computerIds: [], archived: false }, { groupOf: (id) => id, projectName: () => undefined, botName: () => undefined })).toBe(true)
     // No bot there has that id: what the thread's agents may do is any agent's.
     expect(computerUseAllowed(far!.id, (id) => t.owner.threads.getThread(id) ?? undefined, () => false)).toBe(true)
     // That computer can't tell who may know the bot: to a third it is "a bot".

@@ -6,9 +6,9 @@ The row is the composer card's top row, not a separate tab: a hairline divides i
 
 I persist workspace choices with each draft in its profile-local workspace state. A worktree requires a selected project and uses the existing thread worktree opt-in API. The first send waits for creation or a draft's worktree update. Changing projects creates a new hidden draft instead of relocating an existing thread's transcript. I transfer staged text, rich references, browser attachments, files, and voice notes before selection/model calls so a service failure keeps the prompt recoverable.
 
-I preserve the current default branch's structured send errors and microphone handling. I check the active profile and thread before applying a returned model update, and I prevent workspace preparation from starting after navigation. I integrate rich-reference attachments alongside the toolbar while keeping agent DM and Group creation separate. I retain its existing worktree protocol and portable Chromium fixture.
+I preserve the current default branch's structured send errors and microphone handling. I check the active profile and thread before applying a returned model update, and I prevent workspace preparation from starting after navigation. I integrate rich-reference attachments alongside the toolbar while keeping agent DM and Group creation separate. I retain its existing worktree protocol.
 
-The focused checks are `tests/createComposerThread.test.ts`, `tests/threadWorktreeToggle.test.ts`, and `scripts/check-composer-workspace.mjs`. The Chromium fixture covers project/worktree selection, draft changes, keyboard and outside-click dismissal, pending navigation, creation/selection/model failure recovery, structured send rejection, rich-reference resolution/transfer/recovery, project-path loading, profile-local persistence, and narrow layouts. Its platform flags exercise the shared renderer; native platform behavior remains outside this fixture. I made its SVG resolution and screenshot output use native filesystem paths on Windows.
+The focused checks are `tests/createComposerThread.test.ts` and `tests/threadWorktreeToggle.test.ts`.
 
 I keep unresolved project-path lookups separate from confirmed standalone threads, so switching project threads preserves the Files or Git view. Project pills and project-context file links resolve the referenced project’s own draft instead of falling back to the previously active project, and I cancel their renderer updates after navigation or profile changes.
 
@@ -25,5 +25,3 @@ The pick is `ComposerWorkspace.node` in the draft, saved with the other workspac
 - The first send is the same as for a local chat: `threads.create` names the computer (`node`) and the qualified project, the daemon sends it there, and the thread that comes back is activated, selected, given its model and then written to with the ordinary send. If the computer refuses (offline, "Works on threads" off, a limit), its own words show above the composer, the text stays, and nothing is sent; the draft stays on that computer.
 
 Quick actions and file context always use this computer's workspace, so they ignore a remote draft (`localWorkspaceFor`).
-
-The Chromium check also covers the static label, the Run on menu, the project carry-over and its return, Open project on another computer, and the first send (`scripts/check-composer-workspace.mjs`).

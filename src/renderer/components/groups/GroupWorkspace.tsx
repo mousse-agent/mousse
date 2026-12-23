@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
-import { Check, Hash, Lock, Users, X } from '../../lib/icons'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import type { BotLook } from '../../../shared/bots/personal/look'
+import { Check, Hash, Lock, UserPlus, Users, X } from '../../lib/icons'
 import {
   canApprove,
   canCreate,
@@ -11,13 +12,14 @@ import {
   type GroupView
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
-import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
+import { ChannelEditor, groupBotStatus, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupDevices } from './GroupDevices'
 import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
-import { GroupConversation } from './GroupConversation'
+import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupMemberBotApproval } from './GroupMemberBotApproval'
 import { GroupBots } from './GroupBots'
+import { buildGroupBotLooks, parseWireBotLook, useGroupBotBindings, useSyncGroupBotLooks } from './groupBotLooks'
 import { useBotsStore } from '../../stores/botsStore'
 import '../../styles/groups.css'
 
@@ -31,6 +33,11 @@ function totals(people: number, bots: number) {
     ' ' +
     (bots === 1 ? 'bot' : 'bots')
   )
+}
+
+function formatRetention(days: number) {
+  if (days === 0) return 'Forever'
+  return days === 1 ? '1 day' : days + ' days'
 }
 
 /** Owners and admins approve or deny people who asked to join. Only when the client offers it. */
@@ -102,7 +109,17 @@ function JoinRequests({ view }: { view: GroupView }) {
   )
 }
 
-function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
+function InfoPanel({
+  view,
+  whole,
+  localBots,
+  botLooks
+}: {
+  view: GroupView
+  whole: boolean
+  localBots: readonly { id: string; name: string; look?: BotLook }[]
+  botLooks: ReadonlyMap<string, BotLook>
+}) {
   const { group, channel } = view
   const state = useGroupsStore()
   const { show, save, online, busy, invitations } = state
@@ -119,8 +136,6 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const Icon = whole || channel.isGeneral ? Hash : Lock
   const title = whole ? 'Group info' : 'Channel info'
   const close = useRef<HTMLButtonElement>(null)
-  // Only this computer's own bots can answer here.
-  const localBots = useBotsStore((s) => s.bots).map((b) => ({ id: b.id, name: b.name }))
   useLayoutEffect(() => {
     const previous = document.activeElement
     close.current?.focus()
@@ -254,7 +269,10 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
               }),
             can('groups.permissions')
           )}
-          <SettingsRow title="Message retention" control={group.retentionDays + ' days'} />
+          <SettingsRow
+            title="Message retention"
+            control={<span className="group-retention-value">{formatRetention(group.retentionDays)}</span>}
+          />
         </SettingsGroup>
       ) : (
         <SettingsGroup>
@@ -277,7 +295,12 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
       {whole && <GroupTransfer view={view} />}
       {whole && <GroupDevices view={view} />}
       {whole && state.botOps && !group.hosted && (
-        <GroupBots view={view} localBots={localBots} onChanged={() => void state.refresh()} />
+        <GroupBots
+          view={view}
+          localBots={localBots}
+          online={online}
+          onChanged={() => void state.refresh()}
+        />
       )}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
@@ -293,12 +316,13 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
         {bots.map((b) => (
           <SettingsRow
             key={b.botId}
-            leading={<RosterAvatar name={b.name} bot />}
+            className={b.inactive ? 'is-inactive' : undefined}
+            leading={<RosterAvatar name={b.name} bot look={botLooks.get(b.botId) ?? parseWireBotLook(b.look)} />}
             title={b.name}
             description={
               whole ? group.members.find((m) => m.memberId === b.ownerMemberId)?.name : undefined
             }
-            control={b.online ? 'Online' : 'Offline'}
+            control={groupBotStatus(b)}
           />
         ))}
       </SettingsGroup>
@@ -315,17 +339,154 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
 }
 
 export function GroupWorkspace() {
-  const { view, panel, show, error, online, chat } = useGroupsStore()
-  if (!view)
-    return <main className="chat-workspace" aria-label="Chats workspace" aria-busy="true" />
+  const {
+    view, panel, show, error, channelError, channelRetrying, online, chat,
+    profile, botOps, botLook, refresh, target, groups, open
+  } = useGroupsStore()
+  const storeBots = useBotsStore((s) => s.bots)
+  const localBots = useMemo(
+    () => storeBots.map((b) => ({ id: b.id, name: b.name, look: b.look })),
+    [storeBots]
+  )
+  const bindings = useGroupBotBindings(view?.group.groupId ?? '', view?.group.revision ?? '', !!view && botOps && !view.group.hosted)
+  const botLooks = useMemo(
+    () => (view ? buildGroupBotLooks(view.group.bots, bindings, localBots) : new Map<string, BotLook>()),
+    [view, bindings, localBots]
+  )
+  if (!view) {
+    const selectedGroup = target ? groups.find((g) => g.groupId === target.groupId) : undefined
+    const selectedChannel = selectedGroup?.channels.find((c) => c.channelId === target?.channelId)
+    const Icon = !selectedChannel || selectedChannel.isGeneral ? Hash : Lock
+    const failed = channelError && target && (
+      <div className="chat-workspace-empty group-identity">
+        <span className="group-symbol">
+          <Icon size={24} />
+        </span>
+        <h2>#{selectedChannel?.name ?? 'general'}</h2>
+        <p role={channelRetrying ? 'status' : 'alert'}>{channelError.message}</p>
+        {channelRetrying && (
+          <p role="status">
+            {channelError.retryAfterMs
+              ? `Retrying in ${Math.max(1, Math.ceil(channelError.retryAfterMs / 1000))}s…`
+              : 'Retrying…'}
+          </p>
+        )}
+        {channelError.retryable && (
+          <button
+            className="settings-btn"
+            onClick={() => void (selectedGroup ? open(target.groupId, target.channelId, panel) : refresh())}
+          >
+            Retry
+          </button>
+        )}
+      </div>
+    )
+    return (
+      <main
+        className="chat-workspace group-workspace settings-scope"
+        aria-label="Chats workspace"
+        aria-busy={(!channelError && !error) || undefined}
+      >
+        <section className="chat-conversation group-conversation">
+          {selectedGroup && (
+            <header className="chat-conversation-header">
+              <span className="group-symbol">
+                <Icon size={16} />
+              </span>
+              <div>
+                <h1>#{selectedChannel?.name ?? 'general'}</h1>
+                <span>{selectedGroup.name}</span>
+              </div>
+            </header>
+          )}
+          {chat && target && selectedGroup && selectedChannel ? (
+            <GroupChannelPreview
+              chat={chat}
+              group={selectedGroup}
+              channel={selectedChannel}
+              notice={
+                channelError && (
+                  <ChannelErrorBar
+                    error={channelError}
+                    retrying={channelRetrying}
+                    onRetry={() => void open(target.groupId, target.channelId, panel)}
+                  />
+                )
+              }
+              fallback={failed}
+            />
+          ) : (
+            failed
+          )}
+        </section>
+      </main>
+    )
+  }
+  return (
+    <GroupWorkspaceContent
+      profile={profile ?? ''}
+      view={view}
+      panel={panel}
+      show={show}
+      error={error}
+      channelError={channelError}
+      channelRetrying={channelRetrying}
+      onRetry={() => void open(view.group.groupId, view.channel.channelId, panel)}
+      online={online}
+      chat={chat}
+      botLook={botLook}
+      refresh={refresh}
+      localBots={localBots}
+      bindings={bindings}
+      botLooks={botLooks}
+    />
+  )
+}
+
+function GroupWorkspaceContent({
+  profile,
+  view,
+  panel,
+  show,
+  error,
+  channelError,
+  channelRetrying,
+  onRetry,
+  online,
+  chat,
+  botLook,
+  refresh,
+  localBots,
+  bindings,
+  botLooks
+}: {
+  profile: string
+  view: GroupView
+  panel: ReturnType<typeof useGroupsStore.getState>['panel']
+  show: ReturnType<typeof useGroupsStore.getState>['show']
+  error: string | null
+  channelError: ReturnType<typeof useGroupsStore.getState>['channelError']
+  channelRetrying: boolean
+  onRetry: () => void
+  online: boolean
+  chat: ReturnType<typeof useGroupsStore.getState>['chat']
+  botLook: boolean
+  refresh: () => Promise<void>
+  localBots: readonly { id: string; name: string; look?: BotLook }[]
+  bindings: ReturnType<typeof useGroupBotBindings>
+  botLooks: ReadonlyMap<string, BotLook>
+}) {
+  useSyncGroupBotLooks(profile, view, bindings, localBots, online && botLook && !view.group.hosted, refresh)
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
   const whole = panel === 'group' || panel === 'manage'
   const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
   const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
+  const invitations = useGroupsStore((s) => s.invitations)
+  const canInviteHere = !!invitations?.allowed(view)
   return (
     <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
-      <section className="chat-conversation">
+      <section className="chat-conversation group-conversation">
         <header className="chat-conversation-header">
           <span className="group-symbol">
             <Icon size={16} />
@@ -337,19 +498,35 @@ export function GroupWorkspace() {
             <button onClick={() => show('group')}>{group.name}</button> ·{' '}
             {totals(members.length, bots.length)}
           </div>
-          <button
-            className="settings-icon-btn"
-            title="Channel info"
-            aria-label="Channel info"
-            onClick={() => show('channel')}
-          >
-            <Users size={16} />
-          </button>
+          <div className="group-header-actions">
+            {canInviteHere && (
+              <button
+                className="settings-icon-btn"
+                title="Invite people"
+                aria-label="Invite people"
+                onClick={() => show('invite')}
+              >
+                <UserPlus size={16} />
+              </button>
+            )}
+            <button
+              className="settings-icon-btn"
+              title="Channel info"
+              aria-label="Channel info"
+              onClick={() => show('channel')}
+            >
+              <Users size={16} />
+            </button>
+          </div>
         </header>
         {!online && <p role="status">Offline. Reconnect to edit settings.</p>}
-        {error && <p role="alert">{error}</p>}
+        {channelError ? (
+          <ChannelErrorBar error={channelError} retrying={channelRetrying} onRetry={onRetry} />
+        ) : (
+          error && <p role="alert">{error}</p>
+        )}
         {chat ? (
-          <GroupConversation key={chat.key(view)} chat={chat} view={view} />
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} botLooks={botLooks} />
         ) : (
           <div className="chat-workspace-empty group-identity">
             <span className="group-symbol">
@@ -360,7 +537,11 @@ export function GroupWorkspace() {
               {channel.isGeneral ? 'Everyone in this Group' : members.map((m) => m.name).join(', ')}
             </p>
             {!!bots.length && (
-              <p>{bots.map((b) => b.name + (b.online ? '' : ' (Offline)')).join(', ')}</p>
+              <p>
+                {bots
+                  .map((b) => b.name + (b.inactive ? ' (Inactive)' : b.online ? '' : ' (Offline)'))
+                  .join(', ')}
+              </p>
             )}
             <button className="settings-btn" onClick={() => show('channel')}>
               View channel info
@@ -369,13 +550,13 @@ export function GroupWorkspace() {
         )}
       </section>
       {(whole || panel === 'channel' || panel === 'access') && (
-        <InfoPanel view={view} whole={whole} />
+        <InfoPanel view={view} whole={whole} localBots={localBots} botLooks={botLooks} />
       )}
-      {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
+      {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating botLooks={botLooks} />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
-        <ChannelEditor view={view} creating={false} />
+        <ChannelEditor view={view} creating={false} botLooks={botLooks} />
       )}
-      {panel === 'manage' && canManageGroup(group) && <ManageGroup view={view} />}
+      {panel === 'manage' && canManageGroup(group) && <ManageGroup view={view} botLooks={botLooks} />}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
     </main>
   )

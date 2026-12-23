@@ -148,11 +148,6 @@ export function useSubagentRevealSeq(toolCallIds: readonly string[]): number | n
   )
 }
 
-/** See `ChatNavigationState.focusPendingRequest`. */
-export function focusPendingRequest(threadId: string): void {
-  useChatNavigationStore.getState().focusPendingRequest(threadId)
-}
-
 /**
  * Takes a `focusPendingRequest` for `threadId` once that thread is open and its waiting request has
  * a row in the transcript (`rowId`), and scrolls to the row. Called by the open thread's chat.

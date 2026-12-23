@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { type StorageUsageEntry, type StorageUsageSnapshot } from '../src/shared/storage'
+import { type StorageUsageEntry, type StorageUsagePart, type StorageUsageSnapshot } from '../src/shared/storage'
+import type { WorktreeOwner, WorktreeRecord } from '../src/mms/worktree/WorktreeList'
 import { measureTree } from '../src/mms/lifecycle/diskMeasure'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { clipName, fitUsage, StorageUsageService, USAGE_SNAPSHOT_MAX_BYTES, type StorageUsageDeps } from '../src/mms/lifecycle/StorageUsageService'
@@ -24,9 +25,13 @@ const thread = (id: string, name: string, extra: Partial<Thread> = {}): Thread =
 interface World {
   root: string
   outside: string
+  /** Electron's user-data folder, with the browser's partitions. */
+  userData: string
   store: ResourceLifecycleStore
   threads: Thread[]
   projects: Project[]
+  /** The installation's worktree list the scan reads. */
+  worktrees: WorktreeRecord[]
   service(overrides?: Partial<StorageUsageDeps>): StorageUsageService
   location(id: string): string
 }
@@ -35,6 +40,11 @@ interface World {
 function world(options: { link?: boolean; sameHome?: boolean; minimal?: boolean } = {}): World {
   const root = temp()
   const outside = temp()
+  const userData = temp()
+  const worktrees: WorktreeRecord[] = []
+  const listed = (path: string, owner: WorktreeOwner, state: WorktreeRecord['state'] = { kind: 'live' }): void => {
+    worktrees.push({ schemaVersion: 1, id: `record-${worktrees.length}`, path, repositoryId: 'r1', branch: 'b', owner, lastUsedAt: at, keepReady: false, state })
+  }
   const profile = options.sameHome ? root : join(root, 'profile')
   const store = new ResourceLifecycleStore({ profileId: 'test', profileHome: profile })
   const location = (id: string): string => join(profile, 'thread-data', id)
@@ -49,27 +59,42 @@ function world(options: { link?: boolean; sameHome?: boolean; minimal?: boolean 
   file(join(location('t3'), 'messages.json'), 192)
   file(join(location('t4'), 'messages.json'), 96)
   if (!options.minimal) {
-    // t1's worktree, and a subagent's (t3) that rolls up to t1.
+    // On the worktree list: t1's worktree, a subagent's (t3) that rolls up to t1, and a deleted thread's.
     const worktrees = join(root, 'repositories', 'r1', 'worktrees')
     file(join(worktrees, 'threads', 't1', 'src.bin'), 256)
-    writeFileSync(join(location('t1'), 'workspace.json'), JSON.stringify({ worktreePath: join(worktrees, 'threads', 't1') }))
-    file(join(worktrees, 'agents', 'a1', 'work.bin'), 80)
-    writeFileSync(join(location('t3'), 'agents.json'), JSON.stringify([{ agentId: 'a1', worktreePath: join(worktrees, 'agents', 'a1') }]))
-    // A checkout nothing names.
+    listed(join(worktrees, 'threads', 't1'), { kind: 'thread', profileId: 'test', threadId: 't1' })
+    file(join(worktrees, 'threads', 't3', 'work.bin'), 80)
+    listed(join(worktrees, 'threads', 't3'), { kind: 'subagent', profileId: 'test', threadId: 't3', parentThreadId: 't1' })
+    file(join(worktrees, 'threads', 'gone', 'kept.bin'), 112)
+    listed(join(worktrees, 'threads', 'gone'), { kind: 'deleted-thread', profileId: 'test', threadId: 'gone', name: 'Gone', previous: { kind: 'thread', profileId: 'test', threadId: 'gone' } })
+    // Saved: no folder to measure.
+    listed(join(worktrees, 'threads', 'saved'), { kind: 'thread', profileId: 'test', threadId: 't2' }, { kind: 'saved', at, save: { ref: 'refs/mousse/saved/x', commit: 'a'.repeat(40), branch: 'b' }, commonDir: join(root, 'repo.git') })
+    // Another profile's worktree in the same folder: none of this profile's data.
+    file(join(worktrees, 'threads', 'elsewhere', 'theirs.bin'), 160)
+    listed(join(worktrees, 'threads', 'elsewhere'), { kind: 'thread', profileId: 'other-profile', threadId: 'x1' })
+    // A checkout no record names: still counted, under worktrees.
     file(join(worktrees, 'threads', 'orphan', 'x.bin'), 320)
     // A record that names a folder outside Mousse's data: never measured.
     file(join(outside, 'wt', 'big.bin'), 1024)
-    writeFileSync(join(location('t2'), 'workspace.json'), JSON.stringify({ worktreePath: join(outside, 'wt') }))
+    listed(join(outside, 'wt'), { kind: 'thread', profileId: 'test', threadId: 't2' })
     // A link out of a thread folder: never followed.
     file(join(outside, 'linked', 'big.bin'), 1024)
     symlinkSync(join(outside, 'linked'), join(location('t2'), 'link'), process.platform === 'win32' ? 'junction' : 'dir')
-    // Browser data: an indexed session and artifact (thread t2), an unindexed session, the browser profile.
-    const artifactId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-    mkdirSync(join(profile, 'browser', 'artifact-index'), { recursive: true })
-    writeFileSync(join(profile, 'browser', 'artifact-index', 'i1.json'), JSON.stringify({ version: 1, scope: { profileId: 'test', threadId: 't2', sessionId: 'sessA' }, ref: { id: artifactId } }))
-    file(join(profile, 'artifacts', artifactId, 'blob.bin'), 448)
-    file(join(profile, 'browser', 'worker-artifacts', 'test', 'sessA', 'art_1.png'), 384)
-    file(join(profile, 'browser', 'worker-artifacts', 'test', 'sessB', 'art_2.png'), 512)
+    // The native browser's partitions: each one's cache apart from its site data and sign-ins.
+    const partition = (name: string) => join(userData, 'Partitions', name)
+    file(join(partition('browser-a'), 'Cache', 'Cache_Data', 'data_1'), 300)
+    file(join(partition('browser-a'), 'Code Cache', 'js', 'index'), 60)
+    file(join(partition('browser-a'), 'Service Worker', 'CacheStorage', 'c1', 'blob'), 40)
+    file(join(partition('browser-a'), 'Service Worker', 'ScriptCache', 'script'), 20)
+    file(join(partition('browser-a'), 'Cookies'), 16)
+    file(join(partition('browser-a'), 'Local Storage', 'leveldb', '000003.log'), 50)
+    file(join(partition('browser-b'), 'GPUCache', 'data_0'), 24)
+    file(join(partition('browser-b'), 'DawnWebGPUCache', 'data_0'), 8)
+    file(join(partition('browser-b'), 'IndexedDB', 'site', 'db'), 90)
+    // Another profile's session: neither its cache nor its site data is this profile's.
+    file(join(partition('browser-theirs'), 'Cache', 'Cache_Data', 'data_1'), 500)
+    file(join(partition('browser-theirs'), 'Cookies'), 30)
+    // Old browser worker folders, which nothing writes now: part of the rest.
     file(join(profile, 'browser', 'user-data', 'profile.bin'), 576)
     file(join(root, 'logs', 'daemon.log'), 640)
     file(join(profile, 'misc', 'other.bin'), 704)
@@ -90,16 +115,17 @@ function world(options: { link?: boolean; sameHome?: boolean; minimal?: boolean 
   ]
   let tick = 0
   return {
-    root, outside, store, threads, projects, location,
+    root, outside, userData, store, threads, projects, location, worktrees,
     service: (overrides = {}) => new StorageUsageService({
       store, threads: { listAllThreads: () => threads }, projects: { listProjects: () => projects },
-      installationHome: root, now: () => (tick += 1), autoContinue: false, ...overrides
+      installationHome: root, worktreeList: { list: async () => worktrees }, electronUserData: userData,
+      browserPartitions: () => ['persist:browser-a', 'persist:browser-b'], now: () => (tick += 1), autoContinue: false, ...overrides
     })
   }
 }
 
-const only = (snapshot: StorageUsageSnapshot, kind: StorageUsageEntry['kind'], threadId?: string): StorageUsageEntry | undefined =>
-  snapshot.entries.find((entry) => entry.kind === kind && entry.threadId === threadId)
+const only = (snapshot: StorageUsageSnapshot, kind: StorageUsageEntry['kind'], threadId?: string, part?: StorageUsagePart): StorageUsageEntry | undefined =>
+  snapshot.entries.find((entry) => entry.kind === kind && entry.threadId === threadId && entry.part === part)
 /** Payload size plus a little for the small files beside it. */
 const about = (entry: StorageUsageEntry | undefined, kib: number, slackKib = 48): void => {
   expect(entry, `expected an entry of about ${kib} KiB`).toBeDefined()
@@ -114,21 +140,75 @@ describe('StorageUsageService', () => {
     about(only(snapshot, 'threads', 't1'), 64 + 192) // t3 is a subagent of t1
     about(only(snapshot, 'threads', 't2'), 128)
     about(only(snapshot, 'threads', undefined), 96) // t4 is not a listed thread
-    about(only(snapshot, 'worktrees', 't1'), 256 + 80) // its own checkout and its subagent's
-    about(only(snapshot, 'worktrees', undefined), 320) // the checkout nothing names
-    about(only(snapshot, 'browser', 't2'), 448 + 384) // indexed artifact and session
-    about(only(snapshot, 'browser', undefined), 512 + 576) // unindexed session and the browser profile
+    about(only(snapshot, 'worktrees', 't1'), 256 + 80) // its own checkout and its subagent's, from the list
+    about(only(snapshot, 'worktrees', undefined), 112 + 320) // a deleted thread's, and the checkout nothing names
+    about(only(snapshot, 'browser', undefined, 'cache'), 300 + 60 + 40 + 24 + 8)
+    about(only(snapshot, 'browser', undefined, 'site-data'), 20 + 16 + 50 + 90)
     about(only(snapshot, 'logs', undefined), 640)
-    about(only(snapshot, 'other', undefined), 704, 400)
+    about(only(snapshot, 'other', undefined), 576 + 704, 400) // the old browser worker's folder is part of the rest
     expect(only(snapshot, 'threads', 't1')).toMatchObject({ projectId: 'p1' })
-    expect(only(snapshot, 'browser', 't2')).toMatchObject({ projectId: 'p2' })
     expect(only(snapshot, 'logs', undefined)).not.toHaveProperty('projectId')
-    // Nothing a link or a record pointed outside Mousse's data at is in the total.
+    // Nothing a link or a record pointed outside Mousse's data at, and nothing of another profile, is in the total.
     const total = snapshot.entries.reduce((sum, entry) => sum + entry.bytes, 0)
-    expect(total).toBeGreaterThanOrEqual(4400 * KB)
-    expect(total).toBeLessThan(4400 * KB + 400 * KB)
+    expect(total).toBeGreaterThanOrEqual(3776 * KB)
+    expect(total).toBeLessThan(3776 * KB + 400 * KB)
     expect(snapshot.partial).toBe(false)
     expect(snapshot.names).toEqual({ projects: { p1: 'Alpha', p2: 'Beta' }, threads: { t1: 'First', t2: 'Second' } })
+  })
+
+  it('reads worktrees from the worktree list, and finds none in the thread\'s own records', async () => {
+    const w = world({ minimal: true })
+    const folder = join(w.root, 'repositories', 'r1', 'worktrees', 'threads', 'named')
+    file(join(folder, 'work.bin'), 200)
+    // Named only by the thread's workspace record, as an older version found worktrees: no longer attributed.
+    writeFileSync(join(w.location('t2'), 'workspace.json'), JSON.stringify({ worktreePath: folder }))
+    const before = await w.service().measure()
+    expect(only(before, 'worktrees', 't2')).toBeUndefined()
+    about(only(before, 'worktrees', undefined), 200)
+    // On the list, it is the thread's.
+    w.worktrees.push({ schemaVersion: 1, id: 'named', path: folder, repositoryId: 'r1', branch: 'b', owner: { kind: 'thread', profileId: 'test', threadId: 't2' }, lastUsedAt: at, keepReady: false, state: { kind: 'trimmed', at } })
+    const after = await w.service().measure({ refresh: true })
+    about(only(after, 'worktrees', 't2'), 200)
+    expect(only(after, 'worktrees', undefined)).toBeUndefined()
+  })
+
+  it('splits Other into its parts, which with the rest add up to what the profile holds', async () => {
+    const w = world({ minimal: true })
+    const profile = join(w.root, 'profile')
+    file(join(profile, 'harness', 'claude', 'session.bin'), 100)
+    file(join(profile, 'providers', 'codex', 'home.bin'), 50)
+    file(join(w.root, 'providers', 'antigravity', 'runtime.bin'), 70)
+    file(join(profile, 'bots', 'files', 'b1', 'photo.jpg'), 130)
+    file(join(profile, 'bots', 'bots.db'), 30)
+    file(join(profile, 'run', 'run.db'), 150)
+    file(join(profile, 'thread-index.db'), 110)
+    file(join(profile, 'thread-index.db-wal'), 20)
+    file(join(profile, 'misc', 'other.bin'), 40)
+    const disk = await measureTree(w.root, { mode: 'usage', budgetMs: 10_000 })
+    const snapshot = await w.service().measure()
+    about(only(snapshot, 'other', undefined, 'tools'), 100 + 50 + 70)
+    about(only(snapshot, 'other', undefined, 'bot-files'), 130)
+    about(only(snapshot, 'other', undefined, 'run-database'), 150)
+    about(only(snapshot, 'other', undefined, 'search-index'), 110 + 20, 8)
+    about(only(snapshot, 'other', undefined), 30 + 40, 400) // bots.db and the rest
+    // Measured once each: the parts and the rest add up to every file under the installation.
+    const other = snapshot.entries.filter((entry) => entry.kind === 'other').reduce((sum, entry) => sum + entry.bytes, 0)
+    const threads = snapshot.entries.filter((entry) => entry.kind === 'threads').reduce((sum, entry) => sum + entry.bytes, 0)
+    expect(other + threads).toBe(disk.bytes)
+  })
+
+  it('keeps its cache small: one row per thread, its subagents in it, written without indentation', async () => {
+    const w = world()
+    // A cache an older version wrote is not read: a new pass measures again.
+    writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 1, generation: 4, complete: true, durationMs: 5, results: [{ id: '0'.repeat(16), kind: 'other', bytes: 1, files: 1, measuredAt: 1, generation: 4 }] }))
+    const calls: string[] = []
+    await w.service({ measure: (path, options) => { calls.push(path); return measureTree(path, options) } }).measure()
+    expect(calls.length).toBeGreaterThan(0)
+    const text = readFileSync(join(w.store.root, 'storage-usage.json'), 'utf8')
+    expect(text).not.toContain('\n')
+    const rows = (JSON.parse(text) as { results: Array<{ kind: string; threadId?: string }> }).results
+    // t1 and its subagent t3 are one row; t2 one; t4 (not listed) one of its own.
+    expect(rows.filter((row) => row.kind === 'threads').map((row) => row.threadId ?? '').sort()).toEqual(['', 't1', 't2'])
   })
 
   it('serves the cache until asked to refresh, and writes it without any path', async () => {
@@ -218,7 +298,7 @@ describe('StorageUsageService', () => {
         w.threads.push(thread(`thread-${index}`, longChinese(index), { projectId: 'p1' }))
         return { id: index.toString(16).padStart(16, '0'), kind: 'threads', threadId: `thread-${index}`, bytes: 10_000 + index, files: 2, measuredAt: 1_700_000_000_000, generation: 1 }
       })
-      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 1, generation: 1, complete: true, durationMs: 5, results }))
+      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 2, generation: 1, complete: true, durationMs: 5, results }))
       const snapshot = await w.service().measure()
       expect(sizes(snapshot).bytes).toBeLessThanOrEqual(USAGE_SNAPSHOT_MAX_BYTES)
       expect(sizes(snapshot).canonical).toBeLessThanOrEqual(64 * 1024)
@@ -234,17 +314,6 @@ describe('StorageUsageService', () => {
       const snapshot = await w.service().measure()
       expect(snapshot.entries.some((entry) => entry.kind === 'worktrees')).toBe(false)
       expect(snapshot.entries.reduce((sum, entry) => sum + entry.bytes, 0)).toBeLessThan(900 * KB)
-    })
-
-    it('does not accept the profile folder, or the installation folder, as a thread\'s worktree', async () => {
-      const w = world({ minimal: true })
-      file(join(w.root, 'profile', 'misc', 'other.bin'), 512)
-      writeFileSync(join(w.location('t1'), 'workspace.json'), JSON.stringify({ worktreePath: join(w.root, 'profile') }))
-      writeFileSync(join(w.location('t2'), 'workspace.json'), JSON.stringify({ worktreePath: w.root }))
-      writeFileSync(join(w.location('t3'), 'agents.json'), JSON.stringify([{ worktreePath: join(w.root, 'repositories') }, { worktreePath: join(w.root, 'repositories', 'r1', 'worktrees') }]))
-      const snapshot = await w.service().measure()
-      expect(snapshot.entries.some((entry) => entry.kind === 'worktrees')).toBe(false)
-      about(only(snapshot, 'other', undefined), 512, 400)
     })
 
     it('measures a root again only if no link has appeared on the way to it since it was found', async () => {

@@ -15,6 +15,7 @@ import {
 } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { CodexAdapter, type CodexClient } from '../../src/mms/harness/drivers/codex/adapter'
 import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const user = (text: string): Message => ({ role: 'user', content: text, timestamp: 0 })
 
@@ -58,7 +59,6 @@ function recordingSink(): TurnSink & { calls: Array<[string, unknown]> } {
     status: record('status'),
     usage: record('usage'),
     providerRef: record('providerRef'),
-    steerAccepted: record('steerAccepted'),
     providerMetrics: record('providerMetrics'),
     lineEdits: record('lineEdits')
   }
@@ -80,7 +80,7 @@ function host(context: Partial<AdapterHost['context']> = {}): AdapterHost & { co
   }
 }
 
-const control = (steer?: string): TurnControl => ({ drainSteer: () => steer, heartbeat: () => {} })
+const control = (): TurnControl => ({ delivery: noDelivery(), heartbeat: () => {} })
 
 function claudeClient(chat: (input: ClaudeSubscriptionChatInput) => Promise<string>) {
   return {
@@ -92,19 +92,19 @@ function claudeClient(chat: (input: ClaudeSubscriptionChatInput) => Promise<stri
 }
 
 describe('ClaudeSubscriptionAdapter', () => {
-  it('hands a steer the provider could not take back to the turn control, which queues it as the next turn', async () => {
-    const returned: string[] = []
+  it("gives the provider the turn's delivery port, so what it could not take reaches the turn control", async () => {
+    const rejected: string[] = []
     const client = claudeClient(async (chat) => {
-      chat.returnSteer?.('too late')
+      chat.delivery?.rejected('batch-1', { until: 'turn_end' })
       return 'done'
     })
     await new ClaudeSubscriptionAdapter(() => client).startTurn(
       input(),
       recordingSink(),
-      { ...control(), returnSteer: (text) => returned.push(text) },
+      { ...control(), delivery: { ...noDelivery(), rejected: (token) => void rejected.push(token) } },
       host()
     )
-    expect(returned).toEqual(['too late'])
+    expect(rejected).toEqual(['batch-1'])
   })
 
   describe('a stopped turn (issue #142)', () => {
@@ -210,7 +210,7 @@ describe('AntigravityAdapter', () => {
 
 /**
  * A turn is "Starting…" (`TurnState.step`) until its runtime reports something. Once the prompt reaches the agent, the
- * runtime is up and the model is next: "Thinking…" (`status('waiting')`). Antigravity sends nothing until its reply,
+ * runtime is up and the model is next: "Waiting…" (`status('waiting')`). Antigravity sends nothing until its reply,
  * so without this the live row said "Starting…" all through a turn that was working.
  */
 describe('an agent that got the prompt is no longer starting', () => {

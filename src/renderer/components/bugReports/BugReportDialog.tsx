@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { diagnosticsSection, finalDraft, type BugReportDiagnostics, type BugReportDraft, type BugReportOutcome } from '../../../shared/bugReports'
 import { bugReportsClient } from '../../services/bugReportsClient'
 import { useBugReportStore, watchPendingBugReports, type OpenBugReport } from '../../stores/bugReportStore'
@@ -22,7 +23,8 @@ export function BugReportDialogHost() {
   // window asks only once it is bound to one.
   useEffect(() => (profileReady ? watchPendingBugReports() : undefined), [profileReady])
   if (!open) return null
-  return <BugReportDialog key={open.kind === 'agent' ? open.pending.id : open.key} open={open} />
+  // On the window itself: Settings, which has reports of its own, hides the app it stands over.
+  return createPortal(<BugReportDialog key={open.kind === 'agent' ? open.pending.id : open.key} open={open} />, document.body)
 }
 
 function BugReportDialog({ open }: { open: OpenBugReport }) {

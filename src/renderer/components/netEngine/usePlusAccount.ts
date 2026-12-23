@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { NetEnginePlus, NetEngineStatus } from '../../../shared/netEngine/local'
 import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../devices/useDaemonCall'
-import { PLUS_DASHBOARD_URL, PLUS_DEVICES_URL } from '../../../shared/netEngine/plusLink'
+import { plusDashboardUrl } from '../../../shared/netEngine/plusLink'
 import { useEngineStatus } from './useEngineStatus'
 
 /**
@@ -26,7 +26,7 @@ export function usePlusAccount(): {
  * turns Plus off. Sign in shows then, as it does with networking on.
  */
 export function plusWhenOn(status: NetEngineStatus | undefined): boolean {
-  if (!status || status.on || status.plusOff || status.helper.state === 'not_in_build') return false
+  if (!status || status.on || status.plusOff || status.helper?.state === 'not_in_build') return false
   const off = (value: string | undefined) => value?.trim().toLowerCase() === 'off'
   return !off(status.plusAddress?.setting) && !off(status.plusAddress?.environment)
 }
@@ -76,10 +76,11 @@ export async function signInTurningNetworkingOn(): Promise<void> {
 }
 
 /**
- * The name the account shows by in the open: Mousse ID. Its email is never shown in the clear, only scrambled until
- * clicked (`HiddenEmail`, as provider account emails are), from `plusAccountEmail`.
+ * The name the account shows by in the open: its Mousse ID username, or "Mousse ID" without one (a Plus without
+ * profiles, or the profile not read yet). Its email is never shown in the clear, only scrambled until clicked
+ * (`HiddenEmail`, as provider account emails are), from `plusAccountEmail`.
  */
-export const plusAccountName = (_plus?: NetEnginePlus): string => 'Mousse ID'
+export const plusAccountName = (plus?: NetEnginePlus): string => plus?.profile?.username || 'Mousse ID'
 
 /** The email Plus named for the linked account, for `HiddenEmail` only; undefined when it named none. */
 export const plusAccountEmail = (plus: NetEnginePlus | undefined): string | undefined => plus?.linkedAccount || undefined
@@ -90,11 +91,13 @@ export function openPlusPage(url: string): void {
     void window.mousse.providers?.openLoginUrl?.(url)
 }
 
-/** Manage in dashboard: the Plus dashboard, where the account, plan and devices are managed. */
-export const openPlusDashboard = (): void => openPlusPage(PLUS_DASHBOARD_URL)
+/** A page of the Plus website this computer uses: its plan, or its account (password, sessions and history). */
+export const openPlusDashboard = (plus: NetEnginePlus | undefined, page?: '/plan' | '/account'): void =>
+  openPlusPage(plusDashboardUrl(plus?.dashboard, page))
 
 /** The dashboard's Devices page: where a phone or computer is removed from the account. */
-export const openPlusDevices = (): void => openPlusPage(PLUS_DEVICES_URL)
+export const openPlusDevices = (plus: NetEnginePlus | undefined): void =>
+  openPlusPage(plusDashboardUrl(plus?.dashboard, '/devices'))
 
 /**
  * Starts a Plus sign-in from outside Settings: a newer Plus's page opens in the browser at once. Settings → Devices

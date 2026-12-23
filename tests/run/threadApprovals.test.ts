@@ -370,7 +370,7 @@ describe('saved approval requests: the store and the question service', () => {
       expect(await offered({ name: 'Bash', input: { description: 'no command' }, cwd: CWD })).toBe(false)
       expect(await offered({ name: 'thread_return', input: { threadId: 't1' }, cwd: CWD }, { permissionKey: 'mousse:merge_back', action: 'edit' })).toBe(false)
       // A check the provider will not let Mousse skip is never "always".
-      expect(await offered(BASH('npm test'), { reason: 'Claude Code asks even in Full access: its own safety check.' })).toBe(false)
+      expect(await offered(BASH('npm test'), { reason: 'One of your own Claude Code rules asks about this, so it asks in Full access too.' })).toBe(false)
       // A run that does not ask (its policy grants) and a thread with no run have nothing to remember.
       f.policies.set('t', 'grants')
       expect(await offered(BASH('npm test'))).toBe(false)
@@ -815,7 +815,7 @@ describe('approval requests across a daemon restart', () => {
     return daemon
   }
 
-  const seen = (adapter: ReturnType<typeof piAdapter>): string[] => adapter.turns.flatMap((turn) => turn.messages.map((message) => String(message.content)))
+  const seen = (adapter: ReturnType<typeof piAdapter>): string[] => adapter.turns.map((turn) => turn.prompt)
   const settled = (daemon: Phase6Daemon, threadId: string, count: number) => waitFor(() => {
     const runs = asc(daemon.engine.listRuns(threadId))
     return runs.length >= count && runs.every((run) => ['completed', 'failed', 'interrupted', 'cancelled', 'uncertain'].includes(run.status))
@@ -1124,7 +1124,8 @@ describe('approval requests across a daemon restart', () => {
       const agent = { kind: 'agent', threadId: 'parent-thread', runId: 'run-x', permissionMode: 'full' } as const
       expect(second.questions.settle(requestIds[0]!, { permission: 'reject' }, agent)).toMatchObject({ ok: true })
       await settled(second, threadId, 2)
-      expect(adapter.turns.map((turn) => turn.prompt)).toEqual(['Never mind, do the docs'])
+      // The first turn after the restart tells the agent what it cut off, ahead of the message.
+      expect(adapter.turns.map((turn) => turn.prompt)).toEqual([expect.stringMatching(/^The Mousse daemon restarted during the previous turn\.[\s\S]*\n\nNever mind, do the docs$/)])
     })
 
     it('answers only an agent gave start no continue turn: the next message runs at once and takes them with it, atomically', async () => {
@@ -1250,7 +1251,8 @@ describe('approval requests across a daemon restart', () => {
       // The user answers: the continuation runs first, then the scheduled prompt.
       second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)
       await waitFor(() => adapter.turns.some((turn) => turn.prompt === 'check the build'), 'the scheduled prompt to run')
-      expect(adapter.turns.map((turn) => turn.prompt)[0]).toBe('Continue where you left off.')
+      // The continuation first: the decisions it delivers, then the request.
+      expect(adapter.turns[0]!.prompt).toMatch(/The user approved[\s\S]*\n\nContinue where you left off\.$/)
     })
 
     it('an answer committed before a crash does not continue an uncertain run behind the user\'s back: the thread says so, and Continue delivers it', async () => {

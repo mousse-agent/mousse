@@ -9,8 +9,9 @@ import type { PermissionPrompter } from '../../src/mms/harness/acp/permissions'
 import type { ProviderRef } from '../../src/mms/run/types'
 import type { ChatImageAttachment } from '../../src/shared/types'
 import { isRetriesExhausted } from '../../src/shared/harness/types'
-import { SteerHold, type PendingSteerFacts } from '../../src/mms/orchestrator/steerHold'
+import { deliveryControl } from '../support/deliveryControl'
 import { cleanBase, scratchDir } from './piRpcFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // The engine's process lifecycle against a stand-in for Pi's RPC mode (`fixtures/pi-rpc-stub.mjs`):
 // stalls, crashes with a helper that holds Pi's output, warm Stop, failed turns, refs during cold
@@ -75,10 +76,10 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
   }
   const sink: TurnSink = {
     text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop,
-    providerRef: (ref) => void refs.push(ref), steerAccepted: noop, providerMetrics: noop, lineEdits: noop
+    providerRef: (ref) => void refs.push(ref), providerMetrics: noop, lineEdits: noop
   }
-  const ctl: TurnControl = { drainSteer: () => undefined, heartbeat: noop }
-  const host: AdapterHost = { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text } }
+  const ctl: TurnControl = { delivery: noDelivery(), heartbeat: noop }
+  const host: AdapterHost = { tools: {}, context: { headEntryIdAfterTurn: (text) => text || 'h1' } }
   return { input, sink, ctl, host, controller, refs }
 }
 
@@ -153,66 +154,63 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     const { engine, spawned, project } = setup({ apiKey: () => key })
     const cwd = project('p')
     await run(engine, turn(cwd))
-    await run(engine, turn(cwd, { runId: 'r2' }))
+    await run(engine, turn(cwd, { runId: 'r2', headEntryId: 'h1' }))
     expect(spawned).toHaveLength(1)
     key = 'key-2'
-    await run(engine, turn(cwd, { runId: 'r3' }))
+    await run(engine, turn(cwd, { runId: 'r3', headEntryId: 'h1' }))
     expect(spawned).toHaveLength(2)
     await vi.waitFor(() => expect(alive(spawned[0].pid)).toBe(false), { timeout: 10_000, interval: 100 })
   }, 30_000)
 
-  it('Stop with steers queued in Pi returns each one once and ends the turn aborted', async () => {
+  it('Stop with text queued in Pi that no steer of the turn sent ends the turn aborted and reports nothing for it', async () => {
     const { engine, project } = setup()
     const t = turn(project('p', { onPrompt: 'hang', queued: ['first steer', 'second steer'] }))
-    const returned: Array<[string, string | undefined]> = []
-    t.ctl.returnSteer = (text, token) => void returned.push([text, token])
+    const h = onHold(t)
     const pending = run(engine, t)
     await vi.waitFor(() => expect(t.refs.some((ref) => ref.sessionId)).toBe(true), { timeout: 10_000 })
     t.controller.abort()
     await expect(pending).resolves.toMatchObject({ aborted: true })
-    expect(returned.map(([text]) => text)).toEqual(['first steer', 'second steer'])
+    expect(h.control.log).toEqual([])
   }, 30_000)
 
-  /** Two steers, one per `turn_end`: the first is answered and stays unread in Pi, the second is never answered. */
-  const twoSteers = (t: ReturnType<typeof turn>) => {
-    let drains = 0
-    t.ctl.drainSteerEntry = () => {
-      drains += 1
-      return drains <= 2 ? { text: `steer ${drains}`, token: `drain-${drains}`, cut: true } : undefined
-    }
-  }
-
-  it('a steer send that hangs until Pi is killed sends nothing more to Pi: the steers come back once and the finished reply stands', async () => {
+  it('a steer send that hangs until Pi is killed sends nothing more to Pi: the notes come back once each and the finished reply stands', async () => {
     const commands: string[] = []
     const { engine, project } = setup({ commandDeadlineMs: 1_500, onCommand: (type) => void commands.push(type) })
-    const t = turn(project('p', { onPrompt: 'steerAtEnd', steer: 'hangSecond' }))
-    twoSteers(t)
-    const returned: Array<[string, string | undefined]> = []
-    t.ctl.returnSteer = (text, token) => void returned.push([text, token])
-    const result = await run(engine, t)
-    expect(result.aborted).toBeFalsy()
-    expect(result.text).toContain('done')
-    // The hung one first (its send failed), then the one Pi held: each once.
-    expect(returned).toEqual([['steer 2', 'drain-2'], ['steer 1', 'drain-1']])
-    expect(commands.filter((type) => ['steer', 'clear_queue', 'abort'].includes(type))).toEqual(['steer', 'steer'])
+    const cwd = project('p', { onPrompt: 'steerAtEnd', steer: 'hangSecond' })
+    const t = turn(cwd)
+    const h = onHold(t)
+    const result = run(engine, t)
+    // Two agent notes, one after the other: the first is answered and stays unread in Pi, the second's send hangs.
+    await vi.waitFor(() => expect(t.refs.some((ref) => ref.sessionId)).toBe(true), { timeout: 10_000 })
+    h.steer('steer 1', false)
+    await vi.waitFor(() => expect(h.control.state('steer 1')).toBe('provider_owned'), { timeout: 10_000, interval: 10 })
+    h.steer('steer 2', false)
+    const ended = await result
+    expect(ended.aborted).toBeFalsy()
+    expect(ended.text).toContain('done')
+    // Neither was read: each comes back once, never acknowledged on the native send's answer alone.
+    expect(new Set(h.record.returned)).toEqual(new Set(['steer 1', 'steer 2']))
+    expect(h.record.returned).toHaveLength(2)
+    expect(h.record.accepted).toEqual([])
+    expect(commands.filter((type) => ['steer', 'clear_queue', 'abort'].includes(type)).slice(0, 2)).toEqual(['steer', 'steer'])
   }, 30_000)
 
-  it('Stop waits for a steer send still unanswered before it clears Pi’s queue, so the steer comes back once and Pi keeps nothing', async () => {
+  it('Stop waits for a steer send still unanswered before it clears Pi’s queue, so the steer is held once and Pi keeps nothing', async () => {
     const commands: string[] = []
     const { engine, project } = setup({ onCommand: (type) => void commands.push(type) })
     const t = turn(project('p', { onPrompt: 'stepThenHang', steerDelayMs: 800 }))
-    let drains = 0
-    t.ctl.drainSteerEntry = () => (drains++ === 0 ? { text: 'late steer', token: 'drain-1', cut: true } : undefined)
-    const returned: Array<[string, string | undefined]> = []
-    t.ctl.returnSteer = (text, token) => void returned.push([text, token])
+    const h = onHold(t)
     const pending = run(engine, t)
+    await vi.waitFor(() => expect(t.refs.some((ref) => ref.sessionId)).toBe(true), { timeout: 10_000 })
+    h.steer('late steer', false)
     await vi.waitFor(() => expect(commands).toContain('steer'), { timeout: 10_000, interval: 10 })
     // Stop while Pi has not answered the steer yet.
     t.controller.abort()
     await expect(pending).resolves.toMatchObject({ aborted: true })
-    // `clear_queue` went after Pi queued the steer, and returned it: handed back once, Pi's queue empty.
+    // `clear_queue` went after Pi queued the steer, and returned it: confirmed unread, held for the person, Pi's queue empty.
     expect(commands.filter((type) => ['steer', 'clear_queue', 'abort'].includes(type))).toEqual(['steer', 'clear_queue', 'abort'])
-    expect(returned).toEqual([['late steer', 'drain-1']])
+    expect(h.control.log.filter(([event]) => event === 'held')).toHaveLength(1)
+    expect(h.control.state('late steer')).toBe('held')
   }, 30_000)
 
   it('stop() with a turn running (the instance removed) kills the process and ends the turn', async () => {
@@ -299,95 +297,71 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
 // -- Pi cuts in (docs/design/steer-and-interruptions.md §3) ------------------------------------------
 
 /**
- * The turn on the hold, as the orchestrator runs it: the real `SteerHold` decides from the tool events the engine
- * reports, and pending steers are drained, handed back, taken and accepted by token. Records what reaches the turn.
+ * The turn on the real delivery path, as the orchestrator runs it (`DeliveryController`): it decides from the tool
+ * events the engine reports, offers each batch once under its token, and records what the engine reports. `record`
+ * names each batch `drain-N` by the order it was offered.
  */
 function onHold(t: ReturnType<typeof turn>) {
-  const open = new Map<string, string>()
-  // A call whose approval the person is asked for is not a running tool (`toolAwaiting`).
-  const hold = new SteerHold({ caps: PI_RPC_CAPS, strict: false, foreground: (waiting) => [...open].filter(([callId]) => !waiting.has(callId)).map(([callId, toolName]) => ({ callId, toolName })) })
-  type Entry = { text: string; person: boolean; key: string; images?: ChatImageAttachment[] }
-  const pending: Entry[] = []
-  const drains = new Map<string, Entry[]>()
-  let seq = 0
-  let drainSeq = 0
-  const record = { taken: [] as string[], accepted: [] as string[], returned: [] as string[], held: [] as string[], forced: [] as string[], toolStarts: [] as number[], toolEnds: [] as number[], texts: [] as string[], compactions: [] as string[], opened: [] as string[], closed: new Map<string, string>(), responses: new Map<string, string>() }
-  const facts = (): PendingSteerFacts | undefined => (pending.length ? { person: pending.some((entry) => entry.person), keys: pending.map((entry) => entry.key), itemIds: [] } : undefined)
-  const decide = () => {
-    const current = facts()
-    if (!current) {
-      hold.clear()
-      return undefined
-    }
-    let decision = hold.decide(current)!
-    if (decision.delivery === 'hold') record.held.push(hold.hold(current, decision.tools, 'r').waitsFor)
-    if (hold.settleForces().applied.length) decision = hold.decide(current)!
-    return decision
+  const control = deliveryControl(PI_RPC_CAPS)
+  cleanups.push(() => control.close())
+  const toolStarts: number[] = []
+  const toolEnds: number[] = []
+  const texts: string[] = []
+  const compactions: string[] = []
+  const opened: string[] = []
+  const closed = new Map<string, string>()
+  const responses = new Map<string, string>()
+  const sink = control.wrap({
+    ...t.sink,
+    tool: (event) => {
+      if (event.phase === 'start' && event.callId) {
+        if (!opened.includes(event.callId)) opened.push(event.callId)
+        toolStarts.push(Date.now())
+      }
+      if (event.phase === 'complete' && event.callId) {
+        closed.set(event.callId, String(event.summary))
+        responses.set(event.callId, String(event.response ?? ''))
+        toolEnds.push(Date.now())
+      }
+    },
+    text: (event) => {
+      if (event.phase === 'complete') texts.push(event.content)
+    },
+    compaction: (phase) => void compactions.push(phase)
+  })
+  Object.assign(t.sink, sink)
+  t.ctl.delivery = control.ctl.delivery
+  const name = (token: string) => `drain-${control.offers.findIndex((offer) => offer.token === token) + 1}`
+  const textOf = (token: string) => control.offers.find((offer) => offer.token === token)?.text ?? ''
+  const reported = (...events: string[]) => control.log.filter(([event]) => events.includes(event)).map(([, token]) => token)
+  const record = {
+    get taken() { return [...new Set(reported('providerOwned', 'consumed'))].map(name) },
+    // What the model read: a Send now batch for what Pi already held carries no text of its own.
+    get accepted() { return reported('consumed').map(textOf).filter(Boolean) },
+    // Taken (the provider owned it) and then given back; a refusal at the offer itself is not a hand-back.
+    get returned() {
+      const owned = new Set(reported('providerOwned'))
+      return control.log.filter(([event, token]) => ['rejected', 'held', 'uncertain'].includes(event) && owned.has(token)).map(([, token]) => textOf(token))
+    },
+    get held() {
+      return control.waits.flatMap((wait) => !wait ? [] : wait.reason.kind === 'tool' ? wait.reason.calls.map((call) => call.name.toLowerCase()) : [wait.reason.kind === 'approval' ? 'answer' : wait.reason.kind === 'turn_end' ? 'turn' : wait.reason.kind])
+    },
+    get forced() { return control.offers.filter((offer) => offer.trigger === 'interrupt').map((offer) => name(offer.token)) },
+    toolStarts, toolEnds, texts, compactions, opened, closed, responses
   }
-  t.sink.tool = (event) => {
-    if (event.phase === 'start' && event.callId) {
-      if (!open.has(event.callId)) record.opened.push(event.callId)
-      open.set(event.callId, String(event.title).replace(/^Tool /, ''))
-      record.toolStarts.push(Date.now())
-    }
-    if (event.phase === 'complete' && event.callId) {
-      record.closed.set(event.callId, String(event.summary))
-      record.responses.set(event.callId, String(event.response ?? ''))
-      open.delete(event.callId)
-      record.toolEnds.push(Date.now())
-    }
-    hold.toolEvent()
-  }
-  t.sink.text = (event) => {
-    hold.modelOutput(event.phase)
-    if (event.phase === 'complete') record.texts.push(event.content)
-  }
-  t.sink.thinking = (event) => hold.modelOutput(event.phase)
-  t.sink.boundary = (at) => hold.boundary(at)
-  t.sink.toolAwaiting = (callId, waiting) => hold.awaiting(callId, waiting)
-  t.sink.compaction = (phase) => {
-    record.compactions.push(phase)
-    hold.compacting(phase === 'start')
-  }
-  t.ctl.peekSteer = () => {
-    const decision = decide()
-    return decision && { delivery: decision.delivery, ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) }
-  }
-  t.ctl.drainSteerEntry = (opts) => {
-    const decision = decide()
-    if (!decision) return undefined
-    const expected = opts?.expect === undefined ? undefined : Array.isArray(opts.expect) ? opts.expect : [opts.expect]
-    if (expected && !expected.includes(decision.delivery)) return undefined
-    const entries = pending.splice(0)
-    const token = `drain-${++drainSeq}`
-    drains.set(token, entries)
-    hold.drained(token, decision.forced)
-    if (decision.forced) record.forced.push(token)
-    const images = entries.flatMap((entry) => entry.images ?? [])
-    return { text: entries.map((entry) => entry.text).join('\n'), token, cut: entries.some((entry) => entry.person), ...(images.length ? { images } : {}), ...(decision.forced ? { forced: true } : {}) }
-  }
-  t.ctl.mayCut = (token) => hold.mayCut(token)
-  t.ctl.returnSteer = (text, token) => {
-    record.returned.push(text)
-    const entries = token ? drains.get(token) : undefined
-    if (token) drains.delete(token)
-    pending.unshift(...(entries ?? [{ text, person: true, key: `back-${++seq}` }]))
-  }
-  t.ctl.steerTaken = (token) => void record.taken.push(token)
-  t.sink.steerAccepted = (text) => void record.accepted.push(text)
   return {
     record,
-    pending,
-    /** A person's steer (or an agent's, `person: false`) promoted into the running turn, with the images sent with it. */
-    steer: (text: string, person = true, images?: ChatImageAttachment[]) => void pending.push({ text, person, key: `k-${++seq}`, ...(images ? { images } : {}) }),
-    /** Send now on the hold shown. */
-    sendNow: () => hold.requestForce({ holdGeneration: hold.holdGeneration!, requestId: `now-${++seq}`, itemIds: [] }),
+    control,
+    /** A person's steer (or an agent's, `person: false`) for the running turn, with the images sent with it. */
+    steer: (text: string, person = true, images?: ChatImageAttachment[]) => void control.steer(text, { person, ...(images ? { images } : {}) }),
+    /** Send now on the wait shown. */
+    sendNow: () => control.interrupt(),
     /** Until the turn reported its first tool call (announced or running). */
-    toolStarted: () => vi.waitFor(() => expect(record.toolStarts.length).toBeGreaterThan(0), { timeout: 10_000, interval: 10 }),
-    /** Until the engine reported a compaction start: a steer pushed before it may go in natively at the step's end. */
-    compactionStarted: () => vi.waitFor(() => expect(record.compactions).toContain('start'), { timeout: 10_000, interval: 10 }),
+    toolStarted: () => vi.waitFor(() => expect(toolStarts.length).toBeGreaterThan(0), { timeout: 10_000, interval: 10 }),
+    /** Until the engine reported a compaction start. */
+    compactionStarted: () => vi.waitFor(() => expect(compactions).toContain('start'), { timeout: 10_000, interval: 10 }),
     /** Until the turn reported its first tool call's result. */
-    toolEnded: () => vi.waitFor(() => expect(record.toolEnds.length).toBeGreaterThan(0), { timeout: 10_000, interval: 10 })
+    toolEnded: () => vi.waitFor(() => expect(toolEnds.length).toBeGreaterThan(0), { timeout: 10_000, interval: 10 })
   }
 }
 
@@ -398,7 +372,7 @@ const promptsIn = (cwd: string) => stubLog(cwd).flatMap((entry) => (entry.comman
 const firstAt = (cwd: string, match: (entry: StubLog) => boolean) => stubLog(cwd).find(match)?.at
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 /** A tool step whose `turn_end` releases a steer held during it as Pi's native steer. */
-const toolStep = (runMs = 300) => ({ tools: [{ name: 'bash', args: { command: 'sleep 1' }, runMs }] })
+const toolStep = (runMs = 300) => ({ tools: [{ name: 'bash', args: { command: 'npm test' }, runMs }] })
 /**
  * A tool step whose `turn_end` comes 600 ms after the tool's result. A person's steer sent in that gap does not cut
  * (the step's end is a moment away): it goes in natively at `turn_end`, so its release machinery runs (§3.2).
@@ -451,17 +425,19 @@ describe('Pi cuts in (stub Pi)', () => {
   }, 30_000)
 
   for (const steerDelayMs of [0, 600]) {
-    it(`a cut while an agent's native steer is ${steerDelayMs ? 'sending' : 'queued'} takes it out of Pi's queue and carries both, in order, each once`, async () => {
+    it(`a person's steer while an agent's note is ${steerDelayMs ? 'still being sent to' : 'queued in'} Pi's queue: clear_queue, abort, and one continuation carries both, in order, each once`, async () => {
       const { engine, project } = setup()
-      const cwd = project('p', { onPrompt: 'script', steerDelayMs, runs: [[toolStep(), { forever: true }], [{ text: 'ok' }]] })
+      const cwd = project('p', { onPrompt: 'script', steerDelayMs, runs: [[{ forever: true }], [{ text: 'ok' }]] })
       const t = turn(cwd)
       const h = onHold(t)
       const pending = run(engine, t)
-      await h.toolStarted()
-      // An agent's note while the tool runs keeps Pi's native path: sent at the step's end, it waits in Pi's queue.
+      await vi.waitFor(() => expect(promptsIn(cwd)).toEqual(['hi']), { timeout: 10_000 })
+      // An agent's note goes into Pi's own queue (`steer`): Pi reads it at its next step, which a reply that runs on
+      // never reaches. Pi owns it, unread.
       h.steer('note from an agent', false)
       await vi.waitFor(() => expect(commandsIn(cwd)).toContain('steer'), { timeout: 10_000 })
-      await sleep(100)
+      expect(h.control.state('note from an agent')).toBe('provider_owned')
+      // A person's steer arrives meanwhile: offered at once, beside the note Pi owns.
       h.steer('a person cuts in')
       const result = await pending
       expect(result.aborted).toBeFalsy()
@@ -469,7 +445,7 @@ describe('Pi cuts in (stub Pi)', () => {
       expect(promptsIn(cwd)).toEqual(['hi', 'note from an agent\na person cuts in'])
       expect(h.record.accepted).toEqual(['note from an agent', 'a person cuts in'])
       expect(h.record.taken).toEqual(['drain-1', 'drain-2'])
-      // Pi's queue was emptied: the model never reads the note a second time on its own.
+      // Never acknowledged on the native send's answer alone, and Pi's queue was emptied: read once, in the continuation.
       expect(stubLog(cwd).filter((entry) => entry.read === 'note from an agent')).toEqual([])
     }, 30_000)
   }
@@ -550,7 +526,7 @@ describe('Pi cuts in (stub Pi)', () => {
     expect(result.aborted).toBeFalsy()
     expect(commandsIn(cwd)).toEqual(['prompt', 'steer'])
     expect(h.record.accepted).toEqual(['use pnpm'])
-    expect(h.record.taken).toEqual(['drain-1'])
+    expect(h.record.taken).toHaveLength(1)
     expect(h.record.returned).toEqual([])
   }, 30_000)
 
@@ -632,7 +608,7 @@ describe('Pi cuts in (stub Pi)', () => {
     expect(Date.now() - steeredAt).toBeLessThan(8000)
     expect(h.record.returned).toEqual(['use pnpm'])
     expect(h.record.accepted).toEqual([])
-    expect(h.pending.map((entry) => entry.text)).toEqual(['use pnpm'])
+    expect(h.control.state('use pnpm')).toBe('queued')
     await vi.waitFor(() => expect(alive(spawned[0].pid)).toBe(false), { timeout: 10_000, interval: 100 })
   }, 30_000)
 
@@ -652,7 +628,7 @@ describe('Pi cuts in (stub Pi)', () => {
     expect(h.record.accepted).toEqual(['use pnpm'])
   }, 30_000)
 
-  it('Send now during a compaction forces the cut once the compaction ends, even with a tool announced right after it', async () => {
+  it('Send now is refused during a compaction; once it ended and a tool runs, it cuts the tool at once', async () => {
     const { engine, project } = setup()
     const cwd = project('p', { onPrompt: 'script', runs: [[toolStep(100), { compactMs: 800, tools: [{ name: 'bash', args: { command: 'npm test' }, runMs: 20_000 }] }], [{ text: 'answered' }]] })
     const t = turn(cwd)
@@ -661,7 +637,9 @@ describe('Pi cuts in (stub Pi)', () => {
     await h.compactionStarted()
     h.steer('use pnpm')
     await vi.waitFor(() => expect(h.record.held).toContain('compaction'), { timeout: 5000, interval: 20 })
-    h.sendNow()
+    expect(h.sendNow()).toEqual({ ok: false, reason: 'not_interruptible' })
+    await vi.waitFor(() => expect(h.control.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true }), { timeout: 5000, interval: 20 })
+    expect(h.sendNow()).toEqual({ ok: true })
     const result = await pending
     expect(result.aborted).toBeFalsy()
     const compacted = firstAt(cwd, (entry) => entry.event === 'compaction_end')!
@@ -695,7 +673,7 @@ describe('Pi cuts in (stub Pi)', () => {
 
   it('Send now during a running tool cuts it at once', async () => {
     const { engine, project } = setup()
-    const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [{ name: 'bash', args: { command: 'sleep 60' }, runMs: 60_000 }] }], [{ text: 'answered' }]] })
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [{ name: 'bash', args: { command: 'npm run build' }, runMs: 60_000 }] }], [{ text: 'answered' }]] })
     const t = turn(cwd)
     const h = onHold(t)
     const pending = run(engine, t)
@@ -975,7 +953,7 @@ describe('Pi cuts in (stub Pi)', () => {
       await expect(pending).rejects.toThrow(/stopped unexpectedly/)
       expect(h.record.returned).toEqual(['use pnpm'])
       expect(h.record.accepted).toEqual([])
-      expect(h.pending.map((entry) => entry.text)).toEqual(['use pnpm'])
+      expect(h.control.state('use pnpm')).toBe('queued')
     }, 30_000)
 
     it('a cut keeps only the words shown: what Pi received and never streamed stays out of the reply', async () => {

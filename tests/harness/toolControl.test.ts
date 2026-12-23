@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_CODE_CAPS } from '../../src/mms/harness/drivers/claudeCode'
 import { CODEX_CAPS } from '../../src/mms/harness/drivers/codex'
-import { PI_RPC_EXACT_CAPS } from '../../src/mms/harness/drivers/pi'
+import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import { checkPermissionMode, checkPolicy, INTERACTIVE_PURPOSES, purposeAllowed } from '../../src/mms/harness/policy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
@@ -25,7 +25,7 @@ const policy = (patch: Partial<RunPolicy> = {}): RunPolicy => ({ approvals: 'ask
 describe('checkPolicy', () => {
   it('needs exact control for a tool allowlist (Pi with its evidence keeps it, agents refuse it)', () => {
     const tools = policy({ tools: { allow: ['read'] } })
-    expect(checkPolicy(PI_RPC_EXACT_CAPS, tools)).toEqual({ ok: true })
+    expect(checkPolicy(PI_RPC_CAPS, tools)).toEqual({ ok: true })
     expect(checkPolicy(CLAUDE_CODE_CAPS, tools)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'] } })
   })
 

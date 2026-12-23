@@ -1,10 +1,9 @@
-import { readdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { WorktreeFolderEntry } from '../../shared/settings'
 import type { WorktreeFolderStatus } from '../../shared/storage'
 import type { SettingsStore } from '../settings/SettingsStore'
 import { checkWorktreeFolder, folderConnected, setWorktreeFolders, shortWorktreeRoot, worktreeFolderStillNeeded } from './worktreeLayout'
-import { readThreadRecord, threadRecordPath } from '../data/threadRecords'
+import type { WorktreeList } from './WorktreeList'
 
 /** What Settings → Storage shows of the worktree folder. Each folder is looked at once its volume answers, never waited on. */
 export async function worktreeFolderStatus(settings: SettingsStore, home: string, profileHome = home): Promise<WorktreeFolderStatus> {
@@ -39,38 +38,9 @@ export async function chooseWorktreeFolder(settings: SettingsStore, profileHome:
 }
 
 /**
- * Every worktree path the profile's records name: each thread's workspace and agent records (trashed threads included),
- * every reconstruction manifest (its worktree and its place in the trash), and the worktrees a dispatch left in place.
- * A chosen folder that holds any of them stays known. Read without blocking; a record that can't be read names nothing.
+ * Every worktree path on the worktree list, whatever its state (a saved one comes back to its path): a chosen folder
+ * that holds any of them stays known. Every worktree Mousse makes is on the list (`WorktreeList`).
  */
-export async function recordedWorktreePaths(store: { list(): Array<{ location: string }>; root: string } | undefined, keptWorktrees: () => Array<{ path: string }>): Promise<string[]> {
-  const paths = new Set<string>()
-  const add = (value: unknown): void => { if (typeof value === 'string' && value) paths.add(value) }
-  const read = async (path: string): Promise<unknown> => { try { return JSON.parse(await readFile(path, 'utf8')) } catch { return undefined } }
-  for (const record of store?.list() ?? []) {
-    const workspace = await read(join(record.location, 'workspace.json')) as { worktreePath?: unknown } | undefined
-    add(workspace?.worktreePath)
-    for (const name of ['agents.json', 'mousse-agent-sessions.json']) {
-      const recordPath = threadRecordPath(record.location, name)
-      const rows = recordPath.includes('thread.db#') ? await readThreadRecord(recordPath).catch(() => undefined) : await read(recordPath)
-      if (Array.isArray(rows)) for (const row of rows) add((row as { worktreePath?: unknown } | null)?.worktreePath)
-    }
-    const episodes = await read(join(record.location, 'agent-episodes.json')) as { episodes?: Array<{ binding?: { worktreePath?: unknown } }> } | undefined
-    for (const episode of Array.isArray(episodes?.episodes) ? episodes!.episodes : []) add(episode?.binding?.worktreePath)
-  }
-  if (store) {
-    const manifests = join(store.root, 'workspaces')
-    let tasks: string[] = []
-    try { tasks = await readdir(manifests) } catch { /* None. */ }
-    for (const task of tasks) {
-      let names: string[] = []
-      try { names = await readdir(join(manifests, task)) } catch { continue }
-      for (const name of names.filter((entry) => entry.endsWith('.json'))) {
-        const manifest = await read(join(manifests, task, name)) as { worktreePath?: unknown; trashPath?: unknown; deleting?: { path?: unknown } } | undefined
-        add(manifest?.worktreePath); add(manifest?.trashPath); add(manifest?.deleting?.path)
-      }
-    }
-  }
-  for (const kept of keptWorktrees()) add(kept.path)
-  return [...paths]
+export async function recordedWorktreePaths(list: Pick<WorktreeList, 'list'>): Promise<string[]> {
+  return (await list.list()).map((record) => record.path)
 }

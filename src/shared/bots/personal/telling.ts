@@ -6,6 +6,8 @@ export interface BotAttention {
   id: string
   seq: number
   tell: 'now' | 'soon'
+  /** What a notification of it says, when the message holds a password the bot's memory keeps: the words without it. */
+  words?: string
 }
 
 /** Optional, negotiated independently of the bot chat API. */

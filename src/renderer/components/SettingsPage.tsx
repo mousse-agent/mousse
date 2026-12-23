@@ -42,7 +42,6 @@ import { PillSettings } from './settings/PillSettings'
 import { ShortcutsSettings } from './settings/ShortcutsSettings'
 import { createIntegrationPlatformClient } from '../services/integrationPlatformClient'
 import { confirmNavigation } from '../services/navigationGuards'
-import { useStorageReviewPending } from '../lib/storageReview'
 import '../styles/settings.css'
 
 const SETTINGS_SECTIONS = [
@@ -355,7 +354,6 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     void confirmNavigation('navigate', 'integrations').then((allowed) => { if (allowed) arrive() })
   }
   const openResult = (result: SettingsSearchResult) => goToSection(result.section, result.anchor, result.filter)
-  const reviewPending = useStorageReviewPending()
   const searching = navQuery.trim() !== ''
   const results = useMemo(() => searchSettings(navQuery, SEARCH_PAGES, searchIndex()), [navQuery])
   const sectionOf = (id: SettingsSectionId) => SETTINGS_SECTIONS.find((section) => section.id === id)!
@@ -431,13 +429,11 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
               className={`settings-nav-item${active ? ' active' : ''}`}
               onClick={() => goToSection(section.id)}
               aria-current={active ? 'page' : undefined}
-              aria-label={section.id === 'storage' && reviewPending ? 'Storage, new cleanup rules to review' : undefined}
             >
               <span className="settings-nav-item-icon" data-hue={section.hue}>
                 <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
               </span>
               {section.label}
-              {section.id === 'storage' && reviewPending && <span className="settings-nav-dot" data-testid="storage-review-dot" aria-hidden="true" />}
             </button>
           </Fragment>
         )
@@ -481,7 +477,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
         {settingsNav}
 
         <div className="settings-content" key={activeSection} ref={contentRef}>
-          <SettingsPageTitle title={activeSectionLabel} />
+          {/* Devices draws its own title row: whose devices these are, and Add a device. */}
+          {activeSection !== 'connections' && <SettingsPageTitle title={activeSectionLabel} />}
           {anchorNote && (
             <p ref={noteRef} className="settings-page-note" role="status" tabIndex={-1}>
               {anchorNote.text}

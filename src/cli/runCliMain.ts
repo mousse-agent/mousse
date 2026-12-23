@@ -64,9 +64,6 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'workflow':
         await (await import('./commands/workflow')).runWorkflow(args)
         break
-      case 'browser':
-        await (await import('./commands/browser')).runBrowser(args)
-        break
       case 'automation':
         await (await import('./commands/automation')).runAutomation(args)
         break
@@ -117,12 +114,6 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
         }
         break
       }
-      case 'spaces':
-        await (await import('./commands/spaces')).runSpacesCommand(args)
-        break
-      case 'bots':
-        await (await import('./commands/bots')).runBotsCommand(args)
-        break
       case 'workspace':
       case 'publish':
       case 'undo':

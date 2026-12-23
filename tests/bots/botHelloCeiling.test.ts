@@ -10,7 +10,7 @@ import { platformNeutralDigest } from './platformNeutralDigest'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compileBotThread } from '../../src/mms/bots/grants/compile'
 import { botAllowedOf, botInstructions } from '../../src/mms/bots/instructions'
-import { listedTool } from '../../src/mms/run/mcp/MousseMcpServer'
+import { compactListedTools } from '../../src/mms/run/mcp/MousseMcpServer'
 import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { appToolRegistry, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
@@ -38,7 +38,9 @@ function hello(lane: 'chat' | 'run', catalogue: 'search' | 'use_tool') {
     }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
-  const listed = registry.listFor({ readOnly: false, botRole: 'activation', botTurnTools: new Set(compiled.permissions.appTools), botCatalogue: catalogue }).map(listedTool)
+  const tools = registry.listFor({ readOnly: false, botRole: 'activation', botTurnTools: new Set(compiled.permissions.appTools), botCatalogue: catalogue })
+  // Codex and Pi get the full listing; with no byte budget nothing is compacted.
+  const listed = compactListedTools(tools, Number.POSITIVE_INFINITY)
   const system = botInstructions({ name: 'Pip', description: 'Help me with my day, my threads and my projects.', filesFolder: 'C:/Users/me/.mousse/profiles/p/bots/files/bot-1', homeFolder: 'C:/Users/me', lane, allowed: botAllowedOf(EVERYTHING) })
   return { listed, system }
 }
@@ -46,8 +48,8 @@ function hello(lane: 'chat' | 'run', catalogue: 'search' | 'use_tool') {
 describe('a bot\'s hello', () => {
   // Pin the full, platform-neutral instructions and public tool declarations for each lane.
   it.each([
-    ['chat', '4598ac363b7cf9fbcf6623fc5666fb4dfbcb59c6b487427bdaa1a2695afd5636'],
-    ['run', '3178ae394597e40ab0b92592786bba8d62196693a10161a280ceb4a555249efa']
+    ['chat', 'e0174549c49a1411959bda864fdfc71ddd819c51cd56b98ebb8683faf2693c3e'],
+    ['run', '3e551f44e18fa0d1ba0c320a2ab3597dfb14adb38e2b6fb533cb937b84c2eb67']
   ] as const)('the full prompt for the %s lane on Codex and Pi matches its digest', (lane, digest) => {
     const { listed, system } = hello(lane, 'use_tool')
     expect(platformNeutralDigest([system, listed])).toBe(digest)

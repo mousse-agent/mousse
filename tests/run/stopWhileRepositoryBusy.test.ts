@@ -5,7 +5,7 @@
  * repository's lease, as a long or stuck operation of another thread would.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,8 +14,8 @@ import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, T
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { acquireRepositoryLease, type RepositoryLeaseHandle } from '../../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { ThreadActionService } from '../../src/mms/actions/ThreadActionService'
+import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from '../../src/mms/worktree/worktreeLayout'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -99,7 +99,7 @@ describe('Stop while the thread\'s repository is busy', () => {
     const holdRepository = async () => { held = await acquireRepositoryLease(resolveRepositoryIdentity(projectDir)) }
     const freeRepository = () => { held?.release(); held = undefined }
     const running = (threadId: string) => d.orch.getOrCreateSession(threadId).isTurnRunning()
-    const queue = (threadId: string) => readDurableQueue(d.store, threadId).filter((item) => item.state === 'pending')
+    const queue = (threadId: string) => d.engine.queue.list(threadId).filter((item) => item.state === 'pending')
     return { d, adapter, project, projectDir, thread, holdRepository, freeRepository, running, queue, home: home! }
   }
 
@@ -170,5 +170,32 @@ describe('Stop while the thread\'s repository is busy', () => {
     await waitFor(() => w.adapter.turns.some((turn) => turn.threadId === other.id), 'the other thread to start', 20_000)
     await w.d.orch.send('Try again', false, { threadId: thread.id, clientRequestId: 'again', awaitMode: 'ack' })
     await waitFor(() => w.adapter.turns.some((turn) => turn.threadId === thread.id), 'the stopped thread to start again', 20_000)
+  })
+
+  it('ends a turn stopped while the thread is told that the drive of its worktree is not connected', async () => {
+    const w = world()
+    const drive = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-stop-drive-')))
+    try {
+      const entry = await checkWorktreeFolder(join(drive, 'Worktrees'), w.home)
+      setWorktreeFolders(w.home, { worktreeFolder: entry, previousWorktreeFolders: [] })
+      await refreshWorktreeFolders()
+      const thread = w.thread('On the drive')
+      await w.d.orch.send('Hello', false, { threadId: thread.id })
+      expect(w.adapter.turns).toHaveLength(1)
+      renameSync(entry.path, `${entry.path}-away`)
+
+      let told = () => {}
+      const note = vi.spyOn(w.d.orch, 'noteThreadUpdate').mockImplementationOnce(() => new Promise((resolve) => { told = () => resolve(undefined as never) }))
+      const sent = w.d.orch.send('Again', false, { threadId: thread.id }).catch((error: { code?: string }) => error.code)
+      await waitFor(() => note.mock.calls.length > 0, 'the thread to be told')
+      await w.d.orch.stopThread(thread.id, 'user')
+      told()
+      await waitFor(() => !w.running(thread.id), 'the stopped turn to end while the drive is still away')
+      expect(await sent).toBe('thread_stopped')
+      expect(w.adapter.turns).toHaveLength(1)
+    } finally {
+      forgetWorktreeFolders(w.home)
+      rmSync(drive, { recursive: true, force: true })
+    }
   })
 })

@@ -3,6 +3,7 @@ import { access, lstat, readFile, stat } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { physicalPath } from './gitDirFiles'
 import { IN_PROGRESS_GIT_MARKERS, NOT_A_GIT_REPOSITORY } from './gitMarkers'
+import { branchOfHeadRef } from './repositoryFacts'
 import { runGitProcess } from './runGitProcess'
 import { repoProgramEnv, withoutRepoProgramsAsync } from './repoPrograms'
 
@@ -199,10 +200,9 @@ export async function folderBranch(folder: string, options: { requireRoot?: bool
   if (inside !== 'true' || (options.requireRoot && relative(await physicalPath(top.join('\n')), await physicalPath(folder)) !== '')) {
     return { repo: false, branch: null }
   }
-  const argv = await withoutRepoProgramsAsync(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
-  const ran = await runGitProcess(argv, { cwd: folder, env: repoProgramEnv() })
+  const ran = await runGitProcess(await withoutRepoProgramsAsync(folder, ['symbolic-ref', '--quiet', 'HEAD']), { cwd: folder, env: repoProgramEnv() })
   if (ran.error) throw ran.error
-  if (ran.status === 0) return { repo: true, branch: ran.stdout.trim() || null }
+  if (ran.status === 0) return { repo: true, branch: branchOfHeadRef(ran.stdout) ?? null }
   // Status 1: HEAD names a commit; which one is not asked (a second process).
   if (ran.status === 1) return { repo: true, branch: null, detachedAt: '' }
   if (NOT_A_GIT_REPOSITORY.test(ran.stderr)) return { repo: false, branch: null }

@@ -8,11 +8,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { productBuild } from './support/build'
 import { parseArgs } from '../src/cli/parseArgs'
 import { executeWorkflowCommand, prepareWorkflowCommand, workflowWaitExitCode } from '../src/cli/commands/workflow'
-import { publishOwnRuntimeRecord, removeOwnRuntimeRecord } from '../src/cli/mmsRuntime'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { LocalMmsClient, MmsProtocolServer } from '../src/mms/protocol'
-import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
+import { createWorkflowDefinitionsClient } from './fixtures/agent-platform/workflowDefinitionsClient'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../src/shared/workflowPlatform'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import type { WorkflowBundle, WorkflowNode } from '../src/shared/workflows'
@@ -47,15 +46,14 @@ function bundle(node?: WorkflowNode): WorkflowBundle {
 async function fixture() {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const root = newRoot(), homeDir = join(root, 'home')
-  const main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: true, headless: true, ownerKind: 'daemon' })
+  const main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, ownerKind: 'daemon' })
   const owner = main.getOwnerLease()!
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' }), bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
   await main.start()
   const server = new MmsProtocolServer({ mms: main, ownerToken: owner.owner.token })
   const endpoint = await server.start()
-  expect(owner.setEndpoint(endpoint)).toBe(true)
-  publishOwnRuntimeRecord(homeDir, { ownerToken: owner.owner.token, ownerKind: 'daemon' })
+  owner.setEndpoint(endpoint)
   const rpc = new LocalMmsClient({ homeDir, endpoint, ownerToken: owner.owner.token, clientType: 'cli', requestedCapabilities: ['profiles-v1', WORKFLOW_DEFINITIONS_CAPABILITY, WORKFLOW_RUN_CAPABILITY] })
   await rpc.connect(); await rpc.request('profiles.bind', { profile: alice.id })
   const workflows = createWorkflowDefinitionsClient(rpc)
@@ -67,7 +65,6 @@ async function fixture() {
     cli: (args: string[], profile = alice.id) => cli(['--home', homeDir, '--profile', profile, '--json', 'workflow', ...args]),
     close: async () => {
       await rpc.close(); await server.stop()
-      removeOwnRuntimeRecord(homeDir, owner.owner.token)
       await main.stop()
     } }
 }
@@ -186,7 +183,7 @@ describe('structured workflow CLI', () => {
       await f.rpc.request('queue.remove', { threadId: thread.id, itemId: remove.queueItem!.id })
       await expect(f.rpc.request('orchestrator.send', removedRequest)).rejects.toMatchObject({ code: 'invocation_cancelled' })
       await f.close()
-      fresh = await MousseMainService.create({ homeDir: f.homeDir, repoRoot: f.root, requireOwnership: true, headless: true, ownerKind: 'daemon' })
+      fresh = await MousseMainService.create({ homeDir: f.homeDir, repoRoot: f.root, headless: true, ownerKind: 'daemon' })
       await fresh.start()
       fresh.afterReady()
       const restored = await fresh.getProfileServices(f.alice.id)
@@ -195,7 +192,7 @@ describe('structured workflow CLI', () => {
         expect(runs).toHaveLength(1); expect(runs[0].state).toBe('succeeded')
         expect(runs[0].revisionId).toBe(published.head!.revisionId)
       }, { timeout: 8000 })
-      expect(restored.threads.loadMessageQueue(thread.id)).toEqual([])
+      expect(restored.runEngine.queue.list(thread.id)).toEqual([])
       expect(restored.threads.loadThreadData(thread.id).messages.filter((message) => message.workflowRun)).toHaveLength(1)
     } finally { await fresh?.stop(); await f.close() }
   }, 30_000)
@@ -233,9 +230,9 @@ describe('structured workflow CLI', () => {
       await vi.waitFor(() => expect(delayed).toHaveBeenCalledOnce())
       const queuedRequest = { threadId: thread.id, content: '/' + published.slug, requestId: randomUUID(), forceQueue: true }
       await f.rpc.request('orchestrator.send', queuedRequest)
-      expect(services.threads.loadMessageQueue(thread.id)).toHaveLength(1)
+      expect(services.runEngine.queue.list(thread.id)).toHaveLength(1)
       expect(await f.rpc.request('orchestrator.abort', { threadId: thread.id, clearQueue: true })).toMatchObject({ ok: true })
-      expect(services.threads.loadMessageQueue(thread.id)).toEqual([])
+      expect(services.runEngine.queue.list(thread.id)).toEqual([])
       await expect(f.rpc.request('orchestrator.send', queuedRequest)).rejects.toMatchObject({ code: 'invocation_cancelled' })
       release()
       expect(await pending).toMatchObject({ code: 'cancelled' })
@@ -260,11 +257,11 @@ describe('structured workflow CLI', () => {
       services.orchestrator.on('queue-drain-failed', (event) => failed.push(event))
       services.orchestrator.recoverAndDrainPendingQueues()
       await vi.waitFor(() => expect(failed.length).toBeGreaterThan(0))
-      expect(services.threads.loadMessageQueue(thread.id)).toHaveLength(1)
+      expect(services.runEngine.queue.list(thread.id)).toHaveLength(1)
       expect(services.threads.loadThreadData(thread.id).messages.filter((message) => message.workflowRun)).toEqual([])
       fault.mockRestore()
       services.orchestrator.recoverAndDrainPendingQueues()
-      await vi.waitFor(() => expect(services.threads.loadMessageQueue(thread.id)).toEqual([]))
+      await vi.waitFor(() => expect(services.runEngine.queue.list(thread.id)).toEqual([]))
       expect(await services.platform.workflowRuns.runtime.list({ profileId: f.alice.id })).toHaveLength(1)
       expect(services.threads.loadThreadData(thread.id).messages.filter((message) => message.workflowRun)).toHaveLength(1)
     } finally { await f.close() }

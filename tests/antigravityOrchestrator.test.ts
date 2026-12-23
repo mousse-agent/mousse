@@ -27,9 +27,19 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
     const chat = vi.spyOn(main.antigravity, 'chat').mockImplementation(async (input) => {
       inputs.push(input)
       if (inputs.length === 1) {
+        // The turn takes what is offered and reads it at once.
+        const read: string[] = []
+        const delivery = input.delivery!
+        const unregister = delivery.register({
+          offer: (batch) => {
+            read.push(batch.text)
+            input.onSteerRead?.()
+            delivery.consumed(batch.token)
+          }
+        })
         expect(main.orchestrator.steerActiveTurn('accepted guidance', input.threadId)).toBe(true)
-        expect(input.drainSteer?.()).toBe('accepted guidance')
-        input.onSteer?.('accepted guidance')
+        await vi.waitFor(() => expect(read).toEqual(['accepted guidance']))
+        unregister()
       }
       input.onText('ACP answer')
       return 'ACP answer'

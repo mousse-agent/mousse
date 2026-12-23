@@ -1,6 +1,6 @@
 import { BOT_TELLING_CAPABILITY, type BotTelling } from '../src/shared/bots/personal/telling'
 import { createConnection, type Socket } from 'net'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { FIRST_SEND_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolEvent
 import { MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS, MMS_PROTOCOL_MAX_COMPLETED_RESPONSE_BYTES, NON_REPLAYED_METHODS, keepsResponseForReplay } from '../src/mms/protocol/replayCache'
 import { ROUTED_METHODS } from '../src/shared/bridge/routed'
 import { parseEnvelope, asChatMode, asChatImages, asStringArray } from '../src/mms/protocol/validators'
-import { scriptTurns } from './net/bridge/hub/fixture'
+import { scriptTurns } from './run/scriptTurns'
 import { qualifyId } from '../src/shared/threadRef'
 
 /** Turns run on a scripted pi adapter that answers with `chatImpl` (or a short default reply). */
@@ -282,6 +282,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
         reject(new Error('timeout'))
       }, 10_000)
       let helloDone = false
+      let replayed = false
       socket.on('connect', () => {
         socket.write(
           encodeFrame({
@@ -313,8 +314,10 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
               ok: env.ok,
               code: env.error?.code
             })
-            if (out.length === 1) {
-              // Replay same id after completion — completed-response cache, no re-execute.
+            if (env.ok && !replayed) {
+              // Replay same id after completion — completed-response cache, no re-execute. The in-flight duplicate's
+              // answer may come before or after the first send's, which ends once its turn's saves are on disk.
+              replayed = true
               socket.write(
                 encodeFrame({
                   kind: 'req',
@@ -324,7 +327,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
                 })
               )
             }
-            if (out.length >= 2) {
+            // The first send, its in-flight duplicate and the replay are each answered once.
+            if (out.length >= 3) {
               clearTimeout(timer)
               socket.destroy()
               resolve(out)
@@ -667,29 +671,26 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     }
   }, 15_000)
 
-  it('start failure disposes orchestrator listeners and leaves endpoint free', async () => {
-    // Wire a spy by creating a server that fails listen (EADDRINUSE on same path).
+  it.skipIf(process.platform === 'win32')('a start that cannot listen leaves no listeners, and the next one serves', async () => {
+    await server.stop()
     const orch = mms.orchestrator
     const listenerCountBefore = orch.listenerCount('thread-message')
-
+    // A folder in the socket's place: it cannot be cleared away or listened on.
+    mkdirSync(endpoint)
     const bad = new MmsProtocolServer({ mms, ownerToken, version: 'fail' })
-    // First server already listening on endpoint — second must not unlink / must fail.
     await expect(bad.start()).rejects.toThrow()
-    // Listeners should not leak from failed start
     expect(orch.listenerCount('thread-message')).toBe(listenerCountBefore)
-    // Original server still works
-    const client = new LocalMmsClient({
-      homeDir: home,
-      ownerToken,
-      endpoint,
-      clientType: 'test'
-    })
+    // Stopping a server that never started is idempotent.
+    await bad.stop()
+    await bad.stop()
+
+    rmdirSync(endpoint)
+    server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
+    await server.start()
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
     await client.connect()
     await expect(client.request('health')).resolves.toMatchObject({ ok: true })
     await client.close()
-    // Failed server stop is idempotent
-    await bad.stop()
-    await bad.stop()
   })
 
   it('strict invalid payload rejection (mode/images/orderedIds/booleans)', async () => {
@@ -1108,6 +1109,24 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally { await Promise.all(clients.map(c => c.close())) }
   })
 
+  it('delivers voice.end live to subscribed windows and never replays it on subscribe', async () => {
+    const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    const received: string[] = []
+    try {
+      await gui.connect()
+      gui.onEvent((event) => received.push(event.type))
+      await gui.subscribe(0)
+      const services = await mms.getProfileServices(mms.profileId)
+      services.events.emit({ channel: 'protocol:event', data: { type: 'voice.end', data: { threadId: 't-voice' } } })
+      await gui.request('capabilities')
+      expect(received).toContain('voice.end')
+
+      received.length = 0
+      await gui.subscribe(0)
+      expect(received).not.toContain('voice.end')
+    } finally { await gui.close() }
+  })
+
   it('delivers an attributed local bot reply before the window has received a bot summary', async () => {
     const services = await mms.getProfileServices(mms.profileId)
     const source = { botId: 'receiving-bot', botMessageActivationId: 'act_notice' }
@@ -1299,7 +1318,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     expect(sendResult.queued || sendResult.message).toBeTruthy()
 
     const session = mms.orchestrator.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     await client.request('orchestrator.send', {
       threadId: thread.id,
       content: 'queued-msg',
@@ -1335,7 +1354,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     await client.connect()
     mockLlm(mms)
     const thread = mms.threads.createThread('Edit')
-    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController() }
     const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
     const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { source: 'gui' })
     const list = () => client.request<{ items: { id: string; content: string }[]; claimed: unknown[]; revision: string; open: boolean }>('queue.list', { threadId: thread.id })

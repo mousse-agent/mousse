@@ -33,6 +33,7 @@ describe('Groups local dispatch', () => {
     expect([...domains.methods()].sort()).toEqual([
       'groups.bots.approve',
       'groups.bots.list',
+      'groups.bots.look',
       'groups.bots.mentions',
       'groups.bots.pending',
       'groups.bots.prepare',

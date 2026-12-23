@@ -19,9 +19,7 @@ export interface ThreadAddresses {
   family?(callerThreadId: string): { members: FamilyMember[]; complete: boolean }
   /** The thread of the caller's subagent named by title, childThreadId or delegationId, as `task_status` reads it. */
   subagentOf?(callerThreadId: string, ref: string): string | undefined
-  /** Whether a thread here is the stand-in of a subagent that runs on another computer. */
-  runsElsewhere?(threadId: string): boolean
-  /** Whether a thread has work under way here: a run that is active, paused or queued. */
+  /** Whether a thread has work under way: a run here that is active, paused or queued (a task on another computer keeps one queued). */
   working?(threadId: string): boolean
 }
 
@@ -110,8 +108,7 @@ function skippedConflict(call: AddressedCall, named: ResolvedAddress): ToolOutco
  * A thread agent's note to one of its subagents named by `subagent` (title, childThreadId or delegationId), as
  * `threadId`. Work in that form is `continue_subagent` (a variant of `thread_send`); a note has no variant, so without
  * this the handler would find no thread. A retry under a key whose first call named the same words reaches the thread
- * that call recorded, even after a rename. A subagent on another computer is refused: a note to its stand-in here would
- * not reach its run there. A bot's subagents are its own work's, reached through its own tools.
+ * that call recorded, even after a rename. A bot's subagents are its own work's, reached through its own tools.
  */
 function subagentNote(call: AddressedCall, earlier: ResolvedAddress | undefined): { args: Record<string, unknown> } | { refused: ToolOutcome } | undefined {
   const { tool, args, addresses, callerThreadId } = call
@@ -123,15 +120,13 @@ function subagentNote(call: AddressedCall, earlier: ResolvedAddress | undefined)
   const threadId = recorded ?? (ref ? addresses.subagentOf(callerThreadId, ref) : undefined)
   if (!threadId)
     return { refused: refused('invalid_arguments', `subagent "${ref}" names none of your subagents. Name one by its title, childThreadId or delegationId (thread_list with scope "family" lists them), or give threadId.`) }
-  if (addresses.runsElsewhere?.(threadId))
-    return { refused: refused('unavailable', `Your subagent "${ref}" runs on another computer, where a note does not reach it. Send it the follow-up as work instead: subagent and content, without intent "note".`) }
   return { args: { ...rest, threadId } }
 }
 
 /**
  * The threads a send to several skips: the ones the caller can read that have no work under way here, since a message
- * would start a new turn on a subagent that finished. One on another computer has no runs here to tell, so it is sent
- * to; one the caller can't read is not looked at, so its row never says whether it is working.
+ * would start a new turn on a subagent that finished. One on another computer keeps its task's run waiting here until
+ * that computer ends it; one the caller can't read is not looked at, so its row never says whether it is working.
  */
 function idleTargets(call: AddressedCall, targets: AddressTarget[]): string[] {
   const { addresses, visible } = call
@@ -139,7 +134,7 @@ function idleTargets(call: AddressedCall, targets: AddressTarget[]): string[] {
   return targets
     .filter((target): target is ThreadTarget => target.kind === 'thread')
     .map((target) => target.threadId)
-    .filter((threadId) => (!visible || visible(threadId)) && !addresses.runsElsewhere?.(threadId) && !addresses.working!(threadId))
+    .filter((threadId) => (!visible || visible(threadId)) && !addresses.working!(threadId))
 }
 
 /**
@@ -210,7 +205,8 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     // A thread's agent: any of the owner's bots takes a message (thread_send's handler checks
     // the bot again before anything is sent); the bot that started the thread is told to use message_parent.
     if (tool === 'thread_send' && call.bots === 'own') return { args: { ...rest, bot: target.botId }, resolved }
-    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send the bot a message with thread_send.`) }
+    if (tool === 'thread_read' && call.bots === 'own') return { args: { ...rest, threadId: `bot:${target.botId}` }, resolved }
+    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send the bot a message with thread_send or read its chat with thread_read.`) }
     // A bot's turn that may not message bots (`botReachOf`): told so, never pointed at a tool it doesn't hold.
     if (tool === 'thread_send') return { refused: refused('unavailable', "You can't message your owner's other bots from here. Say in your report what you would have told them.") }
     return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots.`) }

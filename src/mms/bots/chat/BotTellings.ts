@@ -1,8 +1,8 @@
-import { actionNudgeId } from '../activation/questionFollowUps'
 import { randomUUID } from 'node:crypto'
 import type { BotAttention, BotTelling } from '../../../shared/bots/personal/telling'
 import type { BotStore, BotMessageRow } from '../store/BotStore'
 import type { BotChatProjection } from './projection'
+import { botNotificationBody } from '../../../shared/bots/personal/notification'
 import { TellingSounds, tellingOf } from './tellingPresentation'
 
 /** Durable rows, transient banner presentation. Restarts reset sound counters. */
@@ -72,7 +72,10 @@ export class BotTellings {
     const open: BotAttention[] = []
     for (const { id } of ids) {
       const row = this.store.message(String(id))
-      if (row && this.unread(row)) open.push({ id: row.id, seq: row.seq, tell: row.tell as 'now' | 'soon' })
+      if (!row || !this.unread(row)) continue
+      const message = this.chat.toMessage(row)
+      const told = this.chat.outsideChat(botId, message)
+      open.push({ id: row.id, seq: row.seq, tell: row.tell as 'now' | 'soon', ...(told === message ? {} : { words: botNotificationBody(told) }) })
     }
     return open
   }
@@ -82,10 +85,10 @@ export class BotTellings {
     if (!bot || bot.deletedAt || row.seq <= bot.readSeq) return false
     const live = this.store.message(row.id)
     if (!live) return false
-    const actionId = actionNudgeId(live.id)
-    if (actionId && this.store.get('SELECT status FROM bot_actions WHERE id = ?', actionId)?.status !== 'open') return false
     const message = this.chat.toMessage(live)
-    return (!message.action || message.action.status === 'open') && (!message.ask || message.ask.status === 'open') && (!message.question || message.question.status === 'open')
+    // A reply that asks several questions still needs the owner while any of them is open.
+    const questions = message.questions ?? (message.question ? [message.question] : [])
+    return (!message.action || message.action.status === 'open') && (!message.ask || message.ask.status === 'open') && (!questions.length || questions.some((question) => question.status === 'open'))
   }
   release(now: number): void {
     // Later rows expire after a day, even when no window is attached.
@@ -135,7 +138,9 @@ export class BotTellings {
       const rows = rest.filter(r => r.botId === bot || r.tell === 'later' && !this.store.message(r.id)?.toldAt && (this.retryAt.get(r.botId) ?? 0) <= now)
       const previous = this.fold
       if (!this.attempt(rows, now, () => {
-        const base = previous && previous.until >= now ? previous : { id: `bt_${randomUUID()}`, until: now + 120_000, rows: [] }
+        // Updates that come while the owner is away join one notification: the open one takes them while any of its
+        // updates is still unread, however long that is (docs/plans/bot-one-person.md, "The bot notices you").
+        const base = previous && (previous.until >= now || previous.rows.some((r) => this.unread(r))) ? previous : { id: `bt_${randomUUID()}`, until: now + 120_000, rows: [] }
         this.fold = { ...base, rows: [...base.rows.filter(r => this.unread(r) && !this.isQuiet(r.botId) && (this.retryAt.get(r.botId) ?? 0) <= now), ...rows] }
         const sound = this.sounds.soundFor([bot], now)
         this.announce(this.fold.rows, sound, this.fold.id)
@@ -157,7 +162,7 @@ export class BotTellings {
     const items = rows.map(row => {
       const action = this.chat.isActionMessage(row)
       const heading = () => {
-        const message = this.chat.toMessage(row)
+        const message = this.chat.outsideChat(row.botId, this.chat.toMessage(row))
         return { message, asks: Boolean(action || message.action || message.ask || message.question) }
       }
       return { botId: row.botId, name: this.name(row.botId), messageId: row.id, seq: row.seq, tell: row.tell!, heading,

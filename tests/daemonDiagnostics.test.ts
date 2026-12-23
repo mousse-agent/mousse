@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError } from '../src/cli/daemonDiagnostics'
+import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, daemonStopCauseOf, installDaemonDiagnostics, isStorageFullError } from '../src/cli/daemonDiagnostics'
 import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { RunStoreError } from '../src/mms/run/db/RunStoreError'
 import { normalizeAppError } from '../src/shared/errors'
@@ -84,6 +84,20 @@ describe('process failure handlers', () => {
     await vi.waitFor(() => expect(deps.exit).toHaveBeenCalledWith(1))
     expect(deps.shutdown).toHaveBeenCalledWith(reason, 1)
     expect(isStorageFullError(error)).toBe(reason === 'storage_full')
+  })
+
+  // What the next boot carries on depends on why the daemon went down (SPEC §12.9): nothing after a person quit Mousse.
+  it.each([
+    ['gui-quit', 'quit', 'the tray\'s Quit'],
+    ['service-stop', 'quit', '`mousse service stop`'],
+    ['update', 'update', 'the app installing an update'],
+    ['self-update', 'update', 'mousse installing its own update'],
+    ['stop-request', 'requested', 'a stop request that names no reason (an unresponsive service replaced)'],
+    ['SIGTERM', 'requested', 'a signal (a system restart)'],
+    ['electron-before-quit', 'requested', 'the OS ending the Electron service'],
+    ['uncaughtException', 'crash', 'an uncaught failure']
+  ])('a shutdown for %s is recorded as %s (%s)', (reason, cause) => {
+    expect(daemonStopCauseOf(reason)).toBe(cause)
   })
 
   // One thread's gate left empty by a full disk (#3078): the service restarted every 15 to 60 s, meeting it again each time.

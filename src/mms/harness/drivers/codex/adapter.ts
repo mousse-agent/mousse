@@ -131,21 +131,13 @@ export function codexProviderError(error: CodexTurnFailure): AppError | undefine
 }
 
 /**
- * `steer: 'native'`: `turn/steer` adds the text to the running turn. Checked live against
- * codex-cli 0.162: a steer sent while a shell command ran returned the running turn's id, the
- * command finished normally (exit 0), and the same turn went on to answer with the steer applied.
- * Nothing is cancelled, so reconciler rule 4 may deliver delegation notices into a live run.
- * A person's message is not left to wait for the reply: the service cuts the server turn and starts
- * the next one with it (`drainSteerEntry`'s `cut`). While a command, MCP call or web search runs it
- * waits instead (the hold, docs/design/steer-and-interruptions.md §2.5): Codex reports a tool only
- * when it starts, so the steer also waits out the release window after the last result.
+ * `native` both ways: `turn/steer` adds the text to the running turn (with a `clientUserMessageId`, which the
+ * `userMessage` item it becomes echoes once the turn reads it). Codex cuts the text it is writing for it and waits for a
+ * running command by itself; nothing is cancelled, so reconciler rule 4 may deliver delegation notices into a live run.
  */
 export const CODEX_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'native',
-  steerBoundary: 'start',
-  // Spike S4 (codex app-server 0.167.0): at most 65.7 ms from a result to the next start of the same response,
-  // over 216 pairs; 2 × 65.7 + 100.
-  steerSettleMs: 232,
+  humanSteerMode: 'native',
+  agentNoticeDelivery: 'native_background',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',
@@ -251,6 +243,7 @@ export class CodexAdapter implements ProviderAdapter {
       cwd,
       model: input.model,
       prompt: input.prompt,
+      ...(input.unwritten ? { unwritten: true as const } : {}),
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
@@ -261,28 +254,19 @@ export class CodexAdapter implements ProviderAdapter {
       mcp: host.bridge?.mcp ?? null,
       developerInstructions: host.bridge?.sessionInstructions || undefined,
       ...(host.bridge?.permission?.approvals === 'never' ? { approvals: 'never' as const } : {}),
-      drainSteer: () => ctl.drainSteer(),
       // An attempt that failed or was stopped still spent what it used: one retried after a context overflow included.
       onUnreturnedUsage: (used) => sink.usage(sinkUsage(used)),
-      ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts) => ctl.drainSteerEntry!(opts) } : {}),
       ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-      // The hold (docs/design/steer-and-interruptions.md §2.5): offered only for a turn on it.
-      ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-      ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-      ...(ctl.steerNote ? { steerNote: (token: string) => ctl.steerNote!(token) } : {}),
-      onBoundary: () => sink.boundary?.(),
-      onProviderTurn: () => sink.providerTurn?.(),
+      // Queued messages: `turn/steer` into the open turn, or the next `turn/start`.
+      delivery: ctl.delivery,
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-      steerTaken: (token) => ctl.steerTaken?.(token),
-      returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-      // Called once Codex has the text: its `turn/steer` was answered, or, for a cut, the server accepted the turn
-      // that carries it, so the reply row splits where the interrupt landed.
-      onSteer: (text, token) => {
+      // Called once Codex read a batch (its `userMessage` item started, or the `turn/start` carrying it was accepted),
+      // so the reply row splits there.
+      onSteerRead: () => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
         streams.text.break()
-        sink.steerAccepted(text, token)
       },
       onText: (text) => {
         progress()

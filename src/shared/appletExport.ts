@@ -1,10 +1,15 @@
 import { appletDocument } from './appletDocument'
 import type { AppletAppearance } from './appletAppearance'
+import { withPicturesInside } from './appletPictures'
 import { validateAppletSubmission, type AppletSubmission } from './applets'
 
-/** Export is explicitly executable, offline HTML; generated source is confined to its own sandbox. */
-export function exportAppletHtml(source: AppletSubmission, appearance?: AppletAppearance): string {
-  const safe = validateAppletSubmission(source)
+/**
+ * Export is explicitly executable, offline HTML; generated source is confined to its own sandbox. `picture` gives a
+ * picture from the web that the applet shows as a `data:` URL, which the file then holds: it asks the web for nothing.
+ */
+export function exportAppletHtml(source: AppletSubmission, appearance?: AppletAppearance, picture?: (address: string) => string | undefined): string {
+  const checked = validateAppletSubmission(source)
+  const safe = picture ? withPicturesInside(checked, picture) : checked
   const payload = JSON.stringify(appletDocument(safe, undefined, appearance))
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')

@@ -1,19 +1,25 @@
 import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { FolderPlus, Laptop, Monitor, Search, Star, X } from '../lib/icons'
+import { createPortal } from 'react-dom'
+import { FolderPlus, Laptop, Monitor, RefreshCw, Search, Star, X } from '../lib/icons'
 import { useCommandOverlay } from '../commands/commandRegistry'
+import { useDialogExit, type DialogExit } from '../hooks/useDialogExit'
 import { useAppStore } from '../stores/appStore'
 import { useComputers, UNKNOWN_COMPUTER_NAME } from '../lib/computers'
+import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
 import { groupProjects } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { projectInitials } from '../lib/projectInitials'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { lastUsedBy } from '../lib/threadFilter'
+import { modalBackdrop } from '../lib/modalBackdrop'
 import { runWithToast } from '../lib/actionToast'
 import { createAndSelectNoProjectThread, createAndSelectProjectThread } from '../lib/threadActions'
 import { botDayLabel } from './bots/messageGroups'
 import { ProjectIcon } from './ProjectIcon'
+import { unreadComputers } from './sideCard/deviceMenu'
 import { Select, type SelectOption } from './ui/Select'
+import { Spinner } from './ui/Spinner'
 import { gridMove, initialIndex, pickerSections, shortPath, type GridDirection, type PickerCard } from './newThreadPickerLogic'
 import './newThreadPicker.css'
 
@@ -25,21 +31,31 @@ const THIS_COMPUTER = 'self'
 const ARROWS: Record<string, GridDirection> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
 
 /**
- * The title bar's New thread: a grid of the projects of every computer, starred ones first, then by last use. Enter or a
- * click starts a thread in the highlighted project; the project last picked starts highlighted, so ✎ then Enter is the
- * old one-step new thread. A star is the project's pin, the same one the sidebar shows.
+ * The title bar's New thread: a grid of the projects of every computer, one card each, starred ones first, then by last use. Enter or a
+ * click starts a thread in the highlighted project; the project last picked starts highlighted, on the computer it was
+ * picked on, so ✎ then Enter is the old one-step new thread. A star is the project's pin, the same one the sidebar shows.
  */
 export function NewThreadPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   useCommandOverlay('palette', open)
-  return open ? <PickerDialog onClose={onClose} /> : null
+  const { mounted, closing, session, onAnimationEnd } = useDialogExit(open)
+  // Outside the title bar, whose drag area, user-select and theme rules are not the picker's.
+  return mounted
+    ? createPortal(<PickerDialog key={session} closing={closing} onAnimationEnd={onAnimationEnd} onClose={onClose} />, document.body)
+    : null
 }
 
-function PickerDialog({ onClose }: { onClose: () => void }) {
+/** `closing`: fading out after the picker closed; it takes no input and its cards stay as they were. */
+function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'closing' | 'onAnimationEnd'> & { onClose: () => void }) {
   const projects = useAppStore((state) => state.projects)
-  const threads = useAppStore((state) => state.threads)
+  const liveThreads = useAppStore((state) => state.threads)
+  // The thread a pick starts makes its project the last used: held still, or the cards would move during the fade.
+  const [threads, setThreads] = useState(liveThreads)
+  if (!closing && threads !== liveThreads) setThreads(liveThreads)
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
   const projectColors = useThreadProjectColors()
-  const { byNode } = useComputers(projects.some((project) => project.node))
+  const { byNode, devices } = useComputers()
+  const lists = useComputerProjects()
+  const unread = useMemo(() => unreadComputers(devices, lists), [devices, lists])
   const [query, setQuery] = useState('')
   const [computer, setComputer] = useState(ALL_COMPUTERS)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -47,31 +63,32 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
 
   const lastUsed = useMemo(() => lastUsedBy(threads, (thread) => thread.projectId), [threads])
   const computerName = (node: string) => byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
-  const shown = useMemo(
-    () => projects.filter((project) => computer === ALL_COMPUTERS || (computer === THIS_COMPUTER ? !project.node : project.node === computer)),
-    [projects, computer]
+  const { groups, groupOf } = useMemo(() => groupProjects(projects), [projects])
+  // As it was when the picker opened: starting a thread changes it, and the cards hold still during the fade.
+  const [remembered] = useState(() => useAppStore.getState().lastNewThreadProjectId ?? undefined)
+  const sections = useMemo(
+    () => pickerSections(groups, threads, lastUsed, computerName, query,
+      (project) => computer === ALL_COMPUTERS || (computer === THIS_COMPUTER ? !project.node : project.node === computer), remembered),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- computerName reads byNode
+    [groups, threads, lastUsed, byNode, query, computer, remembered]
   )
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- computerName reads byNode
-  const sections = useMemo(() => pickerSections(shown, lastUsed, computerName, query), [shown, lastUsed, byNode, query])
   const cards = useMemo(() => [...sections.starred, ...sections.recent], [sections])
 
   // The highlight follows a project, not a place, so starring one keeps it highlighted as it moves up.
   const [activeId, setActiveId] = useState<string | null>(() => {
-    const first = pickerSections(projects, lastUsed, computerName, '')
+    const first = pickerSections(groups, threads, lastUsed, computerName, '')
     const all = [...first.starred, ...first.recent]
-    return all[initialIndex(all, useAppStore.getState().lastNewThreadProjectId)]?.project.id ?? null
+    return all[initialIndex(all, groupOf.get(remembered ?? ''))]?.id ?? null
   })
-  const found = cards.findIndex((card) => card.project.id === activeId)
+  const found = cards.findIndex((card) => card.id === activeId)
   const active = found >= 0 ? found : 0
   const activeCard = cards[active]
 
   // The hue of each project's group, as the Threads tab colours its rows; none with project colours off.
   const hueOf = useMemo(() => {
     if (projectColors === 'off') return new Map<string, number>()
-    const { groups, groupOf } = groupProjects(projects)
-    const byGroup = projectHues(groups.map((group) => ({ id: group.id, createdAt: group.project.createdAt })))
-    return new Map(projects.map((project) => [project.id, byGroup.get(groupOf.get(project.id) ?? project.id) ?? 0]))
-  }, [projects, projectColors])
+    return projectHues(groups.map((group) => ({ id: group.id, createdAt: group.project.createdAt })))
+  }, [groups, projectColors])
 
   // The computer menu shows only when projects are on more than one computer.
   const computerOptions = useMemo((): SelectOption[] => {
@@ -89,7 +106,7 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   }, [])
 
   useEffect(() => {
-    if (activeCard) document.getElementById(`${listId}-${activeCard.project.id}`)?.scrollIntoView?.({ block: 'nearest' })
+    if (activeCard) document.getElementById(`${listId}-${activeCard.id}`)?.scrollIntoView?.({ block: 'nearest' })
   }, [activeCard, listId])
 
   const start = (card: PickerCard) => {
@@ -100,7 +117,7 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
 
   const toggleStar = (card: PickerCard) => {
     const pinned = !card.starred
-    void runWithToast(pinned ? 'star the project' : 'unstar the project', () => window.mousse.projects.pin(card.project.id, pinned), { retry: true })
+    void runWithToast(pinned ? 'star the project' : 'unstar the project', () => window.mousse.projects.pin(card.main.id, pinned), { retry: true })
   }
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
@@ -118,7 +135,7 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
     if (direction && !((direction === 'left' || direction === 'right') && query)) {
       event.preventDefault()
       const next = cards[gridMove([sections.starred.length, sections.recent.length], active, direction, COLUMNS)]
-      if (next) setActiveId(next.project.id)
+      if (next) setActiveId(next.id)
     } else if (event.key === 'Enter' && activeCard) {
       event.preventDefault()
       start(activeCard)
@@ -129,20 +146,20 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   }
 
   const renderCard = (card: PickerCard) => {
-    const { project } = card
+    const { project, main } = card
     const isActive = card === activeCard
-    const hue = hueOf.get(project.id)
+    const hue = hueOf.get(card.id)
     const when = card.unavailable ?? (card.lastUsed ? botDayLabel(card.lastUsed) : '')
     const ComputerIcon = project.node ? Monitor : Laptop
     return (
       <div
-        key={project.id}
+        key={card.id}
         className={`new-thread-picker-card${isActive ? ' active' : ''}${card.unavailable ? ' unavailable' : ''}`}
-        onMouseMove={() => { if (!isActive) setActiveId(project.id) }}
+        onMouseMove={() => { if (!isActive) setActiveId(card.id) }}
       >
         <button
           type="button"
-          id={`${listId}-${project.id}`}
+          id={`${listId}-${card.id}`}
           className="new-thread-picker-card-main"
           role="option"
           aria-selected={isActive}
@@ -151,10 +168,10 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
           onClick={() => start(card)}
         >
           <span className="new-thread-picker-mark" style={hue ? { color: projectHueColor(hue) } : undefined} aria-hidden="true">
-            <ProjectIcon project={project} size={18} fallback={projectInitials(project.name)} />
+            <ProjectIcon project={main} size={18} fallback={projectInitials(main.name)} />
           </span>
           <span className="new-thread-picker-text">
-            <span className="new-thread-picker-name">{project.name}</span>
+            <span className="new-thread-picker-name">{main.name}</span>
             <span className="new-thread-picker-meta">
               <ComputerIcon size={12} strokeWidth={2} aria-hidden="true" />
               <span className="new-thread-picker-computer">{card.computer}</span>
@@ -166,7 +183,7 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
         <button
           type="button"
           className={`new-thread-picker-star${card.starred ? ' active' : ''}`}
-          aria-label={card.starred ? `Unstar ${project.name}` : `Star ${project.name}`}
+          aria-label={card.starred ? `Unstar ${main.name}` : `Star ${main.name}`}
           aria-pressed={card.starred}
           title={card.starred ? 'Unstar' : 'Star · also pins it in the sidebar'}
           tabIndex={-1}
@@ -189,10 +206,17 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   const mod = platform === 'darwin' ? '⌘' : 'Ctrl+'
 
   return (
-    <div ref={coverMotion} className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay" onClick={onClose} role="presentation">
+    <div
+      ref={coverMotion}
+      className={`ui-modal-overlay thread-search-overlay new-thread-picker-overlay${closing ? ' is-closing' : ''}`}
+      inert={closing}
+      onAnimationEnd={onAnimationEnd}
+      {...modalBackdrop}
+      role="presentation"
+    >
       <div
         className="ui-modal-surface thread-search-dialog new-thread-picker"
-        onClick={(event) => event.stopPropagation()}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
         role="dialog"
         aria-modal="true"
@@ -209,7 +233,7 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
             aria-expanded="true"
             aria-controls={listId}
             aria-autocomplete="list"
-            aria-activedescendant={activeCard ? `${listId}-${activeCard.project.id}` : undefined}
+            aria-activedescendant={activeCard ? `${listId}-${activeCard.id}` : undefined}
             onChange={(event) => setQuery(event.target.value)}
           />
           {computerOptions.length > 0 && (
@@ -233,6 +257,22 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
           {section('Starred', sections.starred)}
           {section(sections.starred.length > 0 ? 'Recent' : 'Projects', sections.recent)}
         </div>
+
+        {unread.length > 0 && (
+          <div className="new-thread-picker-unread" role="group" aria-label="Computers whose projects are not listed">
+            {unread.map((entry) => (
+              <span key={entry.node} className="new-thread-picker-unread-row">
+                {entry.loading ? <Spinner size={12} /> : <Monitor size={12} strokeWidth={2} aria-hidden="true" />}
+                {entry.text}
+                {entry.retry && (
+                  <button type="button" className="new-thread-picker-retry" title="Read again" aria-label={`Read again: ${entry.text}`} onClick={() => void retryComputerProjects(entry.node)}>
+                    <RefreshCw size={12} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
 
         <div className="thread-search-footer new-thread-picker-footer">
           <button

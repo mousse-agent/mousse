@@ -137,17 +137,6 @@ export function agentWorkflowCurrentPhase(phases: readonly AgentWorkflowPhaseVie
   return (running ?? [...phases].reverse().find((phase) => phase.state !== 'waiting'))?.name
 }
 
-/** "3 running · 24 done · 1 failed": the closed pill's and the card's count line; `running: false` leaves the running count out. */
-export function agentWorkflowCountLine(counts: AgentWorkflowCounts, options: { running?: boolean } = {}): string {
-  const parts = [
-    options.running !== false ? `${counts.running} running` : '',
-    `${counts.done} done`,
-    counts.failed ? `${counts.failed} failed` : '',
-    counts.stopped ? `${counts.stopped} stopped` : ''
-  ].filter(Boolean)
-  return parts.join(' · ')
-}
-
 /** One agent's log, as the window reads it (`window.mousse.agentWorkflows.agentLog`) for the agent's page. */
 export interface AgentWorkflowAgentLog {
   /** The task the script computed for the agent, without the runtime's frame around it. */
@@ -156,6 +145,12 @@ export interface AgentWorkflowAgentLog {
   report: string | null
   /** A root row standing for the agent first, then each call it made under it, in order. */
   rows: import('./types').ChatMessage[]
+  /**
+   * What the agent wrote between its calls (its notes on the way, and its last words), in order. `after` is the id of
+   * the row of the call it followed, null before its first call; `last` marks what it wrote after its last call once it
+   * ended (its report).
+   */
+  notes?: Array<{ text: string; at: string; after: string | null; last?: true }>
   /** Its last call has no result yet. */
   open: boolean
   /** The model it ran on, when the log says. */

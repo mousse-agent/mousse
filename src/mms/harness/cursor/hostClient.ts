@@ -120,7 +120,7 @@ export function spawnCursorHost(env: InstanceEnv, script: string, extra: NodeJS.
     onExit: (listener) => void exitListeners.push(listener),
     kill: () => {
       child.stdin.end()
-      killTree(child)
+      void killTree(child)
     }
   }
 }

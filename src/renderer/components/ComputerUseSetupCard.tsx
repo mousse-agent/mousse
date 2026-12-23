@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   isComputerUseRequestCall,
   parseComputerUseOutcome,
@@ -32,12 +32,17 @@ interface Props {
   remoteHostName?: string
   /** The thread's transcript, read only for another computer's thread. */
   messages?: readonly ChatMessage[]
+  /**
+   * Draws the card somewhere else (a bot chat's needs-you slot): given the card, or null while there is none, and drawn
+   * in its place.
+   */
+  wrap?: (card: ReactNode) => ReactNode
 }
 
-export function ComputerUseSetupCard({ threadId, remoteNode, remoteHostName, messages }: Props) {
+export function ComputerUseSetupCard({ threadId, remoteNode, remoteHostName, messages, wrap }: Props) {
   if (!threadId) return null
   if (isQualifiedId(threadId) || remoteNode) return <RemoteComputerUseLine messages={messages} hostName={remoteHostName} />
-  return <LocalComputerUseCard threadId={threadId} />
+  return <LocalComputerUseCard threadId={threadId} {...(wrap ? { wrap } : {})} />
 }
 
 /** What `computerUse.*` the card calls, through the window's platform transport (never routed to another computer). */
@@ -125,7 +130,7 @@ export function setupCardView(status: ComputerUseStatus | null, actionError: str
   return { kind: 'install', enable: !status.enabled }
 }
 
-function LocalComputerUseCard({ threadId }: { threadId: string }) {
+function LocalComputerUseCard({ threadId, wrap }: { threadId: string; wrap?: (card: ReactNode) => ReactNode }) {
   const client = useSetupClient()
   const { request, status, setStatus, setRequest } = useSetupRequest(threadId, client)
   const [busy, setBusy] = useState(false)
@@ -138,6 +143,10 @@ function LocalComputerUseCard({ threadId }: { threadId: string }) {
     setDone(false)
   }, [threadId])
 
+  const card = cardOf()
+  return wrap ? wrap(card) : card
+
+  function cardOf(): ReactNode {
   if (!client) return null
   if (done) {
     return (
@@ -217,6 +226,7 @@ function LocalComputerUseCard({ threadId }: { threadId: string }) {
       </div>
     </div>
   )
+  }
 }
 
 /**

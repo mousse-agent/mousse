@@ -9,7 +9,7 @@ import { LocalMmsClient, MmsProtocolServer } from '../src/mms/protocol'
 import { AGENT_DEFINITION_CAPABILITY } from '../src/shared/agentPlatform'
 import { defaultAgentSettings } from '../src/shared/agents/defaults'
 import type { AgentModelRef } from '../src/shared/agents/types'
-import { createAgentDefinitionsClient } from '../src/renderer/services/agentDefinitionsClient'
+import { createAgentDefinitionsClient } from './fixtures/agent-platform/agentDefinitionsClient'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from './fixtures/agent-platform/exactDefinitionRuntime'
 
@@ -31,7 +31,7 @@ async function fixture(outputs: AssistantMessage[]) {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const root = mkdtempSync(join(tmpdir(), 'mousse-agent-production-')); roots.push(root)
   const homeDir = join(root, 'home')
-  const main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true })
+  const main = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })

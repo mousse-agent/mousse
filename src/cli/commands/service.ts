@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { join } from 'path'
 import { cliEntryScript, resolveCliPathForInstall } from '../cliLaunch'
-import { MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
+import { launchdJobUsesShim, MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
@@ -14,30 +14,28 @@ import {
 } from '../serviceLocator'
 import { installServiceEntry } from '../serviceInstall'
 import {
-  canonicalizeHome,
   DAEMON_OWNER_TOKEN_ENV,
-  pollUntilRuntimeReady,
-  publishOwnRuntimeRecord,
+  OWNER_BUSY_EXIT_CODE,
+  pollUntilServiceReady,
   readStopRequest,
-  removeOwnRuntimeRecord,
   removeStaleStopRequests,
-  resolveRuntimeStatus,
-  RuntimeOwnershipError,
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_START_TIMEOUT_MS,
   SERVICE_STOP_TIMEOUT_MS
 } from '../mmsRuntime'
 import {
+  canonicalizeHome,
   createOwnerToken,
   formatOwnerBusyMessage,
   MmsOwnerBusyError,
-  resolveOwnerStatus
+  readyService,
+  runningService
 } from '../../mms/ownership/MmsOwnerLease'
-import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause, STARTUP_FAILED_SHUTDOWN_REASON, STORAGE_FULL_SHUTDOWN_REASON } from '../daemonDiagnostics'
+import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause, type DaemonStopCause, STARTUP_FAILED_SHUTDOWN_REASON, STORAGE_FULL_SHUTDOWN_REASON } from '../daemonDiagnostics'
 import { capDaemonStartupOutput } from '../startupLog'
 import { installElectronDaemonQuit } from '../electronDaemonLifetime'
 import { resolveDaemonHostInvocation } from '../daemonHost'
-import { dropForeignAppImageMounts } from '../appImageMounts'
+import { dropForeignAppImageMounts, forgetForeignAppImage } from '../appImageMounts'
 import { MmsProtocolServer } from '../../mms/protocol'
 import { prepareMemoryMonitor } from '../../mms/diagnostics/startMemoryMonitor'
 import { remoteUpdatesFor } from '../../mms/updates/remoteUpdates'
@@ -97,14 +95,14 @@ export async function runService(args: ParsedArgs): Promise<void> {
 export interface DaemonForegroundOptions {
   homeDir: string
   /** Test inject: fail after protocol server construction / start. */
-  failAfter?: 'protocol-start' | 'set-endpoint' | 'runtime-publish'
+  failAfter?: 'protocol-start' | 'set-endpoint'
   /** When true, do not register SIGINT/SIGTERM (tests). */
   skipSignals?: boolean
   /** Test inject: aborting it stops the daemon like a signal would. */
   stopSignal?: AbortSignal
   /**
    * The owner token to take the home with, chosen by whoever started the daemon so it can send a
-   * stop before the lease exists. A new one when unset.
+   * stop before it holds the home. A new one when unset.
    */
   ownerToken?: string
   /** Test inject: overrides the drain's retry delay and stuck deadline (see `DaemonLifecycleState.drainWait`). */
@@ -124,7 +122,6 @@ export interface DaemonForegroundOptions {
 export async function runDaemonForeground(opts: DaemonForegroundOptions): Promise<DaemonLifecycleState> {
   await resumeGitSpawnWorkers()
   const homeDir = canonicalizeHome(opts.homeDir)
-  const startedAt = new Date().toISOString()
   const startedAtMs = performance.now()
   // Each step until ready is timed and logged at ready (`[info:startup]`), so a slow start shows where its time went.
   startupTimingBegin()
@@ -139,9 +136,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     homeDir,
     mms: null,
     protocolServer: null,
-    // Known from the start, so a stop request is read before the owner lease exists.
+    // Known from the start, so a stop request is read before this daemon holds the home.
     ownerToken: opts.ownerToken ?? createOwnerToken(),
-    runtimeWritten: false,
     pollStop: null,
     shuttingDown: false,
     ...(opts.drainWait ? { drainWait: opts.drainWait } : {})
@@ -158,7 +154,7 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
   /** The reason of the first shutdown request, kept until the service exists to record it on. */
   let stopReason: string | undefined
   /** The service once created, before it is on `state` (while it starts). */
-  let building: { noteStopCause(cause: 'requested' | 'crash' | 'storage_full'): void } | null = null
+  let building: { noteStopCause(cause: DaemonStopCause): void } | null = null
   const shutdown = async (reason: string, exitCode = 0): Promise<void> => {
     memoryMonitor?.stop()
     memoryMonitor = null
@@ -213,8 +209,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
   // sent while startup still runs is not left waiting for readiness.
   const checkStopRequest = (): void => {
     if (state.shuttingDown) return
-    if (!readStopRequest(homeDir, ownerToken)) return
-    void shutdown('stop-request')
+    const request = readStopRequest(homeDir, ownerToken)
+    if (!request) return
+    // Why it was asked for decides what the next boot carries on: nothing after a person quit Mousse.
+    void shutdown(request.reason ?? 'stop-request')
   }
 
   // A stop that arrives while startup is still running: stop what startup has
@@ -267,15 +265,14 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     }
     if (await stoppedDuringStartup()) return state
     if (opened.mms.getOwnerLease()?.owner.token !== ownerToken) {
-      throw new Error('Daemon started without owner lease')
+      throw new Error('Daemon started without holding the home')
     }
     // This daemon holds the home now: stop requests left by daemons long gone would only be read on every poll.
     removeStaleStopRequests(homeDir, ownerToken)
 
-    // Protocol server after MMS start; publish endpoint on owner then readiness.
+    // The protocol server starts last: once its endpoint is on the owner record, the service is ready.
     const protocolServer = new MmsProtocolServer({
       mms: opened.mms,
-      commandRouter: opened.mms.browserCommandRouter,
       ownerToken,
       version: tryReadPackageVersion()
     })
@@ -307,34 +304,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (opts.failAfter === 'protocol-start') {
       throw new Error('Injected protocol-start failure')
     }
-    const lease = opened.mms.getOwnerLease()
-    if (!lease?.setEndpoint(endpoint) || opts.failAfter === 'set-endpoint') {
-      throw new Error(
-        opts.failAfter === 'set-endpoint'
-          ? 'Injected set-endpoint failure'
-          : 'Failed to publish protocol endpoint on owner lease'
-      )
-    }
-
-    try {
-      if (opts.failAfter === 'runtime-publish') {
-        throw new RuntimeOwnershipError('Injected runtime-publish failure')
-      }
-      publishOwnRuntimeRecord(homeDir, {
-        ownerToken,
-        startedAt,
-        version: tryReadPackageVersion(),
-        ownerKind: 'daemon'
-      })
-      state.runtimeWritten = true
-    } catch (err) {
-      if (err instanceof RuntimeOwnershipError) {
-        log(err.message)
-        await shutdown('runtime-publish-failed', 1)
-        return state
-      }
-      throw err
-    }
+    if (opts.failAfter === 'set-endpoint') throw new Error('Injected set-endpoint failure')
+    opened.mms.getOwnerLease()!.setEndpoint(endpoint)
 
     const startupMs = performance.now() - startedAtMs
     log(
@@ -359,9 +330,11 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     return state
   } catch (err) {
     if (err instanceof MmsOwnerBusyError) {
-      log(formatOwnerBusyMessage(err.owner, err.heldUnreadable))
-      // No MMS created, or create threw before assignment — still cleanup if any.
-      await shutdown('owner-busy', 1)
+      log(err.message)
+      // launchd starts the service again after any exit but 0 (`KeepAlive.SuccessfulExit = false`): never while another
+      // service runs the home.
+      const exitCode = process.env.XPC_SERVICE_NAME === MACOS_LABEL ? 0 : OWNER_BUSY_EXIT_CODE
+      await shutdown('owner-busy', exitCode)
       return state
     }
     // A stop during startup can make a startup step fail (the protocol server
@@ -382,6 +355,7 @@ async function runForeground(homeFlag?: string): Promise<void> {
   // Started by the app, whose startup log takes stdout and stderr for the daemon's whole life: keep it bounded.
   capDaemonStartupOutput()
   // Before anything starts a program: the app that started the service may quit and take its mount with it.
+  forgetForeignAppImage()
   dropForeignAppImageMounts()
   // The window client that started this daemon chose its owner token (`DAEMON_OWNER_TOKEN_ENV`).
   // Dropped here so nothing the daemon starts inherits it.
@@ -402,7 +376,9 @@ async function runForeground(homeFlag?: string): Promise<void> {
  */
 async function tieLaunchAgentFirst(): Promise<void> {
   const tied = await tieLaunchAgentToBundle(resolveCliPathForInstall(process.argv[1])).catch(() => false)
-  if (!tied || process.env.XPC_SERVICE_NAME !== MACOS_LABEL || !reloadLaunchAgent()) return
+  if (process.env.XPC_SERVICE_NAME !== MACOS_LABEL) return
+  const needsReload = tied || (await launchdJobUsesShim().catch(() => false))
+  if (!needsReload || !reloadLaunchAgent()) return
   await new Promise((resolve) => setTimeout(resolve, RELOAD_WAIT_MS))
 }
 
@@ -414,18 +390,7 @@ async function startDaemon(
 ): Promise<void> {
   const homeDir = canonicalizeHome(resolveMousseHome(homeFlag))
 
-  const owner = resolveOwnerStatus(homeDir)
-  if (owner.owned) {
-    exitWithError(formatOwnerBusyMessage(owner.record, owner.heldUnreadable), mode)
-  }
-
-  const existing = resolveRuntimeStatus(homeDir)
-  if (existing.running && existing.record) {
-    exitWithError(
-      `MMS already running (pid ${existing.record.pid})`,
-      mode
-    )
-  }
+  if (await readyService(homeDir)) exitWithError(formatOwnerBusyMessage(homeDir), mode)
 
   const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   const child = spawn(
@@ -442,7 +407,7 @@ async function startDaemon(
   child.unref()
 
   // Do NOT record child.pid as the daemon pid (may be cmd.exe on Windows).
-  const record = await pollUntilRuntimeReady(homeDir, {
+  const record = await pollUntilServiceReady(homeDir, {
     timeoutMs: SERVICE_START_TIMEOUT_MS,
     intervalMs: SERVICE_POLL_INTERVAL_MS,
     isAborted: () => child.exitCode !== null && child.exitCode !== 0
@@ -452,18 +417,18 @@ async function startDaemon(
     writeOutput(mode, {
       started: true,
       pid: record.pid,
-      processInstanceId: record.processInstanceId,
       home: homeDir,
       readyAt: record.readyAt,
       version: record.version,
       protocolVersion: record.protocolVersion,
-      ownerKind: record.ownerKind,
+      ownerKind: record.kind,
       hostMode: host.mode,
       hostReason: host.reason
     })
     return
   }
 
+  if (child.exitCode === OWNER_BUSY_EXIT_CODE) exitWithError(formatOwnerBusyMessage(homeDir), mode)
   if (child.exitCode !== null && child.exitCode !== 0) {
     exitWithError(`MMS daemon exited before readiness (code ${child.exitCode})`, mode)
   }
@@ -488,9 +453,6 @@ async function stopDaemon(
     case 'not-running':
       exitWithError('MMS is not running.', mode)
       return
-    case 'unreadable':
-      exitWithError('MMS home is held but its owner cannot be read; cannot send owner-checked stop request.', mode)
-      return
     case 'stopped':
       writeOutput(mode, { stopped: true, pid: result.pid, running: false })
       return
@@ -501,8 +463,7 @@ async function stopDaemon(
         originalPid: result.pid,
         running: true,
         pid: result.record.pid,
-        processInstanceId: result.record.processInstanceId,
-        note: 'Original instance no longer owns runtime; a replacement MMS is still running'
+        note: 'The original service stopped; another one runs this home now'
       })
       return
     case 'timeout':
@@ -519,31 +480,26 @@ async function showStatus(
   mode: ParsedArgs['globals']['mode']
 ): Promise<void> {
   const homeDir = canonicalizeHome(resolveMousseHome(homeFlag))
-  const status = resolveRuntimeStatus(homeDir)
+  const service = runningService(homeDir)
   const startup = await getMmsStartupStatus()
   const platform = await detectStartupPlatform()
 
-  const owner = resolveOwnerStatus(homeDir)
   const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   writeOutput(mode, {
-    running: status.running || owner.owned,
-    ready: Boolean(status.record),
-    pid: status.record?.pid ?? owner.record?.pid ?? null,
-    processInstanceId:
-      status.record?.processInstanceId ?? owner.record?.processInstanceId ?? null,
-    ownerKind: owner.record?.kind ?? status.record?.ownerKind ?? null,
-    protocolVersion: owner.record?.protocolVersion ?? status.record?.protocolVersion ?? null,
-    version: owner.record?.version ?? status.record?.version ?? null,
-    readyAt: status.record?.readyAt ?? null,
+    running: service !== null,
+    ready: (await readyService(homeDir)) !== null,
+    pid: service?.pid ?? null,
+    ownerKind: service?.kind ?? null,
+    protocolVersion: service?.protocolVersion ?? null,
+    version: service?.version ?? null,
+    readyAt: service?.readyAt ?? null,
     home: homeDir,
-    staleRemoved: status.staleRemoved,
-    heldUnreadable: status.heldUnreadable ?? owner.heldUnreadable,
-    owner: owner.record
+    owner: service
       ? {
-          kind: owner.record.kind,
-          pid: owner.record.pid,
-          protocolVersion: owner.record.protocolVersion,
-          version: owner.record.version ?? null
+          kind: service.kind,
+          pid: service.pid,
+          protocolVersion: service.protocolVersion,
+          version: service.version ?? null
         }
       : null,
     startup,
@@ -563,11 +519,20 @@ async function installService(
 ): Promise<void> {
   const homeDir = canonicalizeHome(resolveMousseHome(homeFlag))
 
-  await installServiceEntry({
+  const { reloadStarted } = await installServiceEntry({
     homeDir,
     headless,
     scriptPath: process.argv[1] ?? cliEntryScript(import.meta.url)
   })
+  if (reloadStarted) {
+    // It ends the service this terminal belongs to, and may still be running: its result is not known here.
+    writeOutput(mode, {
+      installed: true,
+      reloadStarted,
+      detail: 'Wrote the login agent and started to restart the Mousse service. That has not finished yet: check it with `mousse-cli service status`.'
+    })
+    return
+  }
   const status = await getMmsStartupStatus()
   writeOutput(mode, { ...status, installed: true })
 }

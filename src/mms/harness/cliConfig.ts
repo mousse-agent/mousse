@@ -194,24 +194,53 @@ export function cliFingerprint(launch: CliLaunch | undefined): string | undefine
   }
 }
 
+/** Retry delays after failed/`undefined` `--version` lookups, capped at the last step. */
+export const CLI_VERSION_RETRY_BACKOFF_MS = [10_000, 30_000, 60_000, 5 * 60_000, 10 * 60_000] as const
+
+interface VersionCacheEntry {
+  value?: string
+  pending?: Promise<string | undefined>
+  failures: number
+  retryAt: number
+}
+
 /**
  * `<binary> --version` run the way the CLI launches (a resolved shim runs its target), cached per
- * program file (`cliFingerprint`).
+ * program file (`cliFingerprint`). Failed lookups are never cached forever: they retry with short
+ * backoff and reset automatically when the binary's fingerprint changes.
  */
 export class CliVersionCache {
-  private readonly cache = new Map<string, Promise<string | undefined>>()
-  constructor(private readonly run: VersionRunner = runVersion) {}
+  private readonly cache = new Map<string, VersionCacheEntry>()
+  constructor(
+    private readonly run: VersionRunner = runVersion,
+    private readonly clock: () => number = Date.now
+  ) {}
 
   version(launch: CliLaunch | undefined, env: NodeJS.ProcessEnv): Promise<string | undefined> {
     if (!launch) return Promise.resolve(undefined)
     const key = cliFingerprint(launch)
     if (key === undefined) return Promise.resolve(undefined)
-    let pending = this.cache.get(key)
-    if (!pending) {
-      pending = this.run(launch, env).then(parseCliVersion, () => undefined)
-      this.cache.set(key, pending)
-    }
-    return pending
+    const existing = this.cache.get(key)
+    if (existing?.value !== undefined) return Promise.resolve(existing.value)
+    if (existing?.pending) return existing.pending
+    const now = this.clock()
+    if (existing && now < existing.retryAt) return Promise.resolve(undefined)
+    const entry: VersionCacheEntry = existing ?? { failures: 0, retryAt: 0 }
+    entry.pending = this.run(launch, env).then(parseCliVersion, () => undefined).then((version) => {
+      entry.pending = undefined
+      if (version !== undefined) {
+        entry.value = version
+        entry.failures = 0
+        entry.retryAt = 0
+      } else {
+        const step = Math.min(entry.failures, CLI_VERSION_RETRY_BACKOFF_MS.length - 1)
+        entry.failures += 1
+        entry.retryAt = this.clock() + CLI_VERSION_RETRY_BACKOFF_MS[step]!
+      }
+      return version
+    })
+    this.cache.set(key, entry)
+    return entry.pending
   }
 }
 

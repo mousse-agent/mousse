@@ -25,8 +25,8 @@ export interface ApprovalSubject {
   action: PermissionAction
   permissionKey: string
   /**
-   * Why the provider asks, when it asks for something only a person may allow (Claude Code's own safety check under
-   * Full access, a path outside the allowed folders, one of the user's own ask rules, a refusal to be remembered).
+   * Why the provider asks, when it asks for something only a person may allow (Claude Code's own safety check
+   * outside Full access, a path outside the allowed folders, one of the user's own ask rules, a refusal to be remembered).
    * Any reason makes the request a person's alone: no agent answers it.
    */
   reason?: string | null
@@ -112,7 +112,7 @@ export function canAnswerApproval(
 export function describeApprovalRefusal(code: ApprovalRefusal): string {
   switch (code) {
     case 'own_request': return 'An agent cannot answer its own approval request; the user does.'
-    case 'person_only': return 'The provider asks for this itself (its own safety check, a path outside the allowed folders, or a rule the user made), so only the user can answer it.'
+    case 'person_only': return 'Only the user can answer this: the provider asks for it itself (its own safety check, a path outside the allowed folders, or a rule the user made), or it is a step for a person in the browser.'
     case 'mode_forbids': return 'Your permission mode would ask the user before this kind of action, so you cannot approve it. Ask the user to answer it.'
     case 'agent_no_standing_grant': return 'Only the user can approve an action for the whole thread. Approve it once, or ask the user.'
     case 'bridge_no_standing_grant': return 'A linked device can allow a request once. "Always for this thread" is made in the app or the CLI, where the rule can be seen and revoked.'

@@ -7,22 +7,23 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, vi } from 'vitest'
 import { runSshProxy } from '../../../src/cli/fastpath/sshProxy'
-import { MousseMainService } from '../../../src/mms/MousseMainService'
-import type { ProcessHost } from '../../../src/mms/net/editor/endpoint/host'
-import { NetService } from '../../../src/mms/net/NetService'
+import type { MousseMainService } from '../../../src/mms/MousseMainService'
+import type { EngineEditor } from '../../../src/mms/netEngine/editor'
 import { LocalMmsClient, MmsProtocolServer } from '../../../src/mms/protocol'
 import type { NodeId } from '../../../src/shared/net'
 import type { EditorSshResult } from '../../../src/shared/net/local'
 import type { WindowsProcessHost } from '../../../src/mms/net/editor/endpoint/windowsHost'
+import { Fabric } from '../../netEngine/checks/harness'
 import { testHost } from './endpointBed'
 
 /**
- * Two computers on one machine, with nothing mocked in the path an editor's `ssh` takes: the real daemon of
- * "this computer" (`MousseMainService` behind the framed local protocol), the real Net service of "the owner"
- * paired with it over loopback TLS, a tunnel between them, the SSH endpoint on the owner's end, and the real
- * `runSshProxy` that `mousse-cli net ssh-proxy` runs. The only stand-ins are a one-line bridge that gives `ssh` a
- * `ProxyCommand` it can start (`proxyBridge.mjs`, plain `node`), and a throwaway home folder and account for the
- * programs the owner starts. Callers mock `editor/sshConfig`'s `systemSshVerifier`, as the other daemon tests do.
+ * Two computers on one machine, with nothing mocked in the path an editor's `ssh` takes but the network helper: the
+ * real daemon of "this computer" (`MousseMainService` behind the framed local protocol), the real daemon of "the
+ * owner" paired with it over the newer networking (`Fabric`, with its fake helpers), a tunnel between them, the SSH
+ * endpoint on the owner's end, and the real `runSshProxy` that `mousse-cli net ssh-proxy` runs. The other stand-ins
+ * are a one-line bridge that gives `ssh` a `ProxyCommand` it can start (`proxyBridge.mjs`, plain `node`), and a
+ * throwaway home folder and account for the programs the owner starts. Callers mock `editor/sshConfig`'s
+ * `systemSshVerifier`, as the other daemon tests do.
  */
 
 const TOKEN = 'fixture-owner-token'
@@ -32,20 +33,18 @@ export interface DaemonBed {
   ownerHome: string
   /** The throwaway home of the person at this computer (their `~/.ssh`, `~/.mousse`). */
   userHome: string
-  /** The login name the owner's endpoint accepts. */
-  user: string
-  host: ProcessHost
-  /** The node id of the owner as this computer knows it. */
-  owner: NodeId
+  /** The daemon of the owner. */
+  owner: MousseMainService
   /** This computer, as the owner knows it: the device that opens the tunnels. */
   self: NodeId
-  ownerNet: NetService
-  /** The Net service of this computer, which opens the tunnels (the proxy asks it through the local protocol). */
-  thisNet: NetService
-  alias: string
-  /** An ssh config file with one host, `mousse-owner`, that reaches the owner through the real proxy. */
-  sshConfig: string
-  /** Starts the system's `ssh`, `sftp` or `scp` with that config and returns what it did. */
+  /** The editor tunnels open on the owner now. */
+  tunnels(): ReturnType<EngineEditor['tunnels']['list']>
+  /** The folders programs are looked up in, as they were before the bed hid the agent CLIs installed here. */
+  path: string | undefined
+  /**
+   * Starts the system's `ssh`, `sftp` or `scp`, for which `mousse-owner` is the owner through the real proxy, and
+   * returns what it did.
+   */
   tool(
     command: 'ssh' | 'sftp' | 'scp',
     args: string[],
@@ -57,6 +56,7 @@ export interface DaemonBed {
     args: string[],
     options?: { stdin?: boolean }
   ): ChildProcess & { output(): { stdout: string; stderr: string } }
+  /** The arguments that name the bed's own ssh config. */
   sshArgs: string[]
   allow(on: boolean): Promise<unknown>
   block(on: boolean): Promise<unknown>
@@ -69,43 +69,33 @@ async function directory(prefix: string, cleanup: Array<() => unknown>): Promise
   return path
 }
 
-export async function daemonBed(
-  options: {
-    host?: ProcessHost
-    /** Replaces the owner's tunnel options (a far end of the tests' own); the default is the endpoint on `host`. */
-    editorTunnel?: ConstructorParameters<typeof NetService>[0]['editorTunnel']
-  } = {}
-): Promise<DaemonBed> {
+export async function daemonBed(): Promise<DaemonBed> {
   const cleanup: Array<() => unknown> = []
   const root = await directory('mousse-ep-', cleanup)
   const userHome = join(root, 'user')
   const ownerHome = join(root, 'owner-home')
   await mkdir(userHome, { recursive: true })
   await mkdir(ownerHome, { recursive: true })
+  const path = process.env.PATH
+  const fabric = new Fabric()
+  cleanup.push(() => fabric.close())
+  // A connection a change of access ends is dialled again by the helper itself, as the real one does.
+  fabric.network.keeper = { told: async () => undefined }
   // The editor settings of the profile write under the home directory: a throwaway one.
   vi.stubEnv('USERPROFILE', userHome)
   vi.stubEnv('HOME', userHome)
-  const host = options.host ?? testHost(ownerHome, root)
+  const host = testHost(ownerHome, root)
+  const owner = await fabric.computer('owner', (mms) => {
+    mms.netEngine.editorTest = { endpointHost: host }
+  })
+  const caller = await fabric.computer('caller')
+  const { callerOnOwner: self, ownerOnCaller } = await fabric.pair(owner, caller)
+  await fabric.connect(caller, ownerOnCaller)
 
-  const daemonHome = join(root, 'home')
-  const main = await MousseMainService.create({
-    homeDir: daemonHome,
-    repoRoot: root,
-    requireOwnership: false,
-    headless: true
-  })
-  const server = new MmsProtocolServer({ mms: main, ownerToken: TOKEN })
+  const daemonHome = caller.home
+  const server = new MmsProtocolServer({ mms: caller.mms, ownerToken: TOKEN })
   const endpoint = await server.start()
-  const profileDir = await directory('mousse-ep-owner-', cleanup)
-  const owner = new NetService({
-    profileDir,
-    editorTunnel: options.editorTunnel ?? { endpointHost: host }
-  })
-  cleanup.push(async () => {
-    await owner.shutdown()
-    await server.stop()
-    await main.stop()
-  })
+  cleanup.push(() => server.stop())
   await writeFile(
     join(daemonHome, 'mms.owner.json'),
     JSON.stringify({
@@ -132,24 +122,6 @@ export async function daemonBed(
   const status = await client.request<{ defaultProfileId: string }>('profiles.status')
   const profile = status.defaultProfileId
   await client.request('profiles.bind', { profile })
-  const authority = (await main.getProfileServices(profile)).net
-  await authority.request('net.init', { name: 'this computer', listen: true, port: 0 })
-  await authority.request('net.protect', { passphrase: 'test-authority-protection' })
-  const invite = ((await authority.request('bridge.invite', {})) as { invite: string }).invite
-  const joined = (await owner.request('bridge.join', { invite, name: 'Computer B' })) as {
-    node: NodeId
-  }
-  const self = authority.runtime().identity.self()!.node
-  await vi.waitFor(
-    () => expect(owner.status().peers).toContainEqual({ node: self, state: 'open' }),
-    {
-      timeout: 15_000
-    }
-  )
-  await vi.waitFor(
-    () => expect(authority.status().peers).toContainEqual({ node: joined.node, state: 'open' }),
-    { timeout: 15_000 }
-  )
 
   // "ssh-proxy" for each connection of the bridge: the real program's code, on the bridge's socket.
   const bridgeSockets = new Set<Socket>()
@@ -160,7 +132,7 @@ export async function daemonBed(
     socket.on('close', () => bridgeSockets.delete(socket))
     socket.on('error', () => {})
     void runSshProxy(
-      ['net', 'ssh-proxy', joined.node, '--profile', profile, '--home', daemonHome],
+      ['net', 'ssh-proxy', ownerOnCaller, '--profile', profile, '--home', daemonHome],
       {
         stdin: socket,
         stdout: {
@@ -194,14 +166,19 @@ export async function daemonBed(
   )
   const bridgePort = (bridge.address() as { port: number }).port
 
-  await owner.request('bridge.policy', { node: self, editor: true })
+  /** A change of what this computer may do on the owner. It can end their connection, so it is back when this resolves. */
+  const policy = async (change: { editor?: boolean; blocked?: boolean }): Promise<void> => {
+    await owner.dispatch('bridge.policy', { node: self, ...change }, true)
+    if (!change.blocked) await fabric.connect(caller, ownerOnCaller)
+  }
+  await policy({ editor: true })
   const prepared = (await client.request<EditorSshResult>('net.editor.ssh.prepare')) as Extract<
     EditorSshResult,
     { ok: true }
   >
   if (!prepared.ok)
     throw new Error(`editor settings: ${(prepared as { message?: string }).message}`)
-  const computer = prepared.status.computers.find((entry) => entry.node === joined.node)
+  const computer = prepared.status.computers.find((entry) => entry.node === ownerOnCaller)
   if (!computer) throw new Error('no alias for the owner')
 
   const bridgeScript = fileURLToPath(new URL('./proxyBridge.mjs', import.meta.url))
@@ -229,7 +206,7 @@ export async function daemonBed(
   // told nothing about it here: the first connection already finds it.
   const sshArgs = ['-F', sshConfig]
   const environment = (): NodeJS.ProcessEnv => ({
-    PATH: process.env.PATH,
+    PATH: path,
     HOME: userHome,
     USERPROFILE: userHome,
     LANG: 'C',
@@ -279,14 +256,13 @@ export async function daemonBed(
   return {
     ownerHome,
     userHome,
-    user: host.user,
-    host,
-    owner: joined.node,
-    thisNet: authority,
+    owner: owner.mms,
     self,
-    ownerNet: owner,
-    alias: computer.alias,
-    sshConfig,
+    tunnels: () => {
+      const { started } = owner.mms.netEngine as unknown as { started: { editor: EngineEditor } }
+      return started.editor.tunnels.list()
+    },
+    path,
     sshArgs,
     tool,
     start(command, args, startOptions = {}) {
@@ -303,8 +279,8 @@ export async function daemonBed(
       child.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')))
       return Object.assign(child, { output: () => ({ stdout, stderr }) })
     },
-    allow: (on) => owner.request('bridge.policy', { node: self, editor: on }),
-    block: (on) => owner.request('bridge.policy', { node: self, blocked: on }),
+    allow: (on) => policy({ editor: on }),
+    block: (on) => policy({ blocked: on }),
     async close() {
       for (const child of spawned) child.kill('SIGKILL')
       const windows = host as Partial<WindowsProcessHost>

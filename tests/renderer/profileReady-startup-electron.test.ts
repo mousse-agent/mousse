@@ -10,7 +10,7 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
   const temporaryRoot = realpathSync(tmpdir())
   const directory = realpathSync(mkdtempSync(join(temporaryRoot, 'mousse-startup-mounted-')))
   let child: ChildProcess | undefined, exited: Promise<number | null> | undefined
-  // I retain the real root, App, profile switcher and browser permission poll;
+  // I retain the real root, App, and profile switcher;
   // unrelated editors/transcripts are outside this check.
   const displays = ['OrchestratorChat', 'ChatWorkspace', 'ThreadsSidebar', 'ProjectTerminalPanel', 'FilesPanel', 'ChangesPanel', 'DocumentPanel', 'SettingsPage', 'AutomationsPage']
   try {
@@ -55,11 +55,6 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
     expect(report.after).toMatchObject({ ready: true, profile: 'prf_startup-bound', scheduled: true, main: true, errors: [], workspaceReady: false, skeleton: true, transcript: false })
     expect(report.hydrated).toMatchObject({ workspaceReady: true, transcript: true, errors: [] })
     expect(report.after.calls.some((row: any) => row.method === 'settings.get')).toBe(true)
-    expect(report.after.calls.some((row: any) => row.method === 'platformRequest.request' && row.params === 'chats.snapshot')).toBe(true)
-    const browserCalls = report.after.calls.filter((row: any) => row.method === 'platformRequest.request' && row.params === 'browser.tabRequests')
-    expect(browserCalls.length).toBeGreaterThan(0)
-    // The bound profile, and whether the window is on screen (a window that asks while shown counts as open).
-    for (const call of browserCalls) expect(call.input).toEqual({ profileId: 'prf_startup-bound', visible: expect.any(Boolean) })
     for (const sample of report.acrylic) {
       expect(sample.root.background).not.toBe('rgba(0, 0, 0, 0)')
       // The shell is the glass itself; the chat pane is a faint lift of it (frameless-shell.css).

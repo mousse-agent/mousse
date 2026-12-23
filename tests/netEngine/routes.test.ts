@@ -13,10 +13,8 @@ import {
   routeText,
   ticketDestinations
 } from '../../src/shared/netEngine/routes'
-import { approvedHints, pairbackRoutes, splitPairback } from '../../src/mms/netEngine/routes'
+import { approvedHints, pairbackRoutes, readJoinHints, splitPairback } from '../../src/mms/netEngine/routes'
 import { readRoute } from '../../src/mms/netEngine/helper/connections'
-import { relayKind } from '../../src/mms/netEngine/relays'
-import { engineWhere } from '../../src/renderer/components/netEngine/engineRows'
 
 describe('classifyIp (forbidden first, then the allowlist)', () => {
   it.each([
@@ -210,41 +208,32 @@ describe('loopback in a debug build (MOUSSE_NET_TEST_CLASS_MAP)', () => {
 })
 
 describe('a connection over a relay (Phase 3 own relays, Phase 4 the paid relay)', () => {
-  const device = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true } as const
-  // The paid relay's id, as its helper's hosted relay events name it.
-  const known = { hostedIds: new Set(['ab'.repeat(32)]), mousseDestinations: new Set<string>() }
-  const label = (value: unknown) => {
-    const route = readRoute(value)
-    const viaKind =
-      route?.kind === 'relay' && route.destination ? relayKind(undefined, known, route.destination, route.relay) : undefined
-    return engineWhere({
-      ...device,
-      ...(route ? { route: route.kind === 'relay' ? 'relay' : (route.class as 'lan') } : {}),
-      ...(route?.destination ? { via: relayText(route.destination) } : {}),
-      ...(viaKind ? { viaKind } : {})
-    })
-  }
-
   it.each([
     [
       'the paid relay, typing',
-      { kind: 'relay', class: 'relay', destination: 'relay://r1.plus.example:443', relay: 'ab'.repeat(32) },
-      'through the Mousse relay'
+      { kind: 'relay', class: 'relay', destination: `mousse-relay:${'ab'.repeat(32)}`, relay_kind: 'mousse' },
+      'mousse'
     ],
     [
       'the paid relay, copies',
-      { kind: 'relay', class: 'relay_bulk', destination: 'relay://r1.plus.example:443', relay: 'ab'.repeat(32) },
-      'through the Mousse relay'
+      { kind: 'relay', class: 'relay_bulk', destination: `mousse-relay:${'ab'.repeat(32)}`, relay_kind: 'mousse' },
+      'mousse'
     ],
     [
-      'a relay known as neither its own nor Mousse’s',
-      { kind: 'relay', class: 'relay', destination: 'relay://r9.example:443', relay: 'cd'.repeat(32) },
-      'through a relay'
+      'an own relay',
+      { kind: 'relay', class: 'relay', destination: 'relay://r8.example:443', relay_kind: 'own' },
+      'own'
     ],
-    ['a relay this computer does not name', { kind: 'relay', class: 'relay', destination: null }, 'through a relay']
-  ])('reads %s as a relay, never as LAN', (_name, route, line) => {
-    expect(readRoute(route)?.kind).toBe('relay')
-    expect(label(route)).toBe(line)
+    [
+      'another relay',
+      { kind: 'relay', class: 'relay', destination: 'relay://r9.example:443', relay_kind: 'other' },
+      'other'
+    ],
+    ['a relay this computer does not name', { kind: 'relay', class: 'relay', destination: null }, undefined]
+  ])('reads %s as a relay and whose it is, never as LAN', (_name, route, whose) => {
+    const read = readRoute(route)
+    expect(read?.kind).toBe('relay')
+    expect(read?.kind === 'relay' ? read.relayKind : 'lan').toBe(whose)
   })
 
   it('keeps the exact address a dialled route names, and drops one that is not text or too long', () => {
@@ -259,5 +248,59 @@ describe('a connection over a relay (Phase 3 own relays, Phase 4 the paid relay)
 
   it('refuses a relay route of a class that is not a relay class', () => {
     expect(readRoute({ kind: 'relay', class: 'lan', destination: 'relay://r1.plus.example:443' })).toBeUndefined()
+  })
+
+  it('keeps a Mousse relay connection as the helper’s opaque key and kind, and an unknown kind as none', () => {
+    const key = `mousse-relay:${'ab'.repeat(32)}`
+    expect(readRoute({ kind: 'relay', class: 'relay', destination: key, relay_kind: 'mousse', relay: 'ab'.repeat(32) })).toEqual({
+      kind: 'relay',
+      class: 'relay',
+      destination: key,
+      relayKind: 'mousse'
+    })
+    expect(readRoute({ kind: 'relay', class: 'relay', destination: 'relay://r9.example:443', relay_kind: 'theirs' })).toEqual({
+      kind: 'relay',
+      class: 'relay',
+      destination: 'relay://r9.example:443'
+    })
+  })
+})
+
+describe('a link’s hints as the pairing window gets them (join.check)', () => {
+  const KEY = `mousse-relay:${'ab'.repeat(32)}`
+  const OWN_HINT = `relay://relay.example.net:443/${'A'.repeat(43)}/${'B'.repeat(43)}`
+  const relayHint = (fields: Record<string, unknown>) => ({
+    way: 'relay',
+    eligibility: 'approval_required',
+    reason: null,
+    local: 'unknown',
+    ...fields
+  })
+
+  it('passes a Mousse relay as its opaque key only, and an own or other relay as the helper names it', () => {
+    const hints = readJoinHints({
+      hints: [
+        relayHint({ route: KEY, destination: KEY, relay_kind: 'mousse' }),
+        relayHint({ route: OWN_HINT, destination: 'relay://relay.example.net:443', relay_kind: 'own' }),
+        { route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }
+      ]
+    })
+    expect(hints).toEqual([
+      { route: KEY, way: 'relay', eligibility: 'approval_required', local: 'unknown' },
+      { route: OWN_HINT, way: 'relay', eligibility: 'approval_required', local: 'unknown' },
+      { route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }
+    ])
+  })
+
+  it('drops a Mousse relay hint that carries an address anywhere', () => {
+    expect(
+      readJoinHints({
+        hints: [
+          relayHint({ route: `relay://r1.relay.example:443/${'A'.repeat(43)}/${'B'.repeat(43)}`, destination: KEY, relay_kind: 'mousse' }),
+          relayHint({ route: KEY, destination: 'relay://r1.relay.example:443', relay_kind: 'mousse' }),
+          relayHint({ route: KEY.toUpperCase(), relay_kind: 'mousse' })
+        ]
+      })
+    ).toEqual([])
   })
 })

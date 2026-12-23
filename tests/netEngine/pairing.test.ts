@@ -80,6 +80,7 @@ describe('client selection', () => {
   function linked(delays: number[], callMs = 0) {
     const ready: string[] = []
     const inUse: string[] = []
+    const exchanges: EngineConnection[] = []
     const sessions = new EngineSessions({
       host: {} as never,
       client: {} as never,
@@ -87,6 +88,7 @@ describe('client selection', () => {
       hooks: {
         onClientReady: (id) => ready.push(id),
         onClientClosed: (id) => ready.push(`closed ${id}`),
+        onPairingPathReady: (connection) => exchanges.push(connection),
         onPathInUse: (connection) => inUse.push(connection.id)
       }
     })
@@ -111,9 +113,157 @@ describe('client selection', () => {
       })
       return link
     })
-    return { sessions, links, ready, inUse }
+    return { sessions, links, ready, inUse, exchanges }
   }
   const current = (sessions: EngineSessions): EngineConnection => sessions.client(node).connection
+
+  it('acknowledges a shared renewal once, after the last pairing finishes its handoff and drains', async () => {
+    const { sessions, links, inUse, exchanges } = linked([1, 1, 1, 1], 250)
+    const account = newId('node') as NodeId
+    const [oldDirect, oldAccount, direct, alternate] = links.map((link, index) => Object.assign(link.outbound, {
+      id: index < 2 ? '10' : '11', peer: index % 2 ? account : node, endpoint: 'a'.repeat(64)
+    }))
+    await sessions.attach(oldDirect!)
+    await sessions.attach(oldAccount!)
+    inUse.length = 0
+    exchanges.length = 0
+    const client = sessions.client(account)
+    const move = client.switchTo.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const switching = vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      await gate
+      return move(...args)
+    })
+    const pending = sessions.attach(alternate!)
+    await vi.waitFor(() => expect(switching).toHaveBeenCalledOnce())
+    const call = client.rpc('net.info', {}, { id: 'rpc_shared' as never, deadlineMs: 5000 })
+    await sessions.attach(direct!)
+    expect(exchanges.map(c => c.peer)).toEqual([node])
+    expect(inUse).toEqual([])
+    release()
+    await pending
+    expect(exchanges.map(c => [c.peer, c.id])).toEqual([[node, '11'], [account, '11']])
+    expect(inUse).toEqual([])
+    expect(await call).toEqual({ on: '10' })
+    await vi.waitFor(() => expect(inUse).toEqual(['11']))
+    expect(sessions.client(account).connection).toBe(alternate)
+    expect(current(sessions)).toBe(direct)
+  })
+
+  it('does not reject a LAN attachment promoted while the old path was preparing a switch', async () => {
+    const { sessions, links } = linked([1, 1])
+    const [direct, lan] = links.map(link => link.outbound)
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(direct!)
+    const client = sessions.client(node)
+    const move = client.switchTo.bind(client)
+    vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      links[0]!.cut()
+      await vi.waitFor(() => expect(current(sessions)).toBe(lan))
+      return move(...args)
+    })
+    await sessions.attach(lan!)
+    expect(current(sessions)).toBe(lan)
+    expect(lan!.isOpen()).toBe(true)
+  })
+
+  it('serializes a slow direct handoff and a racing LAN upgrade', async () => {
+    const { sessions, links } = linked([1, 1, 1])
+    const [relay, direct, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    const client = sessions.client(node)
+    const move = client.switchTo.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const switching = vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      await gate
+      return move(...args)
+    })
+    const first = sessions.attach(direct!)
+    await vi.waitFor(() => expect(switching).toHaveBeenCalledOnce())
+    const second = sessions.attach(lan!)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    release()
+    await Promise.all([first, second])
+    expect(current(sessions)).toBe(lan)
+  })
+
+  it('uses the draining relay when the replacement LAN connection drops', async () => {
+    const { sessions, links } = linked([1, 1], 200)
+    const [relay, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_drain' as never, deadlineMs: 5000 })
+    await sessions.attach(lan!)
+    links[1]!.cut()
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    expect(await call).toEqual({ on: relay!.id })
+    expect(current(sessions)).toBe(relay)
+  })
+
+  it('returns to live outbound LAN when a cancelled relay closes after the handoff acknowledgement', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [lan, relay] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { selectedPath: true, route: { kind: 'relay', class: 'relay' } })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    await vi.waitFor(() => expect(inUse).toContain(relay!.id))
+    // Automatic cancelled the pending relay before the helper received the ACK.
+    // Only the relay goes down. The original LAN transport is still current.
+    links[1]!.cut()
+    await vi.waitFor(() => expect(current(sessions)).toBe(lan))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_restore' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: lan!.id })
+  })
+
+  it('can call over the inbound relay after LAN finishes draining and then drops', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [relay, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { reversed: true, route: { kind: 'relay', class: 'relay' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    await sessions.attach(lan!)
+    await vi.waitFor(() => expect(inUse).toContain(lan!.id))
+    lan!.close('peer_offline')
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_callback' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: relay!.id })
+  })
+
+  it('hands off to the helper-selected relay and then back to LAN on policy renewal', async () => {
+    const { sessions, links } = linked([0, 0, 0])
+    const [lan, relay, renewed] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' }, selectedPath: true })
+    Object.assign(renewed!, { route: { kind: 'tcp', class: 'lan' }, selectedPath: true })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    expect(current(sessions)).toBe(relay)
+    await sessions.attach(renewed!)
+    expect(current(sessions)).toBe(renewed)
+  })
+
+  it('keeps LAN over newer direct and relay paths, promoting ready alternatives on loss', async () => {
+    const { sessions, links, inUse } = linked([1, 1, 1])
+    const [lan, direct, relay] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    for (const link of links) await sessions.attach(link.outbound)
+    expect(current(sessions)).toBe(lan)
+    lan!.close('lost')
+    await vi.waitFor(() => expect(current(sessions)).toBe(direct))
+    direct!.close('lost')
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    expect(inUse).toEqual(links.map(link => link.outbound.id))
+  })
 
   it('uses the newer connection when the older one answers hello last', async () => {
     const { sessions, links } = linked([80, 5])
@@ -201,6 +351,7 @@ describe('removal rows', () => {
       kept = row('kept')
     const now = Date.now()
     ensurePresenceTable(db, ENGINE_PRESENCE_TABLE)
+    db.database.exec('CREATE TABLE IF NOT EXISTS net_bridge_artifacts(caller TEXT NOT NULL,rpc TEXT NOT NULL,method TEXT NOT NULL,stream TEXT NOT NULL UNIQUE,PRIMARY KEY(caller,rpc,method)) STRICT')
     const presence = new PeerPresence(db, { now: () => now }, ENGINE_PRESENCE_TABLE)
     for (const node of [gone.localId, kept.localId]) {
       presence.info(node, { v: 1, version: '0.9.0', platform: 'linux', arch: 'x64', protoMinor: 0 })
@@ -220,7 +371,8 @@ describe('removal rows', () => {
           "INSERT INTO net_generations(id,stream,state,epoch,through_seq,projection) VALUES(?,?,'active',1,0,0)"
         )
         .run(`gen-${stream}`, stream)
-      peers.bind(stream, node)
+      // The one stream a pairing has here: a request or answer too large for a message.
+      db.database.prepare("INSERT INTO net_bridge_artifacts VALUES(?,?,'tasks.create',?)").run(node, `rpc-${node}`, stream)
     }
     peers.update(gone.localId, { state: 'removing' })
     peers.prune(gone.localId)
@@ -229,7 +381,7 @@ describe('removal rows', () => {
       0
     )
     expect(
-      count(db, 'SELECT COUNT(*) AS n FROM net_engine_streams WHERE peer_local_id=?', gone.localId)
+      count(db, 'SELECT COUNT(*) AS n FROM net_bridge_artifacts WHERE caller=?', gone.localId)
     ).toBe(0)
     expect(count(db, 'SELECT COUNT(*) AS n FROM net_streams')).toBe(1)
     // What it said of its version goes with it; the other pairing's stays.

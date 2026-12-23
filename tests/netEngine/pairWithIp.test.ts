@@ -16,7 +16,7 @@ import type { NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineDirectInvite } from '../../src/shared/netEngine/local'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
-import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
+import { Fabric, deviceState, eventually, rowFor, type Computer } from './checks/harness'
 
 const FEATURES = ['invite-way', 'route-readiness', 'grant-roles', 'pair-with-ip']
 
@@ -100,28 +100,9 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
   fabric.network.features = [...FEATURES]
   afterEach(() => {
     fabric.network.holdCommits = false
+    fabric.network.provisionalUnnamed = undefined
   })
   afterAll(() => fabric.close(), 60_000)
-
-  it('is refused, with nothing sent to the helper, when the helper does not list pair-with-ip', async () => {
-    const plain = new Fabric()
-    plain.network.minor = 2
-    plain.network.features = ['invite-way', 'grant-roles']
-    try {
-      const owner = await computer(plain, 'ip-plain-owner')
-      await expect(owner.dispatch('netEngine.invite', { kind: 'direct', way: 'lan' }, true)).rejects.toThrow(
-        /Update networking/
-      )
-      await expect(
-        owner.dispatch('netEngine.join.direct', { address: '192.168.1.20:47100', code: 'K7QM-2XPA-9RTE' }, true)
-      ).rejects.toThrow(/Update networking/)
-      expect(sent(owner, 'invite.create')).toEqual([])
-      expect(sent(owner, 'join.direct')).toEqual([])
-      expect(sent(owner, 'join.status').filter((message) => message.ticket_hash === undefined)).toEqual([])
-    } finally {
-      await plain.close()
-    }
-  })
 
   it('keeps the code out of the status: only the reply that made it, or the scoped call, has it', async () => {
     const owner = await computer(fabric, 'ip-secret-owner')
@@ -166,6 +147,51 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     await eventually(() => expect(sent(caller, 'join.ack')).toEqual([expect.objectContaining({ invitation: shown.invitation })]))
     await caller.dispatch('netEngine.join.direct.dismiss', { join }, true)
     expect(joinOf(caller, join)).toBeUndefined()
+  })
+
+  // The helper names no grant on a connection that comes up while its grant is provisional; the device's first stream
+  // commits the grant and names it. That connection is the one the device keeps, so it must be served on it.
+  it.each(['commit-first', 'stream-first'] as const)(
+    'serves a first-time device on the connection it came up on before its grant committed (%s)',
+    async (order) => {
+      fabric.network.provisionalUnnamed = order
+      const owner = await computer(fabric, `ip-unnamed-owner-${order}`),
+        caller = await computer(fabric, `ip-unnamed-caller-${order}`)
+      // As a phone does, the caller keeps the connection it paired on and dials no other.
+      caller.fake!.hold('dial')
+      const shown = await invite(owner)
+      await typeIn(caller, shown, shown.code)
+      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
+      await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' }))
+      const node = rowFor(owner, caller)!.localId
+      expect(policyOf(owner, node)).toMatchObject(VIEW)
+      // Served on that connection: Connected, never Offline until something restarts.
+      await eventually(() => expect(deviceState(owner, node)).toBe('connected'))
+      // And the device's own calls go through on it.
+      await eventually(() => expect(caller.mms.netEngine.online(rowFor(caller, owner)!.localId)).toBe(true))
+    }
+  )
+
+  // A device that held a grant already: the helper announces the connection it pairs on under that one, the first stream
+  // commits the new grant and names it, and the connections under the old one close.
+  it('serves a device that pairs again on the connection it paired on', async () => {
+    fabric.network.provisionalUnnamed = 'commit-first'
+    const owner = await computer(fabric, 'ip-twice-owner'),
+      caller = await computer(fabric, 'ip-twice-caller')
+    // As at the helper, a dial while that connection is up opens no other.
+    caller.fake!.hold('dial')
+    for (const access of [FULL, VIEW]) {
+      const shown = await invite(owner)
+      await typeIn(caller, shown, shown.code)
+      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access }, true)
+      await eventually(() => {
+        expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' })
+        expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(access)
+        expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', ways: 'out', receipt: shown.invitation })
+        expect(deviceState(owner, rowFor(owner, caller)!.localId)).toBe('connected')
+        expect(caller.mms.netEngine.online(rowFor(caller, owner)!.localId)).toBe(true)
+      })
+    }
   })
 
   it('keeps a known device’s access through a re-pair it cancels, and changes it only when the new grant commits', async () => {

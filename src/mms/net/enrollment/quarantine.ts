@@ -3,7 +3,6 @@ import type {
   HelloMessage,
   LinkClaimMessage,
   LinkResultMessage,
-  SpaceJoinRequestMessage,
   WireMessage
 } from '../../../shared/net'
 import {
@@ -32,10 +31,6 @@ export type GatewayNormalSession = SyncSession & {
   readonly opened: Promise<void>
   recordPreauthBytes(count: number): void
 }
-/** P5 supplies its actual atomic member admission service; this seam never fabricates membership. */
-export interface SpaceJoinAdmissionPort {
-  redeem(request: SpaceJoinRequestMessage, channel: SecureChannel): Promise<MuxMessage> | MuxMessage
-}
 export interface EnrollmentGatewayOptions {
   preauthDeadlineMs?: number
   channel: SecureChannel
@@ -46,10 +41,9 @@ export interface EnrollmentGatewayOptions {
     mux: Mux,
     context: GatewayNormalContext
   ): GatewayNormalSession
-  spaceJoin?: SpaceJoinAdmissionPort
   /**
    * The connect link's offer path: a connection whose first message is `link.claim` gets one answer and ends. No
-   * hello, no session, no Space join; the pre-auth byte and time limits of this gateway apply.
+   * hello, no session; the pre-auth byte and time limits of this gateway apply.
    */
   link?: { claim(request: LinkClaimMessage, channel: SecureChannel): LinkResultMessage }
   onEnrolled?(): void
@@ -193,11 +187,8 @@ export class EnrollmentGateway {
       }
       if (!helloValid(h)) throw new NetError('incompatible_peer')
       this.hello = h
-      if ((h.delegation || h.roster) && (!h.delegation || !h.roster || !this.options.spaceJoin))
-        throw new NetError('forbidden')
-      await this.send(
-        h.delegation ? this.options.service.localHello() : this.options.service.authorityHello()
-      )
+      if (h.delegation || h.roster) throw new NetError('forbidden')
+      await this.send(this.options.service.authorityHello())
       await this.send({
         t: 'helloAck',
         protoMinor: Math.min(NET_PROTO_MINOR, h.protoMinor),
@@ -216,8 +207,7 @@ export class EnrollmentGateway {
     if (!this.ackSent || !this.ackReceived || this.requestStarted) throw new NetError('forbidden')
     this.requestStarted = true
     if (h.t === 'enroll.request') {
-      if (h.node !== this.hello.node || this.hello.delegation || this.hello.roster)
-        throw new NetError('bad_delegation')
+      if (h.node !== this.hello.node) throw new NetError('bad_delegation')
       let response: Extract<WireMessage, { t: 'enroll.result' }>
       try {
         const result = this.options.service.redeemNode(h, this.options.channel)
@@ -227,16 +217,6 @@ export class EnrollmentGateway {
         response = errorResult(error)
       }
       await this.send(response)
-      this.finish()
-      return
-    }
-    if (h.t === 'space.join.request' && this.options.spaceJoin) {
-      if (h.node !== this.hello.node || !this.hello.delegation || !this.hello.roster)
-        throw new NetError('bad_delegation')
-      const response = await this.options.spaceJoin.redeem(h, this.options.channel)
-      if (response.header.t !== 'space.join.result') throw new NetError('internal')
-      await this.send(response.header, response.parts)
-      if (!('error' in response.header)) this.options.onEnrolled?.()
       this.finish()
       return
     }

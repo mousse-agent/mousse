@@ -1,12 +1,11 @@
 // The one place the Changes tab reaches the daemon's selection, undo and revert methods (`git.changes`,
-// `git.include`, `git.undoLastCommit`, `git.revert`, `git.restoreReverted`, `git.revertedList` and the
-// `git.selectionChanged` event; see docs/plans/changes-tab.md). Like the other Git calls they name their folder by
+// `git.include`, `git.undoLastCommit`, `git.revert`, `git.restoreReverted` and `git.revertedList`; see
+// docs/plans/changes-tab.md). Like the other Git calls they name their folder by
 // `GitScope`; the main process turns it into the daemon's `{ threadId? | projectId? }`. The app refuses a local
 // service without these methods (`GUI_REQUIRED_METHODS`); an older computer over Bridge answers with an error code.
 import type {
   GitChangedFile,
   GitChangeHunk,
-  GitChangeLine,
   GitChangesResult,
   GitCommitSelection,
   GitIncluded,
@@ -20,7 +19,6 @@ import type {
 } from '../../../shared/types'
 
 export type IncludeState = GitIncluded
-export type ChangeLine = GitChangeLine
 export type ChangeHunk = GitChangeHunk
 export type ChangedFile = GitChangedFile
 export type SelectionState = GitSelectionState
@@ -31,35 +29,8 @@ export type RevertedEntry = GitRevertedItem
 /** What `git.commit` and `git.suggestCommitMessage` take as `selection`. */
 export type CommitSelectionField = GitCommitSelection
 
-export interface LineChoice {
-  /** Hunk id; `indexes` point into `hunk.lines`. */
-  hunk: string
-  indexes: number[]
-}
-
 /** Which hunks or lines of a file; neither means the whole file. */
 export type FileChoice = Pick<GitIncludeRequest, 'hunks' | 'lines'>
-
-/** Who `git.selectionChanged` is about: a thread's worktree (`threadId` alone) or a project's folder (`projectId`). */
-export interface SelectionChangedEvent {
-  threadId?: string
-  projectId?: string
-}
-
-/** The errors these methods reject with, besides today's Git errors. */
-export type ChangesErrorCode =
-  | 'stale'
-  | 'thread_busy'
-  | 'whole_file_only'
-  | 'git_merge_unresolved'
-  | 'nothing_selected'
-  | 'git_undo_in_thread'
-  | 'git_amend_pushed'
-  | 'git_amend_no_commit'
-  | 'git_undo_root'
-  | 'git_undo_merge'
-  | 'computerOutdated'
-  | 'remote_offline'
 
 export const changesApi = {
   /** HEAD → working tree as hunks, and what the next commit takes; `paths` re-reads just those. */
@@ -74,17 +45,7 @@ export const changesApi = {
   revert: (scope: GitScope, file: Pick<ChangedFile, 'path' | 'version'>, choice: FileChoice = {}): Promise<RevertResult> =>
     window.mousse.git.revert(scope, { path: file.path, version: file.version, ...choice } satisfies GitRevertRequest),
   restoreReverted: (scope: GitScope, revertId: string): Promise<RestoreResult> => window.mousse.git.restoreReverted(scope, revertId),
-  revertedList: (scope: GitScope): Promise<RevertedEntry[]> => window.mousse.git.revertedList(scope),
-  onSelectionChanged: (cb: (event: SelectionChangedEvent) => void): (() => void) => window.mousse.git.onSelectionChanged(cb)
-}
-
-/**
- * Whether a `git.selectionChanged` event is about the folder the tab shows. A thread's worktree is named by its
- * thread alone; a project folder by its project (a thread working there may be named too).
- */
-export function selectionEventMatches(scope: GitScope, event: SelectionChangedEvent): boolean {
-  if (scope.workspaceThreadId) return event.threadId === scope.workspaceThreadId && !event.projectId
-  return scope.projectId !== null && event.projectId === scope.projectId
+  revertedList: (scope: GitScope): Promise<RevertedEntry[]> => window.mousse.git.revertedList(scope)
 }
 
 /** The `selection` a commit or a suggestion sends: exactly the chosen hunks, or everything. */
@@ -101,8 +62,6 @@ export function changesErrorCode(error: unknown): string | null {
 /** The tab's own words for the new errors; Git's other errors keep their message. */
 export function changesErrorText(error: unknown, fallback: (error: unknown) => string): string {
   switch (changesErrorCode(error)) {
-    case 'thread_busy':
-      return 'Wait for the turn to end'
     case 'whole_file_only':
       return 'Only the whole file can be chosen here'
     case 'nothing_selected':

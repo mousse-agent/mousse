@@ -11,7 +11,7 @@ app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 50000).unref()
 const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
 
-type View = { top: number; fromEnd: number; clientHeight: number; latestInView: boolean; cards: number }
+type View = { top: number; fromEnd: number; clientHeight: number; latestInView: boolean; replyHeight: number; cards: number; drawn: number }
 
 async function main() {
   await app.whenReady()
@@ -62,7 +62,10 @@ async function main() {
     await execute('qa.openFold()')
     await settle()
     const unfolded = await execute<View>('qa.view()')
-    // The reader scrolls up, then another approval comes in: they stay where they are.
+    // The approvals are answered elsewhere; the reader scrolls up, then new ones come in: they stay where they are.
+    await execute('qa.pending(0)')
+    await until('qa.view().cards === 0', 'the approvals were answered')
+    await settle()
     await execute('qa.scroll(200)')
     await settle()
     const scrolled = await execute<View>('qa.view()')

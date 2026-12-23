@@ -1,4 +1,7 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import { isIP } from 'node:net'
+import { fetchPublic, isPublicAddress, NonPublicAddressError } from './publicAddress'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import type { CredentialStore } from '@earendil-works/pi-ai'
 
 export type WebProvider = 'exa' | 'parallel'
@@ -77,18 +80,10 @@ function mcpResult(body: string): WebToolResult | undefined {
 
 function isUnsafeHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::' || host === '::1') return true
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
   if (host === 'local' || host.endsWith('.local') || host === 'internal' || host.endsWith('.internal')) return true
-  if (host.startsWith('::ffff:') || host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab]/.test(host)) return true
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)?.slice(1).map(Number)
-  if (!ipv4 || ipv4.some((part) => part > 255)) return false
-  const [a, b] = ipv4
-  return a === 0 || a === 10 || a === 127 || a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19))
+  // An address itself is never looked up, so it is checked here; a name's addresses are, as it connects (`fetchPublic`).
+  return isIP(host) !== 0 && !isPublicAddress(host)
 }
 
 /** The request's own deadline, and the caller's abort when it has one. */
@@ -97,7 +92,12 @@ function withAbort(deadline: AbortSignal, abort: AbortSignal | undefined): Abort
 }
 
 export class WebTools {
-  constructor(private readonly credentials: CredentialStore, private readonly fetchImpl: typeof fetch = fetch) {}
+  constructor(
+    private readonly credentials: CredentialStore,
+    private readonly fetchImpl: typeof fetch = fetch,
+    /** Opens a page the model names: only at a public address (`fetchPublic`). */
+    private readonly fetchPage: typeof fetch = fetchImpl === fetch ? fetchPublic : fetchImpl
+  ) {}
 
   getToolDefinitions(): Tool[] {
     return [
@@ -134,7 +134,9 @@ export class WebTools {
       if (name === 'web_search') return await this.webSearch(args, signal)
       return { text: `Unknown web tool: ${name}`, isError: true }
     } catch (error) {
-      return { text: error instanceof Error ? error.message : String(error), isError: true }
+      // `fetch` says only that it failed, and keeps why as the cause.
+      const why = error instanceof Error && error.cause instanceof NonPublicAddressError ? error.cause : error
+      return { text: why instanceof Error ? why.message : String(why), isError: true }
     }
   }
 
@@ -187,7 +189,7 @@ export class WebTools {
     let response: Response | undefined
     for (let redirects = 0; redirects <= 5; redirects += 1) {
       if (isUnsafeHostname(url.hostname)) return { text: 'Redirected to a non-public address.', isError: true }
-      response = await this.fetchImpl(url, {
+      response = await this.fetchPage(url, {
         headers: { accept, 'user-agent': 'Mousse' },
         redirect: 'manual',
         signal

@@ -10,6 +10,8 @@ import { AppToolTurns } from '../../src/mms/run/mcp/appTools/turns'
 import { appTurn } from '../run/appToolsFixture'
 import { isRetriesExhausted } from '../../src/shared/harness/types'
 import { harness, script, setup as setupEngine, type SetupOptions } from './piRpcEngineFixture'
+import { deliveryControl } from '../support/deliveryControl'
+import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 
 // The Pi RPC engine with the real pinned Pi child, Mousse's extension built from source and an
 // OpenAI-compatible mock on 127.0.0.1. Fake key only; nothing leaves the machine.
@@ -151,7 +153,7 @@ describe('Pi RPC engine with the real Pi child', () => {
     const first = harness(project, { permissionMode: 'full' })
     expect((await engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('written')
     expect(existsSync(join(project, 'ok.txt'))).toBe(true)
-    const second = harness(project, { permissionMode: 'full', nativeHistory: 'user: Say hello\nassistant: written', runId: 'r2' })
+    const second = harness(project, { permissionMode: 'full', headEntryId: 'user: Say hello\nassistant: written', runId: 'r2' })
     expect((await engine.startTurn(second.input, second.sink, second.ctl, second.host)).text).toBe('again')
     // The same process served both turns.
     expect(spawned).toHaveLength(1)
@@ -206,7 +208,7 @@ describe('Pi RPC engine with the real Pi child', () => {
     const first = harness(project)
     expect((await engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('first')
     catalogRevision.value = 2
-    const second = harness(project, { runId: 'r2', nativeHistory: 'user: Say hello\nassistant: first' })
+    const second = harness(project, { runId: 'r2', headEntryId: 'user: Say hello\nassistant: first' })
     await expect(engine.startTurn(second.input, second.sink, second.ctl, second.host)).rejects.toMatchObject({ code: 'protocol' })
     expect(recorder.requests).toHaveLength(1)
   }, 60_000)
@@ -225,28 +227,22 @@ describe('Pi RPC engine with the real Pi child', () => {
     const { engine, recorder, commands, project } = await setup()
     recorder.respond(script([{ text: 'First answer.' }, { text: 'Second answer.' }, { text: 'Third answer.' }]))
     const turn = harness(project)
-    // Pending when the last step ends: the engine sends it as Pi's native steer at that `turn_end`, and Pi has
-    // already looked at its queue for the step after it (spike S3 item 11).
-    let pending: Array<{ text: string; token: string }> = [{ text: 'late note', token: 'drain-1' }]
-    const returned: string[] = []
-    const accepted: string[] = []
-    const order: string[] = []
-    turn.ctl.drainSteerEntry = () => pending.shift()
-    turn.ctl.returnSteer = (text) => {
-      order.push(`returned:${commands.length}`)
-      returned.push(text)
-    }
-    turn.sink.steerAccepted = (text) => void accepted.push(text)
+    // An agent's note for the running turn: it goes into Pi's own queue, and Pi may have looked at its queue for the
+    // step after the last one already (spike S3 item 11).
+    const control = deliveryControl(PI_RPC_CAPS)
+    turn.ctl.delivery = control.ctl.delivery
+    control.steer('late note', { person: false })
     const first = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
     expect(first.aborted).toBe(false)
+    const owned = new Set(control.log.filter(([event]) => event === 'providerOwned').map(([, token]) => token))
+    const returned = control.log.filter(([event, token]) => ['rejected', 'held', 'uncertain'].includes(event) && owned.has(token))
     // Exactly once: Pi read it in this turn, or it came back, after Pi's queue was emptied, before the turn settled.
-    expect(accepted.length + returned.length).toBe(1)
+    expect(control.read.length + returned.length).toBe(1)
+    control.close()
     if (returned.length) {
       expect(commands.slice(commands.indexOf('steer'))).toContain('clear_queue')
       expect(commands.indexOf('clear_queue')).toBeGreaterThan(commands.indexOf('steer'))
-      expect(Number(order[0].split(':')[1])).toBeGreaterThan(commands.indexOf('clear_queue'))
       // The orchestrator runs it as the next turn: the model reads it once, there.
-      pending = []
       const next = harness(project, { prompt: 'late note' })
       expect((await engine.startTurn(next.input, next.sink, next.ctl, next.host)).aborted).toBe(false)
     }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Laptop, Loader2, Mic, RotateCcw, Server, Settings, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
+import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Laptop, Loader2, Mic, Monitor, RotateCcw, Server, Settings, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { turnable } from '../../lib/turning'
@@ -26,7 +26,7 @@ import '../../styles/downloads.css'
 
 /**
  * One indicator for every download and update (the app, the agent CLIs on this computer, dictation
- * and read-aloud models). The narrow
+ * and read-aloud models, Cua Driver while it updates). The narrow
  * navigation rail shows an icon with a progress ring and a count; the Settings nav adds a short
  * label. Hidden when nothing is downloading, failed, offered or ready. Clicking opens the list.
  */
@@ -292,8 +292,8 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   )
 }
 
-const KIND_ICON: Record<DownloadKind, LucideIcon> = { update: ArrowUp, 'dictation-model': Mic, 'voice-model': VolumeHigh, agent: Download, computers: Laptop, rollout: Laptop }
-const KIND_LABEL: Record<DownloadKind, string> = { update: 'App update', 'dictation-model': 'Dictation model', 'voice-model': 'Read-aloud voice', agent: 'Coding agent', computers: 'Your other computers', rollout: 'Update everywhere' }
+const KIND_ICON: Record<DownloadKind, LucideIcon> = { update: ArrowUp, 'dictation-model': Mic, 'voice-model': VolumeHigh, agent: Download, computers: Laptop, rollout: Laptop, driver: Monitor }
+const KIND_LABEL: Record<DownloadKind, string> = { update: 'App update', 'dictation-model': 'Dictation model', 'voice-model': 'Read-aloud voice', agent: 'Coding agent', computers: 'Your other computers', rollout: 'Update everywhere', driver: 'Computer use' }
 
 /** "57 of 136 MB", in KB below a megabyte. */
 export function formatDownloadBytes(received: number, total: number): string {
@@ -333,11 +333,12 @@ export function downloadDetail(entry: DownloadEntry, notApplied = false): string
   const updating = entry.operation === 'update'
   switch (entry.phase) {
     case 'downloading': {
-      if (updating && entry.percent === undefined) return 'Updating…'
+      // An update that waits (for running chats) says for what; one that runs says "Updating…".
+      if (updating && entry.percent === undefined) return (entry.waiting && entry.message) || 'Updating…'
       const percent = `${entry.percent ?? 0}%`
       return entry.totalBytes ? `${percent} · ${formatDownloadBytes(entry.receivedBytes ?? 0, entry.totalBytes)}` : percent
     }
-    case 'queued': return 'Waiting'
+    case 'queued': return entry.kind === 'driver' ? 'Waiting for agents to finish' : 'Waiting'
     case 'verifying': return 'Verifying'
     case 'available': return notApplied ? 'Did not install last time' : versionChange(entry) ?? 'Update available'
     case 'ready': return entry.error ?? (notApplied ? 'Did not install last time' : 'Ready to install')
@@ -420,12 +421,12 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
   const bad = entry.phase === 'failed' || (entry.phase === 'ready' && Boolean(entry.error))
 
   let glyph: ReactNode
-  if (offer && entry.phase === 'downloading') {
-    // A package manager reports steps, not progress.
+  if ((offer || entry.kind === 'driver') && entry.phase === 'downloading') {
+    // A package manager, or Cua Driver's installer, reports steps, not progress.
     glyph = <Loader2 size={15} strokeWidth={1.8} className="spin" role="progressbar" aria-label={`Updating ${entry.label}`} />
   } else if (offer && entry.phase === 'queued') {
     glyph = <span className="downloads-row-waiting"><ProviderIcon providerId={iconIdOf({ driver: offer.driver, instanceId: offer.instanceId })} size={16} /></span>
-  } else if (active) {
+  } else if (active && entry.kind !== 'driver') {
     glyph = (
       <span className="downloads-glyph" role="progressbar" aria-label={`Downloading ${entry.label}`}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={entry.percent ?? 0}>
@@ -464,17 +465,21 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
     }
   } else if (offer && entry.phase === 'available') {
     if (!offer.manual) actions.push(<IconAction key="update" label={`Update ${entry.label} · applies to new runs`} accent onClick={() => void downloadsActions.updateAgent(entry)}><ArrowUp size={14} /></IconAction>)
-  } else if (offer && active) {
-    // An agent update runs a package manager to the end; it is not cancelled from here.
+  } else if ((offer || entry.kind === 'driver') && active) {
+    // An agent update runs a package manager to the end, and Cua Driver's its installer: only an update still waiting
+    // (for running chats), with nothing changed yet, is cancelled from here.
+    if (offer && entry.waiting) actions.push(<IconAction key="cancel" label="Cancel update" onClick={() => downloadsActions.cancel(entry)}><X size={14} /></IconAction>)
   } else if (active) {
     actions.push(<IconAction key="cancel" label="Cancel download" onClick={() => downloadsActions.cancel(entry)}><X size={14} /></IconAction>)
   } else if (entry.phase === 'failed') {
     actions.push(<IconAction key="retry" label="Try again" onClick={() => downloadsActions.retry(entry)}><RotateCcw size={14} /></IconAction>)
     actions.push(<IconAction key="dismiss" label="Dismiss" onClick={() => downloadsActions.dismiss(entry.id)}><X size={14} /></IconAction>)
-  } else if (entry.phase === 'done' && !offer) {
+  } else if (entry.phase === 'done' && !offer && entry.kind !== 'driver') {
     actions.push(<IconAction key="open" label="Open Speech settings" onClick={() => onOpen('speech')}><Settings size={14} /></IconAction>)
   } else if (entry.phase === 'cancelled') {
-    actions.push(<IconAction key="again" label="Download again" onClick={() => downloadsActions.retry(entry)}><Download size={14} /></IconAction>)
+    actions.push(entry.operation === 'update'
+      ? <IconAction key="again" label="Try again" onClick={() => downloadsActions.retry(entry)}><RotateCcw size={14} /></IconAction>
+      : <IconAction key="again" label="Download again" onClick={() => downloadsActions.retry(entry)}><Download size={14} /></IconAction>)
   }
 
   return (
@@ -483,7 +488,7 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
         <span className="downloads-row-glyph">{glyph}</span>
         <span className="downloads-row-text" title={KIND_LABEL[entry.kind]}>
           <span className="downloads-row-name">{entry.label}</span>
-          <span title={bad ? entry.error : undefined} className={`downloads-row-detail${bad ? ' downloads-bad' : ''}`} role={bad ? 'alert' : undefined}>
+          <span title={bad ? entry.error : active ? entry.message : undefined} className={`downloads-row-detail${bad ? ' downloads-bad' : ''}`} role={bad ? 'alert' : undefined}>
             {downloadDetail(entry, notApplied)}
           </span>
           {offer?.manual && entry.phase === 'available' && <span className="downloads-row-note">Update manually</span>}

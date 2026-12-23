@@ -4,9 +4,11 @@ import { FloatingPortal } from '../../lib/floatingLayer'
 import { ChevronDown, Folder, FolderPlus, Laptop, RefreshCw, Server } from '../../lib/icons'
 import { useRunOnDevices } from '../../hooks/useRunOnDevices'
 import { workspaceOnDevice } from '../../lib/remoteComputers'
-import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputer } from '../../lib/computers'
+import { workspaceStaying } from '../../lib/projectPlace'
+import { THIS_COMPUTER_NAME, UNKNOWN_COMPUTER_NAME, computerOfTurns, offlineLabel, threadComputerState, useComputer } from '../../lib/computers'
 import { retryComputerProjects, useComputerProjects } from '../../lib/computerProjects'
 import { draftProjectPlaces } from '../../lib/addToMachine'
+import { openDevice } from '../../lib/settingsNavigation'
 import { Spinner } from '../ui/Spinner'
 import { composerWorkspaceFor, isComposerWorkspaceLocked, isNewEmptyThread } from '../../lib/newThread'
 import { useAppStore } from '../../stores/appStore'
@@ -33,9 +35,11 @@ const rowIcon = (Icon: typeof Laptop) => <Icon size={14} aria-hidden="true" />
  * The card's header: one row with the project and the computer the thread runs on, and at its end the editor and
  * file manager the folder opens in on this computer. The computer's name is plain text once the thread has started,
  * while a send is in flight, or when there is nothing to pick; on a new, empty thread it opens a menu to pick where
- * it runs (with offline computers shown, as in the composer toolbar) and whether it starts in a new worktree.
+ * it runs (with the computers it can't run on now and why, as in the composer toolbar) and whether it starts in a new
+ * worktree.
  * A thread that has started cannot move to another computer, so it only names the one it runs on. For a thread of
- * another computer the editor button sits under the row, with what it needs from that computer.
+ * another computer the editor button sits under the row, with what it needs from that computer. A subagent's stand-in
+ * names the computer the subagent runs on (`computerOfTurns`), as the line above its composer does.
  */
 export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   const name = useAppStore((s) => localDeviceName(s.appInfo?.deviceName))
@@ -43,6 +47,7 @@ export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   const node = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.node)
   const offline = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.offline)
   const notShared = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.notShared)
+  const runsOn = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.runsOn)
   const isNew = useAppStore((s) => isNewEmptyThread(
     s.activeThreadId,
     s.threads.find((entry) => entry.id === s.activeThreadId),
@@ -50,18 +55,20 @@ export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   ))
   const locked = useAppStore(isComposerWorkspaceLocked)
   const project = useAppStore((s) => (projectId ? s.projects.find((entry) => entry.id === projectId)?.name ?? null : null))
-  const computer = useComputer(node)
+  const on = computerOfTurns({ node, runsOn, offline, notShared })
+  const computer = useComputer(on.node)
   const remote = Boolean(node) && !isNew
-  const computerName = remote ? computer?.name ?? UNKNOWN_COMPUTER_NAME : name
-  const state = remote ? threadComputerState({ offline, notShared }, computer) : 'online'
-  const Icon = remote ? Server : Laptop
+  const elsewhere = Boolean(on.node) && !isNew
+  const computerName = elsewhere ? computer?.name ?? on.name ?? UNKNOWN_COMPUTER_NAME : runsOn ? THIS_COMPUTER_NAME : name
+  const state = elsewhere ? threadComputerState(on, computer) : 'online'
+  const Icon = elsewhere ? Server : Laptop
   return (
     <section className="side-card-section side-card-header" data-thread-id={threadId ?? undefined} aria-label="Computer">
       <div className="side-card-header-row">
         <Icon className="side-card-header-icon" size={14} aria-hidden="true" />
         {isNew
           ? <DeviceMenuButton threadId={threadId} name={name} locked={locked} />
-          : <HeaderName project={project} computer={computerName} remote={remote} />}
+          : <HeaderName project={project} computer={computerName} remote={elsewhere} />}
         {state !== 'online' && <span className="side-card-header-tag">{state === 'offline' ? 'offline' : 'not sharing'}</span>}
         {!remote && <OpenInEditor compact />}
       </div>
@@ -105,7 +112,7 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
   const triggerRef = useRef<HTMLButtonElement>(null)
   const model = buildDeviceMenu({ localName: name, devices, workspace, notSharing, places })
   const label = runOnLabel(name, devices, workspace.node)
-  // Keep the menu visible for offline computers too. Nothing can change mid-send.
+  // Keep the menu visible for computers it can't run on too. Nothing can change mid-send.
   const interactive = !locked && hasDeviceChoices(model)
   const open = menuOpen && interactive
   const { menuRef, menuId, menuStyle, closeAndFocus, menuKeyDown, triggerKeyDown } = useSideCardMenu({
@@ -126,7 +133,10 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
     if (projects === 'failed') return void retryComputerProjects(id)
     closeAndFocus()
     const node = id === LOCAL_RUN_ON_ID ? undefined : id as NodeId
-    if (node === workspace.node) return
+    if (node === workspace.node) {
+      if (workspace.wantedNode !== undefined) setComposerWorkspaceDraft(threadId, workspaceStaying(workspace))
+      return
+    }
     // The project carries over only when the picked computer lists the same Git repository.
     setComposerWorkspaceDraft(threadId, workspaceOnDevice(workspace, localProjects, node))
   }
@@ -175,8 +185,12 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
                     active={option.active}
                     disabled={option.disabled}
                     reason={option.reason}
-                    note={option.offline ? 'Offline' : option.projects === 'failed' ? <RefreshCw size={13} /> : undefined}
+                    note={option.note ?? (option.projects === 'failed' ? <RefreshCw size={13} /> : undefined)}
                     onSelect={() => chooseDevice(option.id, option.projects)}
+                    onFix={option.fix && (() => {
+                      closeAndFocus()
+                      openDevice(option.id)
+                    })}
                   />
                 ))}
               </div>

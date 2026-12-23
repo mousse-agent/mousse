@@ -4,10 +4,10 @@ import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
-import type { ComputerFailureKind } from '../../bridge/computerErrors'
 import type { BotLane, BuiltInBot } from './definition'
 import type { BotFileAsk } from './fileAccess'
 import type { BotServerAsk } from './localServers'
+import type { BotPresence } from './presence'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -57,6 +57,8 @@ export interface BotAskCard {
   title: string
   /** One line on the limit: "Only this folder. It can't change anything." */
   note: string
+  /** The note names what the owner decides on, so the card shows it without a tap on Details. */
+  noteShown?: true
   /** What Allow gives, in full, as the note's tooltip; absent when the note says it all (and from older services). */
   tip?: string
   status: BotAskStatus
@@ -129,6 +131,18 @@ export interface BotThreadSender {
 }
 
 /** One row of a bot's chat (`bot_messages`). */
+/** An explicit browser human-handoff card left in a bot's chat (`browser_request_human`). */
+export interface BotBrowserAskCard {
+  workId: string
+  tabId: string
+  threadId: string
+  askId: string
+  reason: string
+  title?: string
+  url?: string
+  status: 'open' | 'resumed' | 'stopped' | 'closed'
+}
+
 export interface BotChatMessage {
   fromThread?: BotThreadSender
   action?: BotActionCard
@@ -138,6 +152,11 @@ export interface BotChatMessage {
   actionSentAt?: string
   /** Only delivered text reminders carry snooze replies; older services omit it. */
   reminder?: { expiresAt?: string; snoozedUntil?: string }
+  /**
+   * What a schedule or a reminder the owner set brought (its run, its report, its line): the owner asked for it, so the
+   * chat never groups it into "While you were away".
+   */
+  scheduled?: true
   seq: number
   id: string
   at: string
@@ -173,12 +192,6 @@ export interface BotChatMessage {
   applets?: BotChatApplet[]
   /** The message this one answers, as a short quote: a bot's reply to the owner's message, or the owner's reply to the bot's. */
   replyTo?: BotChatQuote
-  /**
-   * The work a bot message answers when a turn other than that work posted it: work started from a saved ask hands its
-   * result to a chat turn of its own, which writes the reply. The chat's live bubble for that work becomes this message.
-   * Absent otherwise, and from older services.
-   */
-  forWork?: string
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
   /** A bot's message: the owner's reaction on it, an emoji (`bots.chat.react`). */
@@ -188,6 +201,15 @@ export interface BotChatMessage {
    * one, its id alone. Absent from older services.
    */
   question?: BotChatQuestion
+  /**
+   * A reply that asks several questions at once: each of them, in the order asked (the first is `question`), their words
+   * numbered in `text`. Absent for one question, and from older services, which posted each as its own message.
+   */
+  questions?: BotChatQuestion[]
+  /** A bot's explicit browser human-handoff request (`browser_request_human`). Absent from older services. */
+  browserAsk?: BotBrowserAskCard
+  /** The owner's message, said while a question of the bot's was open: the bot reads it once that question is gone. */
+  waitsForAnswer?: true
   /** The owner's message answered a question (by a tap or in their own words): which one. */
   answers?: { questionId: string; tapped: boolean }
   /**
@@ -201,6 +223,47 @@ export interface BotChatMessage {
    * text has none.
    */
   plainFrom?: number
+}
+
+/**
+ * How long a bot's updates are held after its owner last typed in its message box (`bots.chat.typing`): they post
+ * right after the owner's message, or once this passes with no more typing, so a closed laptop never holds a bot.
+ */
+export const BOT_TYPING_HOLD_MS = 10_000
+/** How often a window or phone says, at most, that the owner is still typing to a bot (`bots.chat.typing`). */
+export const BOT_TYPING_SIGNAL_MS = 3_000
+
+/**
+ * Whether a bot's message carries something that waits on the owner: an open question, permission ask, held action or
+ * browser step. These are what the chat's needs-you slot shows (`bots.chat.list`'s `open`).
+ */
+export function waitsOnOwner(message: Pick<BotChatMessage, 'author' | 'question' | 'questions' | 'ask' | 'action' | 'browserAsk'>): boolean {
+  if (message.author !== 'bot') return false
+  const questions = message.questions ?? (message.question ? [message.question] : [])
+  return questions.some((question) => question.status === 'open') || message.ask?.status === 'open' ||
+    message.action?.status === 'open' || message.browserAsk?.status === 'open'
+}
+
+/**
+ * The card the bot's chat itself stands at, which holds what the owner says until it is answered on screen: a question
+ * the chat asked, or a permission ask or browser step its turn for one of the owner's `messages` stopped at. A question
+ * of its work or of a thread, and a held action, wait beside the chat and hold nothing. `open`: every message that waits
+ * on the owner (`waitsOnOwner`).
+ */
+export function chatCard(open: readonly BotChatMessage[], messages: readonly BotChatMessage[]): BotChatMessage | undefined {
+  return open.find((message) => {
+    const questions = message.questions ?? (message.question ? [message.question] : [])
+    if (questions.some((question) => question.status === 'open' && !question.work && !question.thread)) return true
+    if (message.ask?.status !== 'open' && message.browserAsk?.status !== 'open') return false
+    return message.activationId !== undefined && messages.some((other) => other.author === 'owner' && other.activationId === message.activationId)
+  })
+}
+
+/** Whether the owner's `message` waits for `card` (`chatCard`) to be answered before the bot reads it. */
+export function waitsForCard(message: BotChatMessage, card: BotChatMessage | undefined): boolean {
+  if (message.author !== 'owner') return false
+  return message.waitsForAnswer === true || (card !== undefined && (card.ask?.status === 'open' || card.browserAsk?.status === 'open') &&
+    message.seq > card.seq && message.activationId !== card.activationId)
 }
 
 /**
@@ -230,6 +293,11 @@ export interface BotChatQuote {
   author: 'owner' | 'bot'
   text: string
   gone?: boolean
+  /**
+   * The composer's reply to one of the questions a message asked together (`BotChatMessage.questions`, its "Other…"): which
+   * one it answers. A window's own; never on a message's `replyTo`.
+   */
+  questionId?: string
 }
 
 /** One bot as the Bots section and Recent list it. */
@@ -246,6 +314,12 @@ export interface BotSummary {
    */
   systemEdited?: true | 'behind'
   look: BotLook
+  /**
+   * What it is doing now, decided in one place by its service (`decidePresence`): the window draws this and nothing else
+   * for status. Absent from older services; read it with `summaryPresence`.
+   */
+  presence?: BotPresence
+  /** Older status fields, kept for the phone app until it reads `presence`. Windows read `presence`. */
   state: BotState
   /** A shown open ask or question needs an answer; absent while paused, independent of errors. */
   needsOwner?: true
@@ -268,7 +342,11 @@ export interface BotSummary {
   homeThreadId?: string
   /** Messages to other bots or wakes past the limit between bots, waiting for the owner's Continue or Stop (issue #1443). */
   chainHold?: BotChainHoldView
-  /** The turn shown in the chat. `fromBot` runs on the notices thread, named once it starts. */
+  /**
+   * The turn shown in the chat, which Stop stops (`bots.chat.stop`'s `activationId`). `fromBot`: a turn no person started
+   * (a wake-up, a thread's notice or message, another bot's message), on the notices thread. `threadId` names that thread
+   * once another bot's message's turn starts, the only one whose reply streams.
+   */
   chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string }
   /** A bot-message turn running beside the owner's reply. Its text stays ready until the chat can show it. */
   botMessageChat?: { activationId: string; threadId: string }
@@ -305,16 +383,15 @@ export interface BotSummary {
    * The computer it lives on, when that is another of the owner's computers: the viewing computer adds it to the bots
    * it lists from there (`bots.remote.list`), whose ids are qualified (`<node>:<botId>`). `offline`: that computer
    * can't be reached now, and the row and chat are its last copy. `level`: `full` where that computer lets this one set
-   * its bots up (About, the menu's setup items), absent where it lets this one only use them. `levelProblem`: that level
-   * could not be read from that computer, and why (`unknown` when the error names no problem a window tells apart);
-   * setup stays greyed and says so. Absent for this computer's own bots.
+   * its bots up (About, the menu's setup items), absent where it lets this one only use them. Absent for this computer's
+   * own bots.
    */
-  lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerFailureKind | 'unknown' }
+  lives?: { node: string; name: string; level?: 'full'; offline?: true }
 }
 
 /**
  * A bot's open browser tab as its list entry carries it (`BotSummary.browser`): the page's title and its host alone
- * (`''` for a page with none, such as about:blank), never its address. `asks` is not sent yet.
+ * (`''` for a page with none, such as about:blank), never its address. `asks` is set while the bot asked a person to act in that tab.
  */
 export interface BotBrowserTabSummary {
   title: string

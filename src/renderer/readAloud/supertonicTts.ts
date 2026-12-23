@@ -1,4 +1,5 @@
 import type * as Ort from 'onnxruntime-web'
+import type { SentenceCut } from './speechText'
 
 /**
  * Supertonic 3 inference, following the upstream web example (supertone-oss-archive/supertonic,
@@ -36,9 +37,10 @@ export function parseSupertonicConfig(json: string): SupertonicConfig {
 }
 
 /** Wraps already-cleaned text in the language tag the model expects. */
-export function supertonicText(input: string, language = SUPERTONIC_ANY_LANGUAGE): string {
-  let text = input.normalize('NFKD').replace(/\s+/g, ' ').trim()
-  if (text && !/[.!?;:,'")\]}…。」』】〉》›»]$/.test(text)) text += '.'
+export function supertonicText(input: string, language = SUPERTONIC_ANY_LANGUAGE, cut?: SentenceCut): string {
+  // The indexer has no em dash (it would become -1); a comma keeps its pause.
+  let text = input.normalize('NFKD').replace(/\s*—\s*/g, ', ').replace(/\s+/g, ' ').trim()
+  if (text && !/[.!?;:,'")\]}…。」』】〉》›»]$/.test(text) && !cut?.endsMidSentence) text += '.'
   return `<${language}>${text}</${language}>`
 }
 
@@ -114,7 +116,7 @@ export interface SupertonicFiles {
 
 export interface SupertonicSynthesizer {
   /** Voices one piece of text with a voice from `parseSupertonicVoice`. */
-  synthesize: (text: string, voice: SupertonicVoice, speed: number, language?: string) => Promise<Float32Array>
+  synthesize: (text: string, voice: SupertonicVoice, speed: number, language?: string, cut?: SentenceCut) => Promise<Float32Array>
   sampleRate: number
 }
 
@@ -138,8 +140,8 @@ export async function createSupertonicSynthesizer(
 
   return {
     sampleRate: config.sampleRate,
-    synthesize: async (text, voice, speed, language = SUPERTONIC_ANY_LANGUAGE) => {
-      const ids = supertonicTokens(supertonicText(text, language), indexer)
+    synthesize: async (text, voice, speed, language = SUPERTONIC_ANY_LANGUAGE, cut) => {
+      const ids = supertonicTokens(supertonicText(text, language, cut), indexer)
       const textIds = new ort.Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length])
       const textMask = new ort.Tensor('float32', new Float32Array(ids.length).fill(1), [1, 1, ids.length])
       const styleTtl = tensor(voice.ttl)

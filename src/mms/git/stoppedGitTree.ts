@@ -1,7 +1,7 @@
 /**
  * POSIX Git cancellation kills the command's own process group and watches survivors. Windows Git cancellation
- * uses the command's Job Object in gitSpawn.ts. Windows still uses the process inventory here for lease
- * diagnostics and process trees started outside the Git launcher.
+ * uses the command's Job Object in gitSpawn.ts. Windows still uses the process inventory here for process trees
+ * started outside the Git launcher.
  *
  * The command is known by its pid and when it was created, which must fall within {@link SPAWN_ANCHOR_SLACK_MS} of when
  * Mousse started it (the anchor): a pid the system gave to another program since is never taken for it. A creation time
@@ -55,7 +55,7 @@ export const WINDOWS_TABLE_SCRIPT = [
   "Get-CimInstance -ClassName Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }) }"
 ].join('; ')
 
-function readTable(): Promise<ProcessEntry[] | undefined> {
+function readTable(timeoutMs: number): Promise<ProcessEntry[] | undefined> {
   if (gitStopProbe.table) return gitStopProbe.table()
   const windows = process.platform === 'win32'
   const [file, args] = windows
@@ -63,7 +63,7 @@ function readTable(): Promise<ProcessEntry[] | undefined> {
     // `lstart` last: it holds spaces. Creation times to the second, as `ps` reports them on Linux and macOS.
     : ['ps', ['-A', '-o', 'pid=,ppid=,pgid=,stat=,lstart=']]
   return new Promise((done) => {
-    execFile(file, args as string[], { windowsHide: true, timeout: PROCESS_LIST_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...(windows ? {} : { env: PS_ENV }) }, (error, stdout) => {
+    execFile(file, args as string[], { windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...(windows ? {} : { env: PS_ENV }) }, (error, stdout) => {
       if (error) { done(undefined); return }
       const entries: ProcessEntry[] = []
       for (const line of stdout.split(/\r?\n/)) {
@@ -83,28 +83,12 @@ function readTable(): Promise<ProcessEntry[] | undefined> {
   })
 }
 
-/** Every process, or undefined when the list cannot be read within {@link PROCESS_LIST_TIMEOUT_MS}. */
-export function readProcessEntries(): Promise<ProcessEntry[] | undefined> {
+/** Every process, or undefined when the list cannot be read within `timeoutMs` (the Git stop's {@link PROCESS_LIST_TIMEOUT_MS} by default). */
+export function readProcessEntries(timeoutMs = PROCESS_LIST_TIMEOUT_MS): Promise<ProcessEntry[] | undefined> {
   return Promise.race([
-    readTable().catch(() => undefined),
-    new Promise<undefined>((done) => { setTimeout(() => done(undefined), PROCESS_LIST_TIMEOUT_MS).unref() })
+    readTable(timeoutMs).catch(() => undefined),
+    new Promise<undefined>((done) => { setTimeout(() => done(undefined), timeoutMs).unref() })
   ])
-}
-
-/**
- * When process `pid` was created, in ms since the epoch, read without blocking: `CreationDate` on Windows, `ps`
- * `lstart` elsewhere (to the second). Null when it is not running or cannot be read.
- */
-export function readProcessStart(pid: number): Promise<number | null> {
-  const [file, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}'; if ($p -and $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`]]
-    : ['ps', ['-o', 'lstart=', '-p', String(Math.trunc(pid))]]
-  return new Promise((done) => {
-    execFile(file, args as string[], { windowsHide: true, timeout: 10_000, encoding: 'utf8', ...(process.platform === 'win32' ? {} : { env: PS_ENV }) }, (error, stdout) => {
-      const at = error ? Number.NaN : Date.parse(stdout.trim())
-      done(Number.isFinite(at) ? at : null)
-    })
-  })
 }
 
 /** Kill the process group once, while Git still leads it. */
