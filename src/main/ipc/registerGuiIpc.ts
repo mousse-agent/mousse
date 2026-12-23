@@ -2886,6 +2886,10 @@ export function registerGuiIpc(
     return guiMms.request('storage.setWorktreeFolder', { folder: result.filePaths[0] })
   })
   registerStorageHandler('storage:resetWorktreeFolder', async () => guiMms.request('storage.setWorktreeFolder', { folder: null }))
+  registerStorageHandler('storage:spareWorktrees', async () => guiMms.request('storage.spareWorktrees', {}))
+  // Turning them off, or removing one, answers once the folders are deleted.
+  registerStorageHandler('storage:setSpareWorktrees', async (_e, on: unknown) => guiMms.request('storage.setSpareWorktrees', { on }, 2 * 60_000))
+  registerStorageHandler('storage:removeSpareWorktree', async (_e, id: unknown) => guiMms.request('storage.removeSpareWorktree', { id }, 2 * 60_000))
   // The first call on a profile measures it, which can take most of the scan budget.
   registerStorageHandler('storage:usage', async (_e, options?: { refresh?: boolean }) =>
     guiMms.request('storage.usage', options?.refresh === true ? { refresh: true } : {}, 120_000)

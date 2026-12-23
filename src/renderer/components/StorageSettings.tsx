@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorDiagnostic, knownAppError, normalizeAppError, parseErrorInfo, type AppErrorShape } from '../../shared/errors'
-import { storagePolicyHasRule, type StoragePolicy, type WorktreeFolderStatus } from '../../shared/storage'
-import { parseStoragePolicy, parseStoragePolicyReply } from '../../shared/storageReply'
+import { storagePolicyHasRule, type SpareWorktrees, type StoragePolicy, type WorktreeFolderStatus } from '../../shared/storage'
+import { parseSpareWorktrees, parseStoragePolicy, parseStoragePolicyReply } from '../../shared/storageReply'
 import { StorageCleanupSection } from './storage/StorageCleanupSection'
+import { SpareWorktreesGroup } from './storage/SpareWorktreesGroup'
 import { StoragePolicyRows } from './storage/StoragePolicyRows'
 import { StorageUsageSection } from './storage/StorageUsageSection'
 import { WorktreeFolderRow } from './storage/WorktreeFolderRow'
@@ -14,6 +15,7 @@ import '../styles/storage.css'
 export function StorageSettings({ branches, onBranches }: { branches?: BranchNamingSettings; onBranches?: (next: BranchNamingSettings) => void | Promise<void> } = {}) {
   const [policy, setPolicy] = useState<StoragePolicy>()
   const [worktreeFolder, setWorktreeFolder] = useState<WorktreeFolderStatus>()
+  const [spares, setSpares] = useState<SpareWorktrees>()
   const [folderRefusal, setFolderRefusal] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -25,7 +27,9 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
     if (inFlight.current) return inFlight.current
     // An older service without the worktree folder: the row stays as it is.
     const folder = Promise.resolve().then(() => window.mousse.storage.worktreeFolder()).then(({ status }) => { if (mounted.current) setWorktreeFolder(status) }, () => undefined)
-    const request = Promise.all([window.mousse.storage.policy(), folder]).then(([stored]) => {
+    // One without spare worktrees: the page has no group for them.
+    const spare = Promise.resolve().then(() => window.mousse.storage.spareWorktrees()).then((reply) => { if (mounted.current) setSpares(parseSpareWorktrees(reply)) }).catch(() => undefined)
+    const request = Promise.all([window.mousse.storage.policy(), folder, spare]).then(([stored]) => {
       // A reply that does not look like a policy is refused before it reaches a control.
       const reply = parseStoragePolicyReply(stored)
       if (!mounted.current) return
@@ -102,6 +106,16 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
     if (mounted.current) setWorktreeFolder(status)
   })
 
+  const changeSpares = (change: () => Promise<SpareWorktrees>) => void run(async () => {
+    const reply = parseSpareWorktrees(await change())
+    if (!mounted.current) return
+    setSpares(reply); setUsageKey((key) => key + 1)
+  })
+  const turnSpares = (on: boolean) => {
+    setSpares((shown) => shown && { ...shown, on })
+    changeSpares(() => window.mousse.storage.setSpareWorktrees(on))
+  }
+
   const hasRule = Boolean(policy && storagePolicyHasRule(policy))
 
   // Space first, then the cleanup that frees it; the rules that clean up on their own follow.
@@ -114,6 +128,7 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
       busy={busy}
       onPolicy={savePolicy}
       worktreeFolder={<WorktreeFolderRow status={worktreeFolder} busy={busy} refusal={folderRefusal} onChoose={chooseWorktreeFolder} onReset={resetWorktreeFolder} />}
+      spares={spares && <SpareWorktreesGroup value={spares} busy={busy} onTurn={turnSpares} onRemove={(id) => changeSpares(() => window.mousse.storage.removeSpareWorktree(id))} />}
       branches={onBranches && <BranchNamingGroup value={branches} onChange={onBranches} />}
     />
     {error && <p className="storage-error" role="alert">{error}</p>}

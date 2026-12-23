@@ -7,6 +7,7 @@ import {
   STORAGE_USAGE_PARTS,
   STORAGE_WORKTREE_ACTIONS,
   STORAGE_WORKTREE_GROUPS,
+  type SpareWorktrees,
   type StorageLastCheck,
   type StoragePolicy,
   type StorageUsageEntry,
@@ -204,6 +205,19 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
 
 export interface StoragePolicyReply {
   policy: StoragePolicy
+}
+
+/** The reply of `storage.spareWorktrees` and of the two changes to them. */
+export function parseSpareWorktrees(value: unknown): SpareWorktrees {
+  const raw = record(value, 'spare worktrees')
+  if (!Array.isArray(raw.spares) || raw.spares.length > MAX_ROWS) throw new StorageReplyError('spare worktrees are not a list')
+  return {
+    on: bool(raw.on, 'on'),
+    spares: raw.spares.map((entry) => {
+      const spare = record(entry, 'spare worktree')
+      return { id: text(spare.id, 'id', false, 1)!, label: text(spare.label, 'label')!, bytes: count(spare.bytes, 'bytes'), ...(spare.tooLarge === true ? { tooLarge: true as const } : {}) }
+    })
+  }
 }
 
 /** The reply of `storage.policy`: the stored cleanup rules. */

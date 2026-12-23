@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { formatBytes } from '../../src/shared/storage'
-import { CLEANUP_COPY, EXTRA_TRIM_COPY } from '../../src/renderer/lib/storageCopy'
+import { CLEANUP_COPY, EXTRA_TRIM_COPY, SPARE_COPY } from '../../src/renderer/lib/storageCopy'
 
 const MB = 1024 * 1024
 
@@ -50,6 +50,18 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(report.worktreeFolder.refused).toEqual({ text: "This drive (exFAT) can't store file permissions, which Git worktrees need. Pick a folder on an APFS, HFS+, NTFS or ext4 drive.", pageError: '', unchanged: true })
     expect(report.worktreeFolder.refusalCleared).toBe(true)
     expect(report.worktreeFolder.calls).toEqual([2, 1])
+
+    // Spare worktrees: each with its size and Remove, and what is too large for one; off says that every one is deleted.
+    expect(report.spares).toMatchObject({
+      older: false, on: 'true',
+      shown: [
+        { text: `Mousse${formatBytes(91 * MB)}`, remove: true }, { text: `Website${formatBytes(17 * MB)}`, remove: true },
+        { text: `Game${SPARE_COPY.tooLarge} · ${formatBytes(3 * 1024 * MB)}`, remove: false }
+      ],
+      removed: { dialog: false, call: ['r2'] },
+      off: { on: 'false', calls: [[false]], dialog: false }
+    })
+    expect(report.spares.row).toContain('Turning this off deletes every spare worktree.')
 
     // Policy editing: each setting is sent, saved and read back; a bad number is never sent.
     const policy = report.policy

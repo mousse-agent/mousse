@@ -102,6 +102,8 @@ interface RepositoryState {
 }
 
 let enabled = false
+/** The person turned spares off, so every one that is found is deleted. */
+let unwanted = false
 const states = new Map<string, RepositoryState>()
 /** Threads whose files are being written now. No spare is built meanwhile: it would take the drive's checkout slot from them. */
 let threadsWriting = 0
@@ -110,8 +112,8 @@ const drops = new Set<Promise<void>>()
 const waitingDrops = new Set<() => void>()
 
 /**
- * Turns spares on or off for this process. They are off until Settings can show and remove them (#765). Off stops the
- * work on them and settles once it has ended; a spare that is ready stays on the disk.
+ * Starts or stops the work on spares in this process. A stop settles once the work has ended, and a spare that is ready
+ * stays on the disk for the next start. What the person chose is {@link turnSpares}.
  */
 export async function setSpareWorktrees(on: boolean): Promise<void> {
   enabled = on
@@ -767,6 +769,7 @@ function tidyInTurn(work: () => Promise<void>): Promise<void> {
  */
 export function tidySpares(home: string): Promise<void> {
   return tidyInTurn(async () => {
+    if (unwanted) { await removeReady(await readySpares(home)); return }
     // A thread notes its repository as used right when its state is made, so a state here has its note before the read below.
     const known = [...states]
     let uses: Record<string, SpareUse> = {}
@@ -818,9 +821,41 @@ export function removeProjectSpare(home: string, removed: string, projects: read
     const id = await repositoryAt(removed) ?? Object.keys(uses).find((key) => [uses[key]!.checkout, uses[key]!.top].some((path) => resolve(path) === resolve(removed)))
     if (!id) return
     for (const project of projects) if (await repositoryAt(project) === id) return
-    await removeReady((await spareWorktreeBases(home)).filter(({ repositoryId }) => repositoryId === id).map(({ path, repositoryId }) => ({ base: path, repositoryId })))
-    await changeSpareUses(home, (now) => { delete now[id] })
+    await forgetRepository(home, id)
   })
+}
+
+/** Deletes the repository's spare, and makes no other before its next new worktree. */
+async function forgetRepository(home: string, id: string): Promise<void> {
+  await removeReady((await spareWorktreeBases(home)).filter(({ repositoryId }) => repositoryId === id).map(({ path, repositoryId }) => ({ base: path, repositoryId })))
+  await changeSpareUses(home, (now) => { delete now[id] })
+}
+
+/** Settings → Storage: Remove on a spare. Settles once it is gone from the disk. */
+export function removeSpare(home: string, repositoryId: string): Promise<void> {
+  return tidyInTurn(() => forgetRepository(home, repositoryId))
+}
+
+/** What Settings → Storage shows: the repositories that have a spare, one being written included, or are too large for one. */
+export async function listSpares(home: string): Promise<Array<{ repositoryId: string; checkout?: string; bytes: number; tooLarge?: true }>> {
+  const uses = await readSpareUses(home)
+  const sizes = new Map([...states.values()].flatMap(({ repository, work, size }) => work?.writing && size ? [[repository.repositoryId, size.bytes] as const] : []))
+  for (const { repositoryId, bytes, current } of await readySpares(home)) if (current || !sizes.has(repositoryId)) sizes.set(repositoryId, bytes)
+  const tooLarge = Object.entries(uses).filter(([id, { tooLargeBytes }]) => tooLargeBytes && !sizes.has(id) && enabled)
+  return [
+    ...[...sizes].map(([repositoryId, bytes]) => ({ repositoryId, checkout: uses[repositoryId]?.checkout, bytes })),
+    ...tooLarge.map(([repositoryId, { checkout, tooLargeBytes }]) => ({ repositoryId, checkout, bytes: tooLargeBytes!, tooLarge: true as const }))
+  ]
+}
+
+/**
+ * Settings → Storage: spares on or off for this computer. Off stops the work and settles once every spare is deleted; one
+ * on a drive that is not connected goes when the drive is back. Returns how many folders that were cut short it deleted.
+ */
+export async function turnSpares(home: string, on: boolean): Promise<number> {
+  unwanted = !on
+  await setSpareWorktrees(on)
+  return startSpares(home)
 }
 
 /**

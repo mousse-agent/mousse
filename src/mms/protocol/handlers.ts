@@ -17,6 +17,7 @@ import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
 import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
 import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
+import { listSpares, removeSpare, turnSpares } from '../worktree/spareWorktree'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
 import { gitAccessOf, USER_REQUEST_LABELS } from './gitAccess'
@@ -52,7 +53,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/voiceModels'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
-import type { StorageWorktreeList } from '../../shared/storage'
+import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
 import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
@@ -2054,6 +2055,15 @@ async function worktreeRowAction(ctx: HandlerContext, work: () => Promise<string
     throw new DomainRpcError('storage_action_refused', error instanceof Error ? error.message : String(error))
   }
   return { list: await ctx.mms.storageCleanup.worktreeRows(), ...(notice ? { notice } : {}) }
+}
+
+/** This computer's spare worktrees, each named as the profile's project in that folder is, or by the folder. */
+async function spareWorktrees(ctx: HandlerContext): Promise<SpareWorktrees> {
+  const names = new Map(ctx.mms.projects.listProjects().map(({ path, name }) => [resolve(path), name]))
+  const spares = (await listSpares(ctx.mms.getHomeDir())).map(({ repositoryId, checkout, bytes, tooLarge }) => ({
+    id: repositoryId, label: checkout ? names.get(resolve(checkout)) ?? basename(checkout) : 'Unknown project', bytes, ...(tooLarge ? { tooLarge } : {})
+  }))
+  return { on: ctx.mms.spareWorktreesOn, spares: spares.sort((a, b) => a.label.localeCompare(b.label)) }
 }
 
 /**
@@ -6920,6 +6930,24 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (error instanceof WorktreeFolderRefused) throw new DomainRpcError('invalid_worktree_folder', error.message)
         throw error
       }
+    }
+    // Settings → Storage → Spare worktrees: this computer's, whichever profile asks.
+    case 'storage.spareWorktrees':
+      return spareWorktrees(ctx)
+    case 'storage.setSpareWorktrees': {
+      assertStorageGui(ctx)
+      const p = isObject(params) ? params : {}
+      if (typeof p.on !== 'boolean') throw new DomainRpcError('bad_request', 'on must be true or false')
+      ctx.mms.config.updateMmsSection({ spareWorktrees: p.on })
+      await turnSpares(ctx.mms.getHomeDir(), p.on)
+      ctx.mms.storageUsage.rescanSoon()
+      return spareWorktrees(ctx)
+    }
+    case 'storage.removeSpareWorktree': {
+      assertStorageGui(ctx)
+      await removeSpare(ctx.mms.getHomeDir(), asString((isObject(params) ? params : {}).id, 'id', 64))
+      ctx.mms.storageUsage.rescanSoon()
+      return spareWorktrees(ctx)
     }
     // "Clean up now": any local client may run it; it only applies rules a person already configured. Answers the list.
     case 'storage.cleanup.run': {

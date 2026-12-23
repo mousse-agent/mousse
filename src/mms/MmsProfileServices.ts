@@ -19,7 +19,7 @@ import { userAction } from './git/gitPolicy'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
-import { setSpareWorktrees, startSpares, tidySpares } from './worktree/spareWorktree'
+import { setSpareWorktrees, tidySpares, turnSpares } from './worktree/spareWorktree'
 import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from './worktree/worktreeLayout'
 import { registerBranchNamer } from './workspace/branchNaming'
 import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
@@ -3478,11 +3478,16 @@ export class MmsProfileServices {
     })
   }
 
+  /** Settings → Storage → Spare worktrees, one choice for the whole computer. */
+  get spareWorktreesOn(): boolean {
+    return this.config.getMmsSection().spareWorktrees !== false
+  }
+
   /** The worktree list's start-up check (`WorktreeList.checkAtStart`), once for the installation; what it found is logged. */
   private async checkWorktreeList(stopping: () => boolean): Promise<void> {
     // Also deletes what building or taking a spare worktree left when Mousse was stopped in the middle.
-    if (this.getInstallationHost()) {
-      const cleared = await startSpares(this.installationHome)
+    if (this.getInstallationHost() && !stopping()) {
+      const cleared = await turnSpares(this.installationHome, this.spareWorktreesOn)
       if (cleared) logInfo('startup', `spare worktrees: ${cleared} interrupted folders deleted`)
       if (stopping()) return
     }
@@ -4094,6 +4099,8 @@ export class MmsProfileServices {
         data: { type: 'projects.updated', data: { projects: this.projects.listProjects() } }
       }))
     })
+    // Threads take spare worktrees from the start; `checkWorktreeList` looks after the ones that are there.
+    if (this.getInstallationHost()) void setSpareWorktrees(this.spareWorktreesOn)
     // The storage service is the only scheduler. The daemon starts it once the lifecycle pass is done.
     startupPhase('start.storage', () => { if (!this.deferStartupWork) this.storageCleanup.start(); this.storageUsage.start() })
     if (!this.deferStartupWork) void this.checkWorktreeList(() => this.startupWorkStopped)

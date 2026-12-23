@@ -358,6 +358,12 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`
 }
 
+/** Settings → Storage → Spare worktrees: whether they are on, and each repository that has one or is too large for one. */
+export interface SpareWorktrees {
+  on: boolean
+  spares: Array<{ id: string; label: string; bytes: number; tooLarge?: true }>
+}
+
 /**
  * Settings → Storage → Worktree folder: where new worktrees go. `folder` null is Mousse's own folder (`defaultFolder`).
  * `previous` are folders chosen before that still hold worktrees, which stay where they are. `connected` is false when
