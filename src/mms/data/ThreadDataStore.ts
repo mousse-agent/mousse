@@ -3,6 +3,7 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import { createErrorProvider } from '../../shared/errors'
 import type { AgentAccessLevel } from '../../shared/settings'
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   statSync,
   writeFileSync
 } from 'fs'
-import { basename, join, resolve } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { cacheSignature } from './FileSignature'
 import { EventEmitter } from 'events'
 import { v4 as uuidv4, v5 as uuidv5, validate as uuidValidate, version as uuidVersion } from 'uuid'
@@ -1415,7 +1416,7 @@ export class ThreadDataStore extends EventEmitter {
     this.ensureThreadDir(threadDir)
     return withThreadLifecyclePath(threadDir, 'write', () => withFileLock(join(threadDir, '.execution-init.lock'), () => {
       const metaPath = join(threadDir, 'meta.json')
-      let meta = existsSync(metaPath) ? readThreadMeta<ThreadMeta>(metaPath) : initial
+      let meta = existsSync(metaPath) ? this.executionMeta(metaPath, initial) : initial
       if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt) throw new Error('Execution thread identity or state changed')
       // Never a thread that keeps what is said on it, for one that must not.
       if (opts?.unwritten === true && meta.unwritten !== true) throw new Error('This thread keeps what is said on it')
@@ -1444,6 +1445,40 @@ export class ThreadDataStore extends EventEmitter {
       }
       return meta
     }))
+  }
+
+  /**
+   * The details of an execution thread. A damaged file is set aside and made again, else every later turn on the thread
+   * would fail: from its place in the list of threads, or as for a thread whose file is gone. A project's thread is in no
+   * such list, so nothing would tell that it was archived: that one still fails. What is said on the thread is not touched.
+   */
+  private executionMeta(metaPath: string, initial: ThreadMeta): ThreadMeta {
+    const known = this.unwrittenDirs.get(dirname(metaPath)) === true
+    let meta: ThreadMeta | undefined
+    let failure: unknown = new Error('This thread has no details')
+    try {
+      meta = readThreadMeta<ThreadMeta>(metaPath)
+    } catch (error) {
+      failure = error
+    }
+    if (meta?.id) {
+      // A Group's thread by the bots' own records (`keepNoWords`), whose file lost the mark: it gets it back.
+      if (!known || meta.unwritten === true || meta.id !== initial.id) return meta
+      meta = { ...meta, unwritten: true }
+    } else {
+      if (initial.projectId) throw failure
+      const listed = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
+      const unwritten = known || (listed ? listed.unwritten === true : initial.unwritten === true)
+      meta = { ...(listed ?? initial), ...(unwritten ? { unwritten: true as const } : {}) }
+      // Archived, or not known as a Group's thread though one is asked for: refused as it was, with the file as it is.
+      if (meta.archivedAt || (initial.unwritten === true && !unwritten)) return meta
+      copyFileSync(metaPath, `${metaPath}.damaged`)
+      console.warn('[threads] damaged thread details were made again', { threadId: initial.id })
+    }
+    this.writeJsonAtomic(metaPath, meta)
+    const entry = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
+    if (entry && meta.unwritten === true && entry.unwritten !== true) this.updateStandaloneIndexEntry({ ...entry, unwritten: true })
+    return meta
   }
 
   /** Projects owning grouped threads, in the same order as the desktop sidebar. */
