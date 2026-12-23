@@ -87,6 +87,115 @@ describe("an image file a reply of another computer's thread shows", () => {
   })
 })
 
+describe("an image file a reply of another computer's thread shows, when it comes back into view", () => {
+  const REMOTE = 'nod_1aj4yqjf4c1dce9m4hysce1c5h:thread-1'
+  const pathOf = (n: number) => `C:\\Users\\me\\shots\\p${n}.png`
+  const replyOf = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
+  let replyImage: ReturnType<typeof vi.fn>
+  /** Each file's write time on the other computer; all start at 7. */
+  let mtimes: Map<string, number>
+  let revoke: ReturnType<typeof vi.fn>
+  /**
+   * Where what is drawn is, as the observers report it now and on each `scroll`: in view, just out of it (within an
+   * observer's margin, so only one with a margin reports it), or far away.
+   */
+  type Where = 'in' | 'just out' | 'far'
+  let where: Where = 'in'
+  type Observer = { report: IntersectionObserverCallback; margin: string; targets: Set<Element> }
+  const observers = new Set<Observer>()
+  const seen = (observer: Observer) => where === 'in' || (where === 'just out' && observer.margin !== '0px 0px')
+  const scroll = (to: Where) => act(async () => {
+    where = to
+    for (const observer of [...observers]) {
+      observer.report([...observer.targets].map((target) => ({ target, isIntersecting: seen(observer) }) as IntersectionObserverEntry), observer as unknown as IntersectionObserver)
+    }
+  })
+
+  beforeEach(() => {
+    where = 'in'
+    observers.clear()
+    vi.stubGlobal('IntersectionObserver', class {
+      private readonly entry: Observer
+      constructor(report: IntersectionObserverCallback, options?: IntersectionObserverInit) { this.entry = { report, margin: options?.rootMargin ?? '0px', targets: new Set() }; observers.add(this.entry) }
+      observe(target: Element) { this.entry.targets.add(target); this.entry.report([{ target, isIntersecting: seen(this.entry) } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+      unobserve() {}
+      disconnect() { observers.delete(this.entry) }
+    })
+    mtimes = new Map()
+    replyImage = vi.fn(async (_threadId: string, _messageId: string, src: string, known?: { size: number; mtimeMs?: number }) => {
+      const mtimeMs = mtimes.get(src) ?? 7
+      if (known && known.size === 3 && known.mtimeMs === mtimeMs) return null
+      return { data: new Uint8Array([4, 5, 6]), mimeType: src.startsWith('https:') ? 'image/jpeg' : 'image/png', size: 3, mtimeMs }
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = { threads: { replyImage } }
+    resetReplyImages()
+    let blobs = 0
+    URL.createObjectURL = vi.fn(() => `blob:remote-${++blobs}`)
+    revoke = vi.fn()
+    URL.revokeObjectURL = revoke as unknown as typeof URL.revokeObjectURL
+  })
+
+  afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
+
+  const draw = async (text: string) => {
+    await act(async () => root.render(createElement(MessageList, { messages: replyOf(text), status: 'ready', threadId: REMOTE })))
+    await act(async () => {})
+  }
+  const shown = () => [...host.querySelectorAll('.an-message-list img')].map((image) => image.getAttribute('src'))
+  const change = (n: number) => mtimes.set(String(replyImage.mock.calls.find((call) => decodeURIComponent(String(call[2])).endsWith(`p${n}.png`))![2]), 8)
+
+  it('is checked each time it is scrolled back to, kept while unchanged, and shown anew once changed; the web picture is never checked', async () => {
+    // The same picture twice, and one from the web: one key each. Drawn just out of view, they are read ahead of it.
+    where = 'just out'
+    await draw(`![p1](${pathOf(1)}) again ![p1](${pathOf(1)}) ![Ferry](https://example.com/ferry.jpg)`)
+    const [first, , web] = shown()
+    expect(shown()).toEqual([first, first, web])
+    expect(replyImage).toHaveBeenCalledTimes(2)
+
+    await scroll('in')
+    await scroll('far')
+    await scroll('in')
+    // Each time in view, both copies of the picture ask once, with what the file was; the web picture is never asked again.
+    expect(replyImage.mock.calls.slice(2).map((call) => call[3])).toEqual([{ size: 3, mtimeMs: 7 }, { size: 3, mtimeMs: 7 }])
+    expect(shown()).toEqual([first, first, web])
+
+    // Scrolled only just out of view, still within the margin pictures are first read in, and back.
+    change(1)
+    await scroll('just out')
+    await scroll('in')
+    const newer = shown()[0]
+    expect(newer).not.toBe(first)
+    expect(shown()).toEqual([newer, newer, web])
+    expect(revoke.mock.calls).toEqual([[first]])
+    click(host.querySelector('button[aria-label="Open image: p1"]'))
+    expect(shownSrc()).toBe(newer)
+    expect(replyImage).toHaveBeenCalledTimes(5)
+  })
+
+  it('keeps every address an open preview shows readable until it closes, however many are replaced', async () => {
+    const NINE = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    await draw(NINE.map((n) => `![p${n}](${pathOf(n)})`).join(' '))
+    const before = shown()
+    expect(new Set(before).size).toBe(9)
+    click(host.querySelector('button[aria-label="Open image: p1"]'))
+
+    for (const n of NINE) change(n)
+    await scroll('far')
+    await scroll('in')
+    await act(async () => {})
+    expect(shown().filter((url) => before.includes(url))).toEqual([])
+    expect(revoke).not.toHaveBeenCalled()
+    // The preview still steps through the addresses it opened with, all readable.
+    expect(shownSrc()).toBe(before[0])
+    for (const url of before.slice(1)) {
+      click(next())
+      expect(shownSrc()).toBe(url)
+    }
+    click(dialog()!.querySelector('button[aria-label="Close fullscreen (Esc)"]'))
+    expect(revoke.mock.calls.map(([url]) => url).sort()).toEqual([...before].sort())
+  })
+})
+
 describe("a picture from the web a thread's reply shows", () => {
   const reply = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
   let replyImage: ReturnType<typeof vi.fn>

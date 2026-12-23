@@ -44,6 +44,44 @@ const rereading = new Set<string>()
 /** Bumped by `resetRemotePictures`: a read begun before keeps nothing. */
 let generation = 0
 
+/** What a picture's file was when read. */
+export type PictureStamp = Pick<FileAsset, 'size' | 'mtimeMs'>
+/** What each shown picture's file was when read, for a picture whose file is checked again (`checkPicture`). */
+const stamps = new Map<string, PictureStamp>()
+const stampOf = ({ size, mtimeMs }: FileAsset): PictureStamp => ({ size, mtimeMs })
+/**
+ * Addresses an open preview shows (`holdPictureUrls`), with how many previews hold each: a preview keeps the set it
+ * opened with, so an address a newer read replaces is freed only once no preview holds it (`replacedHeld`).
+ */
+const held = new Map<string, number>()
+const replacedHeld = new Set<string>()
+
+/** Frees the address of a picture a newer read replaced, or once no open preview holds it. */
+function freeReplaced(url: string): void {
+  if (held.has(url)) replacedHeld.add(url)
+  else URL.revokeObjectURL(url)
+}
+
+/** Keeps `urls` readable while a preview shows them; the returned call lets them go (the preview closed). */
+export function holdPictureUrls(urls: readonly string[]): () => void {
+  const mine = [...new Set(urls)]
+  for (const url of mine) held.set(url, (held.get(url) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    for (const url of mine) {
+      const left = (held.get(url) ?? 1) - 1
+      if (left > 0) {
+        held.set(url, left)
+        continue
+      }
+      held.delete(url)
+      if (replacedHeld.delete(url)) URL.revokeObjectURL(url)
+    }
+  }
+}
+
 export function pictureState(key: string): PictureLoad {
   return states.get(key) ?? PICTURE_IDLE
 }
@@ -95,6 +133,7 @@ async function read(key: string): Promise<void> {
     if (owner !== generation) return
     if (!SHOWN_IMAGE_TYPES.has(asset.mimeType)) return step(key, { type: 'failed', reason: 'not_picture' })
     const bytes = Uint8Array.from(asset.data)
+    stamps.set(key, stampOf(asset))
     step(key, { type: 'loaded', url: URL.createObjectURL(new Blob([bytes.buffer], { type: asset.mimeType })) })
   } catch (error) {
     if (owner === generation) step(key, { type: 'failed', reason: pictureFailure(error) })
@@ -136,9 +175,11 @@ export function pictureUnsure(key: string): void {
 /** Whether the picture of `key` was shown from such a copy and not read again since. */
 export const isPictureUnsure = (key: string): boolean => unsure.has(key)
 
-/** Reads a picture shown from an unsure copy again, keeping it shown until the new one is read. */
-async function readAgain(key: string): Promise<void> {
-  const reader = readers.get(key)
+/**
+ * Reads a picture shown from an unsure copy again, keeping it shown until the new one is read. With `reader`, one that
+ * answers null while the file is unchanged (`checkPicture`).
+ */
+async function readAgain(key: string, reader: (() => Promise<FileAsset | null>) | undefined = readers.get(key)): Promise<void> {
   if (!reader || rereading.has(key)) return
   unsure.delete(key)
   rereading.add(key)
@@ -146,16 +187,28 @@ async function readAgain(key: string): Promise<void> {
   try {
     const asset = await turn(key, reader)
     const was = states.get(key)
-    if (owner !== generation || was?.step !== 'ready' || !SHOWN_IMAGE_TYPES.has(asset.mimeType)) return
+    if (!asset || owner !== generation || was?.step !== 'ready' || !SHOWN_IMAGE_TYPES.has(asset.mimeType)) return
     states.set(key, { step: 'ready', url: URL.createObjectURL(new Blob([Uint8Array.from(asset.data).buffer], { type: asset.mimeType })) })
+    stamps.set(key, stampOf(asset))
     for (const listener of listeners) listener()
-    URL.revokeObjectURL(was.url)
+    freeReplaced(was.url)
   } catch {
     // Still not read: the picture shown stays, and is tried again on the next look back.
     if (owner === generation) unsure.add(key)
   } finally {
     if (owner === generation) rereading.delete(key)
   }
+}
+
+/**
+ * Asks whether the file of a shown picture changed since it was read: `check`, given what it was, answers null while
+ * it still matches, else the file as it is now. As a read again (`readAgain`): the picture shown stays while asked,
+ * one at a time per picture, and one not answered is read again when its computer is back.
+ */
+export function checkPicture(key: string, check: (known: PictureStamp) => Promise<FileAsset | null>): void {
+  const known = stamps.get(key)
+  if (!known || isWebPictureKey(key) || states.get(key)?.step !== 'ready') return
+  void readAgain(key, () => check(known))
 }
 
 /**
@@ -245,7 +298,10 @@ export function resetRemotePictures(): void {
   generation += 1
   for (const state of states.values()) if (state.step === 'ready') URL.revokeObjectURL(state.url)
   for (const timer of timers.values()) clearTimeout(timer)
+  for (const url of replacedHeld) URL.revokeObjectURL(url)
+  replacedHeld.clear()
   states.clear()
+  stamps.clear()
   readers.clear()
   unsure.clear()
   rereading.clear()
