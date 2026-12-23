@@ -4,7 +4,7 @@ import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/to
 import { foldersOf, workspaceOf, type BotBudget, type BotManifest, type BotPermissionLine } from './definition'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
 import { BOT_OFFER_TOOL } from './offers'
-import { BOT_MEMORY_TOOLS } from './memory'
+import { BOT_MEMORY_TOOLS, GROUP_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
 import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant } from '../../toolAliases'
@@ -278,7 +278,15 @@ export const BOT_THEME_TOOLS: readonly string[] = ['theme_read', 'theme_set']
 /** The voice chat tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
 export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set', 'voice_chat_end']
 
-const THEME_TOOL_SET: ReadonlySet<string> = new Set([...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS])
+/**
+ * Mousse's settings: reading them, and changing one its owner asks for (`mousseSettings.ts` says which). Every bot's main
+ * turn has both with the theme tools (their group), with no ask unless the turn has read something from outside.
+ */
+export const BOT_SETTINGS_READ_TOOL = 'settings_read'
+export const BOT_SETTINGS_SET_TOOL = 'settings_set'
+export const BOT_SETTINGS_TOOLS: readonly string[] = [BOT_SETTINGS_READ_TOOL, BOT_SETTINGS_SET_TOOL]
+
+const THEME_TOOL_SET: ReadonlySet<string> = new Set([...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS, ...BOT_SETTINGS_TOOLS])
 
 /**
  * Scheduled work in the owner's threads: the scheduled-job tools a thread's agent has (`schedule_*`), jobs that run a
@@ -391,6 +399,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_COMPUTER_REQUEST_TOOL,
   ...BOT_THEME_TOOLS,
   ...BOT_VOICE_TOOLS,
+  ...BOT_SETTINGS_TOOLS,
   ...BOT_THREAD_TOOLS,
   ...BOT_PROFILER_TOOLS,
   ...BOT_SCHEDULE_READ_TOOLS,
@@ -403,6 +412,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   'work_wait',
   ...BOT_SUBAGENT_TOOLS,
   ...BOT_MEMORY_TOOLS,
+  ...GROUP_MEMORY_TOOLS,
   ...BOT_ITEM_TOOLS,
   BOT_MCP_LIST_TOOL,
   BOT_PROFILE_TOOL,
@@ -460,6 +470,7 @@ const BOT_INSIDE_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_PROFILER_TOOLS,
   ...BOT_THEME_TOOLS,
   ...BOT_VOICE_TOOLS,
+  ...BOT_SETTINGS_TOOLS,
   ...BOT_SCHEDULE_ACT_TOOLS,
   'secret_request',
   ...BOT_QUICK_ACTION_TOOLS,
@@ -488,18 +499,18 @@ const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
 
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions) and `automation_enable`. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions), a Group's memory and `automation_enable`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || (GROUP_MEMORY_TOOLS as readonly string[]).includes(name) || name === BOT_AUTOMATION_ENABLE_TOOL
 }
 
 /**
  * The permission or group an app tool falls under: every browser tool is "use the browser" (`browser`), so
  * an ask for `browser_act` is the same one ask; every thread tool is "use your threads" (`threads`); the computer tools
  * are `computer`. The groups every bot has without asking keep their names (`BOT_DROPPED_PERMISSIONS`): every profiler
- * tool a bot can hold is `profiler`, both theme tools `themes`, the scheduled-job tools `schedules`, the secret tools
+ * tool a bot can hold is `profiler`, the theme, voice and settings tools `themes`, the scheduled-job tools `schedules`, the secret tools
  * `secrets` and `create_quick_action` is `quick_actions`. Any other tool is its own (the heap summary too, which no bot
  * holds).
  */

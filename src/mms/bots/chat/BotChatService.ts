@@ -17,7 +17,7 @@ import { waitsOnOwner, withAppletNames, type BotChatApplet, type BotChatMessage,
 import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
-import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
+import { plainCards, withoutSettingsUndo, type BotCard, type BotSettingsUndo } from '../../../shared/bots/personal/cards'
 import { cardWebPictures } from '../../../shared/bots/personal/cardHtml'
 import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
 
@@ -1551,6 +1551,27 @@ export class BotChatService {
     return { message: this.engine.chat.republish(messageId)! }
   }
 
+  /** Puts settings back as a bot found them (`putSettingsBack`), set once the profile has opened its settings. */
+  private putSettingsBack?: (undo: BotSettingsUndo) => string[]
+
+  setSettingsUndo(putBack: (undo: BotSettingsUndo) => string[]): void {
+    this.putSettingsBack = putBack
+  }
+
+  /** `bots.settings.undo`: the owner's Undo on Mousse's line about settings the bot changed. Once: a second one changes nothing. */
+  undoSettings(botId: string, messageId: string): { message: BotChatMessage } {
+    this.engine.definitionOf(botId)
+    const row = this.store.message(messageId)
+    const card = row?.botId === botId ? row.cards?.find((each) => each.type === 'settings') : undefined
+    if (!card) throw new BotEngineError('message_not_found', 'This bot has no such message.')
+    if (card.kept) {
+      if (!this.putSettingsBack) throw new BotEngineError('settings_unavailable', 'Settings are not available here.')
+      const left = this.putSettingsBack(card.kept)
+      this.store.setMessageCards(messageId, [{ ...withoutSettingsUndo(card), undone: true, ...(left.length ? { left } : {}) }])
+    }
+    return { message: this.engine.chat.republish(messageId)! }
+  }
+
   /** `bots.chat.typing`: the owner is typing to the bot; its messages wait (`BotEngine.ownerTyping`). */
   typing(botId: string): Record<string, never> {
     this.engine.ownerTyping(botId)
@@ -1599,7 +1620,7 @@ export class BotChatService {
     if (this.engine.askClaimed(askId)) throw new BotEngineError('ask_busy', 'This is being answered on another device.')
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
-    if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password') return escalation.permission.ask
+    if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password' && escalation.permission.ask !== 'change_settings') return escalation.permission.ask
     // "Use your threads" starts threads that run with full access: another device allows it only if it may run them so.
     return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
   }
