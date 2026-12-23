@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
+- An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
 - A message that waits for Retry because its folder could not be set up is no longer lost when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
 - A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
@@ -34,6 +36,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread linked to a pull request of another repository shows that pull request, with its repository's name, instead of an error or this repository's pull request with the same number.
 - Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
 - A message to a thread whose folder is on a disk that stopped answering now fails within half a minute instead of hanging. It says which folder on which computer, and keeps your message for Retry. Fork says the same.
+- A message waiting in the queue of a thread with its own worktree now says so when the project's folder is missing, and offers Retry. Before, it stayed Queued and nothing told you why.
+- A scheduled run that waited for its thread and then could not start is now shown as failed. Before, it stayed queued and could run much later.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Threads, lists and terminals of your other computers now update sooner and catch up by themselves after a lost connection, and Mousse writes far less to your disk while they are connected.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
@@ -462,6 +466,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - A terminal closed right after it opened no longer takes 7.5 seconds to end now and then.
 - On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
+- Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
+- For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

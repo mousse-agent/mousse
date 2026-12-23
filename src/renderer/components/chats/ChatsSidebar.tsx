@@ -178,6 +178,7 @@ export function ChatsSidebar() {
   // shows as chosen from the click on (`openingBotId`).
   const chatsWorkspace = useAppStore((s) => s.sidebarMode === 'chats')
   const activeBotId = useChatsStore((s) => s.openingBotId ?? s.activeBotId)
+  const opening = useChatsStore((s) => !!s.openingBotId)
   const openBot = useChatsStore((s) => s.openBot)
   const bots = useBotsStore((s) => s.bots)
   const happy = useBotsStore((s) => s.happy)
@@ -315,7 +316,7 @@ export function ChatsSidebar() {
     <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{join ? <button type="button" className="chat-section-join" aria-label="Join Group" title="Join a Group" onClick={openJoin}><Link2 size={14} /><span>Join</span></button> : null}{(creation || networkingFirst) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
       <Collapse open={showGroupsSection} itemCount={groupCount + (networkingError ? 1 : 0)}>
         {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
-        {groupSession && <GroupsTree active={chatsWorkspace} searchQuery={searchQuery} />}
+        {groupSession && <GroupsTree active={chatsWorkspace && !opening} searchQuery={searchQuery} />}
         {!groupCount && !groupsRefreshing && !groupsError && !pendingCreation && <p className="chat-empty-hint">{searching ? 'No matching groups' : 'No groups'}</p>}
       </Collapse>
     </section>

@@ -60,7 +60,9 @@ describe('the ways between this computer and a device', () => {
     const blocked = status({ lanAccess: { state: 'blocked', reason: 'local_network_denied', interfaces: ['en1'], errno: 'EHOSTUNREACH' } })
     const why = (item: NetEngineDevice, on: NetEngineStatus) => pairWays(item, on).find(({ way }) => way === 'lan')?.why
     const failed = device({ route: 'tailnet', routeAddress: TAILNET, addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: LAN, failed: true }] } })
-    expect(why(failed, blocked)).toBe('Local Network access may be blocked')
+    expect(why(failed, blocked)).toBe('macOS may be blocking it')
+    // Another device connected over this network shows that macOS lets connections through.
+    expect(why(failed, { ...blocked, devices: [device({ node: 'n2', route: 'lan' })] })).toBe('Couldn’t connect')
     expect(why(failed, status())).toBe('Couldn’t connect')
     expect(why(device({ route: 'lan', routeAddress: LAN, addresses: [LAN] }), blocked)).toBeUndefined()
   })
@@ -165,6 +167,18 @@ describe('what can be added', () => {
       Object.fromEntries(waysToAdd(device({ route: 'lan', reach: { addresses: [], off } }), signedIn).map((way) => [way.way, way]))
     expect(add([])).toMatchObject({ tailnet: { how: 'none', note: 'Off on Studio' }, public: { how: 'form' } })
     expect(add(['tunnel']).tunnel).toMatchObject({ how: 'none', note: 'Turned off on Studio' })
+  })
+
+  it('says nothing of the relay of a device that dials this computer, only what this computer lets it use', () => {
+    const relayOf = (inbound: NetEngineDevice['inbound'], on = signedIn) => {
+      const item = device({ direction: 'in', ...(inbound ? { inbound } : {}) })
+      return [pairWays(item, on).some(({ way }) => way === 'relay'), waysToAdd(item, on).find(({ way }) => way === 'relay')?.how]
+    }
+    expect(relayOf({ ways: ['lan', 'relay'], route: 'lan' })).toEqual([true, undefined])
+    expect(relayOf({ ways: ['lan'], route: 'lan' })).toEqual([false, 'on'])
+    // The helper hasn't listed them yet.
+    expect(relayOf(undefined)).toEqual([false, undefined])
+    expect(relayOf({ ways: ['lan', 'relay'], route: 'lan' }, status())).toEqual([false, 'here'])
   })
 
   it('a phone never gets SSH', () => {

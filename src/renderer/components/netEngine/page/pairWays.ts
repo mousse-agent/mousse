@@ -1,4 +1,4 @@
-import { DEVICE_WAYS, LOCAL_NETWORK_DENIED_SUMMARY, plusLinked, type DeviceWay, type NetEngineDevice, type NetEngineStatus, type NetEngineWay } from '../../../../shared/netEngine/local'
+import { DEVICE_WAYS, lanInUse, plusLinked, type DeviceWay, type NetEngineDevice, type NetEngineStatus, type NetEngineWay } from '../../../../shared/netEngine/local'
 import { routeText } from '../../../../shared/netEngine/routes'
 import { tunnelUrl } from '../ways'
 import { classOf, deviceRoutes, waysHere, type DeviceRoute } from '../engineRows'
@@ -75,7 +75,7 @@ function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean, l
   const why = parked
     ? SSH_WHY[parked]
     : way === 'lan' && lanBlocked && !live
-    ? LOCAL_NETWORK_DENIED_SUMMARY
+    ? 'macOS may be blocking it'
     : state === 'failed'
       ? check?.refused
         ? `${device.name} doesn’t allow it`
@@ -158,7 +158,7 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
       ...(second.chosen ? { chosen: true as const } : {})
     })
   }
-  const lanBlocked = status?.lanAccess?.state === 'blocked'
+  const lanBlocked = status?.lanAccess?.state === 'blocked' && !lanInUse(status)
   for (const route of deviceRoutes(device)) add(outboundWay(route, device, up, lanBlocked))
   const here = waysHere(status)
   for (const granted of device.inbound?.ways ?? []) {
@@ -245,6 +245,10 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
     ]
     if (off.has(way)) return item('on', 'Turn back on')
     if (device.reach?.off.includes(way)) return item('none', `Turned off on ${device.name}`)
+    // It dials this computer: what its own relay is, this computer never hears. It may come in over the one this
+    // computer is on, once its grant lets it.
+    if (way === 'relay' && !dials && (signedIn || ownRelay))
+      return device.inbound?.ways ? item('on', 'Off for it on this computer', signedIn ? {} : { ownRelay: true, name: 'Your own relay' }) : []
     if (way === 'relay') {
       // Never asked about: a relay it named is there to add, and says whose it is.
       const [relay] = device.relay?.offered ?? []
@@ -253,7 +257,7 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
         return item('offered', 'Ready to add', { relay, ...(mousse ? {} : { ownRelay: true as const, name: `${device.name}’s relay` }) })
       }
       if (signedIn || ownRelay)
-        return item('none', `${device.name} isn’t on a relay`, ownRelay && !signedIn ? { ownRelay: true, name: 'Your own relay' } : {})
+        return item('none', `${device.name} hasn’t shared a relay`, ownRelay && !signedIn ? { ownRelay: true, name: 'Your own relay' } : {})
       return item('here', 'Add your relay first', { ownRelay: true, name: 'Your own relay' })
     }
     if (phone && way === 'ssh') return item('none', 'Phones can’t use SSH')
