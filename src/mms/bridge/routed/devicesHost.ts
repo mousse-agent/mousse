@@ -1,6 +1,6 @@
 import type { NodeId } from '../../../shared/net'
 import { NetError } from '../../../shared/net/errors'
-import { isAgentReach, isBotLevel, type BridgeNodePolicy } from '../../../shared/net/local'
+import { isAgentReach, type BridgeNodePolicy } from '../../../shared/net/local'
 import type { NetEngineDevice } from '../../../shared/netEngine/local'
 import { isPermissionMode } from '../../../shared/permissionMode'
 import {
@@ -19,32 +19,37 @@ import {
   type RemoteDevicesReceipt,
   type RemoteDevicesView
 } from '../../../shared/bridge/remoteDevices'
+import { isRunning, letsFinish, type Running } from '../../../shared/bridge/workRunning'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import type { NodePolicy, NodePolicyChange } from '../../net/store/nodePolicy'
+import type { NodePolicy, NodePolicyChange, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
+import { removeDevice, setDevicePolicy } from './deviceRuns'
 import { withRealName } from '../deviceNicknames'
 
 /** What the host reads and changes: the same owner functions this computer's own Devices page calls. */
 export interface DevicesHostPorts {
+  /** Each device's settings as they are kept, a blocked one's too (`SqliteNodePolicy.saved`): the page shows and changes these. */
   policy: { get(node: NodeId): NodePolicy | BridgeNodePolicy; list(): Array<NodePolicy | BridgeNodePolicy> }
   /** "Let my other devices work here" on this computer. */
   workOnThreads(): boolean
   /** The `bridge.nodes` rows: both networkings' devices. */
   rows(): Promise<PeerRow[]>
-  /** The engine's pairings as its Devices page reads them (which way, removing, a level not applied yet); none while off. */
+  /** The engine's pairings as its Devices page reads them (which way, removing); none while off. */
   engineDevices(): NetEngineDevice[]
   /** Whether `node` is one of this computer's paired computers in its own records (never a phone, never unknown). */
   isComputer(node: NodeId): boolean
   /**
    * `bridge.policy` for one device. `check` runs in the owner operation itself, after any wait for the helper or for
-   * an earlier change, right before the save: throwing refuses the change there. `applied: false`: saved, but
-   * networking has not applied it yet. `ownCut`: it ends the caller's own Full control, whose answer must still reach it
-   * (`EngineRoles.change`).
+   * an earlier change, right before the save: throwing refuses the change there. `running`: what becomes of the turns
+   * the device runs here (`Running`).
    */
-  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, ownCut: boolean): Promise<{ applied: boolean }>
-  /** Removes the device (the whole pairing). `finished: false`: the removal started and is not done yet. */
-  remove(device: NodeId): Promise<{ finished: boolean }>
+  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: Running): Promise<unknown>
+  /**
+   * Removes the device (the whole pairing); `running` as above. `finished: false`: the removal started and is not done
+   * yet.
+   */
+  remove(device: NodeId, running?: Running): Promise<{ finished: boolean }>
   setWorkOnThreads(on: boolean): void
   /** Tells this computer's own windows a change from another computer was applied, so its Devices page reads again. */
   changed(): void
@@ -155,7 +160,6 @@ export class DevicesHost {
       policy,
       revision: policyRevision(policy),
       ...(row.node === caller ? { caller: true as const } : {}),
-      ...(engine?.accessPending ? { pending: true as const } : {}),
       ...(engine?.state === 'removing' ? { removing: true as const } : {})
     }
   }
@@ -186,6 +190,7 @@ export class DevicesHost {
     const operation = parseOperation(method, params)
     const revision = params.revision
     const confirmed = params.confirmed === true
+    const running = runningOf(params, operation)
     // Every rule for this write, read from this computer's records now: run before anything else and again inside the
     // owner operation, at the save.
     const check = (): void => {
@@ -216,7 +221,7 @@ export class DevicesHost {
     if (!row) throw refused('not_found', 'That device is no longer on this computer.')
     const device = row.device as NodeId
     if (operation.kind === 'remove') {
-      const { finished } = await this.ports.remove(device).catch((error) => { throw asRefusal(error) })
+      const { finished } = await this.ports.remove(device, running).catch((error) => { throw asRefusal(error) })
       this.ports.changed()
       if (finished) return { applied: true, removed: true, ...cut }
       return { applied: false, removing: true, device: { ...row, removing: true }, ...cut }
@@ -224,15 +229,15 @@ export class DevicesHost {
     // A pairing being removed takes no other change.
     if (row.removing) throw refused('removing', 'That device is being removed. Remove it again to finish.')
     const change: NodePolicyChange = operation.kind === 'block' ? { blocked: operation.blocked } : operation.change
-    const { applied } = await this.ports.setPolicy(device, change, check, Boolean(cut.cut)).catch((error) => { throw asRefusal(error) })
+    await this.ports.setPolicy(device, change, check, running).catch((error) => { throw asRefusal(error) })
     this.ports.changed()
     const stored = (await this.devices(caller)).find((entry) => entry.device === row.device)
-    return { applied, ...(stored ? { device: stored } : {}), ...cut }
+    return { applied: true, ...(stored ? { device: stored } : {}), ...cut }
   }
 
   /**
    * The revision of this computer's Devices page the private lists carry: a digest of every fact the page projects
-   * (each device's name, kind, direction, connection, version, access, pending level and removal, and "Let my other
+   * (each device's name, kind, direction, connection, version, access and removal, and "Let my other
    * devices work here"), read with the page's own reads.
    */
   async digest(): Promise<string> {
@@ -265,6 +270,14 @@ function parseOperation(method: string, params: Record<string, unknown>): Remote
   throw bad(`${method} is not a change of devices.`)
 }
 
+/** What a write says becomes of the device's turns here. A block stops them, so it can't let them finish. */
+function runningOf({ running }: Record<string, unknown>, operation: RemoteDevicesOperation): Running | undefined {
+  if (running === undefined) return undefined
+  const blocks = operation.kind === 'block' && operation.blocked
+  if (!isRunning(running) || (letsFinish(running) && blocks)) throw refused('bad_request', 'running is not valid.')
+  return running
+}
+
 function parseChange(value: unknown): RemoteDevicePolicyChange {
   const bad = (field: string) => refused('bad_request', `change.${field} is not valid.`)
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw refused('bad_request', 'change is an object.')
@@ -275,7 +288,6 @@ function parseChange(value: unknown): RemoteDevicePolicyChange {
   if (fields.maxPermissionMode !== undefined && !isPermissionMode(fields.maxPermissionMode)) throw bad('maxPermissionMode')
   for (const key of ['terminal', 'editor', 'work'] as const)
     if (fields[key] !== undefined && typeof fields[key] !== 'boolean') throw bad(key)
-  if (fields.bots !== undefined && !isBotLevel(fields.bots)) throw bad('bots')
   if (fields.agentReach !== undefined && !isAgentReach(fields.agentReach)) throw bad('agentReach')
   return fields as RemoteDevicePolicyChange
 }
@@ -283,7 +295,7 @@ function parseChange(value: unknown): RemoteDevicePolicyChange {
 /** The ports of a profile's own services: the same calls its Devices page makes, for either networking. */
 export function devicesHostPorts(
   services: MmsProfileServices,
-  policy: DevicesHostPorts['policy']
+  saved: Pick<SqliteNodePolicy, 'saved' | 'list'>
 ): DevicesHostPorts {
   const engineOn = () => {
     try {
@@ -295,7 +307,7 @@ export function devicesHostPorts(
   // Another computer reads these: each device under its own name, never a nickname given on this computer.
   const engineDevices = (): NetEngineDevice[] => (engineOn() ? services.netEngine.status().devices.map(withRealName) : [])
   return {
-    policy,
+    policy: { get: (node) => saved.saved(node), list: () => saved.list() },
     workOnThreads: () => services.net.nodePolicyConfig().workOnThreads !== false,
     rows: async () => (await services.peers.nodes()).nodes.map(withRealName),
     engineDevices,
@@ -307,28 +319,10 @@ export function devicesHostPorts(
         return false
       }
     },
-    setPolicy: async (device, change, check, ownCut) => {
-      if (!services.netEngine.isEngine(device)) {
-        await services.net.policyChecked(device, { ...change }, check)
-        return { applied: true }
-      }
+    setPolicy: (device, change, check, running) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check } }),
+    remove: async (device, running) => {
       try {
-        await services.netEngine.setPolicy(device, change, check, ownCut)
-        return { applied: true }
-      } catch (error) {
-        // Saved, but networking has not applied it yet: a receipt, never a failure (the row says so until it is).
-        const reason = (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
-        if (error instanceof NetError && reason === 'role_pending') return { applied: false }
-        throw error
-      }
-    },
-    remove: async (device) => {
-      if (!services.netEngine.isEngine(device)) {
-        await services.net.request('bridge.revoke', { node: device })
-        return { finished: true }
-      }
-      try {
-        await services.netEngine.pairing().remove(device)
+        await removeDevice(services, { node: device, running, fromComputer: true, remove: (ask) => services.netEngine.removeDevice(device, ask) })
         return { finished: true }
       } catch (error) {
         // Started, then stopped (the helper is away): the row stays `removing` and Remove again finishes it.

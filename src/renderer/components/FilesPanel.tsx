@@ -1,6 +1,6 @@
 import { markdownFileSpeechKey, publishMarkdownPreviews } from '../readAloud/markdownFileSpeech'
 import { registerFileTabCloser, setFileTabDirtyPaths } from '../services/fileTabs'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
@@ -15,7 +15,8 @@ import { isQualifiedId } from '../../shared/threadRef'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
 import { ipcErrorLine, errorText } from '../lib/errorText'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
-import type { FileGrepMatch, FileText } from '../../shared/types'
+import type { FileGrepMatch, FileText, FollowedFolder } from '../../shared/types'
+import { useFilesChanged } from '../lib/filesChanged'
 import { useAppStore } from '../stores/appStore'
 import { selectOrSettle } from '../lib/threadActions'
 import { registerAutosaveFlush } from '../services/reloadWindow'
@@ -46,7 +47,10 @@ import { DelayedLoader } from './ui/DelayedLoader'
 import { showToast } from './ui/Toast'
 import './filesPanel.css'
 
-const REVALIDATE_MS = 2_000
+/** How soon a file that was being read or saved when it changed is read again. */
+const REREAD_LATER_MS = 200
+/** How often the disk is asked about a save that had no answer. */
+const SETTLE_SAVE_MS = 2_000
 
 const CONFLICT = 'This file changed on disk. Your edits were kept.'
 
@@ -308,6 +312,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const queues = useRef(new Map<string, SerializedAutosave>())
   const loadSequences = useRef(new Map<string, number>())
   const revalidating = useRef(new Set<string>())
+  /** Files to read again once what they are doing now is over, one timer each. */
+  const rereads = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const monacoRef = useRef<Monaco | null>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const pendingPosition = useRef<{ path: string; line: number; column: number } | null>(null)
@@ -570,7 +576,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   }, [activeThreadId])
   // Search looks in the folder the path bar shows: through the project's index when that folder is in it, else by walking it.
   const search = useFilesSearch({
-    open: searchOpen, openRequest: searchRequest, scopeKey: scope, projectId, threadId: activeThreadId,
+    showing, open: searchOpen, openRequest: searchRequest, scopeKey: scope, projectId, threadId: activeThreadId,
     browseRoot, listRoot, indexRoot: projectId && filesRoot ? filesRoot : null
   })
   const searchRoot = search.state.meta?.root || filesRoot
@@ -603,108 +609,128 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     if (previous && previous !== selectedKey) void flushPath(previous)
   }, [flushPath, selected?.loading, selectedKey])
 
-  useEffect(() => {
-    if (!showing) return
-    const interval = window.setInterval(() => {
-      if (document.hidden || useAppStore.getState().profileId !== profileId) return
-      for (const path of openPaths) {
-        const key = fileKey(path)
-        if (revalidating.current.has(key)) continue
-        const file = filesRef.current[key]
-        const queue = queues.current.get(key)
-        if (!file || file.loading || file.initialLoadFailed || file.saveState === 'saving' || file.saveState === 'conflict' || queue?.isBusy()) continue
-        const sequence = loadSequences.current.get(key) ?? 0
-        const pollProfileId = profileId
-        const isCurrentPoll = () => loadSequences.current.get(key) === sequence && useAppStore.getState().profileId === pollProfileId
-        if (isAssetView(file.kind)) {
-          // Only check the active preview tab for changes; offscreen asset tabs recheck once shown.
-          if (key !== selectedKeyRef.current) continue
-          if (typeof window.mousse.fs.assetStamp === 'function') {
-            revalidating.current.add(key)
-            void assetStampAt(file.target, file.threadId).then(async (stamp) => {
-              const current = filesRef.current[key]
-              if (!current || !isCurrentPoll()) return
-              const nextStamp = assetStampKey(stamp)
-              if (current.assetStamp === nextStamp) {
-                if (current.refreshFailed) patchFile(key, refreshRecovered(current))
-                return
-              }
-              if (current.kind === 'video' && typeof window.mousse.fs.openMediaUrl === 'function') {
-                const media = await openMediaAt(current.target, current.threadId)
-                const latest = filesRef.current[key]
-                if (!latest || !isCurrentPoll()) {
-                  releaseAssetUrl(media.url, true)
-                  return
-                }
-                releaseAssetUrl(latest.assetUrl, latest.assetIsMediaUrl)
-                patchFile(key, { assetUrl: media.url, assetIsMediaUrl: true, assetStamp: assetStampKey(media), error: null, refreshFailed: false })
-                return
-              }
-              const asset = await readAssetAt(current.target, current.threadId)
-              const latest = filesRef.current[key]
-              if (!latest || !isCurrentPoll()) return
-              const signature = assetSignature(asset.data, asset.mimeType)
-              const updatedStamp = typeof asset.size === 'number' ? assetStampKey(asset) : nextStamp
-              if (isDocumentView(latest.kind)) {
-                patchFile(key, { assetData: assetBytes(asset.data), assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
-                return
-              }
-              if (latest.assetSignature === signature) {
-                patchFile(key, { assetStamp: updatedStamp, ...refreshRecovered(latest) })
-                return
-              }
-              const url = assetBlobUrl(asset.data, asset.mimeType)
-              releaseAssetUrl(latest.assetUrl, latest.assetIsMediaUrl)
-              patchFile(key, { assetUrl: url, assetIsMediaUrl: false, assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
-            }).catch((error) => {
-              if (filesRef.current[key] && isCurrentPoll()) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
-            }).finally(() => {
-              revalidating.current.delete(key)
-            })
-            continue
-          }
-          // Without `assetStamp`, never re-read an entire video or document file over IPC every 2 seconds.
-          if (file.kind === 'video' || isDocumentView(file.kind)) continue
-          revalidating.current.add(key)
-          void readAssetAt(file.target, file.threadId).then((asset) => {
-            const current = filesRef.current[key]
-            const signature = assetSignature(asset.data, asset.mimeType)
-            if (!current || !isCurrentPoll()) return
-            if (current.refreshFailed) patchFile(key, refreshRecovered(current))
-            if (current.assetSignature === signature) return
-            const url = assetBlobUrl(asset.data, asset.mimeType)
-            releaseAssetUrl(current.assetUrl, current.assetIsMediaUrl)
-            patchFile(key, { assetUrl: url, assetIsMediaUrl: false, assetSignature: signature, error: null })
-          }).catch((error) => {
-            if (filesRef.current[key] && isCurrentPoll()) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
-          }).finally(() => {
-            revalidating.current.delete(key)
-          })
-          continue
-        }
-        if (file.binary) continue
-        // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
-        if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
+  /** Reads open files again. Unsaved edits are kept, and the file then says that it changed on disk. */
+  const reread = useCallback((paths: readonly string[]) => {
+    if (useAppStore.getState().profileId !== profileId) return
+    for (const path of paths) {
+      const key = fileKey(path)
+      const file = filesRef.current[key]
+      if (!file || file.initialLoadFailed || file.saveState === 'conflict') continue
+      // Being read or saved right now: that may have been before the change, so it is read once that is over.
+      if (revalidating.current.has(key) || file.loading || file.saveState === 'saving' || queues.current.get(key)?.isBusy()) {
+        if (!rereads.current.has(key)) rereads.current.set(key, setTimeout(() => {
+          rereads.current.delete(key)
+          rereadRef.current([path])
+        }, REREAD_LATER_MS))
+        continue
+      }
+      const sequence = loadSequences.current.get(key) ?? 0
+      const readProfileId = profileId
+      const isCurrentRead = () => loadSequences.current.get(key) === sequence && useAppStore.getState().profileId === readProfileId
+      if (isAssetView(file.kind)) {
+        // Only check the active preview tab for changes; offscreen asset tabs recheck once shown.
+        if (key !== selectedKeyRef.current) continue
         revalidating.current.add(key)
-        void readText(file.target, file.threadId, file.folder).then((disk) => {
+        void assetStampAt(file.target, file.threadId).then(async (stamp) => {
           const current = filesRef.current[key]
-          if (!current || !isCurrentPoll()) return
-          if (current.refreshFailed) patchFile(key, refreshRecovered(current))
-          if (takeDisk(key, disk) !== 'arrived') return
-          // What was typed or undone after that save goes out now. With nothing new, the save has nothing left to do.
-          const { content, savedContent } = filesRef.current[key]
-          if (content === savedContent) queues.current.get(key)?.cancel()
-          else void flushPath(key)
+          if (!current || !isCurrentRead()) return
+          const nextStamp = assetStampKey(stamp)
+          if (current.assetStamp === nextStamp) {
+            if (current.refreshFailed) patchFile(key, refreshRecovered(current))
+            return
+          }
+          if (current.kind === 'video' && typeof window.mousse.fs.openMediaUrl === 'function') {
+            const media = await openMediaAt(current.target, current.threadId)
+            const latest = filesRef.current[key]
+            if (!latest || !isCurrentRead()) {
+              releaseAssetUrl(media.url, true)
+              return
+            }
+            releaseAssetUrl(latest.assetUrl, latest.assetIsMediaUrl)
+            patchFile(key, { assetUrl: media.url, assetIsMediaUrl: true, assetStamp: assetStampKey(media), error: null, refreshFailed: false })
+            return
+          }
+          const asset = await readAssetAt(current.target, current.threadId)
+          const latest = filesRef.current[key]
+          if (!latest || !isCurrentRead()) return
+          const signature = assetSignature(asset.data, asset.mimeType)
+          const updatedStamp = typeof asset.size === 'number' ? assetStampKey(asset) : nextStamp
+          if (isDocumentView(latest.kind)) {
+            patchFile(key, { assetData: assetBytes(asset.data), assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
+            return
+          }
+          if (latest.assetSignature === signature) {
+            patchFile(key, { assetStamp: updatedStamp, ...refreshRecovered(latest) })
+            return
+          }
+          const url = assetBlobUrl(asset.data, asset.mimeType)
+          releaseAssetUrl(latest.assetUrl, latest.assetIsMediaUrl)
+          patchFile(key, { assetUrl: url, assetIsMediaUrl: false, assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
         }).catch((error) => {
-          // A failed save keeps its own words.
-          if (filesRef.current[key] && isCurrentPoll() && filesRef.current[key].saveState !== 'error') patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+          if (filesRef.current[key] && isCurrentRead()) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
         }).finally(() => {
           revalidating.current.delete(key)
         })
+        continue
       }
-    }, REVALIDATE_MS)
-    return () => window.clearInterval(interval)
-  }, [fileKey, flushPath, openPaths, patchFile, profileId, showing, takeDisk])
+      if (file.binary) continue
+      // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
+      if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
+      revalidating.current.add(key)
+      void readText(file.target, file.threadId, file.folder).then((disk) => {
+        const current = filesRef.current[key]
+        if (!current || !isCurrentRead()) return
+        if (current.refreshFailed) patchFile(key, refreshRecovered(current))
+        if (takeDisk(key, disk) !== 'arrived') return
+        // What was typed or undone after that save goes out now. With nothing new, the save has nothing left to do.
+        const { content, savedContent } = filesRef.current[key]
+        if (content === savedContent) queues.current.get(key)?.cancel()
+        else void flushPath(key)
+      }).catch((error) => {
+        // A failed save keeps its own words.
+        if (filesRef.current[key] && isCurrentRead() && filesRef.current[key].saveState !== 'error') patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+      }).finally(() => {
+        revalidating.current.delete(key)
+      })
+    }
+  }, [fileKey, flushPath, patchFile, profileId, takeDisk])
+  const rereadRef = useRef(reread)
+  rereadRef.current = reread
+  // A tab that comes on screen: a preview, and a file of another computer, is only read again while it shows.
+  useEffect(() => {
+    if (!showing) {
+      for (const timer of rereads.current.values()) clearTimeout(timer)
+      rereads.current.clear()
+    }
+    if (showing && selectedPath && !filesRef.current[fileKey(selectedPath)]?.loading) rereadRef.current([selectedPath])
+  }, [fileKey, selectedPath, showing])
+  // A save that had no answer changes nothing more on disk to be told of, so the disk is asked until it settles that save.
+  const unanswered = JSON.stringify(showing ? openPaths.filter((path) => files[fileKey(path)]?.sent !== undefined) : [])
+  useEffect(() => {
+    if (unanswered === '[]') return
+    const timer = setInterval(() => { if (!document.hidden) rereadRef.current(JSON.parse(unanswered) as string[]) }, SETTLE_SAVE_MS)
+    return () => clearInterval(timer)
+  }, [unanswered])
+
+  // While the panel is on screen, the folders its tree shows and its open files are followed, wherever they are and
+  // whether or not Git ignores them. Another computer tells of its thread's folder as a whole.
+  const treeMemory = treeMemories.current.get(`${navKey}|${browseRoot}`)
+  const openFolders = useSyncExternalStore(treeMemory.subscribe, () => JSON.stringify([...treeMemory.expanded]))
+  const openFileFolders = openPaths.flatMap((path) => {
+    const target = files[fileKey(path)]?.target ?? fileTabTarget(workspace, path)
+    if (!target || target.handed) return []
+    const { root, path: name } = fileLocation(absoluteFilesPath(logicalFilePath(target), filesRoot))
+    return root ? [{ path, folder: { root, paths: [name] } }] : []
+  })
+  const followed: FollowedFolder[] = !showing ? [] : remote
+    ? activeThreadId ? [{ threadId: activeThreadId, files: true }] : []
+    : [...(browseRoot ? [{ root: browseRoot, paths: ['.', ...JSON.parse(openFolders) as string[]] }] : []), ...openFileFolders.map(({ folder }) => folder)]
+  useFilesChanged(followed, (changed, folder) => {
+    if (!changed.has('files')) return
+    if (remote || folder.paths?.[0] === '.') setRefreshKey((key) => key + 1)
+    if (remote) reread(openPaths)
+    else reread(openFileFolders.filter((open) => open.folder.root === folder.root && open.folder.paths[0] === folder.paths?.[0]).map(({ path }) => path))
+  })
 
   useEffect(() => {
     // Resolves when this open has finished, or given way to a later one (services/fileLinks waits for it).
@@ -821,6 +847,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     for (const queue of queues.current.values()) queue.dispose()
     queues.current.clear()
     revalidating.current.clear()
+    for (const timer of rereads.current.values()) clearTimeout(timer)
+    rereads.current.clear()
     for (const key of loadSequences.current.keys()) {
       loadSequences.current.set(key, (loadSequences.current.get(key) ?? 0) + 1)
     }
@@ -1105,7 +1133,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       {/* The lookup finished with no folder (another computer offline, a thread with none): say so, never load forever. */}
       {!browseRoot && filesRootUnavailable && !(draftWorktree && !remote)
         ? <div className="file-tree-empty" role="status" title={filesRootUnavailable}>The thread’s folder is unavailable.</div>
-        : <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemories.current.get(`${navKey}|${browseRoot}`)} filesRoot={browseRoot} listRoot={listRoot} threadId={activeThreadId}
+        : <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemory} filesRoot={browseRoot} listRoot={listRoot} threadId={activeThreadId}
         selectedPath={treePathOf(selectedLocation)} refreshKey={refreshKey}
         onSelectFile={(path) => openInPanel(joinFolder(browseRoot, path), browseRoot)} />}
     </div>

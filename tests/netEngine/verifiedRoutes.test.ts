@@ -24,9 +24,9 @@ test('only a verified collision groups two routes, with the live route as the li
 
 test('the common access summary intersects each field without changing either policy', () => {
   const direct = Object.freeze({ blocked: false, terminal: true, editor: false, work: true,
-    maxPermissionMode: 'ask', bots: 'full', agentReach: 'all' } as const)
+    maxPermissionMode: 'full', bots: 'full', agentReach: 'all' } as const)
   const account = Object.freeze({ blocked: false, terminal: false, editor: true, work: true,
-    maxPermissionMode: 'auto', bots: 'off', agentReach: 'none' } as const)
-  expect(commonAccess([direct, account])).toEqual({ ...direct, terminal: false, bots: 'off', agentReach: 'none' })
+    maxPermissionMode: 'auto', bots: 'use', agentReach: 'none' } as const)
+  expect(commonAccess([direct, account])).toEqual({ ...direct, terminal: false, maxPermissionMode: 'auto', bots: 'use', agentReach: 'none' })
   expect(commonAccess([account, { ...direct, blocked: true }]).blocked).toBe(true)
 })

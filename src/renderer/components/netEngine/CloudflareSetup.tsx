@@ -17,7 +17,7 @@ const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
 }
 
 /**
- * Let a device in → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make link once it runs),
+ * This computer → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make link once it runs),
  * or use a tunnel they already run (paste its address here, then Make link).
  */
 export function CloudflareSetup({

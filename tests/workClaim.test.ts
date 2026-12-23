@@ -1,9 +1,11 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { applyClaim, applyRelease, applyRenew, emptyState, isLive, liveClaims, listClaims, mutateClaims } from '../scripts/work-claim.mjs'
+import { applyClaim, applyRelease, applyRenew, emptyState, isLive, liveClaims, listClaims, machineLabel, mutateClaims } from '../scripts/work-claim.mjs'
 
 const HOUR = 3_600_000
 const T0 = Date.parse('2026-11-17T10:00:00Z')
@@ -100,6 +102,100 @@ describe('claims branch on a remote', () => {
     expect(result).toMatchObject({ ok: true, pushed: true, attempts: 2 })
     const tasks = (await listClaims({ remote: 'origin', cwd: two })).claims.map((claim: { task: string }) => claim.task)
     expect(tasks).toEqual(['task-b', 'task-c'])
+  })
+
+  // The script as an agent runs it. `state` stands for one user's state folder on one computer.
+  const script = fileURLToPath(new URL('../scripts/work-claim.mjs', import.meta.url))
+  const env = (state: string) => {
+    const { WORK_SESSION_ID: _, ...rest } = process.env
+    return { ...rest, XDG_STATE_HOME: join(root, state), LOCALAPPDATA: join(root, state) }
+  }
+  const cli = (cwd: string, state: string, ...args: string[]) => promisify(execFile)(process.execPath, [script, ...args], { cwd, env: env(state) })
+  const published = () => JSON.parse(git(join(root, 'remote.git'), 'show', 'agent-claims:claims.json')).claims as
+    { task: string; session: string; machine: string; paths: string[] }[]
+  const LABEL = /^pc-[0-9a-f]{6}$/
+
+  it('publishes one random label per computer, and paths without the checkout folder', async () => {
+    const one = clone('one')
+    const two = clone('two')
+    await cli(one, 'pc', 'claim', '--task', 'a', '--path', join(git(one, 'rev-parse', '--show-toplevel'), 'src', 'x.ts'))
+    await cli(two, 'pc', 'claim', '--task', 'b')
+    await cli(clone('three'), 'other-pc', 'claim', '--task', 'c')
+    await expect(cli(two, 'pc', 'claim', '--task', 'd', '--path', root)).rejects.toMatchObject({ code: 2 })
+    const [first, second, third, ...more] = published()
+    expect(more).toEqual([])
+    expect(first.machine).toMatch(LABEL)
+    expect(second.machine).toBe(first.machine)
+    expect(third.machine).toMatch(LABEL)
+    expect(third.machine).not.toBe(first.machine)
+    for (const claim of [first, second, third]) expect(claim.session).toMatch(new RegExp(`^${claim.machine}-[0-9a-f]{6}$`))
+    expect(second.session).not.toBe(first.session)
+    expect(first.paths).toEqual(['src/x.ts'])
+  })
+
+  it('gives agents that start together on a new computer the same label', async () => {
+    const module = new URL('../scripts/work-claim.mjs', import.meta.url).href
+    const code = `import { machineLabel } from ${JSON.stringify(module)}; process.stdout.write(machineLabel())`
+    const runs = await Promise.all(Array.from({ length: 12 }, () =>
+      promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { env: env('new-pc') })))
+    expect(runs[0].stdout).toMatch(LABEL)
+    expect(new Set(runs.map((run) => run.stdout)).size).toBe(1)
+  })
+
+  it('uses a random label for the run when the file cannot be written or read', () => {
+    writeFileSync(join(root, 'not-a-folder'), '')
+    mkdirSync(join(root, 'damaged', 'mousse-work'), { recursive: true })
+    writeFileSync(join(root, 'damaged', 'mousse-work', 'machine-label'), 'something else')
+    for (const state of ['not-a-folder', 'damaged']) {
+      const labels = [machineLabel({ env: env(state) }), machineLabel({ env: env(state) })]
+      expect(labels[0]).toMatch(LABEL)
+      expect(labels[1]).toMatch(LABEL)
+      expect(labels[1]).not.toBe(labels[0])
+    }
+  })
+
+  it('renews and releases a claim made under an older session name, then stops using that name', async () => {
+    const one = clone('one')
+    const session = 'older-name-abc123'
+    const expires = () => Date.parse((published()[0] as unknown as { expiresAt: string }).expiresAt)
+    await cli(one, 'pc', 'claim', '--task', 'a', '--session', session, '--machine', 'older-name')
+    const before = expires()
+    await cli(one, 'pc', 'renew', '--task', 'a', '--ttl', '5h')
+    expect(expires()).toBeGreaterThan(before)
+    // The notes still name the older session after its claim is gone from the branch.
+    await mutateClaims({ remote: 'origin', cwd: one, message: 'gone', change: (state: ReturnType<typeof emptyState>, now: number) => applyRelease(state, { task: 'a', session }, now) })
+    await cli(one, 'pc', 'claim', '--task', 'a')
+    expect(published()[0].session).toMatch(/^pc-/)
+    await cli(one, 'pc', 'claim', '--task', 'b', '--session', session)
+    await cli(one, 'pc', 'release', '--task', 'b')
+    expect(published().map((claim) => claim.task)).toEqual(['a'])
+  })
+
+  it('goes on when the branch is replaced by a fresh history between the read and the push', async () => {
+    const one = clone('one')
+    const two = clone('two')
+    const claim = (cwd: string, task: string, beforePush = () => {}) => mutateClaims({
+      remote: 'origin', cwd, message: `claim ${task}`,
+      change: (state: ReturnType<typeof emptyState>, now: number) => {
+        const next = applyClaim(state, { ...a, task, session: task, paths: [] }, now)
+        beforePush()
+        return next
+      }
+    })
+    await claim(one, 'a')
+    await claim(two, 'b')
+    await listClaims({ remote: 'origin', cwd: two }) // brings the pushed claims into two's local ref
+    let replaced = false
+    const result = await claim(one, 'c', () => {
+      if (replaced) return
+      replaced = true
+      const tree = git(two, 'rev-parse', 'refs/work-claims/agent-claims^{tree}')
+      git(two, 'push', '-q', '--force', 'origin', `${git(two, 'commit-tree', tree, '-m', 'fresh')}:refs/heads/agent-claims`)
+    })
+    expect(result).toMatchObject({ ok: true, pushed: true, attempts: 2 })
+    expect(published().map((entry) => entry.task)).toEqual(['a', 'b', 'c'])
+    expect(git(join(root, 'remote.git'), 'log', '--format=%s', 'agent-claims').split('\n')).toEqual(['claim c', 'fresh'])
+    expect((await listClaims({ remote: 'origin', cwd: two })).claims).toHaveLength(3)
   })
 
   it('reports an unreachable remote as an error, not as an empty claim list', async () => {

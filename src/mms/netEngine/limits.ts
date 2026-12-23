@@ -107,9 +107,9 @@ export interface EngineLimits {
    */
   botStreamsPerConnection: number
   /**
-   * Control streams (`mousse.hello`: the hello, pairing back and the reverse-access exchange, open as long as the
-   * connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot places, so a
-   * connection's own hello never holds a call's place. At most the helper's own control places (4).
+   * Control streams (`mousse.hello`: the hello, pairing back, and the reverse-access exchange, which alone stays open
+   * as long as the connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot
+   * places, so none of them holds a call's place. At most the helper's own control places (4).
    */
   controlStreamsPerConnection: number
   /**
@@ -168,7 +168,7 @@ export interface EngineLimits {
   joinDeadlineMs: number
   /** How long the other direction of a pairing may take to come up once the joiner asked for it (`pairback`). */
   pairbackDeadlineMs: number
-  /** How long "Use another computer" waits for its check that the computer answers (`join.probe`). */
+  /** How long adding a computer by its link waits for the check that the computer answers (`join.probe`). */
   joinProbeDeadlineMs: number
   /** The wait before a pairing step that failed (a grant not saved, a pairback not answered) is tried again. */
   pairingRetryMs: number
@@ -248,6 +248,10 @@ export interface EngineLimits {
    * ("Use <name> from here…"); past it the row says it expired and the other computer's prompt closes.
    */
   accessAskMs: number
+  /** How long an end here (Remove, Stop) waits for the other computer to say it heard, before the connection closes. */
+  accessHeardMs: number
+  /** How often a removed device that was offline is tried again, to tell it that it was removed. */
+  tellRemovedMs: number
   /** The least time between two such requests from this computer to one other computer. */
   accessAskGapMs: number
   /**
@@ -266,11 +270,6 @@ export interface EngineLimits {
    * `accessAskGapMs` can send in that time.
    */
   accessSeenIds: number
-  /**
-   * How long after a grant's role could not be made to follow its device's level (`grant.set_role` failed) it is
-   * tried again, while the row says the change is not applied.
-   */
-  roleRetryMs: number
   /** Most `grant.set_role` tries in one go when the grant changed in between (`revision_conflict`). */
   roleEditTries: number
 }
@@ -373,11 +372,12 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   plusReadRetryMs: 1_000,
   plusReadTries: 5,
   accessAskMs: 2 * 60_000,
+  accessHeardMs: 1_000,
+  tellRemovedMs: 60_000,
   accessAskGapMs: 30_000,
   accessPromptGapMs: 20_000,
   accessSeenMs: 60 * 60_000,
   accessSeenIds: 256,
-  roleRetryMs: 15_000,
   roleEditTries: 3
 })
 
@@ -465,11 +465,12 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   plusReadRetryMs: 'MOUSSE_NET_ENGINE_PLUS_READ_RETRY_MS',
   plusReadTries: 'MOUSSE_NET_ENGINE_PLUS_READ_TRIES',
   accessAskMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_MS',
+  accessHeardMs: 'MOUSSE_NET_ENGINE_ACCESS_HEARD_MS',
+  tellRemovedMs: 'MOUSSE_NET_ENGINE_TELL_REMOVED_MS',
   accessAskGapMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS',
   accessPromptGapMs: 'MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS',
   accessSeenMs: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_MS',
   accessSeenIds: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS',
-  roleRetryMs: 'MOUSSE_NET_ENGINE_ROLE_RETRY_MS',
   roleEditTries: 'MOUSSE_NET_ENGINE_ROLE_EDIT_TRIES'
 })
 

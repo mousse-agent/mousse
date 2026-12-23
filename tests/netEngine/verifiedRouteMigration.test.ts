@@ -10,10 +10,10 @@ import { commonAccess } from '../../src/shared/netEngine/verifiedRoutes'
 import type { BridgeNodePolicy } from '../../src/shared/net/local'
 
 const direct: BridgeNodePolicy = {
-  blocked: false, maxPermissionMode: 'ask', bots: 'full', agentReach: 'all', work: true, editor: false, terminal: true
+  blocked: false, maxPermissionMode: 'ask', bots: 'use', agentReach: 'all', work: true, editor: false, terminal: true
 }
 const account: BridgeNodePolicy = {
-  blocked: false, maxPermissionMode: 'auto', bots: 'off', agentReach: 'none', work: false, editor: true, terminal: false
+  blocked: false, maxPermissionMode: 'auto', bots: 'use', agentReach: 'none', work: false, editor: true, terminal: false
 }
 
 function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: string[]; blocked?: 'direct' | 'account' } = {}) {
@@ -68,7 +68,7 @@ function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: s
       const b = peers.serving(refused)
       if (!a || !b || a.state !== 'connected' || b.state !== 'connected' ||
           !EnginePeerStore.keyOf(a.endpoint) || a.endpoint !== b.endpoint ||
-          !!a.computerBinding === !!b.computerBinding || a.phoneBots || b.phoneBots ||
+          !!a.computerBinding === !!b.computerBinding || a.deviceKind || b.deviceKind ||
           !a.grant || !b.grant || a.grant === b.grant) return false
       if (peers.all().filter(r => r.endpoint === a.endpoint).length !== 2) return false
       const saved = db.prepare('SELECT * FROM policies WHERE node IN (?, ?)').all(holder, refused)
@@ -139,7 +139,7 @@ it.each([
   expect(f.fold()).toBe(true)
   const row = f.snapshot().policies[0]!
   expect(JSON.parse(String(row.policy))).toEqual({
-    ...account, maxPermissionMode: 'ask', editor: false, blocked: !!options.blocked
+    ...account, maxPermissionMode: 'ask', editor: false, blocked: !!options.blocked, bots: options.blocked ? 'off' : 'use'
   })
   expect(row.explicit).toBe(0)
   f.restore()

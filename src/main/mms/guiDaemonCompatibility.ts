@@ -31,7 +31,7 @@ export const GUI_REQUIRED_METHODS = [
   'providers.registry.search',
   'providers.local.detect', 'providers.local.connect', 'providers.local.setModel', 'providers.local.checkTools',
   // The Files panel and composer search through the daemon; an older service lacks it.
-  'files.search',
+  'files.search', 'files.follow',
   'files.grep',
   // The Files and Git panels look a thread's or project's folder up in the daemon; main reads no folder itself.
   'files.drives', 'files.root', 'files.list', 'files.read', 'files.readAsset', 'files.save',

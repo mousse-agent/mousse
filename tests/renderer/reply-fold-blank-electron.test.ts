@@ -10,9 +10,10 @@ import { build as viteBuild } from 'vite'
 
 type View = { blank: number; reserve: number; scrollTop: number; distEnd: number; following: boolean; readTop: number | null }
 type Run = { scenario: { at: 'end' | 'near' | 'far'; change: string; earlier: boolean }; before: View; samples: View[] }
-type Evidence = { runs: Run[]; pageErrors: string[]; rendererErrors: string[] }
+type PillRun = { scenario: { from: number; to: number; up: number; leavesAt?: number; returnsAt?: number }; atStart: View; before: View; settled: View; after: View }
+type Evidence = { runs: Run[]; pillRuns: PillRun[]; pageErrors: string[]; rendererErrors: string[] }
 
-it('keeps a reply in view while it arrives and folds, never a blank transcript', async () => {
+it('keeps a reply in view while it arrives and folds, never a blank transcript, and follows it for a reader the pill brings back to the end', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-reply-fold-blank-'))
   let child: ChildProcess | undefined
   let exited: Promise<number | null> | undefined
@@ -46,6 +47,24 @@ it('keeps a reply in view while it arrives and folds, never a blank transcript',
         expect(last.following, where).toBe(false)
         expect(run.before.readTop, where).not.toBeNull()
         for (const sample of run.samples) expect(Math.abs(sample.readTop! - run.before.readTop!), where).toBeLessThanOrEqual(2)
+      }
+    }
+    expect(result.pillRuns.length).toBe(7)
+    for (const run of result.pillRuns) {
+      const where = JSON.stringify(run)
+      expect(run.atStart.reserve, where).toBe(run.scenario.from)
+      expect(run.before.following, where).toBe(run.scenario.leavesAt !== undefined)
+      expect(run.settled.reserve, where).toBe(run.scenario.to)
+      if (run.scenario.returnsAt === undefined && run.scenario.up > run.scenario.from) {
+        // Further up than the room that closed: the reader is not moved, and the reply goes on below them.
+        expect(run.after.following, where).toBe(false)
+        expect(run.after.scrollTop, where).toBe(run.before.scrollTop)
+      } else {
+        // On the end, by the room closing or their own scroll: they follow the reply as it goes on.
+        for (const at of [run.settled, run.after]) {
+          expect(at.following, where).toBe(true)
+          expect(at.distEnd, where).toBeLessThanOrEqual(1)
+        }
       }
     }
     expect(result.pageErrors).toEqual([])

@@ -4,6 +4,7 @@ import { FloatingPortal } from '../../lib/floatingLayer'
 import { ChevronDown, Folder, FolderPlus, Laptop, RefreshCw, Server } from '../../lib/icons'
 import { useRunOnDevices } from '../../hooks/useRunOnDevices'
 import { workspaceOnDevice } from '../../lib/remoteComputers'
+import { workspaceStaying } from '../../lib/projectPlace'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputer } from '../../lib/computers'
 import { retryComputerProjects, useComputerProjects } from '../../lib/computerProjects'
 import { draftProjectPlaces } from '../../lib/addToMachine'
@@ -126,7 +127,10 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
     if (projects === 'failed') return void retryComputerProjects(id)
     closeAndFocus()
     const node = id === LOCAL_RUN_ON_ID ? undefined : id as NodeId
-    if (node === workspace.node) return
+    if (node === workspace.node) {
+      if (workspace.wantedNode !== undefined) setComposerWorkspaceDraft(threadId, workspaceStaying(workspace))
+      return
+    }
     // The project carries over only when the picked computer lists the same Git repository.
     setComposerWorkspaceDraft(threadId, workspaceOnDevice(workspace, localProjects, node))
   }

@@ -122,8 +122,7 @@ import { threadTaggableBots } from '../lib/composerBotChips'
 import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
 import { useRunOnDevices } from '../hooks/useRunOnDevices'
 import { readComputerModels, useComputerComposerOptions } from '../lib/computerModels'
-import { localProjectsOf } from '../hooks/useLocalProjects'
-import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
+import { canMoveTo, localDeviceName, runOnLabel, unreadComputers } from './sideCard/deviceMenu'
 import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
 import { ThreadComputerBar } from './ThreadComputerBar'
 import { ThreadOpeningView, useOpenFailedShown } from './ThreadOpening'
@@ -134,7 +133,7 @@ import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, mi
 import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
+import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
@@ -155,11 +154,13 @@ import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { newThreadPickFor } from '../lib/newThreadPicks'
-import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
+import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
-import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
-import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
+import { addPlan, addTargets, draftLocalProject, draftProjectPlaces, HERE } from '../lib/addToMachine'
+import { groupProjects, newThreadCheckout, withProjectReplyOrigin, type ProjectGroup } from '../lib/projectGroups'
+import { newThreadPlace, placeWithoutProject, workspaceInProject, workspaceStaying, workspaceWithoutProject } from '../lib/projectPlace'
 import { AddToMachineDialog } from './AddToMachineDialog'
+import { useProjectSource } from '../lib/sourceControl'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
 import { threadRefusal } from '../lib/threadReference'
@@ -516,6 +517,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     () => remoteNode ? pickerProviders(undefined, remoteOptions.providers) : pickerProviders(providerSnapshots, catalog),
     [remoteNode, remoteOptions.providers, providerSnapshots, catalog]
   )
+  // A model picked while the chat ran on another computer stays only while this one offers it, once what its provider offers is known.
+  const carriedNotOffered = Boolean(workspace.modelCarried && pickedModel && providers.length > 0 && (remoteNode || providerSnapshots) &&
+    !pickerListsModel(pickedModel, providers) && (remoteNode || !awaitsFirstCheck(pickedModel.instanceId, providerSnapshots)))
+  useEffect(() => {
+    if (!carriedNotOffered) return
+    const { model: _model, modelCarried: _carried, ...rest } = workspace
+    setComposerWorkspaceDraft(activeThreadId, rest)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, for the draft that has it
+  }, [carriedNotOffered, activeThreadId])
   const remoteNodeRef = useRef(remoteNode)
   remoteNodeRef.current = remoteNode
   const providersRef = useRef(providers)
@@ -823,6 +833,24 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       else showToast({ tone: 'error', message: lostImagesLine(count) })
     })
   }, [addComposerFiles])
+  // Whether a queued message's own row is in the shown thread's transcript: the steer it was (the same id), or the prompt
+  // of the turn it started. Looked for in what is loaded, then in the thread read again, then in earlier pages.
+  const arrivedInThread = useCallback(async (threadId: string, item: QueuedMessage): Promise<boolean> => {
+    const isItsRow = (message: ChatMessage) => message.id === item.id || message.queueItemId === item.id
+    const loaded = () => pane.getState().activeThreadId === threadId && pane.getState().messages.some(isItsRow)
+    if (loaded()) return true
+    await window.mousse.threads.select(threadId)
+    if (loaded()) return true
+    let { earlier, oldest }: { earlier?: { before: string }; oldest?: string } =
+      { earlier: pane.getState().earlierByThread[threadId], oldest: pane.getState().messages[0]?.timestamp }
+    for (let page = 0; page < 5 && earlier && oldest && oldest > item.enqueuedAt; page += 1) {
+      const read = await window.mousse.threads.loadEarlier(threadId, earlier.before)
+      if (read.messages.some(isItsRow)) return true
+      earlier = read.earlier
+      oldest = read.messages[0]?.timestamp
+    }
+    return false
+  }, [pane])
   // The transcript's last prompt: the queue keeps a message that starts its turn until that turn's prompt shows.
   let lastUserMessage: (typeof messages)[number] | undefined
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -838,6 +866,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     turnSettingUp: turnState?.phase === 'queued',
     replyTakesSteer,
     optimisticItems: optimisticQueueItems,
+    arrivedInThread,
     onQueueObserved,
     hold: compactionHold,
     onDraftToComposer: onQueueDraftToComposer,
@@ -848,7 +877,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const queueItemsRef = useRef(queue.items)
   queueItemsRef.current = queue.items
   // The notice about the moved edit goes once the composer is empty again (sent or cleared).
-  const { draftMoved: queueDraftMoved, dismissDraftMoved } = queue
+  const { draftMoved: queueDraftMoved, dismissDraftMoved, keepAnswered: keepAnsweredItem } = queue
   useEffect(() => { if (queueDraftMoved && !input.trim()) dismissDraftMoved() }, [queueDraftMoved, input, dismissDraftMoved])
 
   const [renderQuestions, setRenderQuestions] = useState(false)
@@ -1514,18 +1543,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (stillVisible() && result.steerRefused) setSendError(STEER_QUEUED)
         else if (stillVisible() && result.steerUncertain) setSendError(STEER_SEND_NOW_UNCONFIRMED)
         // A queue push can replace the copy before the send answers. Reconcile it even after navigation.
-        if (optimisticQueueId) {
-          setOptimisticQueueItems((current) => current.flatMap((item) =>
-            item.id !== optimisticQueueId ? [item] : !pendingQueue?.observed && result.queued && result.queueItem ? [result.queueItem] : []
-          ))
-        }
+        if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         // A queued message is shown in the queue. A replay of a delivered Steer already has its own transcript row.
-        if (optimisticMessageId && (result.queued || (request.steer && result.accepted && result.steerApplied))) {
-          pane.getState().dropMessage(targetThreadId, optimisticMessageId)
-          if (result.queueItem && !pendingQueue?.observed) {
-            const held = result.queueItem
-            setOptimisticQueueItems((items) => [...items.filter((item) => item.id !== held.id), held])
-          }
+        const leavesTranscript = optimisticMessageId && (result.queued || (request.steer && result.accepted && result.steerApplied))
+        if (leavesTranscript) pane.getState().dropMessage(targetThreadId, optimisticMessageId)
+        // No update has listed it, and none may come: the queue shows it until that computer says what became of it. The
+        // pictures sent stay with it, as the answer may name them only.
+        if ((optimisticQueueId || leavesTranscript) && result.queued && result.queueItem && !pendingQueue?.observed) {
+          keepAnsweredItem(images?.length ? { ...result.queueItem, images } : result.queueItem)
         }
         if (!stillVisible()) return
         if (result.error) {
@@ -1653,7 +1678,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         stopWatchingAdmission?.()
       }
     },
-    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, pane]
+    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, keepAnsweredItem, pane]
   )
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
@@ -2603,24 +2628,23 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     await saveThreadModel(activeThreadId, { ...instance, ...pick }, (error) => setSendError(sendErrorLine(error), error))
   }
 
-  // The projects the toolbar offers: this computer's, or the picked computer's, which it lists with its own.
-  const toolbarProjects = useMemo(
-    () => workspace.node ? projects.filter((project) => project.node === workspace.node) : localProjectsOf(projects),
-    [projects, workspace.node]
-  )
-
-  const toolbarGroups = useMemo(() => groupProjects(toolbarProjects), [toolbarProjects])
+  // The project menu lists every computer's projects, whichever one the chat runs on; a project on several is one row.
+  const toolbarGroups = useMemo(() => groupProjects(projects), [projects])
   const selectedGroup = toolbarGroups.groups.find((group) => group.id === toolbarGroups.groupOf.get(workspace.projectId ?? ''))
-  // Keep the current folder visible if it becomes unavailable, so the draft can switch to an available sibling.
-  const checkoutChoices = selectedGroup?.members.filter((checkout) =>
-    checkout.id === workspace.projectId || (!checkout.offline && !checkout.notShared))
+  // The folders on the computer it runs on. The current one stays visible if it becomes unavailable, so the draft can
+  // switch to an available sibling.
+  const checkoutChoices = selectedGroup?.members.filter((checkout) => checkout.node === workspace.node &&
+    (checkout.id === workspace.projectId || (!checkout.offline && !checkout.notShared)))
 
-  const pickToolbarProject = (next: ComposerWorkspace) => {
-    const group = toolbarGroups.groups.find((entry) => entry.id === next.projectId)
-    const checkout = group && newThreadCheckout(group, pane.getState().threads)
-    pickDraftProject(checkout && checkout.id !== next.projectId
-      ? workspaceWithProject(workspace, checkout.id, toolbarProjects)
-      : next)
+  const placeOfProject = (group: ProjectGroup) => newThreadPlace(group, pane.getState().threads, workspace)
+  /** Picks the new chat's project: it stays on its computer when that one has the project, else moves to one that does. */
+  const pickToolbarProject = (group: ProjectGroup | undefined) => {
+    const place = group && placeOfProject(group)
+    if (group && !place) return
+    const next = group && place ? workspaceInProject(workspace, group, place, projects)
+      : workspaceWithoutProject(workspace, placeWithoutProject(workspace, (node) => canMoveTo(runOnDevices, notSharing, node)), projects)
+    if (next.node !== workspace.node) setSendError(null)
+    pickDraftProject(next)
   }
 
   /** Remembers where a new chat was picked to run (its computer and project), so the next new thread opens there. */
@@ -2647,7 +2671,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   /** Picks where the new chat runs; the project carries over only if the target lists the same Git repository. */
   const selectRunOnDevice = (node: NodeId | undefined) => {
-    if (node === workspace.node) return
+    if (node === workspace.node) {
+      // Picked by hand now: the chat stays here for the next project too.
+      if (workspace.wantedNode === undefined) return
+      setComposerWorkspaceDraft(activeThreadId, workspaceStaying(workspace))
+      return
+    }
     setSendError(null)
     const next = workspaceOnDevice(workspace, projects, node)
     if (!node || !next.projectId) {
@@ -2675,6 +2704,27 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const draftProject = places?.source
   const addHere = places && !places.here ? localName : undefined
   const canAddToMachine = Boolean(places && addTargets(runOnDevices, places, undefined, addHere).length > 0)
+  // The computer the chat left because it does not have the project, while the project can be added there.
+  const wantedTarget = places && workspace.wantedNode !== undefined
+    ? addTargets(runOnDevices, places, notSharing, addHere).find((target) => target.node === workspace.wantedNode && !target.reason && !target.projects)
+    : undefined
+  // Offered only when it can be added there: a checkout of it that computer lists, or a repository to clone.
+  const wantedSource = useProjectSource(wantedTarget ? draftProject?.id : undefined)
+  const wantedPlan = wantedTarget && draftProject && wantedSource
+    ? addPlan({
+        there: projects.filter((project) => (project.node ?? HERE) === wantedTarget.node),
+        node: wantedTarget.node,
+        from: draftProject,
+        source: { repository: wantedSource.repository ?? projects.find((project) => project.id === draftProject.id)?.repositories?.[0] }
+      })
+    : undefined
+  // A repository that could not be read is still offered: the dialog says why, and reads it again.
+  const canAddToWanted = Boolean(wantedSource?.failed || wantedPlan?.existing || wantedPlan?.clone)
+  const unread = useMemo(() => unreadComputers(runOnDevices, computerLists), [runOnDevices, computerLists])
+  const draftHere = draftLocalProject(workspace, projects)
+  const privateBlocked = workspace.node && workspace.projectId && !draftHere
+    ? `${draftProject?.name ?? 'This project'} is not on this computer, and a private thread runs only here`
+    : undefined
   const [addingToMachine, setAddingToMachine] = useState<{ projectId: string; threadId: string | null } | null>(null)
   // Add project in an empty new chat on another computer: a folder of that computer.
   const [addingRemoteProject, setAddingRemoteProject] = useState(false)
@@ -2696,14 +2746,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!listed) rows.push(project)
     state.setProjects(rows)
     const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), rows)
-    const worktreeEnabled = project.threadDefaults?.worktreeEnabled ?? draft.worktreeEnabled
+    // What was chosen for the chat stays; a checkout picked by hand wins over the project's default.
+    const choices = chatChoicesOf(draft)
+    const worktreeEnabled = draft.worktreePicked ? draft.worktreeEnabled : project.threadDefaults?.worktreeEnabled ?? draft.worktreeEnabled
     if (node === HERE) {
-      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled, ...(draft.localOnly ? { localOnly: true } : {}) })
+      setComposerWorkspaceDraft(request.threadId, { ...choices, projectId: project.id, worktreeEnabled, ...(draft.localOnly ? { localOnly: true } : {}) })
       return
     }
     // The project here it was added from is remembered, so going back to this computer restores it.
     const local = isQualifiedId(request.projectId) ? {} : { localProjectId: request.projectId }
-    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), worktreeEnabled, ...local })
+    setComposerWorkspaceDraft(request.threadId, { ...choices, ...workspaceOnOtherComputer(draft, node as NodeId, project.id), worktreeEnabled, ...local })
   }
 
   /** Asks the picked computer to open a folder; resolves with its refusal, if any. */
@@ -2867,6 +2919,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
   const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
+  const addToMachine = () => { if (draftProject) setAddingToMachine({ projectId: draftProject.id, threadId: activeThreadId }) }
   const composerDevice: ComposerDeviceProps = {
     localName,
     devices: runOnDevices,
@@ -2874,8 +2927,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     onRefresh: refreshRunOnDevices,
     onSelect: (node) => void selectRunOnDevice(node),
     onOpenRemoteProject: openProjectOnRunOnDevice,
-    ...(places ? { places, onRetryProjects: (node: string) => void retryComputerProjects(node) } : {}),
-    ...(canAddToMachine && draftProject ? { onAddToMachine: () => setAddingToMachine({ projectId: draftProject.id, threadId: activeThreadId }) } : {})
+    unread,
+    onRetryProjects: (node) => void retryComputerProjects(node),
+    ...(places ? { places } : {}),
+    ...(canAddToMachine ? { onAddToMachine: addToMachine } : {}),
+    ...(wantedTarget && draftProject && canAddToWanted ? { addToWanted: { name: wantedTarget.name, project: draftProject.name, onAdd: addToMachine } } : {})
   }
 
   handleSendRef.current = handleSend
@@ -3101,6 +3157,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             places={places}
             lists={computerLists}
             {...(addHere ? { here: addHere } : {})}
+            initialNode={workspace.wantedNode}
             notSharing={notSharing}
             onAdded={addedToMachine}
             onClose={() => setAddingToMachine(null)}
@@ -3109,11 +3166,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         {newThreadSettings && (
           <ComposerProjectPicker
             key={`${newThreadKey}:project`}
-            projects={toolbarProjects}
+            projects={projects}
             workspace={workspace}
             disabled={workspaceLocked}
             device={composerDevice}
-            onChange={pickToolbarProject}
+            placeOf={placeOfProject}
+            onPick={pickToolbarProject}
             onOpenProject={openProjectForDraft}
             onError={setSendError}
           />
@@ -3219,8 +3277,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             device={composerDevice}
             checkouts={checkoutChoices}
             onChange={pickDraftProject}
+            privateBlocked={privateBlocked}
             onPrivateChange={(localOnly) =>
-              setComposerWorkspaceDraft(activeThreadId, workspaceWithPrivate(workspace, localOnly, projects.filter((entry) => !entry.node), privateDefaultMs))}
+              setComposerWorkspaceDraft(activeThreadId, workspaceWithPrivate(workspace.node && draftHere ? { ...workspace, localProjectId: draftHere.id } : workspace, localOnly, projects.filter((entry) => !entry.node), privateDefaultMs))}
             onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(activeThreadId, workspaceWithExpiry(workspace, ms, stopsRun))}
           />
         )}
@@ -3234,7 +3293,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           />
         )}
         {addingRemoteProject && workspace.node && (
-          <AddRemoteProjectDialog node={workspace.node} device={composerDevice} projects={toolbarProjects} onClose={() => setAddingRemoteProject(false)} />
+          <AddRemoteProjectDialog node={workspace.node} device={composerDevice} projects={projects} onClose={() => setAddingRemoteProject(false)} />
         )}
       </div>
         )}

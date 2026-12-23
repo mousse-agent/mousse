@@ -15,7 +15,6 @@ import {
 } from '../../src/shared/netEngine/routes'
 import { approvedHints, pairbackRoutes, readJoinHints, splitPairback } from '../../src/mms/netEngine/routes'
 import { readRoute } from '../../src/mms/netEngine/helper/connections'
-import { engineWhere } from '../../src/renderer/components/netEngine/engineRows'
 
 describe('classifyIp (forbidden first, then the allowlist)', () => {
   it.each([
@@ -209,43 +208,32 @@ describe('loopback in a debug build (MOUSSE_NET_TEST_CLASS_MAP)', () => {
 })
 
 describe('a connection over a relay (Phase 3 own relays, Phase 4 the paid relay)', () => {
-  const device = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true } as const
-  const label = (value: unknown) => {
-    const route = readRoute(value)
-    const viaKind = route?.kind === 'relay' ? route.relayKind : undefined
-    return engineWhere({
-      ...device,
-      ...(route ? { route: route.kind === 'relay' ? 'relay' : (route.class as 'lan') } : {}),
-      ...(route?.kind === 'relay' && route.destination && viaKind !== 'mousse' ? { via: relayText(route.destination) } : {}),
-      ...(viaKind ? { viaKind } : {})
-    })
-  }
-
   it.each([
     [
       'the paid relay, typing',
       { kind: 'relay', class: 'relay', destination: `mousse-relay:${'ab'.repeat(32)}`, relay_kind: 'mousse' },
-      'through the Mousse relay'
+      'mousse'
     ],
     [
       'the paid relay, copies',
       { kind: 'relay', class: 'relay_bulk', destination: `mousse-relay:${'ab'.repeat(32)}`, relay_kind: 'mousse' },
-      'through the Mousse relay'
+      'mousse'
     ],
     [
       'an own relay',
       { kind: 'relay', class: 'relay', destination: 'relay://r8.example:443', relay_kind: 'own' },
-      'through your relay'
+      'own'
     ],
     [
       'another relay',
       { kind: 'relay', class: 'relay', destination: 'relay://r9.example:443', relay_kind: 'other' },
-      'through a relay'
+      'other'
     ],
-    ['a relay this computer does not name', { kind: 'relay', class: 'relay', destination: null }, 'through a relay']
-  ])('reads %s as a relay, never as LAN', (_name, route, line) => {
-    expect(readRoute(route)?.kind).toBe('relay')
-    expect(label(route)).toBe(line)
+    ['a relay this computer does not name', { kind: 'relay', class: 'relay', destination: null }, undefined]
+  ])('reads %s as a relay and whose it is, never as LAN', (_name, route, whose) => {
+    const read = readRoute(route)
+    expect(read?.kind).toBe('relay')
+    expect(read?.kind === 'relay' ? read.relayKind : 'lan').toBe(whose)
   })
 
   it('keeps the exact address a dialled route names, and drops one that is not text or too long', () => {

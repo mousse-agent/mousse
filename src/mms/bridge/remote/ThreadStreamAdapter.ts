@@ -62,7 +62,7 @@ export const PRIVATE_DELTA_TYPES = [
   'pullRequests.updated',
   'actions.updated',
   'workspace.updated',
-  'git.selectionChanged',
+  'files.changed',
   'thread.title-generation-failed',
   // What the thread runs in the background (the composer's status row): the whole picture, which is small. A reader
   // from before it ignores it, as it ignores any note it does not know.
@@ -98,7 +98,9 @@ export interface ThreadSourcePort {
   onThread(
     threadId: string,
     listener: (event: ThreadSourceEvent) => void,
-    onError?: (error: unknown) => void
+    onError?: (error: unknown) => void,
+    /** Whether anyone reads the stream now: it is kept a while after its reader left. */
+    isRead?: () => boolean
   ): () => void
 }
 export interface ThreadGenerationPort {
@@ -278,16 +280,17 @@ const PRIVATE_DURABLE_SET: readonly string[] = [...BRIDGE_ROUTED_EVENT_TYPES, ..
 
 /**
  * Streaming message deltas coalesce per message; question updates per thread; the notes only a
- * private stream sends coalesce per kind (and per subagent parent or action, which are many).
+ * private stream sends coalesce per kind (and per subagent parent or action, which are many, and per set of what changed
+ * in the thread's folder: here and in a session's own queue, a note of one never replaces a note of another).
  */
 function deltaKey(event: ThreadDisplayEvent | ThreadDeltaEvent): string | undefined {
   if (event.type === 'questions.updated') return 'questions'
   // One key: a card answered before its opening note went out replaces it, so no window announces a card already closed.
   if (event.type === 'secrets.requests.changed') return 'secrets.requests'
   if (PRIVATE_DELTA_SET.includes(event.type)) {
-    const data = (event.data ?? {}) as { parentThreadId?: unknown; action?: { id?: unknown }; activationId?: unknown }
+    const data = (event.data ?? {}) as { parentThreadId?: unknown; action?: { id?: unknown }; activationId?: unknown; changed?: unknown[] }
     // A bot's chip: one per activation, so its chat turn's and its work's do not replace each other.
-    const part = data.parentThreadId ?? data.action?.id ?? (event.type === 'bots.activity' ? data.activationId : undefined)
+    const part = data.parentThreadId ?? data.action?.id ?? (event.type === 'bots.activity' ? data.activationId : data.changed?.join('+'))
     return `${event.type}:${typeof part === 'string' ? part : ''}`
   }
   const message = (event.data as { message?: { id?: unknown } } | undefined)?.message
@@ -917,7 +920,8 @@ export class ThreadStreamAdapter {
         if (run) this.holdBack(run, () => deliver(event), 'snapshot' in event)
         else deliver(event)
       },
-      fail
+      fail,
+      () => this.isRead(thread, this.options.clock.now())
     )
     if (yieldSnapshot) {
       const run = this.startRefresh(thread, first)
