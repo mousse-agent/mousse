@@ -52,6 +52,13 @@ export class BotBindings {
     this.write(this.list().filter((b) => !(b.groupId === groupId && b.botId === botId)))
   }
 
+  /** Unbind every bot of a Group this profile is no longer in. */
+  leave(groupId: string): void {
+    const all = this.list()
+    const rest = all.filter((b) => b.groupId !== groupId)
+    if (rest.length !== all.length) this.write(rest)
+  }
+
   onChange(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)

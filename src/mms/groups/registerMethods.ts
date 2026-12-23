@@ -60,7 +60,9 @@ const refs: Record<GroupMethod, MethodRefs> = {
 export function registerGroupMethods(
   domains: DomainHandlerRegistry,
   resolve: (profileId: string) => Promise<GroupService>,
-  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'state'> & Partial<Pick<HostedGroups, 'requestSync'>>>
+  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'state'> & Partial<Pick<HostedGroups, 'requestSync'>>>,
+  /** The profile deleted or left that Group: the server said so. */
+  onLeft?: (profileId: string, groupId: string) => Promise<void> | void
 ) {
   // A profile with no chat profile yet has no client to list from. While the helper serves Plus Spaces it lists no
   // Groups (nothing failed), so the window still offers creating a hosted Group, which provisions the chat profile.
@@ -119,6 +121,14 @@ export function registerGroupMethods(
           method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params))
             ? { groups: [] }
             : await groups.call(method, params, lifetime, connection?.clientType === 'gui')
+        if (method === 'groups.delete' || method === 'groups.leave') {
+          try {
+            await onLeft?.(binding.profileId, (params as { groupId: string }).groupId)
+          } catch (error) {
+            // The Group is gone all the same.
+            console.warn('the bots of a Group that was left could not be unbound', error instanceof Error ? error.message : String(error))
+          }
+        }
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
         return result
       }
