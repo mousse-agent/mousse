@@ -1027,7 +1027,7 @@ The owner's slash commands in the bot's chat, on the computer only (not in `REMO
 `bots.delete` archives at once and purges after 30 days:
 
 - **At once:** activations stop, asks and questions are withdrawn, the grant is revoked, the bot leaves every list, and its threads are archived. Scratch folders go when nothing runs in them.
-- **After 30 days:** a daily sweep (`BotEngine.sweepDeleted`) deletes the definition, the threads for good, the chat, the schedules, the files folder and the memory rows (`BotMemoryAdmin.purge`). Run history in the Run Engine database and runtimes' session files are not purged; the log says so.
+- **After 30 days:** a daily sweep (`BotEngine.sweepDeleted`) deletes the definition, the threads for good, the chat, the schedules, the files folder and the memory rows (`BotMemoryAdmin.purge`). Its threads take the session files Claude Code, Codex and Pi kept of them along. Run history in the Run Engine database is not purged; the log says so.
 - There is no restore in Phase 1.
 
 ## Moving a bot to another computer

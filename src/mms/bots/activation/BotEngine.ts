@@ -1815,9 +1815,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The 30-day purge of deleted bots (§5.3.3): their memory (`BotMemoryAdmin.purge`), threads
    * (deleted for good; the home thread takes the threads it owns along), chat, schedules,
-   * definition and files folder. Run history in the run database and the runtimes' session files
-   * are not purged by this build; the log says so rather than claim they are gone. Each bot is
-   * purged on its own: a failure is retried at the next sweep.
+   * definition and files folder. Run history in the run database is not purged by this build; the
+   * log says so rather than claim it is gone. Each bot is purged on its own: a failure is retried
+   * at the next sweep.
    */
   sweepDeleted(now: number = this.now()): Promise<string[]> {
     // One sweep at a time: a second caller gets the one that runs.
@@ -1877,7 +1877,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.markCleaned(botId)
     })
     for (const thread of threads) this.known.delete(thread.threadId)
-    console.info('a deleted bot was purged; its run history and runtime session files are kept by their own stores', { botId })
+    console.info('a deleted bot was purged; the run database keeps its run history', { botId })
   }
 
   /** Purges deleted bots past their 30 days (after the profile has started). */
