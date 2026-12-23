@@ -38,6 +38,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Tagging a bot in a Group works also when Mousse was slow to start. Before, the tag could go out as plain words that no bot saw.
 - A bot that an earlier version had silenced in a Group answers again when you tag it. Before, it stayed silent until you removed it and added it again.
 - Phones and computers on other networks connect directly again, instead of always through the relay.
+- On networks with IPv6, your computer no longer gives your paired devices the address it always keeps. It gives them only the one that changes from time to time.
 - Computers paired by invitation over your own relay now connect directly by themselves.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.
