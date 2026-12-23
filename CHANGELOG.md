@@ -10,7 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
-- A message that waits for Retry because its folder could not be set up is no longer lost when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
+- A message that waits for Retry because its folder could not be set up is no longer lost when you send a later one with Send now, when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
 - A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
 - An edited message that cannot be sent is now kept in the composer, with its pictures and files.
 - A long chat no longer crashes its window when you scroll up after a panel opens beside it.
@@ -20,6 +20,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
 - A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
+- A queued message you stop before its turn has started goes back into the queue and waits for you there. Before, it was gone.
+- Stopping a message before its turn has started no longer marks the reply before it as interrupted.
+- After a Stop, a waiting message you send with Send now is no longer held again when the turn it was to join fails to start.
 - A message you send from your phone after a Stop now runs right away, and what waited in the queue follows. Before, it only joined the waiting messages, and nothing ran.
 - When you stop a thread, work it started on another computer that is offline is still stopped once that computer is back, also when a message sent there in the meantime was refused.
 - A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.

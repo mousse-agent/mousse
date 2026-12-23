@@ -304,8 +304,9 @@ async function main() {
     const findFarFrames = await waitFrames(landed('1 of 1', 123), 150)
     const findFar = await findState()
     // "sentinel-u99" is in turn 99 and turns 990-999: eleven matches, the nearest one below the reader first.
+    // Until it is landed on, the match of the search before is still the active one, in view.
     await execute('qa.setFindQuery("sentinel-u99")')
-    const findManyFrames = await waitFrames('/ of 11$/.test(qa.findCount() ?? "") && qa.activeInView()', 150)
+    const findManyFrames = await waitFrames(landed('2 of 11', 990), 150)
     const findMany = await findState()
     for (let step = 0; step < 12; step += 1) {
       if ((await execute<string>('qa.findCount()')) === '11 of 11') break

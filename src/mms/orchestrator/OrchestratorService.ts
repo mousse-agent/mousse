@@ -102,6 +102,7 @@ import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
 import { CARRIES_ON_SOURCES, isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
 import { childBusy, childHoldReasons, currentRun, deleteRunResults, readRunResultText } from '../run/delegation/hold'
 import { SettleNotices, type PlannedSettleNotice } from './settleNotices'
+import { queueRunPrefix } from '../run/settle/follow'
 import { decideUsageLimit, usageLimitOf, type UsageLimitDecision } from '../run/pausePolicy'
 import { boundedResetIso, estimatedReset } from './providerErrors'
 import { TURN_RETRY, continuationPrompt, turnRetryCause, turnRetryPlan, waitOrAbort, withRetries } from './turnRetry'
@@ -394,6 +395,7 @@ import {
   listPendingQueue,
   listTurnMessages,
   listVisibleQueue,
+  markSentNow,
   promoteQueuedMessageToSteer,
   QueueAccessError,
   QueueConflictError,
@@ -4545,6 +4547,7 @@ export class OrchestratorService extends EventEmitter {
     }
     let passedThrough = false
     const passedOwner = session.admissionRunId
+    const stopsBefore = currentStopGeneration(engine.store, payload.threadId)
     if (!hold?.reserved) {
       const busy = session.isTurnRunning() || engine.getActiveRun(payload.threadId)
       if (busy) {
@@ -4580,6 +4583,8 @@ export class OrchestratorService extends EventEmitter {
       if (passedThrough && !session.turnAdmitted && session.admissionRunId === undefined) {
         session.turnAdmitted = true
         session.admissionRunId = passedOwner
+        // A Stop of the turn that went first was one of the thread: the turn behind it does not start either.
+        if (currentStopGeneration(engine.store, payload.threadId) !== stopsBefore) void this.endTurnSetups([payload.threadId])
       }
       this.effectWorker?.notify()
     }
@@ -4604,7 +4609,7 @@ export class OrchestratorService extends EventEmitter {
         getRun: (runId) => engine.getRun(runId),
         continuationOf: (threadId, runId) => engine.listRuns(threadId, { limit: 50 }).find((run) => run.outcome?.continuationOf === runId),
         queueRun: (threadId, itemId) => {
-          const row = engine.store.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND client_request_id = ? ORDER BY ordinal DESC LIMIT 1').get(threadId, `queue:${itemId}`)
+          const row = engine.store.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND instr(client_request_id, ?) = 1 ORDER BY ordinal DESC LIMIT 1').get(threadId, queueRunPrefix(itemId))
           return row ? engine.getRun(String(row.run_id)) ?? undefined : undefined
         },
         queueItemForRun: (threadId, runId) => queueOf(threadId).find((item) => item.runId === runId && item.state !== 'claimed')?.id,
@@ -5237,7 +5242,8 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A person's Stop ended the thread's turn: the thread shows stopped now, before the provider has let go and before the
    * turn's checkpoint and cleanup, which go on behind it. Until the turn has ended its late phases are not shown, and a
-   * message sent meanwhile goes first and runs once it has ended (`ThreadSession.stopping`).
+   * message sent meanwhile goes first and runs once it has ended (`ThreadSession.stopping`). The chat has nothing of a
+   * turn that has not started, so the turn before it shows as it did.
    */
   private showStopped(threadId: string, by: 'person' | 'agent'): void {
     const session = this.loadedSession(threadId)
@@ -5245,25 +5251,43 @@ export class OrchestratorService extends EventEmitter {
     session.stopping = true
     // Set before the phase: the activity the phase publishes reads it (`stoppedByPerson`).
     session.stoppedBy = by
-    if (isTurnStoppable(this.turnStates.get(threadId))) this.setTurnPhase(threadId, 'stopped')
+    if (!isTurnStoppable(this.turnStates.get(threadId))) return
+    const before = session.stoppedTurnBefore
+    if (session.activeTurn) this.setTurnPhase(threadId, 'stopped')
+    else if (before) this.setTurnPhase(threadId, 'stopped', { turnId: before.turnId, uncertain: before.uncertain })
+    else this.setTurnPhase(threadId, 'idle')
   }
 
   /**
-   * Ends the setup of the turns of `threadIds` that are still being set up (`ThreadSession.setupStop`): a Stop of a
-   * thread whose start waits for its repository or worktree ends that wait, and the turn ends before it started. Only a
+   * Ends the turns of `threadIds` that have not started (`ThreadSession.setupStop`), from their admission on: a wait of
+   * their setup for the repository or worktree ends, and a setup that has not begun does not begin. Only a
    * Stop does this; an internal abort lets the setup finish and stops the turn as it begins. A worktree the draft was
    * preparing for that turn stops too; the result settles once its checkout has exited and let go of the disk slot and lease.
+   * What waits behind such a turn is held, as behind one that runs.
    */
   private endTurnSetups(threadIds: Iterable<string>): Promise<unknown> {
     const preparations: Promise<void>[] = []
     for (const id of threadIds) {
       const session = this.boundSession.threadId === id ? this.boundSession : this.sessions.get(id)
-      if (!session || session.activeTurn || !session.setupStop) continue
+      if (!session || !this.beforeTurnStart(session)) continue
+      session.setupStop ??= new AbortController()
       session.setupStop.abort(new DOMException('Thread stopped', 'AbortError'))
+      this.holdQueueAfterStop(session)
       const preparing = this.preparationWaits.get(id)
       if (preparing) preparations.push(stopPreparation(preparing))
     }
     return Promise.all(preparations)
+  }
+
+  /** Whether the session holds a turn that has not started. One that ended holds it too, until it has settled. */
+  private beforeTurnStart(session: ThreadSession): boolean {
+    if (!session.turnAdmitted || session.activeTurn || this.admittedByDefinition(session.threadId)) return false
+    return !(session.admissionRunId && this.runEngine.getRun(session.admissionRunId)?.startedAt)
+  }
+
+  /** Whether a definition run holds the thread's admission, for its whole execution. */
+  private admittedByDefinition(threadId: string): boolean {
+    return [...(this.definitionStops.get(threadId) ?? [])].some((entry) => entry.admitted)
   }
 
   /** The thread's project folder, or undefined (no project, unbound session). */
@@ -5380,6 +5404,8 @@ export class OrchestratorService extends EventEmitter {
       if (!result.activeRuns.some((run) => run.threadId === threadId) && this.abortActiveTurn(threadId)) {
         aborted = true
         this.showStopped(threadId, stoppedBy)
+        // The turn may be one the drain above began: it does not start either.
+        void this.endTurnSetups([threadId])
       }
       this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined)
       if (opts.releaseQueuedOfBot) this.releaseOwnQueuedAfterStop(threadId, opts.releaseQueuedOfBot)
@@ -5494,20 +5520,22 @@ export class OrchestratorService extends EventEmitter {
    * raised. In a subagent everything queued goes; in the thread the Stop was aimed at only what
    * delivers a subagent's result (a steer that missed its turn, whose notice rows the Stop
    * acknowledged) and the entries of runs it cancelled; what a person queued there stays unless
-   * `clearQueue` (as a Stop always did).
+   * `clearQueue` (as a Stop always did). A message whose turn is still being set up counts as waiting.
    */
   private removeStoppedQueueEntries(result: StopResult, clearQueue: boolean, byAgent = false): void {
     const cancelled = new Set(result.cancelledRuns.map((run) => run.runId))
     for (const id of result.threads) {
       const isRoot = id === result.threadId
       const generation = currentStopGeneration(this.runEngine.store, id)
+      const session = this.loadedSession(id)
+      const settingUp = Boolean(session?.setupStop?.signal.aborted && !session.activeTurn)
       // What a Stop removes: entries of the runs it cancelled, notices that missed their turn, work started on
       // behalf of a parent before the Stop (a stale `stopGeneration`), and, below the thread it was aimed at,
       // run-less entries of work started on behalf of a parent. A message a person queued stays, at any level, unless asked to clear.
       // A message another thread's agent sent goes too when a person stops the thread, so a runaway exchange ends
       // with the Stop instead of starting its next queued turn; an agent's own Stop clears nothing of the kind.
       const removable = (item: QueuedMessage): boolean => {
-        if (item.state === 'claimed') return false
+        if (item.state === 'claimed' && !settingUp) return false
         if (!byAgent && item.origin?.kind === 'agent') return true
         if (item.runId && cancelled.has(item.runId)) return true
         if (item.inboxIds?.length) return true
@@ -9468,13 +9496,13 @@ export class OrchestratorService extends EventEmitter {
       const stale = Boolean(pause && original.source !== 'resume_now' && (pause.stale || this.autoResumeIsStale(pause)))
       if (stale) this.markPauseStale(original.continuationOfRunId!, original.threadId)
       else {
-        const result = await engine.dispatch({
+        const result = await engine.sendWith({
           kind: 'send',
           threadId: original.threadId,
           clientRequestId: queueOwner(original.id),
           source: original.source ?? 'resume',
           continuationOfRunId: original.continuationOfRunId!
-        })
+        }, (runId) => this.saveQueueItemRun(original, runId))
         if (result.status === 'accepted') return result.runId
         console.warn('the continue message of a paused run was refused', { itemId: original.id, reason: result.status === 'rejected' ? result.reason : result.status })
       }
@@ -12564,10 +12592,10 @@ export class OrchestratorService extends EventEmitter {
 
   /** A failure with nothing to retry (a scheduled run's) goes once its setup succeeds; a person's kept message stays. */
   private clearUnretryableSetupFailure(threadId: string): void {
-    const failure = this.threadStore?.getThread(threadId)?.setupFailure
-    if (!failure || failure.retryable) return
+    const threadDir = this.resolveThreadDir(threadId)
+    if (!this.threadStore?.getThread(threadId)?.setupFailure || (threadDir && this.keepsMessageForRetry(threadId, threadDir))) return
     try {
-      this.threadStore!.setThreadSetupFailure(threadId, undefined)
+      this.threadStore.setThreadSetupFailure(threadId, undefined)
     } catch (error) {
       console.warn("a thread's setup failure could not be cleared", { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -12724,13 +12752,18 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** Queue entries created by a steer or automation may acquire their run at drain time. */
+  /**
+   * A queued message with no run of its own (sent from a phone, added with Queue, a steer that goes back to the queue)
+   * gets one as it drains. The run is saved on the message as it is made, so whatever happens to the message next
+   * (removed, sent now, a restart) finds it.
+   */
   private async ensureQueueItemRun(item: QueuedMessage): Promise<string> {
     if (item.runId) return item.runId
-    const result = await this.runEngine.dispatch({
+    const result = await this.runEngine.sendWith({
       kind: 'send',
       threadId: item.threadId,
-      clientRequestId: `queue:${item.id}`,
+      // Its own each time: a message whose run was cancelled (Send now, Send again) gets a new one.
+      clientRequestId: `${queueRunPrefix(item.id)}${uuidv4()}`,
       source: item.source ?? 'queue',
       // A message another computer queued is that computer's, recorded with its run.
       ...(item.sentFrom?.node ? { sentFrom: item.sentFrom.node } : {}),
@@ -12741,9 +12774,13 @@ export class OrchestratorService extends EventEmitter {
       ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}), ...(item.settleRuns ? { noticeRuns: item.settleRuns } : {}) } : {}),
       // One that carries notices is the work of the runs behind them; a continue message is the paused run's.
       ...(item.inboxIds?.length && !item.continuationOfRunId ? { noticeRuns: inboxCauses(this.runEngine, item.inboxIds) } : {})
-    })
+    }, (runId) => this.saveQueueItemRun(item, runId))
     if (result.status !== 'accepted') throw new DomainRpcError(result.reason, `Queued turn could not start: ${result.reason}.`)
     return result.runId
+  }
+
+  private saveQueueItemRun(item: QueuedMessage, runId: string): void {
+    this.mutateQueue(item.threadId, (items) => items.map((entry) => entry.id === item.id ? { ...entry, runId } : entry))
   }
 
   setRuntimeManager(
@@ -12917,6 +12954,7 @@ export class OrchestratorService extends EventEmitter {
   /** The thread has no turn admitted any more. One that never took the lease releases nothing: a lease wait looks again. */
   private endAdmission(session: ThreadSession): void {
     session.turnAdmitted = false
+    session.setupStop = null
     const wait = this.leaseWaits.get(session.threadId)
     if (wait) this.queueLeaseWake(session.threadId, wait)
   }
@@ -13975,13 +14013,14 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * `items` with the pending message `itemId` made a steer bound to run `runId`: that run's turn takes it once it runs.
+   * A turn that cannot be set up hands it back, and it still goes ahead of the message that turn leaves for Retry.
    * `limit`: the mode limit the message keeps from here on, narrowed as a promotion narrows it.
    */
   private boundToRun(items: QueuedMessage[], itemId: string, runId: string, limit?: PermissionMode): QueuedMessage[] {
     const item = listPendingQueue(items).find((entry) => entry.id === itemId && !entry.internal)
     if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
     // A run the item owned is cancelled once the turn reads it (`consumeSteers`); until then it may still need it.
-    return promoteQueuedMessageToSteer(items, itemId, { steerRunId: runId, ...(limit ? { permissionMode: limit } : {}) }).items
+    return markSentNow(promoteQueuedMessageToSteer(items, itemId, { steerRunId: runId, ...(limit ? { permissionMode: limit } : {}) }).items, itemId)
   }
 
   /** Whether the session's turn is not set up far enough to have bound its mode: it does not run yet, or has no binding. */
@@ -14085,6 +14124,8 @@ export class OrchestratorService extends EventEmitter {
   private publishTurnAdmission(session: ThreadSession, runId: string, opensTurn = false): void {
     if (session.admissionRunId === runId) return
     session.admissionRunId = runId
+    const shown = this.turnStates.get(session.threadId)
+    session.stoppedTurnBefore = shown?.phase === 'stopped' ? shown : undefined
     this.setTurnPhase(session.threadId, 'queued', { turnId: runId, ...(opensTurn ? { opensTurn: true } : {}) })
   }
 
@@ -14160,9 +14201,8 @@ export class OrchestratorService extends EventEmitter {
       if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
       return pending[0]?.id === itemId ? items : reorderQueuedMessages(items, [itemId, ...pending.map((entry) => entry.id).filter((id) => id !== itemId)])
     }
-    const toFront = (items: QueuedMessage[]): QueuedMessage[] => liftStopHold(move(items), new Set([itemId]))
+    const toFront = (items: QueuedMessage[]): QueuedMessage[] => markSentNow(liftStopHold(move(items), new Set([itemId])), itemId)
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, toFront) : toFront(session.queue)
-    session.sentNowItemId = itemId
     this.emitQueueUpdated(session.threadId, session.queue)
   }
 
@@ -16083,7 +16123,7 @@ export class OrchestratorService extends EventEmitter {
     // and so is an ordinary turn the Stop also reaches: one does not hide the other.
     let stopped = id ? this.stopDefinitionRuns(id, opts?.runId) : false
     // The session's admission held by a definition run for its whole execution is not an ordinary turn's.
-    const fencedByDefinition = Boolean(id && [...(this.definitionStops.get(id) ?? [])].some((entry) => entry.admitted))
+    const fencedByDefinition = Boolean(id && this.admittedByDefinition(id))
     // With `runId`, a turn that has not marked its run starting yet is a queued run, which a Stop cancels by id instead.
     const reaches = active
       ? !(opts?.runId && active.runId && active.runId !== opts.runId)
@@ -17312,15 +17352,26 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A turn that ends before it started (a Stop, a delegation cancel, or the caller giving up while it waited to be
-   * set up): nothing of it runs, now or later. Its queue item goes, as a Stop's cancelled runs' entries do.
+   * set up). What a Stop holds waits for the person, so a message its turn had taken from the queue goes back there,
+   * held, with its run still queued. Anything else ends with its run and never runs: a send that has no place in the
+   * queue, a message the Stop removed from it, an internal one, and one whose run has ended already.
    */
   private endTurnBeforeStart(session: ThreadSession, runId: string | undefined, queueItemId: string | undefined, claimOwnerToken: string | undefined): OrchestratorResponse {
+    const status = runId ? this.runEngine.getRun(runId)?.status : undefined
+    const item = queueItemId ? session.queue.find((entry) => entry.id === queueItemId) : undefined
+    if (item && !item.internal && session.setupStop?.signal.aborted && !(status && TERMINAL_RUN_STATUSES.has(status))) {
+      const held = this.releaseSessionClaim(session, item.id, claimOwnerToken, true)
+      if (held) return { message: '', actions: [], queued: true, queueItem: held }
+    }
+    const stopped = session.setupStop?.signal.aborted
     session.setupStop?.abort()
     if (runId) this.markRun(runId, (engine, id) => {
       const current = engine.getRun(id)
       if (current && !TERMINAL_RUN_STATUSES.has(current.status)) engine.markTerminal(id, 'cancelled', { error: 'cancelled_before_start' })
     })
     if (queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
+    // A Stop is no error: whoever sent the message hears that it was stopped.
+    if (stopped) throw new DomainRpcError('thread_stopped', 'The thread was stopped before this message started.', { runId })
     // The run is ended: the same refusal a turn of an ended run always gets.
     this.markRunStarting(runId)
     return { message: '', actions: [] }
@@ -17525,8 +17576,9 @@ export class OrchestratorService extends EventEmitter {
     const startedAtAdmission = !reuseLastUser && displayUserMessage && !rerunOfSavedMessage()
     if (startedAtAdmission) this.touchUserActivityAndNotify(session.threadId)
     // A Stop while the turn is still being set up ends the setup's waits and discards the name of the cancelled send.
-    const setupStop = new AbortController()
-    session.setupStop = setupStop
+    // One that came since the turn was admitted waits here: nothing is set up.
+    const setupStop = session.setupStop ??= new AbortController()
+    if (setupStop.signal.aborted) return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
     const setupSignal = opts?.externalSignal ? AbortSignal.any([opts.externalSignal, setupStop.signal]) : setupStop.signal
     const turnAbort = new AbortController()
     const draftTitleSignal = admission.rollback.signal
@@ -17553,6 +17605,9 @@ export class OrchestratorService extends EventEmitter {
       // does a scheduled occurrence: it is reported as failed, and the job's next run is its retry.
       if (queueItemId && (kept || (opts?.schedule && !staysQueued))) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
     }
+    // A turn nobody sent (a schedule, a wake), or of a message from the queue (Send now), that got set up leaves the
+    // message kept for Retry alone.
+    const leavesKeptMessage = Boolean(queueItemId || opts?.schedule || opts?.source === 'wake')
     /** Setting up the thread's folder failed: says why on the thread, unless a Stop or a shutdown cut it off. */
     const failSetup: (threadDir: string | null | undefined, error: unknown) => never = (threadDir, error) => {
       if (threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
@@ -17562,9 +17617,8 @@ export class OrchestratorService extends EventEmitter {
     // (never a replacement at the tail); anything else is queued with its run.
     const requeueUnstarted = (): OrchestratorResponse => {
       // A Stop, or the phone that sent it going away, came before the shutdown: the turn ends as it does without one.
-      // A Stop that came before the setup leaves a queued message held; one that has no place in the queue ends too.
       const phoneLeft = opts?.source === 'remote' && opts.externalSignal?.aborted && !this.isShutdownAbort(opts.externalSignal.reason)
-      if (setupStop.signal.aborted || (!queueItemId && (session.abortRequested || phoneLeft)))
+      if (setupStop.signal.aborted || (!queueItemId && phoneLeft))
         return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
       // An edited prompt never waits in the queue, where nothing would check its branch: it is refused instead.
       if (expectedBranchOf(input)) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
@@ -17636,7 +17690,7 @@ export class OrchestratorService extends EventEmitter {
       }
       // A folder that answered at once shows no step of its own.
       if (this.setupSteps.get(session.threadId)?.timer) this.endSetupStep(session.threadId)
-      if (waited === 'ready' && !session.sharedWorkspace && !session.primaryCheckout) waited = await this.waitForThreadDrive(session.threadId, opts?.externalSignal)
+      if (waited === 'ready' && !session.sharedWorkspace && !session.primaryCheckout) waited = await this.waitForThreadDrive(session.threadId, setupSignal)
       if (waited !== 'ready') {
         const run = opts?.runId ? this.runEngine.getRun(opts.runId) : undefined
         // Only the profile shutting down (the orchestrator's or the effect worker's stop) puts the turn back,
@@ -17777,8 +17831,7 @@ export class OrchestratorService extends EventEmitter {
       const checkoutDir = this.resolveThreadDir(session.threadId)
       // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
       await assertProjectFolderPresent(session.primaryCheckout.path).catch((error: unknown) => failSetup(checkoutDir, error))
-      // A turn nobody sent (a schedule, a wake) that got past the check leaves a person's message kept for Retry alone.
-      if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
+      if (leavesKeptMessage) this.clearUnretryableSetupFailure(session.threadId)
       else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
       let gitBacked = false
       try {
@@ -17817,8 +17870,7 @@ export class OrchestratorService extends EventEmitter {
             failSetup(threadDir, error)
           }
           session.projectCwd = session.workspace.projectPath
-          // A turn nobody sent (a schedule, a wake) that got set up leaves a person's message kept for Retry alone.
-          if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
+          if (leavesKeptMessage) this.clearUnretryableSetupFailure(session.threadId)
           else this.clearSetupFailure(session.threadId, threadDir)
         } else {
           session.workspace = null
@@ -19562,14 +19614,14 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether a message kept for Retry holds the thread's queue: what waits was sent after it, would fail the same way
-   * while its folder can't be set up, and would take the kept copy with it once it can. Retry, a new message or Send now
-   * goes first, and its turn's end lets the queue go on.
+   * Whether a message kept for Retry holds the thread's queue: what waits was sent after it, and would fail the same
+   * way while its folder can't be set up. Retry or a new message goes first, and its turn's end lets the queue go on. A
+   * message sent with Send now goes past it, and the rest still waits.
    */
   private retryHoldsQueue(session: ThreadSession, items: QueuedMessage[]): boolean {
     const threadDir = this.resolveThreadDir(session.threadId)
     if (!threadDir || !this.keepsMessageForRetry(session.threadId, threadDir)) return false
-    return !session.sentNowItemId || listTurnMessages(items)[0]?.id !== session.sentNowItemId
+    return !listTurnMessages(items)[0]?.sentNow
   }
 
   /**
@@ -19781,7 +19833,9 @@ export class OrchestratorService extends EventEmitter {
   private releaseSessionClaim(
     session: ThreadSession,
     itemId: string,
-    ownerToken?: string
+    ownerToken?: string,
+    /** A Stop ended its turn: it waits for the person. */
+    held = false
   ): QueuedMessage | null {
     // A claim given back starts no turn now: a hand-off armed for it goes.
     this.turnHandoffs.delete(session.threadId)
@@ -19789,7 +19843,7 @@ export class OrchestratorService extends EventEmitter {
     if (queue && session.threadId !== '__unbound__') {
       try {
         const token = ownerToken ?? queue.ownership(itemId)?.dispatchToken ?? undefined
-        const released = token !== undefined && queue.requeue(itemId, token)
+        const released = token !== undefined && (held ? queue.hold(itemId, token) : queue.requeue(itemId, token))
         session.queue = queue.list(session.threadId)
         this.emitQueueUpdated(session.threadId, session.queue)
         return released ? session.queue.find((item) => item.id === itemId) ?? null : null
@@ -20432,11 +20486,12 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether the thread shows stopped because a person stopped it (their Stop, or the Stop of the thread that launched
-   * it). Its end is not announced: the person did it.
+   * Whether a person stopped the thread's last turn (their Stop, or the Stop of the thread that launched it), also one
+   * that had not started. Its end is not announced: the person did it.
    */
   stoppedByPerson(threadId: string): boolean {
-    return this.turnStates.get(threadId)?.phase === 'stopped' && this.loadedSession(threadId)?.stoppedBy === 'person'
+    const phase = this.turnStates.get(threadId)?.phase
+    return (phase === 'stopped' || phase === 'idle') && this.loadedSession(threadId)?.stoppedBy === 'person'
   }
 
   /** Whether a thread has a turn admitted or running. */
@@ -20768,6 +20823,7 @@ export class OrchestratorService extends EventEmitter {
     } catch (err) {
       const isAbort =
         signal.aborted ||
+        (err instanceof DomainRpcError && err.code === 'thread_stopped') ||
         (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message)))
       if (isAbort) return { text: '', silent: true, aborted: true }
       return { text: '', silent: false, error: err instanceof Error ? err.message : String(err) }
