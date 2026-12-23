@@ -16,8 +16,8 @@ async function main(): Promise<void> {
   spareDrive.free = async () => Infinity
   spareProbe.step = (reached) => {
     if (reached === step) process.kill(process.pid, 'SIGKILL')
-    // One of these folders has not moved yet and then cannot, so it is copied.
-    if (step === 'claim-copied' && reached === 'claim-moving') {
+    // One of these folders has not moved yet and then cannot move whole.
+    if (step === 'claim-parts' && reached === 'claim-moving') {
       const worktree = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo!, encoding: 'utf8' }).match(/^worktree .*/gm)!.at(-1)!.slice(9)
       for (const folder of ['app', 'other']) { mkdirSync(join(worktree, folder), { recursive: true }); writeFileSync(join(worktree, folder, 'mine.txt'), 'mine\n') }
     }
