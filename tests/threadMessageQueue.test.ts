@@ -287,6 +287,11 @@ describe('ThreadMessageQueue domain', () => {
     for (const body of [{ head: -1, tail: 2 }, { head: 1.5, tail: 2 }, { head: 1 }, 'head', null])
       expect(normalizeQueuedMessages([{ ...base, origin: { kind: 'agent', threadId: 'sender', runId: 'run-s', title: 7, body } }], 't1')[0].origin)
         .toEqual({ kind: 'agent', threadId: 'sender', runId: 'run-s' })
+
+    // A sender on another computer, with what that computer says of a webhook.
+    const from = { node: 'nod_far', thread: 'far', run: 'run-f', title: 'Planner', webhookRooted: true as const }
+    const elsewhere = enqueueMessage([], { threadId: 't1', content: 'x', source: 'mcp', origin: { kind: 'agent', from, hops: 1 } }).items
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(elsewhere)), 't1')[0].origin).toEqual({ kind: 'agent', from, hops: 1 })
   })
 
   // A bot's message waits in the queue as any agent's does, and runs with the bot it names and that bot's face.
@@ -577,6 +582,7 @@ describe('DESIGN.md queue invariants', () => {
       item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
       text: 'first notice',
       hops: 1,
+      runId: 'sender-1',
       held: false
     })
     expect(first.item.internal).toBe(true)
@@ -586,10 +592,14 @@ describe('DESIGN.md queue invariants', () => {
       item: { watchId: 'w2', threadId: 't3', runId: 'r2', event: 'ended', status: 'completed', title: 'Third', cut: false },
       text: 'second notice',
       hops: 1,
+      runId: 'sender-2',
       held: false
     })
     expect(second.item.internal).toBe(true)
     expect(second.item.settleNotice).toHaveLength(2)
+    // Its turn carries on every run the messages came from.
+    expect(second.item.settleRuns).toEqual(['sender-1', 'sender-2'])
+    expect(normalizeQueuedMessages(JSON.parse(JSON.stringify(second.items)), 't1')[0]!.settleRuns).toEqual(['sender-1', 'sender-2'])
     expect(listVisibleQueue(second.items)).toEqual([])
   })
 

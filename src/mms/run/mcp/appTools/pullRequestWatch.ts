@@ -57,7 +57,7 @@ export function pullRequestWatchTools(host: AppToolHost): MousseTool[] {
           pr = parsed
         }
         try {
-          const result = await watch.startAgentWatch(threadOf(ctx), pr)
+          const result = await watch.startAgentWatch(threadOf(ctx), pr, ctx.turn.runId)
           if (!result.watching) {
             return json({
               ...result,

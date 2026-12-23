@@ -12,7 +12,7 @@ A request to publish a nightly authorizes merging the PRs that fix what blocks i
 ## Start a run
 
 1. `git fetch` and note the default branch's head.
-2. Check for a nightly run already going on that head: `gh run list --workflow nightly.yml --limit 3 --json databaseId,headSha,status,conclusion`. Reuse it rather than starting another; runs share one concurrency group, so a second one only queues.
+2. Check for a nightly run already going on that head: `gh run list --workflow nightly.yml --limit 3 --json databaseId,headSha,status,conclusion`. Reuse it rather than starting another: a second one runs beside it and builds the same commit again.
 3. Otherwise start one: `gh workflow run nightly.yml --ref master -f force=true`, then read its id from `gh run list --workflow nightly.yml --limit 1`. Without `force`, a run on a head that already has a nightly stops after "Decide whether to build".
 4. Tell the user the run link and which commit it builds.
 
@@ -36,7 +36,7 @@ Never answer a watcher's exit with silence or "no response requested"; it is the
 
 Filter the failed log with the small Node script, which works the same in PowerShell and POSIX shells: `node moostack/skills/nightly-build-release/filter-log.mjs --run <run id>`. It saves the full failed log to the system temp folder (it prints the path), then prints the test summary lines, every "Unhandled Errors" section in full (no line cap), and the other failure lines with context (at most 150; `--context <n>` and `--max <n>` change that). A run can fail with every test passing when a test file leaves an error behind, such as a timer that fires after its window is torn down, so always read the Unhandled Errors part. Read around a match in the saved log only when the filtered output does not show the cause. Say where the full log is when you report the failure.
 
-- **Infrastructure** (download or registry timeouts, a lost runner, a GitHub 5xx): `gh run rerun <run id> --failed` once the run has ended, and keep watching the same run.
+- **Infrastructure** (download or registry timeouts, a lost runner, a GitHub 5xx): `gh run rerun <run id> --failed` once the run has ended, and keep watching the same run. If the Linux checks failed, their release is already deleted: start a new run instead.
 - **A real failure** (a test that failed all three tries, an unhandled error, a type or lint error, a packaging step): reproduce it locally with the named test file, find the cause and fix it in the code, or in the test when the test is wrong. Do not skip, weaken or delete a test to get the build through. A failure from someone else's recent change is still fixed here; say in the PR which change it came from. Open the PR, merge it, and sync the primary worktree as described in "Local availability after merge" in the shared policy.
 - Then start a new run on the new head (`force=true`) and report it as above. Teammates may have merged meanwhile, so the new run can find new failures; handle them the same way.
 
@@ -44,9 +44,11 @@ Repeat until a run publishes. There is no retry limit. Stop and report only when
 
 ## Confirm the release
 
-Nightlies publish binaries separately from update feeds: **Publish nightly** creates the prerelease as soon as Linux x64 finishes (~6 min), and each other package uploads its installers/archives and checksums as it finishes without feeds. Each platform's update feed (`nightly-linux.yml`, `nightly-linux-arm64.yml`, `nightly.yml`, and `nightly-mac.yml`) is uploaded only after both that platform's binaries are uploaded and **Checks** pass. If **Checks** fail or are cancelled, no update feeds are published, **Delete failed nightly release** deletes that run's prerelease and git tag (late uploads skip cleanly), and **Finalize release** confirms it is gone and fails the run reporting `release deleted`. When **Checks** pass, **Finalize release** reconciles `SHA256SUMS-<version>.txt` and fails the run naming any missing platform.
+Each platform is published on its own, Linux first ("Channels" in [releases.md](../../../docs/releases.md)): **Publish nightly** creates the prerelease with the Linux x64 files, **Linux checks** decide whether it stays, and Windows and macOS join once their own checks pass too. If **Linux checks** fail or are cancelled, **Delete failed nightly release** deletes the prerelease and tag. **Finalize release** ends the run with a table that lists each platform as published, left out (no machine came) or failed, and fails the run only for a failed one.
 
-When the run ends (or once a platform's binaries are uploaded and checks have passed), check `gh release list --limit 3` and `gh release view v<version>` for the new `<next stable>-nightly.<UTC date>.<run number>` prerelease and its assets. Tell the user the version, the commit it was built from, whether checks passed and update feeds were published (or that the release was deleted), any missing platforms, and what changed since the previous nightly (the release notes list the PRs).
+A nightly without macOS because no Mac came is a published nightly: report it as done, name macOS as left out, and offer to add it with `gh run rerun <run id> --failed`, which works while the release exists. Do not wait for the Mac before reporting Linux and Windows.
+
+When the run ends (or once a platform's update feed is published), check `gh release list --limit 3` and `gh release view v<version>` for the new `<next stable>-nightly.<UTC date>.<run number>` prerelease and its assets. Tell the user the version, the commit it was built from, which platforms are published, left out or failed (or that the release was deleted), and what changed since the previous nightly (the release notes list the PRs).
 
 ## Install it on the user's machine
 

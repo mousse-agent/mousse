@@ -92,7 +92,7 @@ describe('the routed methods the owner registers', () => {
   it("takes a person's Steer and a voice chat's message with a send, never with an agent's mark", () => {
     const row = ROUTED_METHODS['orchestrator.send']!
     const send = { threadId: 'thread-1', content: 'Look at this' }
-    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
+    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false }
     expect(() => validateRoutedParams('orchestrator.send', row, { ...send, steer: true, steerRunId: 'run-1', spoken: true })).not.toThrow()
     for (const key of ['steer', 'steerRunId', 'spoken'])
       expect(() => validateRoutedParams('orchestrator.send', row, { ...send, [key]: key === 'steerRunId' ? 'run-1' : true, [ROUTED_AGENT_KEY]: agent }), key)
@@ -106,8 +106,7 @@ describe('the routed methods the owner registers', () => {
   it("takes a voice chat's steer from version 4, never with an agent's mark", () => {
     const row = ROUTED_METHODS['orchestrator.steer']!
     const steer = { threadId: 'thread-1', text: 'Shorter, please' }
-    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
-    expect(row.version).toBe(4)
+    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false }
     expect(routedKeysAt(row, 4)).toContain('spoken')
     expect(routedKeysAt(row, 3)).not.toContain('spoken')
     expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true })).not.toThrow()

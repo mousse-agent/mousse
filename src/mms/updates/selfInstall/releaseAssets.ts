@@ -108,10 +108,15 @@ interface ReleaseRow {
   tag_name?: unknown
   draft?: unknown
   prerelease?: unknown
+  assets?: unknown
 }
 
-/** The newest release on `channel` in a release list (GitHub API shape); nightly also takes a newer stable. */
-export function newestRelease(list: unknown, channel: UpdateChannel): string | undefined {
+/**
+ * The newest release on `channel` in a release list (GitHub API shape); nightly also takes a newer stable. A nightly
+ * is published one platform at a time and may stay without one: with `fileOf`, which names the file this computer
+ * needs, releases that don't have it are passed over.
+ */
+export function newestRelease(list: unknown, channel: UpdateChannel, fileOf?: (version: string) => string): string | undefined {
   if (!Array.isArray(list)) return undefined
   let newest: string | undefined
   for (const row of list as ReleaseRow[]) {
@@ -122,6 +127,7 @@ export function newestRelease(list: unknown, channel: UpdateChannel): string | u
     // A prerelease that is not a nightly (a release candidate) is offered to nobody.
     if (own === 'stable' && version.includes('-')) continue
     if (channel === 'stable' && own !== 'stable') continue
+    if (fileOf && !(Array.isArray(row.assets) && row.assets.some((asset) => asset?.name === fileOf(version)))) continue
     if (!newest || compareVersions(version, newest) === 1) newest = version
   }
   return newest
