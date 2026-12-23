@@ -249,9 +249,9 @@ export function stepSeenAt(state: TurnProgressState | null | undefined, now = Da
 /** The steps that show the thinking icon. The wait for the first output uses the three dots. */
 const THINKING_KINDS: ReadonlySet<TurnProgressKind> = new Set(["thinking", "starting", "preparing", "finishing"]);
 
-/** A turn not started yet reads "Starting…"; the wait for the model's first output says only that it thinks. */
+/** A turn not started yet reads "Starting…"; the wait for the model's first output reads "Waiting…": nothing says yet that it thinks. */
 const STARTING: TurnProgress = { kind: "starting", label: "Starting…", title: "Starting the agent and its tools" };
-const WAITING: TurnProgress = { kind: "waiting", label: "Thinking…", title: "Waiting for the model's first output" };
+const WAITING: TurnProgress = { kind: "waiting", label: "Waiting…", title: "Waiting for the model's first output" };
 /** A step of the turn's setup that took a moment (`TurnStep` `preparing`), before the agent starts. */
 const PREPARING: Record<TurnSetupStep, TurnProgress> = {
   check: { kind: "preparing", label: "Checking worktree…", title: "Checking this thread's worktree before the turn. Waits for other work on the same repository." },
@@ -288,7 +288,7 @@ function textOnScreen(messages: readonly UIMessage[]): boolean {
  * the turn already says it (an approval waiting, a compaction running, an answer the agent waits for, which the header
  * shows, or text being written, which is on screen). A call that just finished is said in the past tense until
  * something new starts. A turn sent and not started yet (its thread, workspace, agent and tools being set up) reads
- * "Starting…"; waiting for the model and finishing read "Thinking…", with what it is in the tooltip.
+ * "Starting…", waiting for the model "Waiting…" and finishing "Thinking…", with what it is in the tooltip.
  */
 export function describeTurnProgress(input: TurnProgressInput): TurnProgress | null {
   const progress = describeProgress(input);
@@ -396,6 +396,7 @@ export function announcementOf(progress: TurnProgress | null): string {
     case "starting":
       return "Starting";
     case "waiting":
+      return "Waiting";
     case "thinking":
     case "finishing":
       return "Thinking";
