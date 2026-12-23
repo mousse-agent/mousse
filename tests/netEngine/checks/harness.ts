@@ -41,6 +41,7 @@ import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections
 import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
+import type { AccessPresetFields } from '../../../src/shared/net/accessPresets'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
@@ -932,16 +933,17 @@ export class Fabric {
 
   /**
    * Pairs two computers through their windows and waits for both rows to read Connected. By default the caller
-   * also pairs back. Answers each computer's local id for the other.
+   * also pairs back. The owner's window allows `access` (Work on threads when none is named). Answers each computer's
+   * local id for the other.
    */
   async pair(
     owner: Computer,
     caller: Computer,
-    { back = true } = {}
+    { back = true, access }: { back?: boolean; access?: AccessPresetFields } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
     const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
-    const stopApproving = approveAll(owner)
+    const stopApproving = approveAll(owner, access)
     let joined: { node: NodeId }
     try {
       joined = await caller.dispatch(
@@ -1079,8 +1081,8 @@ function fakeNetwork(): FakeNetwork {
   return network
 }
 
-/** Says Yes to every computer asking to join `owner`, as its window would, until stopped. */
-export function approveAll(owner: Computer): () => void {
+/** Says Yes to every computer asking to join `owner`, as its window would, until stopped; `access` is what it allows. */
+export function approveAll(owner: Computer, access?: AccessPresetFields): () => void {
   const answered = new Set<string>()
   const timer = setInterval(() => {
     let approvals: Array<{ request: string }> = []
@@ -1093,7 +1095,7 @@ export function approveAll(owner: Computer): () => void {
       if (!answered.has(approval.request)) {
         answered.add(approval.request)
         void owner
-          .dispatch('netEngine.approve', { request: approval.request, yes: true }, true)
+          .dispatch('netEngine.approve', { request: approval.request, yes: true, ...(access ? { access } : {}) }, true)
           .catch(() => undefined)
       }
   }, 25)
