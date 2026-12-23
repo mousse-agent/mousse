@@ -54,8 +54,8 @@ describe('what this computer may do on the other one', () => {
     ['nobody works there', there({ kind: 'off' }), false, 'No other computer can work on Studio now.'],
     ['added over SSH from there', there({ kind: 'unavailable', why: 'one_way' }), false, 'Studio added this computer over SSH.'],
     ['asked', there(NONE, { state: 'waiting', level: 'work' }), false, 'Asked for “Work on threads”. Someone has to say yes on Studio.'],
-    ['asked, and it is away', there({ kind: 'offline', last: 'none' }, { state: 'waiting', level: 'work' }), false, 'Studio hears it once it’s connected.'],
-    ['answered no', there(NONE, { state: 'declined', level: 'full' }), true, 'The answer on Studio was no to “Full control”.'],
+    ['asked, and it is away', there({ kind: 'offline', last: 'none' }, { state: 'waiting', level: 'work' }), false, 'Studio isn’t connected right now.'],
+    ['answered no', there(NONE, { state: 'declined', level: 'full' }), true, 'Studio said no to “Full control”.'],
     ['not answered', there(WORK, { state: 'expired', level: 'full' }), true, 'No one on Studio answered about “Full control”.']
   ])('says what holds: %s', async (_, access, can, line) => {
     show(access)

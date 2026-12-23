@@ -106,7 +106,9 @@ describe('access under a Plus account grant', () => {
     expect(await link(9341, 'a')).toBe(node)
     expect(shown()?.version).toBe(version)
     await fabric.restartEngine(owner)
-    await eventually(() => expect(shown()).toMatchObject({ connection: 'disconnected', version, lastSeenAt }))
+    await eventually(() => expect(shown()).toMatchObject({ connection: 'disconnected', version, lastSeenAt: expect.any(Number) }))
+    // The one written down and the one shown before were taken moments apart.
+    expect(Math.abs(shown()!.lastSeenAt! - lastSeenAt!)).toBeLessThan(500)
   }, 60_000)
 
   it('signing out disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {

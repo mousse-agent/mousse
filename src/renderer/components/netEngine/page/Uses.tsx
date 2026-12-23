@@ -125,8 +125,8 @@ function Asked({ name, ask, away, onEnd }: { name: string; ask: Exclude<AccessAs
   const page = usePage()
   const level = `“${levelName(ask.level)}”`
   const words = {
-    waiting: away ? `Asked for ${level}. ${name} hears it once it’s connected.` : `Asked for ${level}. Someone has to say yes on ${name}.`,
-    declined: `The answer on ${name} was no to ${level}.`,
+    waiting: away ? `Asked for ${level}. ${name} isn’t connected right now.` : `Asked for ${level}. Someone has to say yes on ${name}.`,
+    declined: `${name} said no to ${level}.`,
     expired: `No one on ${name} answered about ${level}.`
   }
   return (

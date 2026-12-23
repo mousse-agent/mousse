@@ -1397,8 +1397,8 @@ export class DeviceRegistry {
    * artifacts go; the row stays as a `removed` tombstone.
    *
    * `keepAccess`: nobody removed that computer. Only what linked it here by itself is over (it or this computer left the
-   * Mousse ID account, its binding there changed, automatic computers were turned off), so what its owner chose for it is
-   * kept for when it is back. After a Remove, or once let in by an Allow, it starts from the default.
+   * Mousse ID account, its binding there changed), so what its owner chose for it is kept for when it
+   * is back. After a Remove, or once let in by an Allow, it starts from the default.
    */
   prune(localId: NodeId, keepAccess = false): void {
     this.db.transaction(() => {
