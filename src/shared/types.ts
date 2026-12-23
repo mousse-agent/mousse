@@ -1355,6 +1355,8 @@ export interface QueuedMessage {
    * queue when the next turn of the thread starts.
    */
   heldAfterStop?: true
+  /** Sent with Send now: it starts also while a message kept for Retry holds the queue. A Stop ends it. */
+  sentNow?: true
   /**
    * Why a pending message waits right now, beyond its place in the queue: the last turn's reply is shown complete but
    * the turn is still finishing (its end checkpoint), the next turn is being set up, or other work holds the thread's

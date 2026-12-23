@@ -601,6 +601,24 @@ describe('the queue once a turn has ended', () => {
     await drained(['added', 'new', 'typed'])
   })
 
+  it('two messages sent with Send now both run when the turn they were to join cannot be set up', async () => {
+    const running = await runningWithQueue('a turn from a window', ['typed', 'added'])
+    await orch.stopThread(threadId, 'user')
+    await ended(running)
+    let fail = (_error: Error) => {}
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    for (const content of ['typed', 'added']) orch.promoteQueueItem(threadId, orch.listQueue(threadId).find((item) => item.content === content)!.id)
+    fail(new Error('it broke'))
+    await sent
+    await waitFor(() => ran.length > 1 && idle(), 'both messages to run', 3_000).catch(() => undefined)
+    await quiet()
+    expect(ran).toEqual(['typed', 'added'])
+    await orch.retrySetup(threadId)
+    await drained(['typed', 'added', 'new'])
+  })
+
   it('messages sent or added after a Stop run in that order after a restart, then what the Stop held', async () => {
     slowToEnd = true
     const running = await runningWithQueue('a turn from a window', ['typed'])

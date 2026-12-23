@@ -362,6 +362,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
+      ...(item.sentNow === true ? { sentNow: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
@@ -778,7 +779,18 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
 export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedMessage) => boolean): QueuedMessage[] {
   const holds = (item: QueuedMessage): boolean => !item.heldAfterStop && (!only || only(item)) &&
     (item.state === 'pending' || item.state === 'steering' || (item.state === 'claimed' && item.intent === 'normal'))
-  return items.some(holds) ? items.map((item) => (holds(item) ? { ...item, heldAfterStop: true as const } : item)) : items
+  return items.some(holds) ? items.map((item) => (holds(item) ? heldByStop(item) : item)) : items
+}
+
+/** `item` held by a Stop, which also ends a Send now it had. */
+export function heldByStop(item: QueuedMessage): QueuedMessage {
+  const { sentNow: _sent, ...rest } = item
+  return { ...rest, heldAfterStop: true }
+}
+
+/** The item `id` was sent with Send now. */
+export function markSentNow(items: QueuedMessage[], id: string): QueuedMessage[] {
+  return items.map((item) => (item.id === id ? { ...item, sentNow: true as const } : item))
 }
 
 /** What a Stop holds goes behind what it does not, each in its own order. */

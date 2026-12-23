@@ -395,6 +395,7 @@ import {
   listPendingQueue,
   listTurnMessages,
   listVisibleQueue,
+  markSentNow,
   promoteQueuedMessageToSteer,
   QueueAccessError,
   QueueConflictError,
@@ -14006,21 +14007,20 @@ export class OrchestratorService extends EventEmitter {
       return this.boundToRun(items, itemId, runId)
     }
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, bind) : bind(session.queue)
-    // A turn that cannot be set up hands it back: it still goes ahead of the message that turn leaves for Retry.
-    session.sentNowItemId = itemId
     this.emitQueueUpdated(session.threadId, session.queue)
     return { ok: true }
   }
 
   /**
    * `items` with the pending message `itemId` made a steer bound to run `runId`: that run's turn takes it once it runs.
+   * A turn that cannot be set up hands it back, and it still goes ahead of the message that turn leaves for Retry.
    * `limit`: the mode limit the message keeps from here on, narrowed as a promotion narrows it.
    */
   private boundToRun(items: QueuedMessage[], itemId: string, runId: string, limit?: PermissionMode): QueuedMessage[] {
     const item = listPendingQueue(items).find((entry) => entry.id === itemId && !entry.internal)
     if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
     // A run the item owned is cancelled once the turn reads it (`consumeSteers`); until then it may still need it.
-    return promoteQueuedMessageToSteer(items, itemId, { steerRunId: runId, ...(limit ? { permissionMode: limit } : {}) }).items
+    return markSentNow(promoteQueuedMessageToSteer(items, itemId, { steerRunId: runId, ...(limit ? { permissionMode: limit } : {}) }).items, itemId)
   }
 
   /** Whether the session's turn is not set up far enough to have bound its mode: it does not run yet, or has no binding. */
@@ -14201,9 +14201,8 @@ export class OrchestratorService extends EventEmitter {
       if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
       return pending[0]?.id === itemId ? items : reorderQueuedMessages(items, [itemId, ...pending.map((entry) => entry.id).filter((id) => id !== itemId)])
     }
-    const toFront = (items: QueuedMessage[]): QueuedMessage[] => liftStopHold(move(items), new Set([itemId]))
+    const toFront = (items: QueuedMessage[]): QueuedMessage[] => markSentNow(liftStopHold(move(items), new Set([itemId])), itemId)
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, toFront) : toFront(session.queue)
-    session.sentNowItemId = itemId
     this.emitQueueUpdated(session.threadId, session.queue)
   }
 
@@ -19621,7 +19620,7 @@ export class OrchestratorService extends EventEmitter {
   private retryHoldsQueue(session: ThreadSession, items: QueuedMessage[]): boolean {
     const threadDir = this.resolveThreadDir(session.threadId)
     if (!threadDir || !this.keepsMessageForRetry(session.threadId, threadDir)) return false
-    return !session.sentNowItemId || listTurnMessages(items)[0]?.id !== session.sentNowItemId
+    return !listTurnMessages(items)[0]?.sentNow
   }
 
   /**

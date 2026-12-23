@@ -202,6 +202,31 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(w.prompts().map((prompt) => /waited|sent now/.exec(prompt)?.[0])).toEqual(['sent now', 'waited'])
   })
 
+  it('a Stop ends a Send now: that message waits behind one kept for Retry later', async () => {
+    const w = world(worktree)
+    w.die()
+    await w.send('first')
+    await w.send('sent now')
+    const item = w.d.orch.listQueue(w.thread.id).find((entry) => entry.content === 'sent now')!
+    expect(w.d.orch.promoteQueueItem(w.thread.id, item.id)).toEqual({ ok: true })
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'the stop')
+    expect(w.d.orch.listQueue(w.thread.id)).toMatchObject([{ content: 'sent now', heldAfterStop: true }])
+    await w.send('kept')
+    await waitFor(() => w.failure() !== undefined, 'the failure')
+    w.back()
+    // A turn that is no message of the person lifts the Stop's hold.
+    w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'the subagent is done' } })
+    new Reconciler({ store: w.d.engine.store, outbox: w.d.engine.outbox, tools: w.d.engine.tools, capabilitiesFor: (id) => w.d.orch.capabilitiesForThread(id) }).runOnce()
+    await waitFor(() => w.runs().at(-1) === 'completed', 'the wake')
+    await new Promise((resolve) => { setTimeout(resolve, 300) })
+    expect(w.prompts().filter((prompt) => prompt.includes('sent now'))).toEqual([])
+    expect(w.failure()).toMatchObject({ retryable: true })
+    await w.d.orch.retrySetup(w.thread.id)
+    await waitFor(() => w.prompts().length === 3, 'both messages')
+    expect(w.prompts().slice(1).map((prompt) => /kept|sent now/.exec(prompt)?.[0])).toEqual(['kept', 'sent now'])
+  })
+
   it('a restart leaves the queue behind the message kept for Retry, which still goes first', async () => {
     const w = world(worktree)
     w.die()
