@@ -40,6 +40,8 @@ export type TurnProgressState = {
    * for the agent's turn to end, so a tool the line shows (a subagent's, a background call) is not what it waits for.
    */
   steerHeld?: boolean | "turn_end";
+  /** The other computer the thread runs on, while it is offline: what the turn does now is not known. */
+  offlineComputer?: string;
 };
 
 /** The tooltip sentence a running tool's line adds while a steer waits for it. */
@@ -511,7 +513,9 @@ export function TurnProgressRow({
   const liveThought = useLiveThought(thought ? thoughtSourceOf(thought) : undefined);
   const thoughtText = liveThought || (thought ? thoughtTextFromPart(thought) : "");
   // A thought still being written keeps its last full paragraph as the line while a new one begins.
-  const headline = thoughtHeadline(thoughtText, { live: thought?.state === "input-available" });
+  // While its computer is offline nothing says the turn still works, so the line says nothing.
+  const offline = Boolean(state?.offlineComputer);
+  const headline = offline ? "" : thoughtHeadline(thoughtText, { live: thought?.state === "input-available" });
   const [ownOpen, setOwnOpen] = useState(false);
   const kept = useToolOpen(run?.openKey, false);
   const open = Boolean(run && run.count > 0) && (kept ? kept[0] : ownOpen);
@@ -548,7 +552,7 @@ export function TurnProgressRow({
   // still says "Writing…", and turn-progress.css hides it once the reply above it shows text.
   const paced = useReplyPacing();
   const untilText = !described && paced && state?.phase === "streaming" && textOnScreen(messages);
-  const progress = quiet ? null : untilText ? WRITING : described;
+  const progress = quiet || offline ? null : untilText ? WRITING : described;
   const until = progress?.until;
   useEffect(() => {
     if (until == null) return;

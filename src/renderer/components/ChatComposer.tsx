@@ -2479,8 +2479,8 @@ export function ChatComposer({
               : voiceState === 'needs-you' ? 'Answer above to go on · Esc ends voice chat' : 'Speak · Esc ends voice chat')
             : connecting ? CONNECTING_TEXT : placeholder ?? (loading
               ? sendMode === 'steer'
-                ? `Steer the reply · ${formatBinding(STEER_BINDING, platform)} queues`
-                : `Queue a follow-up · ${formatBinding(STEER_BINDING, platform)} steers`
+                ? `Sends into this reply now · ${formatBinding(STEER_BINDING, platform)} sends it after`
+                : `Sends after this reply · ${formatBinding(STEER_BINDING, platform)} sends it now`
               : 'Ask anything · / commands and skills · @ files')
           }
           rows={3}
