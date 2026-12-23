@@ -374,7 +374,7 @@ export function GroupWorkspace() {
         {channelError.retryable && (
           <button
             className="settings-btn"
-            onClick={() => void open(target.groupId, target.channelId, panel)}
+            onClick={() => void (selectedGroup ? open(target.groupId, target.channelId, panel) : refresh())}
           >
             Retry
           </button>

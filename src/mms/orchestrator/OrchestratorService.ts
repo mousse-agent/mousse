@@ -373,7 +373,7 @@ import { ThreadActionService, type TurnStart } from '../actions/ThreadActionServ
 import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationResultRefPrefix, formatSubagentResultReport, readSubagentResults, recordedFilesAt, remoteSubagentResultText, SUBAGENT_RESULTS_FILE, writeSubagentResults, type SubagentResultReport } from '../agents/subagentResultReport'
 import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
-import type { WorkspaceExecutionContext } from '../../shared/workspace'
+import type { WorkspaceExecutionContext, ThreadWorkspaceMetadata } from '../../shared/workspace'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { coverageNotice, filesAreAtSnapshot, SnapshotRefusedError, takeSnapshotAsync } from '../actions/snapshots'
 import { git as actionGit, gitAsync as actionGitAsync, requireCleanAsync as requireCleanWorkspaceAsync, tryGitAsync as actionTryGitAsync } from '../actions/git'
@@ -17544,8 +17544,14 @@ export class OrchestratorService extends EventEmitter {
         retryable: !staysQueued && !opts?.schedule && opts?.source !== 'wake' && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId)
       })
       if (opts?.source === 'wake' && opts.runId) markSetupFailed(this.runEngine.store, this.runEngine.outbox, opts.runId)
-      // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed.
-      if (kept && queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
+      // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed. So
+      // does a scheduled occurrence: it is reported as failed, and the job's next run is its retry.
+      if (queueItemId && (kept || (opts?.schedule && !staysQueued))) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
+    }
+    /** Setting up the thread's folder failed: says why on the thread, unless a Stop or a shutdown cut it off. */
+    const failSetup: (threadDir: string | null | undefined, error: unknown) => never = (threadDir, error) => {
+      if (threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
+      throw error
     }
     // A turn that cannot start now runs later, in its place: a claimed item goes back where it was
     // (never a replacement at the tail); anything else is queued with its run.
@@ -17703,8 +17709,11 @@ export class OrchestratorService extends EventEmitter {
     }
     turnBoundaryMark(session.threadId, 'recoveryConversation')
 
-    if (recoveryDirectory && recoveryWorkspace && !recoveryWorkspace.prepared && session.executionLease) {
-      const heldLease = session.executionLease
+    const recoverWorktree = async (recoveryDirectory: string, recoveryWorkspace: ThreadWorkspaceMetadata, heldLease: ThreadLeaseHandle): Promise<void> => {
+      const primary = this.projectManager && this.threadStore
+        ? resolveThreadProjectPath(this.projectManager, this.threadStore, session.threadId) : undefined
+      // A project folder that is gone is said plainly, not as a repository Git cannot read.
+      if (primary) await assertProjectFolderPresent(primary)
       // Finishing what an earlier turn left unfinished in the worktree may wait for other work on its repository.
       setupStep('check')
       // A merge of a subagent's result an older version left unfinished is cancelled, never run again; the thread hears of it.
@@ -17713,8 +17722,6 @@ export class OrchestratorService extends EventEmitter {
       // Each recovery step is marked (from `recoveryConversation` above), so a slow first turn after a restart shows
       // which one held it.
       turnBoundaryMark(session.threadId, 'recoveryIntegrations')
-      const primary = this.projectManager && this.threadStore
-        ? resolveThreadProjectPath(this.projectManager, this.threadStore, session.threadId) : undefined
       if (primary) {
         const settled = await new PublishService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, primary, heldLease, setupSignal)
         const merging = [...new Set(settled.flatMap((item) => item.state === 'cancelled' && item.mergeInProgress ? [item.mergeInProgress] : []))]
@@ -17738,6 +17745,8 @@ export class OrchestratorService extends EventEmitter {
         this.replaceConversationState(session.threadId, saved.messages)
       }, heldLease, setupSignal)
     }
+    if (recoveryDirectory && recoveryWorkspace && !recoveryWorkspace.prepared && session.executionLease)
+      await recoverWorktree(recoveryDirectory, recoveryWorkspace, session.executionLease).catch((error: unknown) => failSetup(recoveryDirectory, error))
     turnBoundaryMark(session.threadId, 'recovery')
     // From the workspace check to the start check, the turn's callers share one read of its folder; recovery, which may
     // move HEAD, is over.
@@ -17762,12 +17771,7 @@ export class OrchestratorService extends EventEmitter {
       // so a tool that needs an owned workspace refuses instead of provisioning one.
       const checkoutDir = this.resolveThreadDir(session.threadId)
       // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
-      try {
-        await assertProjectFolderPresent(session.primaryCheckout.path)
-      } catch (error) {
-        if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(checkoutDir, error)
-        throw error
-      }
+      await assertProjectFolderPresent(session.primaryCheckout.path).catch((error: unknown) => failSetup(checkoutDir, error))
       // A turn nobody sent (a schedule, a wake) that got past the check leaves a person's message kept for Retry alone.
       if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
       else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
@@ -17805,8 +17809,7 @@ export class OrchestratorService extends EventEmitter {
               .resolve(request.mode, 'main', setupSignal, session.executionLease ?? undefined, acceptedNameFrom, setupStep)
           } catch (error) {
             // Never a silent blank thread: the chat, the sidebar row and whoever sent it are told why (`Thread.setupFailure`).
-            if (!setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
-            throw error
+            failSetup(threadDir, error)
           }
           session.projectCwd = session.workspace.projectPath
           // A turn nobody sent (a schedule, a wake) that got set up leaves a person's message kept for Retry alone.

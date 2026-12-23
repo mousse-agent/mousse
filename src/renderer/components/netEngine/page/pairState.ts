@@ -62,7 +62,7 @@ export function pairLine(
     case 'half':
       return {
         tone: 'warn',
-        text: state.missing === 'in' ? `${name} can’t reach this computer` : `This computer can’t reach ${name}`,
+        text: state.missing === 'in' ? `${name} isn’t using this computer now` : `This computer can’t reach ${name}`,
         detail: unreachableDetail(device, state.missing),
         again: true
       }
