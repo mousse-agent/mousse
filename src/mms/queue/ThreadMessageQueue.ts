@@ -26,6 +26,8 @@ export interface EnqueueMessageInput {
   id?: string
   /** Puts the item ahead of every pending item; claimed items keep their order. */
   atFront?: boolean
+  /** An agent's message that goes ahead of what people queued or steered (`QueuedMessage.agentFirst`). */
+  agentFirst?: boolean
   /** The paused run this item continues (`QueuedMessage.continuationOfRunId`). */
   continuationOfRunId?: string
   threadId: string
@@ -166,31 +168,37 @@ function nextOrder(items: QueuedMessage[]): number {
 /**
  * Inserts an `atFront` item in FIFO priority order while keeping non-pending items (claimed, uncertain) at their
  * original order values: continuations go behind existing continuations and ahead of everything else; other front
- * items (such as `steer-late`) go behind continuations and existing `steer-late` front items, ahead of ordinary
- * pending items.
+ * items (such as `steer-late`) go behind continuations, agents' messages that go first and existing `steer-late` front
+ * items, ahead of ordinary pending items.
  */
 function insertAtFront(
   items: QueuedMessage[],
   saved: QueuedMessage
 ): { items: QueuedMessage[]; item: QueuedMessage } {
-  if (items.length === 0) {
-    const placed = { ...saved, order: 0 }
-    return { items: [placed], item: placed }
-  }
+  const goesAfter = (entry: QueuedMessage): boolean =>
+    Boolean(entry.continuationOfRunId) || (!saved.continuationOfRunId && (entry.agentFirst === true || entry.source === 'steer-late'))
   const pending = listPendingQueue(items)
-  let insertIdx = 0
-  if (saved.continuationOfRunId) {
-    while (insertIdx < pending.length && pending[insertIdx]!.continuationOfRunId) insertIdx += 1
-  } else {
-    while (
-      insertIdx < pending.length &&
-      (pending[insertIdx]!.continuationOfRunId || pending[insertIdx]!.source === 'steer-late')
-    ) {
-      insertIdx += 1
-    }
-  }
-  if (insertIdx === 0) {
-    const placed = { ...saved, order: Math.min(...items.map((entry) => entry.order)) - 1 }
+  const end = pending.findIndex((entry) => !goesAfter(entry))
+  return insertAfter(items, saved, end === -1 ? pending.at(-1) : pending[end - 1])
+}
+
+/**
+ * Inserts an agent's message that goes first (`QueuedMessage.agentFirst`): behind the last one of those that waits, so
+ * agents' messages keep the order they were sent; with none, ahead of everything but a continuation and what a person
+ * sent with Send now. One a Stop holds does not hold a new one back.
+ */
+function insertAgentFirst(items: QueuedMessage[], saved: QueuedMessage): { items: QueuedMessage[]; item: QueuedMessage } {
+  const waiting = listPendingQueue(items)
+  const end = waiting.findIndex((entry) => !entry.continuationOfRunId && !(entry.sentNow && !entry.steerRunId))
+  const lead = end === -1 ? waiting.length : end
+  const last = waiting.map((entry) => entry.agentFirst === true && !entry.heldAfterStop).lastIndexOf(true)
+  return insertAfter(items, saved, waiting[Math.max(lead - 1, last)])
+}
+
+/** Puts `saved` right behind `previous` (ahead of everything without one). Only waiting items behind it change their order. */
+function insertAfter(items: QueuedMessage[], saved: QueuedMessage, previous: QueuedMessage | undefined): { items: QueuedMessage[]; item: QueuedMessage } {
+  if (!previous) {
+    const placed = { ...saved, order: items.length ? Math.min(...items.map((entry) => entry.order)) - 1 : 0 }
     return { items: sortQueue([...items, placed]), item: placed }
   }
   const reserved = new Set(
@@ -198,8 +206,9 @@ function insertAtFront(
       .filter((entry) => entry.state !== 'pending' && entry.state !== 'steering')
       .map((entry) => entry.order)
   )
-  const tail = pending.slice(insertIdx)
-  let cursor = pending[insertIdx - 1]!.order
+  const sorted = sortQueue(items)
+  const tail = listPendingQueue(sorted.slice(sorted.findIndex((entry) => entry.id === previous.id) + 1))
+  let cursor = previous.order
   const nextSlot = (): number => {
     cursor += 1
     while (reserved.has(cursor)) cursor += 1
@@ -354,6 +363,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
+      ...(item.agentFirst === true ? { agentFirst: true as const } : {}),
       ...(inboxIds ? { inboxIds } : {}),
       ...(subagentNotice ? { subagentNotice } : {}),
       ...(settleNotice ? { settleNotice } : {}),
@@ -392,10 +402,12 @@ export function listPendingQueue(items: QueuedMessage[]): QueuedMessage[] {
 /**
  * The single visible-queue projection shared by desktop and remote surfaces: non-internal messages that wait
  * (pending, or a steer a live turn has not taken), steers the turn's provider has and has not read yet (`claimed`),
- * and messages whose delivery is uncertain.
+ * and messages whose delivery is uncertain. What the provider has comes first: it is read before anything that waits.
  */
 export function listVisibleQueue(items: QueuedMessage[]): QueuedMessage[] {
-  return sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || (item.intent === 'steer' && item.state === 'claimed'))))
+  const handed = (item: QueuedMessage): boolean => item.intent === 'steer' && item.state === 'claimed'
+  const visible = sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || handed(item))))
+  return [...visible.filter(handed), ...visible.filter((item) => !handed(item))]
 }
 
 /**
@@ -456,6 +468,7 @@ export function enqueueMessage(
     internal: input.internal === true || Boolean(input.inboxIds?.length || input.subagentNotice?.length || input.settleNotice?.length) ? true : undefined,
     ...(input.runId ? { runId: input.runId } : {}),
     ...(input.continuationOfRunId ? { continuationOfRunId: input.continuationOfRunId } : {}),
+    ...(input.agentFirst ? { agentFirst: true as const } : {}),
     ...(input.inboxIds?.length ? { inboxIds: input.inboxIds } : {}),
     ...(input.subagentNotice?.length ? { subagentNotice: input.subagentNotice } : {}),
     ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}), ...(input.settleRuns ? { settleRuns: input.settleRuns } : {}) } : {}),
@@ -468,11 +481,20 @@ export function enqueueMessage(
     ...(input.origin ? { origin: input.origin } : {})
   }
 
-  return input.atFront ? insertAtFront(items, item) : insertQueuedMessage(items, item)
+  return input.atFront && !input.agentFirst ? insertAtFront(items, item) : insertQueuedMessage(items, item)
 }
 
-/** Inserts a prepared item at the time it reaches the queue, preserving the order of messages sent to the same turn. */
+/**
+ * Inserts a prepared item at the time it reaches the queue, preserving the order of messages sent to the same turn. An
+ * agent's message that goes first takes its place there (`insertAgentFirst`). A steer goes behind the ones that wait for
+ * the same run and behind the agents' messages that go first, whatever place their inserts gave them.
+ */
 export function insertQueuedMessage(items: QueuedMessage[], saved: QueuedMessage): { items: QueuedMessage[]; item: QueuedMessage } {
+  if (saved.agentFirst) return insertAgentFirst(items, saved)
+  const ahead = saved.steerRunId
+    ? listPendingQueue(items).filter((entry) => entry.steerRunId === saved.steerRunId || (entry.agentFirst && !entry.heldAfterStop)).at(-1)
+    : undefined
+  if (ahead && ahead.order >= saved.order) return insertAfter(items, saved, ahead)
   const next = sortQueue([...items, saved])
   return { items: next, item: saved }
 }
@@ -535,6 +557,28 @@ export function reorderQueuedMessages(
   // Everything that is not reordered pending work keeps its slot: claimed, internal and uncertain items alike.
   const preserved = items.filter((item) => !byId.has(item.id))
   return sortQueue([...preserved, ...reordered])
+}
+
+/**
+ * A reorder someone chose (`reorderQueuedMessages`). An agent's message they moved back stays there as an ordinary one:
+ * agents' messages that come later still go first, instead of behind it.
+ */
+export function reorderByHand(items: QueuedMessage[], orderedIds: string[]): QueuedMessage[] {
+  const next = reorderQueuedMessages(items, orderedIds)
+  const before = listPendingQueue(items).filter((item) => !item.internal).map((item) => item.id)
+  const at = before.findIndex((id, index) => id !== orderedIds[index])
+  if (at === -1) return next
+  // One move explains the change when both orders agree without the moved message. Two neighbours swapped read as the
+  // later one moved up.
+  const explains = (id: string): boolean => before.filter((entry) => entry !== id).every((entry, index) => entry === orderedIds.filter((other) => other !== id)[index])
+  const moved = before[at]!
+  if (!explains(moved) || explains(orderedIds[at]!)) return next
+  return next.map((item) => (item.id === moved ? withoutAgentFirst(item) : item))
+}
+
+function withoutAgentFirst(item: QueuedMessage): QueuedMessage {
+  const { agentFirst: _agentFirst, ...rest } = item
+  return rest
 }
 
 /** What changes in an edit of a queued message; a field left out stays as it is. */
@@ -602,6 +646,8 @@ export function editQueuedMessage(
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
   if (content !== current.content) delete item.spoken
+  // A person rewrote it: it is theirs, in the same place.
+  if (patch.origin === null) delete item.agentFirst
   // An agent's words were not sent with Send now.
   if (patch.origin) delete item.sentNow
   const next = [...items]
@@ -743,8 +789,10 @@ export function dropSteerItems(items: QueuedMessage[], ids: readonly string[]): 
  * origin and mode but is no longer bound to a run.
  *
  * `toFront`: the steers were sent now (Send now, a typed steer) and the turn ended before it read them, so they
- * go next: ahead of every other pending item, in their own order, behind only a paused run's continue message.
- * Without it a demoted item keeps its place.
+ * go next: ahead of every other pending item, in their own order, behind only a paused run's continue message and the
+ * agents' messages at the front of the queue. An agent's message among them goes behind the agents' messages that came
+ * before it, or first. One marked `sentNow` goes ahead of the agents' messages too, since only there it passes a message
+ * kept for Retry. Without `toFront` a demoted item keeps its place.
  */
 export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[], opts?: { toFront?: boolean }): QueuedMessage[] {
   const only = ids ? new Set(ids) : undefined
@@ -764,11 +812,15 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
   const front = pending.filter((item) => demotedIds.has(item.id))
   if (front.length === 0) return demoted
   const continuations = pending.filter((item) => item.continuationOfRunId && !front.includes(item))
-  const sequence = [
-    ...continuations,
-    ...front,
-    ...pending.filter((item) => !front.includes(item) && !continuations.includes(item))
-  ]
+  const sequence = pending.filter((item) => !front.includes(item) && !continuations.includes(item))
+  const sentNow = front.filter((item) => item.sentNow)
+  const others = sequence.findIndex((item) => !item.sentNow)
+  sentNow.push(...sequence.splice(0, others === -1 ? sequence.length : others))
+  const lead = sequence.findIndex((item) => !item.agentFirst)
+  sequence.splice(lead === -1 ? sequence.length : lead, 0, ...front.filter((item) => !item.sentNow && !item.agentFirst))
+  for (const item of front.filter((entry) => !entry.sentNow && entry.agentFirst))
+    sequence.splice(sequence.map((entry) => entry.agentFirst === true && pending.indexOf(entry) < pending.indexOf(item)).lastIndexOf(true) + 1, 0, item)
+  sequence.unshift(...continuations, ...sentNow)
   const slots = slotsOf(pending)
   const placed = new Map(sequence.map((item, index) => [item.id, { ...item, order: slots[index]! }]))
   return sortQueue(demoted.map((item) => placed.get(item.id) ?? item))

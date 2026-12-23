@@ -11,6 +11,7 @@ import {
   dropSteerItems,
   enqueueMessage,
   holdQueueAfterStop,
+  insertQueuedMessage,
   listClaimedQueue,
   listPendingQueue,
   listVisibleQueue,
@@ -25,6 +26,7 @@ import {
   releaseClaim,
   releaseStopHold,
   removeQueuedMessage,
+  reorderByHand,
   reorderQueuedMessages
 } from '../src/mms/queue/ThreadMessageQueue'
 
@@ -557,9 +559,9 @@ describe('DESIGN.md queue invariants', () => {
       return item
     })
     expect(listVisibleQueue(items).map((item) => item.content)).toEqual([
+      'claimed-steer-user',
       'pending-user',
       'steering-user',
-      'claimed-steer-user',
       'uncertain-user'
     ])
   })
@@ -630,5 +632,116 @@ describe('DESIGN.md queue invariants', () => {
     ])
     expect(items.find((item) => item.content === 'claimed-0')).toMatchObject({ state: 'claimed', order: claimed.claimed!.order })
     expect(new Set(items.map((item) => item.order)).size).toBe(items.length)
+  })
+})
+
+describe("agents' messages go ahead of people's", () => {
+  type Queue = QueuedMessage[]
+  const add = (items: Queue, content: string, input: Partial<Parameters<typeof enqueueMessage>[1]> = {}): Queue => enqueueMessage(items, { threadId: 't1', content, ...input }).items
+  /** An agent's message: `Q…` was sent to wait its turn (`queue: true`), any other goes first. */
+  const agent = (items: Queue, content: string, input: Partial<Parameters<typeof enqueueMessage>[1]> = {}): Queue => add(items, content, { source: 'mcp', ...(content.startsWith('Q') ? {} : { agentFirst: true }), ...input })
+  const people = (...contents: string[]): Queue => contents.reduce((items, content) => add(items, content), [] as Queue)
+  const idOf = (items: Queue, content: string): string => items.find((item) => item.content === content)!.id
+  const order = (items: Queue): string[] => {
+    // Every order below holds for the queue as it is saved, and no two messages share a place by accident of time.
+    const saved = normalizeQueuedMessages(JSON.parse(JSON.stringify(items)), 't1')
+    return listPendingQueue(saved).map((item) => item.content)
+  }
+  const move = (items: Queue, ...contents: string[]): Queue => reorderByHand(items, contents.map((content) => idOf(items, content)))
+  /** Send now on a message that waits: it goes first. */
+  const sendNow = (items: Queue, content: string): Queue =>
+    markSentNow(move(items, content, ...listPendingQueue(items).map((item) => item.content).filter((other) => other !== content)), idOf(items, content))
+  /** The next turn takes its message. */
+  const start = (items: Queue): Queue => claimNextNormal(items, { ownerPid: 1, ownerToken: 'turn' }).items
+  /** A steer of the running reply `run-1`, as its send saves it. */
+  const steer = (items: Queue, content: string, from: 'person' | 'agent'): Queue =>
+    insertQueuedMessage(items, enqueueMessage([], { threadId: 't1', content, intent: 'steer', steerRunId: 'run-1', ...(from === 'agent' ? { agentFirst: true } : {}) }).item).items
+
+  it.each<[string, () => Queue, string[]]>([
+    ['one goes ahead of all a person queued', () => agent(people('p1', 'p2'), 'A'), ['A', 'p1', 'p2']],
+    ['several keep the order they were sent', () => agent(agent(agent(people('p1', 'p2'), 'A'), 'B'), 'C'), ['A', 'B', 'C', 'p1', 'p2']],
+    ['what a person queues later goes behind', () => add(agent(people('p1'), 'A'), 'p2'), ['A', 'p1', 'p2']],
+    ['queue: true keeps its place at the back, and holds no later one back', () => agent(add(agent(people('p1'), 'Q'), 'p2'), 'A'), ['A', 'p1', 'Q', 'p2']],
+    ['only queue: true messages: they stay in line', () => agent(agent(people('p1'), 'Q1'), 'Q2'), ['p1', 'Q1', 'Q2']],
+    ['the continue message of a paused run stays first', () => agent(agent(add(people('p1'), 'continue', { atFront: true, continuationOfRunId: 'r1' }), 'A'), 'B'), ['continue', 'A', 'B', 'p1']],
+    ['a pause that comes later still continues first', () => add(agent(people('p1'), 'A'), 'continue', { atFront: true, continuationOfRunId: 'r1' }), ['continue', 'A', 'p1']],
+    ["a person's late steer goes behind them, and ahead of the rest", () => add(agent(people('p1'), 'A'), 'late', { source: 'steer-late', atFront: true }), ['A', 'late', 'p1']],
+    ["and one goes ahead of a person's late steer", () => agent(add(people('p1'), 'late', { source: 'steer-late', atFront: true }), 'A'), ['A', 'late', 'p1']],
+    ['what a person sent with Send now stays first', () => agent(agent(sendNow(people('p1', 'p2'), 'p2'), 'A'), 'B'), ['p2', 'A', 'B', 'p1']],
+    ['a turn that starts takes the first', () => agent(start(agent(agent(people('p1'), 'A'), 'B')), 'C'), ['B', 'C', 'p1']]
+  ])('%s', (_what, queue, expected) => {
+    expect(order(queue())).toEqual(expected)
+  })
+
+  it.each<[string, () => Queue, string[]]>([
+    ["what a person put ahead of an agent's message stays ahead, and later ones follow that message", () => {
+      const items = agent(people('p1', 'p2', 'p3'), 'A')
+      return agent(move(items, 'p3', 'A', 'p1', 'p2'), 'B')
+    }, ['p3', 'A', 'B', 'p1', 'p2']],
+    ['an agent\'s message they moved to the end stays there, and later ones still go first', () => {
+      const items = agent(people('p1', 'p2', 'p3'), 'A')
+      return agent(move(items, 'p1', 'p2', 'p3', 'A'), 'B')
+    }, ['B', 'p1', 'p2', 'p3', 'A']],
+    ['two neighbours swapped: the person\'s message was moved up', () => agent(move(agent(people('p1'), 'A'), 'p1', 'A'), 'B'), ['p1', 'A', 'B']],
+    ["people's messages they put in another order keep it", () => agent(move(people('p1', 'p2', 'p3'), 'p3', 'p1', 'p2'), 'A'), ['A', 'p3', 'p1', 'p2']]
+  ])('moved by hand: %s', (_what, queue, expected) => {
+    expect(order(queue())).toEqual(expected)
+  })
+
+  it('one a person rewrote is theirs: it keeps its place, and the next agent message goes ahead of it', () => {
+    const items = agent(people('p1'), 'A')
+    const edited = editQueuedMessage(items, idOf(items, 'A'), { content: 'mine now', origin: null }).items
+    expect(order(edited)).toEqual(['mine now', 'p1'])
+    expect(order(agent(edited, 'B'))).toEqual(['B', 'mine now', 'p1'])
+  })
+
+  it('one that joins a reply goes ahead of the steers that wait for it, and a later steer goes behind them all', () => {
+    let items = steer(steer(people('p1'), 's1', 'person'), 's2', 'person')
+    items = steer(steer(steer(items, 'A', 'agent'), 'B', 'agent'), 'C', 'agent')
+    items = steer(items, 's3', 'person')
+    // `p1` is for a turn of its own: its place among the steers of this reply says nothing.
+    expect(order(items).filter((content) => content !== 'p1')).toEqual(['A', 'B', 'C', 's1', 's2', 's3'])
+    expect(order(items)).toContain('p1')
+  })
+
+  it('a steer goes behind an agent\'s message that waits, so the next one that joins is ahead of that steer', () => {
+    // `p1` left the queue, so `p2` and `A` have later places than the first one a steer asks for.
+    let items = agent(start(start(people('p0', 'p1', 'p2', 'p3'))), 'A')
+    items = steer(items, 's1', 'person')
+    items = steer(items, 'B', 'agent')
+    expect(order(items)).toEqual(['A', 'B', 's1', 'p2', 'p3'])
+  })
+
+  it('one that comes after the provider took a steer shows behind that steer', () => {
+    let items = steer(people('p1'), 'A', 'agent')
+    items = items.map((item) => (item.content === 'A' ? { ...item, state: 'claimed' as const, claim: { ownerPid: 1, ownerToken: 'x', claimedAt: '2026-01-01T00:00:00.000Z' } } : item))
+    expect(listVisibleQueue(steer(items, 'B', 'agent')).map((item) => item.content)).toEqual(['A', 'B', 'p1'])
+  })
+
+  it('a reply that ends unread hands them back in that order, behind the agents\' messages already first', () => {
+    let items = agent(people('p1', 'p2'), 'waits')
+    items = steer(steer(items, 's1', 'person'), 'A', 'agent')
+    expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['waits', 'A', 's1', 'p1', 'p2'])
+  })
+
+  it('what a person sent with Send now goes ahead of them all when the turn it was to join cannot start', () => {
+    // Only a first message marked so passes one kept for Retry.
+    let items = steer(steer(sendNow(agent(people('p1', 'p2'), 'waits'), 'p2'), 's1', 'person'), 'A', 'agent')
+    items = markSentNow(items, idOf(items, 's1'))
+    expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['s1', 'p2', 'waits', 'A', 'p1'])
+  })
+
+  it('a steer handed back goes ahead of what a person put first by hand, and leaves that order alone', () => {
+    let items = move(agent(people('p1', 'p2'), 'A'), 'p2', 'A', 'p1')
+    items = steer(items, 's1', 'person')
+    expect(order(demoteSteerItems(items, undefined, { toFront: true }))).toEqual(['s1', 'p2', 'A', 'p1'])
+  })
+
+  it('a Stop holds them like the rest, and one sent since is not held back by it', () => {
+    const held = holdQueueAfterStop(agent(people('p1'), 'A'))
+    const items = agent(held, 'B')
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['B'])
+    expect(order(items)).toEqual(['B', 'A', 'p1'])
+    expect(order(releaseStopHold(items))).toEqual(['B', 'A', 'p1'])
   })
 })

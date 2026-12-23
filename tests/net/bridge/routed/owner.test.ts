@@ -12,7 +12,7 @@ import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { CommandRejection, RunStoreError } from '../../../../src/mms/run/db/RunStoreError'
-import { ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
+import { ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE, ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionService'
@@ -95,6 +95,17 @@ describe('the routed methods the owner registers', () => {
     expect(() => validateRoutedParams('queue.enqueue', queueRow, { ...send, spoken: true })).not.toThrow()
     expect(() => validateRoutedParams('queue.enqueue', queueRow, { ...send, spoken: true, [ROUTED_AGENT_KEY]: agent }))
       .toThrow(expect.objectContaining({ code: 'bad_request' }))
+  })
+
+  it("takes agentJoin only as true and only with an agent's mark, from its own version", () => {
+    const row = ROUTED_METHODS['orchestrator.send']!
+    const send = { threadId: 'thread-1', content: 'Look at this' }
+    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false }
+    expect(() => validateRoutedParams('orchestrator.send', row, { ...send, [ROUTED_AGENT_KEY]: agent, [ROUTED_AGENT_JOIN_KEY]: true })).not.toThrow()
+    for (const wrong of [{ ...send, [ROUTED_AGENT_JOIN_KEY]: true }, { ...send, [ROUTED_AGENT_KEY]: agent, [ROUTED_AGENT_JOIN_KEY]: 'yes' }])
+      expect(() => validateRoutedParams('orchestrator.send', row, wrong)).toThrow(expect.objectContaining({ code: 'bad_request' }))
+    expect(routedKeysAt(row, ROUTED_AGENT_JOIN_SINCE)).toContain(ROUTED_AGENT_JOIN_KEY)
+    expect(routedKeysAt(row, ROUTED_AGENT_JOIN_SINCE - 1)).not.toContain(ROUTED_AGENT_JOIN_KEY)
   })
 
   it("takes a voice chat's steer from version 4, never with an agent's mark", () => {

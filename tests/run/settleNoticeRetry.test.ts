@@ -234,4 +234,45 @@ describe('a settle notice whose delivery failed is tried again', () => {
     expect(retried.item).toMatchObject({ event: 'ended', status: 'completed', runId })
     expect(s.watches.get(watch.watchId)).toMatchObject({ endNotice: 'sent' })
   })
+
+  describe('a message sent into a reply on another computer', () => {
+    /** A watch on the message's own run there, `own`, with that computer's answers. */
+    const watching = (reads: RemoteWatchReads) => {
+      const deliver = vi.fn<SettleNoticeHost['deliver']>()
+      const { service: s } = make(deliver, { remote: { reads: () => reads, launched: () => ({ computer: 'Laptop', title: 'Build' }), sentHops: () => 1, needsInputRecheckMs: 1_000 } })
+      const { watch } = s.watches.create({ messageKey: `m-${++seq}`, watcherThreadId: SENDER, watcherRunId: 'sender-run', watcherStopGeneration: 0, targetNode: 'laptop-node', targetThreadId: TARGET, runId: 'own', ttlMs: 60_000 })
+      s.start()
+      return { deliver, service: s, watch, notices: () => deliver.mock.calls.map((call) => (call[1] as PlannedSettleNotice).item) }
+    }
+
+    it('tells of the reply that read it, also when many later messages joined that reply', async () => {
+      const reply = { runId: 'reply', threadId: TARGET, status: 'completed', ordinal: 1, outcome: { agentHops: 0 } }
+      // Each message that joined is a run of its own, so the newest 30 leave the reply out.
+      const joined = Array.from({ length: 30 }, (_, i) => ({ runId: i ? `later-${i}` : 'own', threadId: TARGET, status: 'cancelled', ordinal: 40 - i, outcome: { interruptedBy: 'user', joinedRunId: 'reply' } }))
+      const w = watching({
+        readThread: async (_target, method, params) => method === 'runs.list' ? { runs: joined } : method === 'runs.get' ? { run: (params as { runId: string }).runId === 'reply' ? reply : null } : { items: [] },
+        follow: async () => ({ status: 'finished', run: { runId: 'reply', status: 'completed' }, resultText: 'Built with it.' }) as never
+      })
+      await vi.waitFor(() => expect(w.deliver).toHaveBeenCalledTimes(1))
+      expect(w.notices()).toEqual([expect.objectContaining({ event: 'ended', status: 'completed', runId: 'reply' })])
+      expect((w.deliver.mock.calls[0]![1] as PlannedSettleNotice).text).toContain('Built with it.')
+    })
+
+    it('tells once that the reply asks something before it read the message', async () => {
+      const run = (runId: string, status: string, ordinal: number) => ({ runId, threadId: TARGET, status, ordinal, outcome: null })
+      const w = watching({
+        readThread: async (_target, method) => method === 'runs.list'
+          ? { runs: [run('own', 'queued', 2), run('reply', 'running', 1)] }
+          : method === 'queue.list' ? { items: [{ id: 'q1', runId: 'own', intent: 'steer', state: 'steering', steerRunId: 'reply' }] } : { run: null },
+        follow: async () => ({ status: 'needs_input', run: { runId: 'own', status: 'queued' }, needsInput: { requests: 1 } }) as never
+      })
+      // The message is found first, and asked about a round later.
+      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.waitFor(() => expect(w.deliver).toHaveBeenCalledTimes(1))
+      expect(w.notices()).toEqual([expect.objectContaining({ event: 'needs_input', runId: 'reply' })])
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(w.deliver).toHaveBeenCalledTimes(1)
+      expect(w.service.watches.get(w.watch.watchId)).toMatchObject({ state: 'active', runId: 'own' })
+    })
+  })
 })

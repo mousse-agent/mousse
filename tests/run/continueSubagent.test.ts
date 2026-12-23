@@ -36,6 +36,34 @@ describe('continue_subagent and the title address (issue #142)', () => {
       expect(notices.sort()).toEqual([...texts].sort())
     })
 
+    it('follow-ups to a busy subagent run before what a person queued there, in the order sent; with queue they wait at the back', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      const { d, adapter, steps, out, say, start, settled } = world(async (input) => {
+        if (input.prompt.endsWith('Review adder')) await gate
+        return 'answer'
+      })
+      steps['go'] = async (tools) => { out.first = await start(tools, 'adder') }
+      await say('go')
+      const child = out.first.childThreadId as string
+      await waitFor(() => adapter.turns.some((turn) => turn.threadId === child), 'the first task to start')
+      const person = (content: string) => d.orch.send(content, false, { threadId: child, clientRequestId: content, forceQueue: true, awaitMode: 'ack' })
+      const follow = async (name: string, queue?: true) => {
+        steps[`send ${name}`] = async (tools) => { out[name] = await tools.continueSubagent({ subagent: 'adder', prompt: name, ...(queue ? { queue } : {}) }, { toolCallId: name }) as Json }
+        await say(`send ${name}`)
+      }
+      await person('person one')
+      await follow('agent last', true)
+      await person('person two')
+      await follow('agent one')
+      await follow('agent two')
+      release()
+      await settled(out['agent last'].childRunId)
+      await waitFor(() => adapter.turns.filter((turn) => turn.threadId === child).length === 6, 'every message\'s turn')
+      expect(adapter.turns.filter((turn) => turn.threadId === child).slice(1).map((turn) => turn.prompt.split('\n').at(-1)))
+        .toEqual(['agent one', 'agent two', 'person one', 'agent last', 'person two'])
+    })
+
     it('a subagent waiting for an answer is never auto-rejected: the caller gets the question, then answers it', async () => {
       const { d, parent, steps, out, say, start } = world()
       steps['go'] = async (tools) => { out.first = await start(tools, 'API reviewer') }
