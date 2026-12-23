@@ -68,6 +68,7 @@ import {
   engineLimits,
   packagedBuild
 } from './limits'
+import { RoundTrips, RTT_REQUEST_MS, transportOf } from './roundTrips'
 import { EngineSessions, pathPriority } from './sessions'
 import { ComputerStatusBook, type ComputerStatus } from './computerStatus'
 import { deviceStateOf } from '../../shared/netEngine/computerStatus'
@@ -79,7 +80,6 @@ import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper, deviceRoute, isDirectClient } from './helper/connections'
-import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { DeviceWays, reaches } from './deviceWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
@@ -342,8 +342,8 @@ export class NetEngineService implements EngineDirectoryPort {
     },
     changed: () => this.changed()
   })
-  /** Why relayed hosts stay relayed, and round trips (`path.direct`, `conn.rtt`). */
-  private readonly direct = new DirectStatus({
+  /** How quick each connection in use is (`conn.rtt`). */
+  private readonly roundTrips = new RoundTrips({
     measure: async (conn) => {
       const helper = this.helper
       if (!helper?.ready()) return undefined
@@ -2047,16 +2047,12 @@ export class NetEngineService implements EngineDirectoryPort {
         const inUse = started.sessions.inUse(node, row.deviceKind ? 'inbound' : undefined)
         const connectedOn = inUse?.route
         const route = deviceRoute(connectedOn)
-        // How that connection carries its bytes, who dialled it, its round trip, and while it is relayed and this
-        // computer's own, why it has not moved to a direct path (`path.direct`).
+        // How that connection carries its bytes, who dialled it, and its round trip.
         const transport = transportOf(connectedOn)
         const dialledThere = !!inUse && (inUse.direction === 'inbound' || !!inUse.reversed)
         const conn = inUse ? Number(inUse.id) : Number.NaN
         const rttMs =
-          Number.isSafeInteger(conn) && this.helper?.ready() ? this.direct.rtt(conn) : undefined
-        // Only what was said about the relayed connection in use: a result about an earlier one is not about now.
-        const directMisses =
-          route === 'relay' && !dialledThere && Number.isSafeInteger(conn) ? this.direct.missesOf(row.endpoint, conn) : []
+          Number.isSafeInteger(conn) && this.helper?.ready() ? this.roundTrips.of(conn) : undefined
         const routeAddress = connectedOn && 'address' in connectedOn ? connectedOn.address : undefined
         const viaDestination = connectedOn?.kind === 'relay' ? connectedOn.destination : undefined
         const viaKind = viaDestination && connectedOn?.kind === 'relay' ? (connectedOn.relayKind ?? 'other') : undefined
@@ -2120,7 +2116,6 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(transport && dialledThere ? { dialledThere } : {}),
           ...(routeAddress && !dialledThere ? { routeAddress } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
-          ...(directMisses.length ? { directMisses } : {}),
           ...(ssh ? { source: 'ssh' as const } : {}),
           ...(started.pairing.linkUnfinished(node) || sshOpen
             ? {
@@ -3110,17 +3105,14 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     helper.onEvent((event) => {
       if (this.helper !== helper) return
-      this.direct.heard(event)
-      if (event.ev === 'conn.down' && typeof event.conn === 'number') this.direct.closed(event.conn)
-      // A relayed host's new reason shows on its row.
-      if (event.ev === 'path.direct' || event.ev === 'net.changed') this.changed()
+      if (event.ev === 'conn.down' && typeof event.conn === 'number') this.roundTrips.closed(event.conn)
     })
     helper.onPaused(() => this.changed())
     helper.channel.onClose(() => {
       if (this.helper !== helper) return
       this.helper = undefined
       this.relayView = undefined
-      this.direct.clear()
+      this.roundTrips.clear()
       this.forgetListed()
       this.lanAccess.reset()
       started.pairing.helperGone()

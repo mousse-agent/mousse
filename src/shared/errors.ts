@@ -163,7 +163,9 @@ const ERROR_DETAIL_KEYS = new Set(['supportId', 'operation', 'operationId', 'req
   'node', 'name', 'lastSeen', 'needsUpdate', 'method',
   // A thread not found because its delete is still under way and may yet put it back (`threads.get`), also when the
   // computer that has it answers another computer's read.
-  'deleting'])
+  'deleting',
+  // A device's address that didn't answer now but can be saved all the same (`netEngine.address.add`).
+  'canSave'])
 
 /** Explicit safe detail vocabulary. New domain fields need an audited addition. */
 export function safeErrorDetails(value: unknown): unknown {

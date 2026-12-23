@@ -222,7 +222,8 @@ function sameActiveStatus(
     !!before && !!after && inForce(before) && inForce(after) &&
     before.account === after.account &&
     before.epoch === after.epoch &&
-    before.sequence === after.sequence
+    before.sequence === after.sequence &&
+    before.issuedAt === after.issuedAt
   )
 }
 
@@ -2014,6 +2015,8 @@ export class EnginePairing {
     if (existing && existing.computerBinding !== binding && !byHand) return
     // Paired by hand, it is that pairing's: the helper lists the grant of each, and the page shows one device.
     if (existing && account && existing.source !== 'account') return
+    // It is being removed here: the Mousse ID brings it back only if it still lets it in after that.
+    if (account && peers.inState('removing').some((row) => row.endpoint === identity)) return
     if (peers.holdsGrant(grant, identity, account)) return
     const reservedFor = binding ? (peers.reserved(computerReservation(binding)) ? computerReservation(binding) : computerReservation(identity)) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
@@ -2276,12 +2279,15 @@ export class EnginePairing {
     await Promise.all(removals)
   }
 
-  /** Which device holds which grant here now: two answers are the same only when no pairing was made or ended between. */
+  /**
+   * Which device holds which grant here now, one being removed too: two answers are the same only when no pairing was
+   * made or ended between.
+   */
   private heldGrants(): string {
     return this.port.peers
       .all()
-      .filter((row) => isServingState(row.state) && row.grant)
-      .map((row) => `${row.localId} ${row.grant}`)
+      .filter((row) => (isServingState(row.state) || row.state === 'removing') && row.grant)
+      .map((row) => `${row.localId} ${row.grant} ${row.state === 'removing'}`)
       .sort()
       .join()
   }
@@ -2604,14 +2610,6 @@ export class EnginePairing {
     }
   }
 
-  // ---------------------------------------------------------------- removal
-
-  /**
-   * Remove (§5.4): the row is `removing` first (from then on nothing is served to it), the pairing's work ends, the
-   * helper ends the pairing on both sides (`peer.unpair`, which goes on telling the device until it knows), and one
-   * transaction prunes the rows it left and makes the row a tombstone. Every pairing with that device goes the same way. Resolves once that committed, or once
-   * the helper could not take it yet: the row stays `removing`, still refused, and is tried again by itself.
-   */
   // ---------------------------------------------------------------- replace (rule 7)
 
   /**
@@ -2714,7 +2712,16 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  /** `ask` is called right before the device is served nothing more: it refuses by throwing, and nothing has changed. */
+  // ---------------------------------------------------------------- removal
+
+  /**
+   * Remove (§5.4): the row is `removing` first (from then on nothing is served to it), the pairing's work ends, the
+   * helper ends the pairing on both sides (`peer.unpair`, which goes on telling the device until it knows), and one
+   * transaction prunes the rows it left and makes the row a tombstone. Every pairing with that device goes the same
+   * way. Resolves once that committed, or once the helper could not take it yet: the row stays `removing`, still
+   * refused, and is tried again by itself. `ask` is called right before the device is served nothing more: it refuses
+   * by throwing, and nothing has changed.
+   */
   async remove(node: NodeId, ask?: () => void): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
@@ -3059,8 +3066,9 @@ export class EnginePairing {
         const local = new Set(device?.grants.filter(({ source }) => source === 'local').map(({ grant }) => grant))
         for (const grant of held) if (local.has(grant)) await this.revoke(grant)
       }
-      // The Mousse ID ended it, or the device did and the helper heard so itself: it is out here already.
-      else if (!row.ended || (device && row.ended.why !== 'signed_out_there' && (row.source === 'account' || device.peer?.paired || device.grants.some(({ source }) => source === 'local'))))
+      // The Mousse ID ended it, or the device did and the helper heard so itself: it is out here already. A computer the
+      // Mousse ID links as well keeps this one out from now on, so it goes here too; a phone stays, as one of those.
+      else if (!row.ended || (device && row.ended.why !== 'signed_out_there' && (!row.deviceKind || row.source === 'account' || device.peer?.paired || device.grants.some(({ source }) => source === 'local'))))
         await this.unpair(row.endpoint, this.onAccount(row))
     } catch (error) {
       throw new NetError('peer_offline', "Couldn't remove; try again.", {

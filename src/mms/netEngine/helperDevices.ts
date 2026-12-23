@@ -221,7 +221,7 @@ export function waysWith(peer: HelperPeer, item: DeviceWay, on: boolean): GrantW
 /** The events after which the lists say something else. */
 const EVENTS: ReadonlySet<unknown> = new Set([
   'peer.routes.changed', 'peer.ended', 'peer.incompatible', 'peer.manifest', 'peer.keys',
-  'conn.up', 'conn.down', 'dial.failed', 'path.reopen', 'path.closed', 'path.renew_failed', 'path.direct',
+  'conn.up', 'conn.down', 'dial.failed', 'path.reopen', 'path.closed', 'path.renew_failed',
   'enrolled', 'grant.committed', 'grant.closed', 'grant.role_changed', 'enrollment.undone',
   'account', 'account.removed', 'plus.link', 'relay.state', 'net.changed'
 ])

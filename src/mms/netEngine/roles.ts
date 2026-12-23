@@ -6,9 +6,8 @@ import { engineLimits } from './limits'
 /**
  * The role a grant is made with, for the access the device gets here (Work on threads when none is named). It is only
  * a note of that access, for a grant whose row was lost: what a device may do is its access in the app alone
- * (`net_node_policy`), checked on every call. So the role never changes afterwards, which would close the device's
- * connections. Never `owner`: the helper gives a caller with that role this computer's device list and lets it remove
- * other devices here.
+ * (`net_node_policy`), checked on every call. So the role never changes afterwards. Never `owner`: the helper gives a
+ * caller with that role this computer's device list and lets it remove other devices here.
  */
 export function grantRole(access?: Pick<AccessPresetFields, 'work'>): 'work' | 'view' {
   return access?.work === false ? 'view' : 'work'

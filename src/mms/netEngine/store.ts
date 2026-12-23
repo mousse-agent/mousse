@@ -484,6 +484,9 @@ export class DeviceRegistry {
    * The first start on the helper's own device records: it has none yet, so every device pairs once more. The pairings
    * end here, and what the owner chose for each (its level, its name, a phone's bots) waits for that. What was still
    * being paired, removed or answered goes. Those the Mousse ID linked come back with it, so nothing is said of them.
+   *
+   * The helper has no device then, but it still holds the grants it gave: each stays on its row until it is taken back
+   * there (`recover`), or it would let the device in as before and list it as one that uses this computer.
    */
   private startOver(columns: ReadonlySet<string>): void {
     const database = this.db.database
@@ -501,6 +504,8 @@ export class DeviceRegistry {
         .run(paired ? JSON.stringify({ at: Date.now(), why: 'updated', ...(row.source === 'account' || row.computerBinding ? { dismissed: true } : {}) } satisfies EngineEnded) : null, row.localId)
       if (paired) this.endRow(row.localId)
       else this.prune(row.localId)
+      const held = row.grant || row.revoking
+      if (held && row.source !== 'account') database.prepare('UPDATE net_engine_peers SET revoking=? WHERE local_id=?').run(held, row.localId)
     }
     database.exec('DELETE FROM net_engine_direct_choices; DROP TABLE IF EXISTS net_engine_pending_joins')
     this.dropPendingAccess((key) => !key.startsWith('account:'))
@@ -1140,7 +1145,7 @@ export class DeviceRegistry {
    */
   sweep(): NodeId[] {
     const swept: NodeId[] = []
-    for (const row of this.inState('removed').filter((gone) => !gone.forgetting))
+    for (const row of this.inState('removed').filter((gone) => !gone.forgetting && !gone.revoking))
       this.db.transaction(() => {
         this.db.charge(16)
         this.dropRows(row.localId)

@@ -396,11 +396,6 @@ export interface NetEngineDevice {
   /** The connection's last measured round trip, in ms (helper feature `direct-status`). */
   rttMs?: number
   /**
-   * While on a relay this computer dialled: why its last tries to move to a direct path did not, newest first, one
-   * per kind (helper feature `direct-status`).
-   */
-  directMisses?: NetEngineDirectMiss[]
-  /**
    * The owner may pick the route used first (`netEngine.route.choose`): `preferred` is the one picked, a route's key or
    * `lan`. Unset: this computer doesn't pick (it doesn't dial the device, or can't now).
    */
@@ -652,29 +647,6 @@ export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 /** How a connection carries its bytes, by the kind of its route. */
 export type NetEngineTransport = 'tcp' | 'ws' | 'ssh' | 'relay' | 'quic'
 
-/** Why a relayed connection is still relayed (`path.direct`). */
-export interface NetEngineDirectMiss {
-  /** `direct`: the host's own routes (LAN, Tailscale, internet); `quic`: a punched Direct QUIC path. */
-  kind: 'direct' | 'quic'
-  /** The helper's short code: `slower`, `timeout`, `unreachable`, `pin_mismatch`, `no_answer`, `no_path`, … */
-  why: string
-  /** The helper's words, for a tooltip. */
-  reason?: string
-  /** With `slower`: the direct path's and the relay's round trips. */
-  directMs?: number
-  relayMs?: number
-  /**
-   * The route that came up (`slower`, `silent`): its class (`lan`, `tailnet`, `public`, …) and exact address. A search
-   * where nothing came up names none: it is about no one route.
-   */
-  routeClass?: string
-  routeAddress?: string
-  /** The relayed helper connection it was about. */
-  conn?: number
-  /** When it was heard, ms since the epoch. */
-  at: number
-}
-
 /** How another device connects to this computer, as an invitation picks it (`invite.create {way}`). */
 export const NET_ENGINE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'relay'] as const
 export type NetEngineWay = (typeof NET_ENGINE_WAYS)[number]
@@ -694,13 +666,6 @@ export type GrantWay = (typeof GRANT_WAYS)[number]
 export const DEVICE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'ssh', 'relay'] as const
 export type DeviceWay = (typeof DEVICE_WAYS)[number]
 export const isDeviceWay = (value: unknown): value is DeviceWay => (DEVICE_WAYS as readonly unknown[]).includes(value)
-
-/** `ways` read as a grant's ways: known ones only, each once, in `GRANT_WAYS` order; undefined when none is left. */
-export function grantWays(ways: unknown): GrantWay[] | undefined {
-  if (!Array.isArray(ways)) return undefined
-  const listed = GRANT_WAYS.filter((way) => ways.includes(way))
-  return listed.length ? listed : undefined
-}
 
 /** Whether this computer can make a code for one way now (`routes.available`, pairing flow §3). */
 export interface NetEngineWayReadiness {
