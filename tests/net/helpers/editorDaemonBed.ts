@@ -91,7 +91,6 @@ export async function daemonBed(
   const main = await MousseMainService.create({
     homeDir: daemonHome,
     repoRoot: root,
-    requireOwnership: false,
     headless: true
   })
   const server = new MmsProtocolServer({ mms: main, ownerToken: TOKEN })

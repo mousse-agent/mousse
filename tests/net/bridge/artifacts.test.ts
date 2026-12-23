@@ -15,7 +15,6 @@ import { NetDatabase } from '../../../src/mms/net/store/database'
 import { SqliteStreamStore } from '../../../src/mms/net/store/streams'
 import { SqliteExecutionLedger } from '../../../src/mms/net/store/executions'
 import { FileBlobStore } from '../../../src/mms/net/store/blobs'
-import { NodeStreamAuthority } from '../../../src/mms/net/sync/nodeAuthority'
 import { DurableRpcDispatcher } from '../../../src/mms/net/sync/rpcDispatcher'
 import { NetSyncSession } from '../../../src/mms/net/sync/session'
 import { encodeEnvelope } from '../../../src/mms/net/sync/codec'
@@ -128,8 +127,7 @@ async function fixture(caps: NodeCapability[] = ['read', 'chat', 'write']) {
     store: targetStore,
     blobs: targetBlobs,
     rpc: targetRpc,
-    clock: systemClock,
-    fallback: new NodeStreamAuthority(targetIdentity, targetStore, targetBlobs, systemClock)
+    clock: systemClock
   })
   const callerArtifacts = new BridgeArtifacts({
     db: callerDb,
@@ -139,7 +137,6 @@ async function fixture(caps: NodeCapability[] = ['read', 'chat', 'write']) {
     blobs: callerBlobs,
     rpc: callerRpc,
     clock: systemClock,
-    fallback: new NodeStreamAuthority(callerIdentity, callerStore, callerBlobs, systemClock),
     ownsRequest: (rpc, method, target) =>
       requests.has(rpc) && method === 'chat.upload' && target === targetIdentity.self()!.node,
     canonicalRequest: (rpc) => requests.get(rpc)

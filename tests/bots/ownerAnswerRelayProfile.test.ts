@@ -45,7 +45,7 @@ async function world() {
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
     MousseConfigStore.loadProfile(home),
-    { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+    { homeDir: home, repoRoot: home, headless: true },
     null,
     home,
     { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID() }

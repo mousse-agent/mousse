@@ -4,7 +4,7 @@ import { botMessageKey, isGroupTurnKey } from '../../../src/shared/bots/personal
 import { qualifyId } from '../../../src/shared/threadRef'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
 import { GroupBotRunner } from '../../../src/mms/groups/bots/GroupBotRunner'
-import type { GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { TurnRunning, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'e'.repeat(32)
@@ -24,7 +24,9 @@ function fakeEngine() {
   })
   const store = {
     activationByKey: (k: string) => [...activations.values()].find((a) => a.idempotencyKey === k),
-    activation: (id: string) => activations.get(id)
+    activation: (id: string) => activations.get(id),
+    groupQuestion: () => undefined,
+    turnReplies: () => []
   }
   const say = (activationId: string, text: string, author: 'bot' | 'owner' = 'bot', extra: object = {}) =>
     events.emit('groupMessage', { botId: 'bot-1', message: { id: text, author, kind: 'text', text, activationId, chips: [], seq: 1, at: '', ...extra } })
@@ -61,6 +63,18 @@ describe('engineGroupTurns', () => {
     expect(fake.events.listenerCount('changed')).toBe(0)
   })
 
+  it.each([[false], [true]])('fails when what it said cannot be read, so it is read again later, never taken for silence (answered question: %s)', async (answered) => {
+    const fake = fakeEngine()
+    const store = { ...fake.store, turnReplies: () => { throw new Error('disk') } }
+    const answering = answered ? { answering: { question: 'Which?', asker: memberId, asked: 'help' } } : {}
+    const reply = engineGroupTurns({ engine: fake.engine as never, store: store as never, replyWaitMs: 5 }).mention({ ...input, ...answering })
+    const settled = expect(reply).rejects.toThrow('disk')
+    await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
+    fake.end('act-1')
+    await settled
+    expect(fake.events.listenerCount('message')).toBe(0)
+  })
+
   it('never takes the answer of another turn, even one with the same start in another channel', async () => {
     const fake = fakeEngine()
     const turns = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never })
@@ -79,14 +93,36 @@ describe('engineGroupTurns', () => {
     expect(isGroupTurnKey(botMessageKey(qualifyId('node-1', 'bot'), 'm1'))).toBe(false)
   })
 
-  it('gives up after its time limit without an answer', async () => {
+  it.each(['when it starts', 'at an event', 'at the time limit'])('fails, and leaves nothing behind, when the turn cannot be looked up %s', async (when) => {
+    vi.useFakeTimers()
+    try {
+      const fake = fakeEngine()
+      let down = when === 'when it starts'
+      const read = <A extends unknown[], T>(f: (...a: A) => T) => (...a: A) => { if (down) throw new Error('disk'); return f(...a) }
+      const store = { ...fake.store, activation: read(fake.store.activation), activationByKey: read(fake.store.activationByKey) }
+      const reply = expect(engineGroupTurns({ engine: fake.engine as never, store: store as never, timeoutMs: 1000 }).mention(input)).rejects.toMatchObject({ code: 'storage_unavailable' })
+      await vi.advanceTimersByTimeAsync(10)
+      down = true
+      if (when === 'at an event') fake.say('act-1', 'Hello')
+      await vi.advanceTimersByTimeAsync(1001)
+      await reply
+      expect(fake.events.listenerCount('groupMessage') + fake.events.listenerCount('changed')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('takes nothing from a turn that goes on past the time limit, whatever it said', async () => {
     vi.useFakeTimers()
     try {
       const fake = fakeEngine()
       const turns = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never, timeoutMs: 1000 })
-      const reply = turns.mention(input)
-      await vi.advanceTimersByTimeAsync(1001)
-      await expect(reply).resolves.toEqual({})
+      const reply = expect(turns.mention(input)).rejects.toThrow('has not ended')
+      await vi.advanceTimersByTimeAsync(500)
+      fake.say('act-1', 'Half of it')
+      await vi.advanceTimersByTimeAsync(501)
+      await reply
+      expect(() => turns.said!(input)).toThrow('has not ended')
       expect(fake.events.listenerCount('groupMessage')).toBe(0)
     } finally {
       vi.useRealTimers()
@@ -223,5 +259,31 @@ describe('GroupBotRunner', () => {
     await runner.start()
     expect(groups.watch).not.toHaveBeenCalled()
     expect(poll).not.toHaveBeenCalled()
+  })
+})
+
+describe('a turn that stopped until its owner decides', () => {
+  it.each([['paused', 'reconcile_failed'], ['paused', 'unknown_calls'], ['blocked', null]])('is not waited for (%s, %s), when it stops and when it is asked about again', async (status, endReason) => {
+    const fake = fakeEngine()
+    const turns = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never })
+    const reply = turns.mention(input)
+    await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
+    Object.assign(fake.activations.get('act-1')!, { status, endReason })
+    fake.events.emit('changed', { botId: 'bot-1', activationId: 'act-1' })
+    await expect(reply).rejects.toBeInstanceOf(TurnRunning)
+    await expect(turns.mention(input)).rejects.toBeInstanceOf(TurnRunning)
+    expect(fake.events.listenerCount('changed')).toBe(0)
+  })
+
+  it.each([['paused', 'owner_paused', 'the owner’s own Pause cut it off, as Resume goes on with it'], ['waiting_grant', 'wall', 'it has an open card, as it keeps its place until that is answered']])('is waited for (%s, %s) when %s', async (status, endReason) => {
+    const fake = fakeEngine()
+    const reply = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never }).mention(input)
+    await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
+    Object.assign(fake.activations.get('act-1')!, { status, endReason })
+    fake.events.emit('changed', { botId: 'bot-1', activationId: 'act-1' })
+    Object.assign(fake.activations.get('act-1')!, { status: 'done' })
+    fake.say('act-1', 'After Resume.')
+    fake.end('act-1')
+    expect(await reply).toEqual({ reply: 'After Resume.' })
   })
 })

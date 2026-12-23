@@ -222,7 +222,7 @@ describe('one row per device', () => {
     expect([...lists().positions(callerOnOwner)]).toEqual([['t1', 1], ['t2', 2]])
   }, 60_000)
 
-  it('keeps what this computer has of its threads when two rows become one, the newer lists of the two', async () => {
+  it('keeps what this computer has of its threads when two rows become one, the newer copies of the two', async () => {
     const owner = await computer(fabric, 'lists-owner'),
       caller = await computer(fabric, 'lists-caller')
     const { callerOnOwner: into } = await fabric.pair(owner, caller, { back: false })
@@ -230,16 +230,21 @@ describe('one row per device', () => {
     const other = (grant: string) =>
       owner.mms.netEngine.pair({ endpoint: caller.endpoint, fingerprint: 'other', name: 'other', grant, state: 'connected' }).localId
     const newer = other('4251')
-    lists(5).saveSnapshot(into, 'old')
-    lists(9).saveSnapshot(newer, 'new')
+    const copies = () => [lists(9).copy(into, 'lists')?.data, ...['t1', 't2'].map((thread) => lists(9).copy(into, { thread })?.data)]
+    const kept = ['new', 'read last here', 'only here']
+    lists(5).saveCopy(into, 'lists', 'old')
+    lists(9).saveCopy(into, { thread: 't1' }, 'read last here')
+    lists(9).saveCopy(newer, 'lists', 'new')
+    lists(5).saveCopy(newer, { thread: 't1' }, 'old')
+    lists(5).saveCopy(newer, { thread: 't2' }, 'only here')
     lists(9).markOpened(newer, 't1')
     peersOf(owner).absorb([newer], into, {})
-    expect(lists(9).snapshots()).toEqual([{ node: into, savedAt: 9, snapshot: 'new' }])
+    expect(copies()).toEqual(kept)
     expect([...lists(9).opened()]).toEqual([[`${into}|t1`, 9]])
     const older = other('4252')
-    lists(7).saveSnapshot(older, 'old')
+    lists(7).saveCopy(older, 'lists', 'old')
     peersOf(owner).absorb([older], into, {})
-    expect(lists(9).snapshots()).toEqual([{ node: into, savedAt: 9, snapshot: 'new' }])
+    expect(copies()).toEqual(kept)
   }, 60_000)
 
   it('keeps a device blocked when one of its two rows was', async () => {

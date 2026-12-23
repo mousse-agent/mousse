@@ -5,7 +5,9 @@
  * `first <home> <scenario>`: thread T sends `cut` and, once the turn is at the scenario's point, a second message
  * `next` is queued behind it. Then the process kills itself. Scenarios:
  * - `starting`: right after the effect worker claims the turn's `turn.start`, before the turn reaches its provider;
- * - `accepted`: the turn has saved `cut` to the transcript and is about to mark its run starting;
+ * - `accepted`: the turn has saved `cut`, sent on another model than the turn before, and is about to mark its run
+ *   starting. Nothing but the turn's own save reached the disk;
+ * - `accepted-switched`: as `accepted`, and the thread is switched back to the first model before the new daemon recovers;
  * - `streaming`: the provider has the prompt and has streamed part of a reply;
  * - `tool`: the provider is running a tool (an activity row is open and the tool ledger has it started);
  * - `uncertain`: as `tool`, with a tool that is not idempotent (`bash`), so the crash leaves its outcome unknown;
@@ -31,7 +33,7 @@
  * holds a moment after the restart is written as `held`, then the person allows the request on its card.
  *
  * Every prompt a provider receives is appended to `prompts.log`, one line each (its line breaks written `\n`), prefixed
- * with the mode it ran in.
+ * with the mode it ran in. The model each ran on is appended to `models.log`, one line each.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -44,11 +46,13 @@ import { isOpenActivityRow } from '../../src/mms/run/restartNote'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon } from '../run/phase6Fixture'
 
-type Scenario = 'starting' | 'accepted' | 'streaming' | 'tool' | 'uncertain' | 'steer' | 'steer-taken' | 'steer-two-drains' | 'steer-two-drains-ack' | 'steer-held' | 'steer-held-device' | 'approval' | 'question'
+type Scenario = 'starting' | 'accepted' | 'accepted-switched' | 'streaming' | 'tool' | 'uncertain' | 'steer' | 'steer-taken' | 'steer-two-drains' | 'steer-two-drains-ack' | 'steer-held' | 'steer-held-device' | 'approval' | 'question'
 const [mode, home, scenario] = process.argv.slice(2) as ['first' | 'restart', string, Scenario | undefined]
+const accepted = scenario === 'accepted' || scenario === 'accepted-switched'
 const twoDrains = scenario === 'steer-two-drains' || scenario === 'steer-two-drains-ack'
 process.env.MOUSSE_HOME = home
 const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
+const OTHER_MODEL = { ...MODEL, model: 'other-model' }
 const marker = (name: string): string => join(home, name)
 
 const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): Promise<void> => {
@@ -64,6 +68,7 @@ class KillAdapter implements ProviderAdapter {
   readonly driver = 'claude' as const
   readonly capabilities = CLAUDE_SUBSCRIPTION_CAPABILITIES
   ask: ((threadId: string, approval: boolean) => void) | null = null
+  started: ((input: TurnInput) => void) | null = null
 
   configured(): boolean {
     return true
@@ -71,6 +76,8 @@ class KillAdapter implements ProviderAdapter {
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     appendFileSync(marker('prompts.log'), `${JSON.stringify(`${mode}:${input.prompt}`)}\n`)
+    appendFileSync(marker('models.log'), `${mode}:${input.model}\n`)
+    this.started?.(input)
     sink.providerRef({ provider: input.llmProvider, model: input.model })
     if (mode === 'first' && input.prompt.startsWith('cut')) {
       sink.text({ phase: 'start', content: '', contentIndex: 0 })
@@ -144,7 +151,7 @@ const die = (): never => {
 
 async function first(): Promise<void> {
   const adapter = new KillAdapter()
-  if (scenario === 'starting' || scenario === 'accepted') {
+  if (scenario === 'starting' || accepted) {
     // Once armed, the turn's `turn.start` waits unclaimed until `go`; the process is killed the moment the worker's
     // claim of it has committed, so the turn never starts.
     const claim = EffectOutbox.prototype.claimNext
@@ -174,15 +181,13 @@ async function first(): Promise<void> {
   await d.orch.send('earlier', false, { threadId: thread.id, clientRequestId: 'c-0' })
   await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && d.engine.getActiveRun(thread.id) === null, 'first turn done')
 
-  if (scenario === 'accepted') {
+  if (accepted) {
     // Killed as the turn marks its run starting: its message is saved in the transcript, the run is still queued.
+    d.orch.setThreadModelOverride(thread.id, OTHER_MODEL)
     const orch = d.orch as unknown as { markRunStarting: (runId: string | undefined) => void }
-    orch.markRunStarting = () => {
-      d.save(thread.id)
-      die()
-    }
+    orch.markRunStarting = () => die()
   }
-  if (scenario === 'starting' || scenario === 'accepted') {
+  if (scenario === 'starting' || accepted) {
     writeFileSync(marker('armed'), '')
     void d.orch.send('cut', false, { threadId: thread.id, clientRequestId: 'c-1' })
     await waitFor(() => d.engine.listRuns(thread.id).length === 2, 'the run of cut')
@@ -198,7 +203,7 @@ async function first(): Promise<void> {
   if (scenario === 'approval' || scenario === 'question') await waitFor(() => d.questions.listPendingForThread(thread.id).length === 1, 'the pending question')
   if (scenario === 'steer-held-device') {
     // A device's limited steer: no queue item of its own when it is sent. The turn may not take it: it waits as a turn.
-    if (!d.orch.steerThreadOrEnqueueExternal(thread.id, 'next', { permissionMode: 'ask' }).steered) throw new Error('the steer was refused')
+    if (!d.orch.steerThreadOrEnqueue(thread.id, 'next', { permissionMode: 'ask' }).steered) throw new Error('the steer was refused')
     await waitFor(() => d.engine.queue.list(thread.id).some((item) => item.content === 'next' && item.intent !== 'steer' && item.state === 'pending'), 'the steer queued as a turn')
     await new Promise<void>((resolve) => setTimeout(resolve, 200))
     d.save(thread.id)
@@ -254,6 +259,17 @@ async function restart(): Promise<void> {
   const adapter = new KillAdapter()
   const d = daemon(2, adapter)
   const { id } = JSON.parse(readFileSync(marker('thread.json'), 'utf-8')) as { id: string }
+  /** For each turn told of the restart: whether the lines that say so were on disk when its provider started. */
+  const noteSaved: Array<{ note: boolean; continuing: boolean }> = []
+  adapter.started = (input) => {
+    if (!input.prompt.includes('The Mousse daemon restarted')) return
+    const saved = d.store.loadThreadData(id).messages.filter((message) => message.role === 'system').map((message) => message.content)
+    noteSaved.push({
+      note: saved.some((line) => line.startsWith('The Mousse daemon restarted')),
+      continuing: saved.some((line) => line.startsWith('Continuing run'))
+    })
+  }
+  if (scenario === 'accepted-switched') d.orch.setThreadModelOverride(id, MODEL)
   // Run reconciliation and then the profile's startup queue recovery, with fresh question callbacks.
   const repairs = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
   d.orch.scheduleStartupQueueRecovery()
@@ -284,7 +300,10 @@ async function restart(): Promise<void> {
   writeFileSync(marker('result.json'), JSON.stringify({
     timedOut,
     held,
+    noteSaved,
     transcript: d.store.loadThreadData(id).messages.filter(visible).map((message) => `${message.role}:${message.content}`),
+    cutRanOn: d.store.loadThreadData(id).messages.filter((message) => message.content === 'cut').map((message) => message.modelSelection?.model ?? null),
+    modelChanges: d.store.loadThreadData(id).messages.filter((message) => message.kind === 'context_handoff').map((message) => message.contextHandoff?.to.model ?? null),
     live: d.orch.getMessages(id).filter(visible).map((message) => `${message.role}:${message.content}`),
     runs: d.engine.listRuns(id).map((run) => ({ clientRequestId: run.clientRequestId, status: run.status, interruptedBy: run.outcome?.interruptedBy ?? null })),
     queue: waiting().length,

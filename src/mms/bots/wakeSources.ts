@@ -39,8 +39,9 @@ export interface WakeThreadDeps {
   run?(threadId: string, runId: string): { status: string; endedAt?: string | null; ended: boolean } | undefined
   /**
    * Whether the thread is still busy for thread `from`: a run live or queued, or anything it started or that waits to
-   * start its next turn (the rule a subagent's result waits on, `childBusy`), or a wake-up of its own still to come
-   * besides one waiting for `from` to be done (two threads waiting for each other to be done would wait for ever).
+   * start its next turn (the rule a subagent's result waits on, `childBusy`), or a pull request its agent watches, or a
+   * wake-up of its own still to come besides one waiting for `from` to be done (two threads waiting for each other to be
+   * done would wait for ever).
    */
   busy?(threadId: string, from: string): boolean
 }

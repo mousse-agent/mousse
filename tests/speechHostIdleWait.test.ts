@@ -52,7 +52,7 @@ describe('open speech host waits', () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-speech-idle-'))
     roots.push(root)
     process.env.MOUSSE_HOME = root
-    const main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, requireOwnership: false })
+    const main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root })
     const host = main.getInstallationHost()!
     const profile = host.manager.create({ displayName: 'Speech idle', slug: 'speech-idle' })
     const services = await host.getProfileServices(profile.id)

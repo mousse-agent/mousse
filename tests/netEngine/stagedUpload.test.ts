@@ -95,7 +95,7 @@ function pair(
       })
   new EngineHost(inbound, port as EngineHostPort)
   helloFirst(link.outbound)
-  const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const client = new EngineClient(link.outbound, {})
   const open = (bytes: Buffer) => {
     const reply = staging.openSend({ send: `snd_${'a'.repeat(32)}`, method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }] }, caller)
     if (!reply.ok) throw new Error(reply.error.code)

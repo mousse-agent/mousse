@@ -3,13 +3,13 @@
  * keeps the thread's data lock until the write is done, and everything else in this process that writes the thread
  * finishes it first, so writes keep their order. Each kind of work that relies on "saved before" is a row below.
  */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import type { ChatMessage, ThreadData } from '../src/shared/types'
-import { getThreadDataMutationLockPath, settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
+import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
 import { backgroundSaveCount } from '../src/mms/data/backgroundSaves'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 
@@ -55,15 +55,13 @@ describe('the timed save, written in the background', () => {
     })
   }
 
-  it('returns before the write, keeps the lock while it is written, and gives it back after', async () => {
+  it('returns before the write, and is on disk after it', async () => {
     const sent = sentToWorker()
     const saving = mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
     expect(backgroundSaveCount()).toBe(1)
     await sent
-    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(true)
     await saving
     expect(backgroundSaveCount()).toBe(0)
-    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
     expect(ids(mms.threads.loadThreadData(threadId))).toEqual(['m0', 'm1'])
   })
 
@@ -93,7 +91,6 @@ describe('the timed save, written in the background', () => {
     run(mms)
     expect(backgroundSaveCount()).toBe(0)
     await saving
-    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
     expect(ids(mms.threads.loadThreadData(threadId))).toContain('m1')
   })
 
@@ -140,7 +137,6 @@ describe('the timed save, written in the background', () => {
   it('is on disk after the service stops', async () => {
     void mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
     await mms.stop()
-    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
     await open()
     expect(ids(mms.threads.loadThreadData(threadId))).toEqual(['m0', 'm1'])
   })

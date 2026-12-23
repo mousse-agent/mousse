@@ -90,6 +90,20 @@ describe('ProfileDatabase', () => {
     expect(count(database)).toBe(0)
   })
 
+  it('undoes what went with a transaction elsewhere, the last first, only when it does not commit', () => {
+    const database = open()
+    const calls: string[] = []
+    database.transaction(() => database.onRollback(() => calls.push('committed')))
+    expect(() => database.transaction(() => {
+      database.onRollback(() => calls.push(`first:${database.inTransaction}`))
+      database.transaction(() => database.onRollback(() => calls.push('second')))
+      database.onRollback(() => { throw new Error('cannot') })
+      throw new Error('late')
+    })).toThrow('late')
+    expect(() => database.transaction(() => { throw new Error('another') })).toThrow('another')
+    expect(calls).toEqual(['second', 'first:false'])
+  })
+
   it('runs afterCommit callbacks only after commit and never on rollback', () => {
     const database = open()
     database.migrate(RUN_MIGRATIONS)
