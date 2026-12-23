@@ -132,7 +132,7 @@ import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { keepUnsentWords } from '../voice/unsentWords'
 import { mayAnswerCard } from '../../shared/spokenWords'
-import { isOutcomeUncertain, nextChanceOn, notArrivedLine, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend, unconfirmedLine } from '../lib/uncertainSend'
+import { isOutcomeUncertain, nextChanceOn, notArrivedLine, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend, unconfirmedLine, watchSendTaken } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
 import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
@@ -1569,6 +1569,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         setOptimisticQueueItems((current) => current.map((item) => (item.id === optimisticQueueId ? { ...item, unanswered } : item)))
       }
       let unansweredTimer: number | undefined
+      // The service has the message, which is well before it is saved: it stops looking pending.
+      const showTaken = () => {
+        window.clearTimeout(unansweredTimer)
+        if (targetThreadId && optimisticMessageId) pane.getState().markMessageTaken(targetThreadId, optimisticMessageId)
+        if (optimisticQueueId) setOptimisticQueueItems((current) => current.map((item) => item.id === optimisticQueueId ? { ...item, taken: true, unanswered: undefined } : item))
+      }
+      let stopWatchingTaken: (() => void) | undefined
       try {
         // Keep retry identities across navigation without retaining message/image bodies. The message is sent even if
         // its thread was left meanwhile: it is already shown there.
@@ -1603,6 +1610,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           throw new Error("Couldn't save the selected model. Try sending again.")
         }
         if (pane.getState().profileId !== profileId) return false
+        // Another computer answers a send as it accepts it; the service here answers when the turn ends.
+        if (targetThreadId && !node) stopWatchingTaken = watchSendTaken(pane, targetThreadId, sentId, showTaken)
         // A send that never reached the service (the window was reconnecting) stays shown and waits, then goes again
         // with the same id once the window reconnects. One that may have arrived is answered below as before.
         const result = await sendWhileReconnecting(() => targetThreadId
@@ -1638,6 +1647,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           if (result.queued && result.queueItem) takeOutThere(result.queueItem.threadId, result.queueItem.id, sentId).catch(() => undefined)
           return letGo === 'back' ? 'uncertain' : true
         }
+        showTaken()
         sendIds.current.settle(signature, requestId, 'answered')
         if (pane.getState().profileId !== profileId) return
         // A computer whose Mousse takes no Steer with a send took the message alone, then was asked to send it now: said
@@ -1781,6 +1791,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // The same message sent again meanwhile has its own entry under this id.
         if (sendsAwaitingQueue.current.get(requestId) === pendingQueue) sendsAwaitingQueue.current.delete(requestId)
         finishPrompt?.()
+        stopWatchingTaken?.()
         stopWatchingStart?.()
         stopWatchingAdmission?.()
       }
@@ -2467,6 +2478,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         return true
       }
       if (steered) {
+        // The reply has it, though its row is saved only once it is read.
+        if (steerThread) pane.getState().markMessageTaken(steerThread, optimisticId)
         if (firstPrompt) firstPrompt.taken = true
         releaseComposerUrls()
         return true

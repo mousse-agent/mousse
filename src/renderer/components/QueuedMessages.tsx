@@ -10,7 +10,7 @@ import { mousseToUIMessages } from '../chat/adapters/mousseToUI'
 import { UserMessage } from '../chat/components/agent-elements/user-message'
 import { isAgentItem, QueuedAgentMessages, queueByPerson, queueOrderWith } from './QueuedAgentMessages'
 import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
-import { canEditQueued, queuedContentWithText, queuedWords, splitQueuedContent, unansweredSendOf } from '../lib/queuedContent'
+import { canEditQueued, isOnItsWay, queuedContentWithText, queuedWords, splitQueuedContent, unansweredSendOf } from '../lib/queuedContent'
 import { formatBinding } from '../../shared/commands'
 import { useAppStore } from '../stores/appStore'
 import { formatMessageTime } from '../chat/components/agent-elements/utils/message-time'
@@ -449,7 +449,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         // After a Stop nothing drains the queue: the next turn the person starts lifts the hold, and it sends after that.
         const label = unanswered
           ? <span className="queued-message-state" title={`${unanswered.computer} hasn’t said whether it got this message. Mousse keeps asking.`}>No answer from {unanswered.computer} yet</span>
-          : optimistic ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
+          : isOnItsWay(item) ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
           : !last ? null : item.heldAfterStop
           ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>{HELD_AFTER_STOP_LABEL}</span>
           : hold
@@ -465,7 +465,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             data-queued-id={item.id}
             // Focusable, so the steer chord can send it now (from the item or one of its buttons).
             tabIndex={edit ? undefined : 0}
-            aria-label={edit ? undefined : unanswered ? `Queued message. No answer from ${unanswered.computer} yet.` : optimistic ? 'Sending queued message' : `Queued message. ${steerKey} sends it now.`}
+            aria-label={edit ? undefined : unanswered ? `Queued message. No answer from ${unanswered.computer} yet.` : isOnItsWay(item) ? 'Sending queued message' : `Queued message. ${steerKey} sends it now.`}
             onKeyDown={(event) => {
               if (edit || busy || fixed || !isSteerKey(event, platform)) return
               // The chord on an agent's row in here is not for the person's message below it.
