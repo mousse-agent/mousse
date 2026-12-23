@@ -179,6 +179,44 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     expect(prompts(w.adapter)).toEqual(['first', 'B', 'A'])
   })
 
+  /** 'new' is taken from an idle thread's queue behind A and B, which a Stop held; its turn waits in its setup until `answer`. */
+  const settingUp = async (w: ReturnType<typeof setup>) => {
+    const { first } = await queuedBehindTurn(w)
+    await stop(w, first)
+    let answer = () => {}
+    const drive = vi.spyOn(w.d.orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve('stopped') }))
+    w.d.orch.enqueueAndDrain(w.thread.id, 'new', 'remote')
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    return () => answer()
+  }
+
+  it.each(['at once', 'after a restart'])('a queued message stopped while its turn is set up waits, held, and Send now runs it %s', async (when) => {
+    const w = setup()
+    const answer = await settingUp(w)
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    answer()
+    await settle()
+    expect(saved(w.d, w.thread.id)).toEqual([['A', true], ['B', true], ['new', true]])
+    expect(prompts(w.adapter)).toEqual(['first'])
+
+    const { d, adapter } = when === 'at once' ? w : await restart(w.dir, w.d)
+    expect(saved(d, w.thread.id)).toEqual([['A', true], ['B', true], ['new', true]])
+    d.orch.promoteQueueItem(w.thread.id, d.engine.queue.list(w.thread.id)[2]!.id)
+    await idle(d, w.thread.id, 'the queue to drain')
+    expect(prompts(adapter).slice(-3)).toEqual(['new', 'A', 'B'])
+  })
+
+  it('a queued message whose run something else ended while its turn is set up stays ended', async () => {
+    const w = setup()
+    const answer = await settingUp(w)
+    const run = w.d.engine.listRuns(w.thread.id).find((entry) => entry.status === 'queued' && entry.clientRequestId?.startsWith('queue:'))!
+    w.d.engine.markTerminal(run.runId, 'cancelled')
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    answer()
+    await settle()
+    expect(saved(w.d, w.thread.id)).toEqual([['A', true], ['B', true]])
+  })
+
   it('a message stopped while its turn is set up does not run after a crash: it waits, uncertain, until the person resends it', async () => {
     const w = setup()
     const { first } = await queuedBehindTurn(w)

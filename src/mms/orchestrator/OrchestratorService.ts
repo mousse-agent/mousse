@@ -5444,20 +5444,22 @@ export class OrchestratorService extends EventEmitter {
    * raised. In a subagent everything queued goes; in the thread the Stop was aimed at only what
    * delivers a subagent's result (a steer that missed its turn, whose notice rows the Stop
    * acknowledged) and the entries of runs it cancelled; what a person queued there stays unless
-   * `clearQueue` (as a Stop always did).
+   * `clearQueue` (as a Stop always did). A message whose turn is still being set up counts as waiting.
    */
   private removeStoppedQueueEntries(result: StopResult, clearQueue: boolean, byAgent = false): void {
     const cancelled = new Set(result.cancelledRuns.map((run) => run.runId))
     for (const id of result.threads) {
       const isRoot = id === result.threadId
       const generation = currentStopGeneration(this.runEngine.store, id)
+      const session = this.loadedSession(id)
+      const settingUp = Boolean(session?.setupStop?.signal.aborted && !session.activeTurn)
       // What a Stop removes: entries of the runs it cancelled, notices that missed their turn, work started on
       // behalf of a parent before the Stop (a stale `stopGeneration`), and, below the thread it was aimed at,
       // run-less entries of work started on behalf of a parent. A message a person queued stays, at any level, unless asked to clear.
       // A message another thread's agent sent goes too when a person stops the thread, so a runaway exchange ends
       // with the Stop instead of starting its next queued turn; an agent's own Stop clears nothing of the kind.
       const removable = (item: QueuedMessage): boolean => {
-        if (item.state === 'claimed') return false
+        if (item.state === 'claimed' && !settingUp) return false
         if (!byAgent && item.origin?.kind === 'agent') return true
         if (item.runId && cancelled.has(item.runId)) return true
         if (item.inboxIds?.length) return true
@@ -17145,9 +17147,17 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A turn that ends before it started (a Stop, a delegation cancel, or the caller giving up while it waited to be
-   * set up): nothing of it runs, now or later. Its queue item goes, as a Stop's cancelled runs' entries do.
+   * set up). What a Stop holds waits for the person, so a message its turn had taken from the queue goes back there,
+   * held, with its run still queued. Anything else ends with its run and never runs: a send that has no place in the
+   * queue, a message the Stop removed from it, an internal one, and one whose run has ended already.
    */
   private endTurnBeforeStart(session: ThreadSession, runId: string | undefined, queueItemId: string | undefined, claimOwnerToken: string | undefined): OrchestratorResponse {
+    const status = runId ? this.runEngine.getRun(runId)?.status : undefined
+    const item = queueItemId ? session.queue.find((entry) => entry.id === queueItemId) : undefined
+    if (item && !item.internal && session.setupStop?.signal.aborted && !(status && TERMINAL_RUN_STATUSES.has(status))) {
+      const held = this.releaseSessionClaim(session, item.id, claimOwnerToken, true)
+      if (held) return { message: '', actions: [], queued: true, queueItem: held }
+    }
     session.setupStop?.abort()
     if (runId) this.markRun(runId, (engine, id) => {
       const current = engine.getRun(id)
@@ -19569,7 +19579,9 @@ export class OrchestratorService extends EventEmitter {
   private releaseSessionClaim(
     session: ThreadSession,
     itemId: string,
-    ownerToken?: string
+    ownerToken?: string,
+    /** A Stop ended its turn: it waits for the person. */
+    held = false
   ): QueuedMessage | null {
     // A claim given back starts no turn now: a hand-off armed for it goes.
     this.turnHandoffs.delete(session.threadId)
@@ -19577,7 +19589,7 @@ export class OrchestratorService extends EventEmitter {
     if (queue && session.threadId !== '__unbound__') {
       try {
         const token = ownerToken ?? queue.ownership(itemId)?.dispatchToken ?? undefined
-        const released = token !== undefined && queue.requeue(itemId, token)
+        const released = token !== undefined && (held ? queue.hold(itemId, token) : queue.requeue(itemId, token))
         session.queue = queue.list(session.threadId)
         this.emitQueueUpdated(session.threadId, session.queue)
         return released ? session.queue.find((item) => item.id === itemId) ?? null : null
