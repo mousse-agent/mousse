@@ -170,9 +170,12 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
   it('Stop ends the message at once, with no failure to retry', async () => {
     const w = world(worktree)
     folderAccess.reset({ keyOf: (path) => path.startsWith(join(home, 'disk')) ? 'disk' : '/', probe: () => new Promise(() => undefined), stuckAfterMs: 50 })
-    await w.send('first')
+    // Sent as the window in view does, which waits for the turn's answer.
+    const sent = w.call('orchestrator.send', { threadId: w.thread.id, content: 'first', clientRequestId: 'watched' }).then(() => undefined, (error: unknown) => error)
+    await waitFor(() => w.runs().length === 1, 'the message')
     const at = Date.now()
     await w.call('orchestrator.abort', { threadId: w.thread.id })
+    expect(await sent).toMatchObject({ code: 'thread_stopped' })
     await waitFor(() => w.runs()[0] === 'cancelled', 'the Stop')
     expect(Date.now() - at).toBeLessThan(1_000)
     expect(w.failure()).toBeUndefined()

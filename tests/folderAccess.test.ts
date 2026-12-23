@@ -77,7 +77,7 @@ describe('FolderAccessGate', () => {
     expect(await settledSoon(turn)).toBe(false)
     answer.resolve()
     await turn
-    await gate.ready(['/Volumes/Usb/third'], { whenNotAnswering: 'fail' })
+    await gate.ready(['/Volumes/Usb/third'])
     expect(probe).toHaveBeenCalledTimes(1)
   })
 
@@ -164,7 +164,7 @@ describe('a turn or a fork starting on a volume that is not answering', () => {
     await gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'start' })
   })
 
-  it('reads the folder again though its volume answered a moment ago', async () => {
+  it.each(['start', 'fail'] as const)('reads the folder again though its volume answered a moment ago (%s)', async (whenNotAnswering) => {
     const probe = vi.fn(async () => undefined)
     let now = 1_000
     const gate = fakeGate({ probe, now: () => now })
@@ -172,7 +172,7 @@ describe('a turn or a fork starting on a volume that is not answering', () => {
     now += 1_000
     await gate.ready(['/Volumes/Usb/app'])
     expect(probe).toHaveBeenCalledTimes(1)
-    await gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'start' })
+    await gate.ready(['/Volumes/Usb/app'], { whenNotAnswering })
     expect(probe).toHaveBeenCalledTimes(2)
   })
 })
@@ -212,6 +212,21 @@ describe.skipIf(process.platform === 'win32')('tries on a folder that never answ
     expect(pipes).toHaveLength(1)
     writeFileSync(join(base, 'other.txt'), 'read')
     await expect(readFile(join(base, 'other.txt'), 'utf8')).resolves.toBe('read')
+  })
+
+  it('nothing trusts an answer from before the volume stopped, nor reads there itself', async () => {
+    let stopped = false
+    const gate = fakeGate({ probe: async () => { if (stopped) await hang() }, stuckAfterMs: 5, startWaitMs: 20 })
+    await gate.ready(['/Volumes/Usb/app'])
+    stopped = true
+    // Only an answer from the request's own millisecond on counts.
+    await new Promise((r) => setTimeout(r, 2))
+    // What a window asks at once: each would go on to read there itself.
+    const asked = await Promise.allSettled([1, 2, 3, 4, 5, 6].map(() => gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'fail' }).then(hang)))
+    expect(asked.map((one) => one.status)).toEqual(Array(6).fill('rejected'))
+    expect(await settledSoon(gate.ready(['/Volumes/Usb/app']))).toBe(false)
+    for (let look = 0; look < 6; look += 1) await expect(gate.read(`/Volumes/Usb/app${look}`, hang)).rejects.toBeInstanceOf(FolderNotAnsweringError)
+    expect(pipes).toHaveLength(1)
   })
 })
 

@@ -197,14 +197,16 @@ export interface WaitOptions {
   signal?: AbortSignal
   /**
    * What to do once a volume is not answering. `'wait'` (the default) waits until it answers: for work inside a turn or
-   * request that checked the folder first. `'fail'` throws {@link FolderNotAnsweringError} at once, so a request does
-   * not pile up behind it. `'start'` is that first check of a turn or fork: it reads the volume again even when it
-   * answered lately, and throws once the volume's call has run for {@link START_WAIT_MS}.
+   * request that checked the folder first; an answer within {@link RECHECK_MS} is enough. The other two read the volume
+   * again however lately it answered, one read for all that ask together: what they go on to read there would each hold a
+   * background thread for good, and a window asks several things at once. `'fail'` throws
+   * {@link FolderNotAnsweringError} once the volume is stuck, so a request does not pile up behind it. `'start'`, the
+   * first check of a turn or fork, throws once the volume's call has run for {@link START_WAIT_MS}.
    */
   whenNotAnswering?: 'wait' | 'fail' | 'start'
 }
 
-/** `since`: only an answer from then on counts (`'start'`); otherwise one within {@link RECHECK_MS}. */
+/** `since`: only an answer from then on counts; without it (`'wait'`), one within {@link RECHECK_MS}. */
 interface Context { signal: AbortSignal; mode: 'wait' | 'fail' | 'start'; since?: number }
 
 /** The call a volume is running. Once it is stuck, nobody waits on it and it settles in the background. */
@@ -253,7 +255,7 @@ export class FolderAccessGate {
     const signal = options.signal ? AbortSignal.any([options.signal, finished.signal]) : finished.signal
     try {
       const mode = options.whenNotAnswering ?? 'wait'
-      const ctx: Context = { signal, mode, ...(mode === 'start' ? { since: this.deps.now() } : {}) }
+      const ctx: Context = { signal, mode, ...(mode === 'wait' ? {} : { since: this.deps.now() }) }
       await Promise.all(folders.map((folder) => this.folder(folder, ctx).catch((error: unknown) => {
         // Named by the folder the caller asked for, not by the volume it is on.
         throw error instanceof FolderNotAnsweringError ? new FolderNotAnsweringError(error.volume, folder) : error
@@ -261,6 +263,14 @@ export class FolderAccessGate {
     } finally {
       finished.abort(new DOMException('Finished', 'AbortError'))
     }
+  }
+
+  /**
+   * One read of `path` as its volume's call, so that however many are asked for, a volume that does not answer holds one
+   * background thread. Rejects with {@link FolderNotAnsweringError} once it is stuck.
+   */
+  async read<T>(path: string, op: () => Promise<T>): Promise<T> {
+    return await this.call(this.deps.keyOf(path), op, { signal: new AbortController().signal, mode: 'fail' }) as T
   }
 
   /** For tests: replace what the checks call and forget everything checked so far. */
@@ -397,7 +407,11 @@ export class FolderAccessGate {
       }
     }
     volume.busy = busy
-    const timer = setTimeout(() => busy.markStuck(), this.deps.stuckAfterMs)
+    const timer = setTimeout(() => {
+      // What it answered before no longer counts: work that trusted it would hang a background thread of its own.
+      volume.answeredAt = undefined
+      busy.markStuck()
+    }, this.deps.stuckAfterMs)
     timer.unref?.()
     // First handler on `settled`: the volume is free before any caller queued behind this call looks again.
     void busy.settled.then(() => {

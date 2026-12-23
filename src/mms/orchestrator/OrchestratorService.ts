@@ -12509,12 +12509,13 @@ export class OrchestratorService extends EventEmitter {
         try {
           const file = join(threadDir, SETUP_RETRY_FILE)
           const before = this.keepsMessageForRetry(threadId, threadDir) ? JSON.parse(readFileSync(file, 'utf8')) as Pick<OrchestratorSendRequest, 'content' | 'images'> : undefined
-          const images = [...(before?.images ?? []), ...(request.images ?? [])]
+          // The window gives a refused message back to the composer: the same one sent from there again is kept once.
+          const images = before?.content === request.content ? request.images ?? [] : [...(before?.images ?? []), ...(request.images ?? [])]
           writeSetupRetry(file, {
             schemaVersion: 1,
             at,
             ...(options.runId ? { runId: options.runId } : {}),
-            content: before?.content ? `${before.content}\n\n${request.content}` : request.content,
+            content: !before?.content || before.content === request.content ? request.content : `${before.content}\n\n${request.content}`,
             ...(request.mode ? { mode: request.mode } : {}),
             ...(images.length ? { images } : {})
           })
@@ -17773,7 +17774,12 @@ export class OrchestratorService extends EventEmitter {
         const shutdown = this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)
         if (waited === 'aborted' && shutdown && !(run && TERMINAL_RUN_STATUSES.has(run.status))) return requeueUnstarted()
         // A Stop, a delegation cancel, or the caller giving up (a phone send that disconnected, a time limit).
-        return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
+        try {
+          return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
+        } catch (error) {
+          // Whoever waits for the message's answer is told of the Stop, not that a cancelled run cannot start.
+          throw waited === 'stopped' ? new DomainRpcError('thread_stopped', 'The thread was stopped before this message started.', { threadId: session.threadId }) : error
+        }
       }
     }
 
