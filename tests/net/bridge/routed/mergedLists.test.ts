@@ -681,6 +681,16 @@ describe('threads A started, read on another computer C', () => {
     expect(row('below')?.lineage?.parentThreadId).toBe(h.q('bot-hidden'))
   })
 
+  it('carries why a thread\'s message did not start to C, until a message starts', async () => {
+    const setupFailure = { reason: "The folder /disk/app isn't answering.", at: iso(1), retryable: true }
+    const h = harness()
+    await h.feed(listsOfA([thread('failed', { setupFailure })]))
+    const row = () => h.lists.threads().find((entry) => entry.id === h.q('failed'))
+    expect(row()!.setupFailure).toEqual(setupFailure)
+    await h.feed(listsOfA([thread('failed')]))
+    expect(row()).not.toHaveProperty('setupFailure')
+  })
+
   it('carries a thread\'s goal to C, and leaves out one in a state C does not know', async () => {
     const goal = newGoal('Ship it', 20, iso(1), 'epoch-1')
     const h = harness()

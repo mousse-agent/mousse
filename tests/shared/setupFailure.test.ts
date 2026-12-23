@@ -3,6 +3,7 @@
  * says so in plain words, keeps the folder Git named, and builds the command that trusts that folder.
  */
 import { describe, expect, it } from 'vitest'
+import { folderNotAnsweringText } from '../../src/mms/files/folderAccess'
 import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../src/shared/setupFailure'
 
 // What `git worktree add` prints for such a folder, as the error Mousse records.
@@ -17,6 +18,17 @@ const gitSaid = [
   '',
   '\tgit config --global --add safe.directory C:/Users/me/Documents/Projects/repo'
 ].join('\n')
+
+describe('a folder whose disk does not answer', () => {
+  it('names the computer and the folder, and what may hold it there', () => {
+    const mac = folderNotAnsweringText('/Volumes/Work disk/app', 'Studio Mac', 'darwin')
+    expect(mac).toBe("The folder /Volumes/Work disk/app on Studio Mac isn't answering. macOS may be waiting for someone to answer a permission window on that computer's screen: answer it, then try again.")
+    const other = folderNotAnsweringText('/mnt/usb/app', 'Workstation', 'linux')
+    expect(other).toBe("The folder /mnt/usb/app on Workstation isn't answering. Check that its disk is connected and awake, then try again.")
+    // The thread's notice says it as it is, not as a worktree that could not be made.
+    expect([mac, other].map(setupFailureReason)).toEqual([mac, other])
+  })
+})
 
 describe('a folder Git refuses because another account owns it', () => {
   // Each shell expands something in a folder name: PowerShell and sh `$` and backticks, cmd `%VAR%`, sh `!` in some

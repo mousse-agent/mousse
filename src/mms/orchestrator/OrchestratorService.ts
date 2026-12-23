@@ -346,7 +346,7 @@ import type { LineEditStatsStore } from '../stats/LineEditStatsStore'
 import type { ProjectManager } from '../data/ProjectManager'
 import type { SessionSnapshot, ThreadDataStore } from '../data/ThreadDataStore'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
-import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
+import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
 import { takeTrimNote } from '../worktree/dependencyTrim'
 import { resolveProjectWorkingDirectory } from '../data/projectWorkingDirectory'
@@ -4005,6 +4005,7 @@ export class OrchestratorService extends EventEmitter {
       createThread: (creation) =>
         creation.kind === 'delegation' ? this.createChildThread(creation.request) : this.createForkThread(creation),
       deleteThread: (threadId) => this.discardCreatedThread(threadId),
+      waitForForkFolder: (sourceThreadId) => this.waitForForkFolder(sourceThreadId),
       pinForkCheckpoint: (threadId, sourceThreadId, sourceRunId) => this.pinForkCheckpoint(threadId, sourceThreadId, sourceRunId),
       publishFork: (threadId) => this.threadStore?.publishPendingFork(threadId),
       discardFork: (threadId) => this.discardPendingFork(threadId),
@@ -5185,10 +5186,10 @@ export class OrchestratorService extends EventEmitter {
    * Waits until the volumes of the folders a thread's request or turn works in answer (see `folderAccess`),
    * without blocking the daemon while macOS asks for permission. A Stop of the thread ends the wait
    * (`'stopped'`), and so do `signal` and the orchestrator's shutdown (`'aborted'`). Without folders it
-   * waits for the thread's project folder. With `whenNotAnswering: 'fail'` it throws `FolderNotAnsweringError`
-   * once a volume stops answering.
+   * waits for the thread's project folder. A volume that does not answer throws `FolderNotAnsweringError`: at once with
+   * `whenNotAnswering: 'fail'`, else after the time a start of work gives it (`START_WAIT_MS`).
    */
-  async waitForThreadFolders(threadId: string | undefined, folders?: Array<string | null | undefined>, signal?: AbortSignal, options: Pick<WaitOptions, 'whenNotAnswering'> = {}): Promise<'ready' | 'stopped' | 'aborted'> {
+  async waitForThreadFolders(threadId: string | undefined, folders?: Array<string | null | undefined>, signal?: AbortSignal, options: { whenNotAnswering: 'fail' | 'start' } = { whenNotAnswering: 'start' }): Promise<'ready' | 'stopped' | 'aborted'> {
     const paths = folders ?? [threadId ? this.threadProjectPath(threadId) : undefined]
     return await this.waitForThread(threadId, signal, (waitSignal) => waitForFolderAccess(paths, { ...options, signal: waitSignal }))
   }
@@ -10758,6 +10759,19 @@ export class OrchestratorService extends EventEmitter {
     return undefined
   }
 
+  /**
+   * Before a fork takes its source thread's lock: the folder its checkpoint is read from answers, or it says so
+   * (`FolderNotAnsweringError`). Under the lock, a folder that never answers would hold every later message of the thread.
+   */
+  private async waitForForkFolder(sourceThreadId: string): Promise<void> {
+    // A thread in the project folder has no checkpoint: its fork reads no folder (`pinForkCheckpoint`).
+    if (this.placementOf(sourceThreadId) === 'project-folder') return
+    const sourceDir = this.resolveThreadDir(sourceThreadId)
+    const workspace = sourceDir ? new ThreadWorkspaceManager(sourceDir).load() : undefined
+    if (workspace?.lifecycle !== 'ready') return
+    await waitForFolderAccess([workspace.worktreePath, workspace.integrationTarget?.checkoutPath], { whenNotAnswering: 'start', signal: this.lifecycle.signal })
+  }
+
   private async pinForkCheckpoint(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean> {
     if (this.placementOf(sourceThreadId) === 'project-folder') return false
     const pending = this.threadStore?.lifecycleStore.get(threadId)
@@ -12354,6 +12368,8 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       if (error instanceof RunStoreError && error.code === 'stale_write') this.staleRuns.add(runId)
       const status = engine.getRun(runId)?.status ?? 'missing'
+      // Whoever waits for the message's answer is told of the Stop, in words for a person.
+      if (status === 'cancelled') throw new DomainRpcError('thread_stopped', 'The thread was stopped before this message started.', { runId })
       throw new Error(`Run ${runId} cannot start (${status}): ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -12494,36 +12510,44 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Setting up the thread's worktree failed before its agent ran: the thread says why in its chat and sidebar row
-   * (`Thread.setupFailure`), and keeps the message (`SETUP_RETRY_FILE`) so Retry sends it again, once. Best effort: a
-   * failure to record it never hides the setup's own error.
+   * (`Thread.setupFailure`), and keeps the message (`SETUP_RETRY_FILE`) so Retry sends it again, once. A message kept
+   * from before it goes with it: neither is in the chat, so replacing it would lose it. Best effort: a failure to record
+   * it never hides the setup's own error. True when the message was kept.
    */
-  private recordSetupFailure(threadId: string, threadDir: string, request: OrchestratorSendRequest, error: unknown, options: { runId?: string; retryable: boolean }): void {
+  private recordSetupFailure(threadId: string, threadDir: string, request: OrchestratorSendRequest, error: unknown, options: { runId?: string; retryable: boolean }): boolean {
     try {
       const message = error instanceof Error ? error.message : String(error)
       const at = new Date().toISOString()
       let retryable = options.retryable
       if (retryable) {
         try {
-          writeSetupRetry(join(threadDir, SETUP_RETRY_FILE), {
+          const file = join(threadDir, SETUP_RETRY_FILE)
+          const before = this.keepsMessageForRetry(threadId, threadDir) ? JSON.parse(readFileSync(file, 'utf8')) as Pick<OrchestratorSendRequest, 'content' | 'images'> : undefined
+          // The window gives a refused message back to the composer: the same one sent from there again is kept once.
+          const images = before?.content === request.content ? request.images ?? [] : [...(before?.images ?? []), ...(request.images ?? [])]
+          writeSetupRetry(file, {
             schemaVersion: 1,
             at,
             ...(options.runId ? { runId: options.runId } : {}),
-            content: request.content,
+            content: !before?.content || before.content === request.content ? request.content : `${before.content}\n\n${request.content}`,
             ...(request.mode ? { mode: request.mode } : {}),
-            ...(request.images?.length ? { images: request.images } : {})
+            ...(images.length ? { images } : {})
           })
         } catch {
           retryable = false
         }
       }
+      const reason = setupFailureReason(message)
       const detail = setupFailureDetail(message)
-      const failure: ThreadSetupFailure = { reason: setupFailureReason(message), ...(detail ? { detail } : {}), at, ...(options.runId ? { runId: options.runId } : {}), retryable }
+      const failure: ThreadSetupFailure = { reason, ...(detail && detail !== reason ? { detail } : {}), at, ...(options.runId ? { runId: options.runId } : {}), retryable }
       // A failure with nothing to retry (a scheduled run's) never hides a person's message still kept for Retry.
       if (retryable || !this.keepsMessageForRetry(threadId, threadDir)) this.threadStore?.setThreadSetupFailure(threadId, failure)
       this.setTurnPhase(threadId, 'failed', { error: failure.reason })
       this.noteSetupOutcome(threadId, options.runId, false, failure)
+      return retryable
     } catch (recordError) {
       console.warn("a thread's setup failure could not be recorded", { threadId, error: recordError instanceof Error ? recordError.message : String(recordError) })
+      return false
     }
   }
 
@@ -17611,6 +17635,8 @@ export class OrchestratorService extends EventEmitter {
     const directory = this.resolveThreadDir(writer.threadId)
     if (!directory) return
     try {
+      // The turn's own check of the folder comes after this one (`executeTurnBody`): a folder that does not answer is said there.
+      if (await this.waitForThreadFolders(writer.threadId, [writer.path]) !== 'ready') return
       const { sha } = await takeSnapshotAsync(writer.path, { reason: `subagent task ${at}`, threadId: writer.threadId, operationId: runId })
       const file = join(directory, SHARED_FOLDER_SNAPSHOTS_FILE)
       const rows = readSharedFolderSnapshots(file)
@@ -17676,6 +17702,18 @@ export class OrchestratorService extends EventEmitter {
     this.noteQueueWait(session)
     const turnId = opts?.runId ?? uuidv4()
     const setupStep = (step: TurnSetupStep): void => { this.beginSetupStep(session.threadId, turnId, step) }
+    const request = normalizeSendRequest(input)
+    const recordSetupFailure = (threadDir: string, error: unknown): void => {
+      // What the queue carries besides a message (a notice, a continuation) goes back there, to go with a later turn.
+      const staysQueued = Boolean(queueItemId) && (!displayUserMessage || Boolean(opts?.fromInbox || opts?.settleNotice?.length || opts?.backgroundNotice?.length))
+      const kept = this.recordSetupFailure(session.threadId, threadDir, request, error, {
+        runId: opts?.runId,
+        // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
+        retryable: !staysQueued && !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId)
+      })
+      // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed.
+      if (kept && queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
+    }
     // A turn that cannot start now runs later, in its place: a claimed item goes back where it was
     // (never a replacement at the tail); anything else is queued with its run.
     const requeueUnstarted = (behindLease = false): OrchestratorResponse => {
@@ -17737,11 +17775,24 @@ export class OrchestratorService extends EventEmitter {
     if (session.threadId !== '__unbound__') {
       // A folder changed in Settings is the one waited for, not the one this session was loaded with.
       this.refreshPrimaryCheckout(session)
-      let waited = await this.waitForThreadFolders(
-        session.threadId,
-        [session.sharedWorkspace?.path, session.primaryCheckout?.path, this.threadProjectPath(session.threadId)],
-        opts?.externalSignal
-      )
+      setupStep('folder')
+      let waited: 'ready' | 'stopped' | 'aborted'
+      try {
+        waited = await this.waitForThreadFolders(
+          session.threadId,
+          [session.sharedWorkspace?.path, session.primaryCheckout?.path, this.threadProjectPath(session.threadId)],
+          opts?.externalSignal
+        )
+      } catch (error) {
+        // The folder does not answer: the turn fails saying so and keeps its message, before anything is locked or changed.
+        const run = opts?.runId ? this.runEngine.getRun(opts.runId) : undefined
+        if (run && TERMINAL_RUN_STATUSES.has(run.status)) return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
+        const threadDir = this.resolveThreadDir(session.threadId)
+        if (threadDir) recordSetupFailure(threadDir, error)
+        throw error
+      }
+      // A folder that answered at once shows no step of its own.
+      if (this.setupSteps.get(session.threadId)?.timer) this.endSetupStep(session.threadId)
       if (waited === 'ready' && !session.sharedWorkspace && !session.primaryCheckout) waited = await this.waitForThreadDrive(session.threadId, opts?.externalSignal)
       if (waited !== 'ready') {
         const run = opts?.runId ? this.runEngine.getRun(opts.runId) : undefined
@@ -17860,7 +17911,6 @@ export class OrchestratorService extends EventEmitter {
     // From the workspace check to the start check, the turn's callers share one read of its folder; recovery, which may
     // move HEAD, is over.
     openRepositoryFacts()
-    const request = normalizeSendRequest(input)
     // The folder a turn is recorded in when it has no worktree: a project without Git, or a thread with no project.
     let snapshotFolder: SnapshotFolder | undefined
     let firstBranchNameFrom: string | undefined
@@ -17881,11 +17931,10 @@ export class OrchestratorService extends EventEmitter {
       // so a tool that needs an owned workspace refuses instead of provisioning one.
       const checkoutDir = this.resolveThreadDir(session.threadId)
       // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
-      // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
       try {
         await assertProjectFolderPresent(session.primaryCheckout.path)
       } catch (error) {
-        if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, checkoutDir, request, error, { runId: opts?.runId, retryable: !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
+        if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(checkoutDir, error)
         throw error
       }
       // A scheduled run that got past the check leaves a person's message kept for Retry alone.
@@ -17925,8 +17974,7 @@ export class OrchestratorService extends EventEmitter {
               .resolve(request.mode, 'main', setupSignal, session.executionLease ?? undefined, acceptedNameFrom, setupStep)
           } catch (error) {
             // Never a silent blank thread: the chat, the sidebar row and whoever sent it are told why (`Thread.setupFailure`).
-            // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
-            if (!setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, threadDir, request, error, { runId: opts?.runId, retryable: !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
+            if (!setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
             throw error
           }
           session.projectCwd = session.workspace.projectPath
@@ -20793,7 +20841,7 @@ export class OrchestratorService extends EventEmitter {
       this.clearUnretryableSetupFailure(threadId)
     } catch (error) {
       // The thread shows why; the job's next run is its retry, so it keeps no copy.
-      const threadDir = error instanceof ProjectFolderMissingError ? this.resolveThreadDir(threadId) : undefined
+      const threadDir = error instanceof ProjectFolderMissingError || error instanceof FolderNotAnsweringError ? this.resolveThreadDir(threadId) : undefined
       if (threadDir) this.recordSetupFailure(threadId, threadDir, { content: prompt }, error, { retryable: false })
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, transcriptWritten: true }
     }
