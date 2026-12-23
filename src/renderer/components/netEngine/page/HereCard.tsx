@@ -158,7 +158,7 @@ function HomePage({
       <Line big label={<Fade text={`${name} can use it`} />} title={cannotLet ? (other?.blocked ?? `${name} needs to be connected first.`) : `${name} can use ${here}`}>
         <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
       </Line>
-      {on && view.engine?.inUnused && <p className="dp-muted">{`“You can use it” is off on ${name}, so it doesn’t use ${here} now.`}</p>}
+      {on && view.engine?.inUnused && <p className="dp-muted">{`${name} doesn’t use ${here} now.`}</p>}
       {on && policy ? (
         <>
           {onWorksOnThreads && (

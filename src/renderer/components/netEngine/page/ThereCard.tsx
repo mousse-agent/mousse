@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
 import { useBotsStore } from '../../../stores/botsStore'
-import { Switch } from '../../settings/SettingsRow'
 import { accessThereWords } from './accessWords'
 import type { DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
@@ -13,8 +12,8 @@ import { Faces, Fade, IconButton, Line, Popup, Side, SideName, TextButton } from
 import { RemoveBox } from './RemoveCard'
 import { offThere, useAccessThere } from './useAccessThere'
 
-/** The line under "You can use it" while that is off: what turning it on does, or why it can't be turned on now. */
-export function notUsedLine(view: DeviceView): string {
+/** Why this computer has no access to a device it could use, or what asking for some does. */
+export function noAccessLine(view: DeviceView): string {
   const { name, outside, fromAccount } = view
   const other = view.engine?.other
   if (outside === 'asking') return fromAccount ? `Connecting. Someone may have to say yes on ${name}.` : `Someone has to say yes on ${name}.`
@@ -22,7 +21,6 @@ export function notUsedLine(view: DeviceView): string {
   if (other.blocked) return `${name} isn’t connected right now.`
   if (other.asked === 'away') return `Couldn’t reach ${name}. Open Mousse on it and try again.`
   if (other.asked === 'expired') return `No one said yes on ${name}.`
-  if (outside === 'stopped') return 'You stopped using it.'
   if (outside === 'refused') return fromAccount ? `${name} doesn’t let this computer in right now.` : `${name} said no.`
   return fromAccount ? `Someone may have to say yes on ${name}.` : `${name} is asked first.`
 }
@@ -127,59 +125,59 @@ export function ThereCard({
   )
 }
 
-/** What this computer can do on another one: whether it uses it at all, and what that one allows. */
+/** What this computer may do on another one, which that one decides: asked for here, and given there. */
 function Uses({ view }: { view: DeviceView }) {
   const page = usePage()
   const { name, node, outside } = view
   const there = useAccessThere(outside === 'on' && view.online ? node : undefined, view.online, `${view.engine?.accessSaid} ${view.engine?.listsError}`)
   const words = accessThereWords(there)
-  const off = offThere(there)
   const bots = useBotsStore(useShallow((state) => state.bots.filter((bot) => bot.lives?.node === node)))
-  const flip = (next: boolean) => {
-    if (next) return void page.act('netEngine.access.ask', { node })
-    // This was the only direction: there is nothing left to keep, so it is a Remove.
-    if (view.inside === 'never') return page.remove(node)
-    void page.change(`You stopped using ${name}`, { method: 'netEngine.remove', params: { node, direction: 'out' } })
-  }
   const other = view.engine?.other
+  if (outside === 'on' && offThere(there))
+    return (
+      <div className="dp-uses">
+        <Line big label="No access" />
+        <p className="dp-muted">{name} turned it off. It can be turned on there.</p>
+      </div>
+    )
+  if (outside === 'on')
+    return (
+      <div className="dp-uses">
+        {words && (
+          <>
+            <Line label="Access" title={`${name} decides this`}>
+              <b>
+                <Fade text={words} />
+              </b>
+            </Line>
+            <Line label="Bots" title={`${name} decides which of its bots you can use`}>
+              {bots.length ? <Faces of="there" bots={bots} /> : <b>None</b>}
+            </Line>
+          </>
+        )}
+        {view.legacy && <p className="dp-muted">{view.removable ? 'Remove it to stop using it.' : 'Remove it on the computer that paired it to stop using it.'}</p>}
+      </div>
+    )
   return (
     <div className="dp-uses">
-      <Line big label="You can use it" title={off ? `Turned off on ${name}` : undefined}>
+      <Line big label={<Fade text={outside === 'asking' ? 'Asking…' : 'No access'} />}>
         {outside === 'asking' ? (
-          <span className="dp-value">
-            <span className="dp-muted">Asking…</span>
-            <TextButton title="Takes the request back" disabled={page.busy} onClick={() => void page.act('netEngine.access.cancel', { node })}>
-              Cancel
-            </TextButton>
-          </span>
+          <TextButton title="Takes the request back" disabled={page.busy} onClick={() => void page.act('netEngine.access.cancel', { node })}>
+            Cancel
+          </TextButton>
         ) : (
-          <Switch
-            checked={outside === 'on' && !off}
-            label={`You can use ${name}`}
-            disabled={page.busy || off || !!view.legacy || (outside !== 'on' && (other?.offer !== 'ask' || !!other.blocked))}
-            onChange={flip}
-          />
+          <button
+            type="button"
+            className="settings-btn"
+            aria-label={`Ask ${name} for access`}
+            disabled={page.busy || other?.offer !== 'ask' || !!other.blocked}
+            onClick={() => void page.act('netEngine.access.ask', { node })}
+          >
+            Ask
+          </button>
         )}
       </Line>
-      {off ? (
-        <p className="dp-muted">{name} turned this off. It can be turned on there.</p>
-      ) : outside === 'on' ? (
-        <>
-          {words && (
-            <>
-              <Line label="Access" title={`${name} decides this`}>
-                <b>{words}</b>
-              </Line>
-              <Line label="Bots" title={`${name} decides which of its bots you can use`}>
-                {bots.length ? <Faces of="there" bots={bots} /> : <b>None</b>}
-              </Line>
-            </>
-          )}
-          {view.legacy && <p className="dp-muted">{view.removable ? 'Remove it to stop using it.' : 'Remove it on the computer that paired it to stop using it.'}</p>}
-        </>
-      ) : (
-        <p className="dp-muted">{notUsedLine(view)}</p>
-      )}
+      <p className="dp-muted">{noAccessLine(view)}</p>
     </div>
   )
 }

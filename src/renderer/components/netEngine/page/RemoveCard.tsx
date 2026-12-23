@@ -12,7 +12,7 @@ const list = (names: readonly string[]): string =>
 /**
  * The page's one Remove: "I don't want this device any more". It ends the link here and on the device; where other
  * computers of this owner have the device too, one tick takes it off them as well. A device of the Mousse ID is
- * unlinked from that on the website. Stopping only one direction is what the two switches are for.
+ * unlinked from that on the website.
  */
 export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => void }) {
   const page = usePage()

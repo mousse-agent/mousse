@@ -19,11 +19,13 @@ import { wayFix, wayReason } from '../ways'
 import { ThisComputerHead } from './HereCard'
 import { DeviceIcon, MousseMark, WayIcon } from './marks'
 import { usePage } from './pageApi'
+import type { DeviceView } from './deviceView'
+import { Duo } from './PairView'
 import { inWayName, WAY_NAME } from './pairWays'
-import { CardHead, Dot, IconButton, TextButton } from './parts'
+import { CardHead, Dot, Fade, IconButton, Side, TextButton } from './parts'
 import { readTyped } from './typedAddress'
 import { useDirectJoin } from './useDirectJoin'
-import { copiedInvite, useShownInvite } from './useShownInvite'
+import { copiedInvite, useAddPageOpen, useShownInvite } from './useShownInvite'
 import { useWaysIn } from './useWaysIn'
 
 type Kind = 'phone' | 'computer'
@@ -53,6 +55,8 @@ export function AddDevice({
   first,
   initialLink,
   initialWay,
+  mine,
+  onOpen,
   signIn,
   onBack
 }: {
@@ -63,6 +67,9 @@ export function AddDevice({
   initialLink?: string
   /** How the new device should connect, picked on Settings → This computer. */
   initialWay?: NetEngineWay
+  /** The devices the Mousse ID brought, which need no adding. */
+  mine: readonly DeviceView[]
+  onOpen: (node: string) => void
   /** The Mousse ID card, for someone who isn't signed in. */
   signIn?: ReactNode
   onBack: () => void
@@ -75,6 +82,7 @@ export function AddDevice({
   const [more, setMore] = useState(false)
   const [there, setThere] = useState<There>({ step: 'form' })
   const [text, setText] = useState('')
+  useAddPageOpen(() => new Set(status.approvals.map((approval) => ('invitation' in approval ? approval.invitation : undefined))))
   const take = useInviteKeeper(status.invites)
   const ways = useWaysIn(ready, status)
   const usable = (ways.list ?? []).filter((item) => item.state === 'ready').map((item) => item.way)
@@ -106,6 +114,7 @@ export function AddDevice({
     join.clear()
   }
   const phone = kind === 'phone'
+  const already = mine.filter((view) => view.phone === phone)
   // What is typed on the right takes over: this computer's own code only matters while nothing is.
   const busyThere = !!text.trim() || there.step !== 'form' || !!join.running
   const rest = usable.filter((item) => item !== way)
@@ -131,91 +140,101 @@ export function AddDevice({
         />
       </div>
       {plusLinked(status.plus) ? (
-        <p className="dp-banner dp-by-id">
+        <div className="dp-banner dp-by-id">
           <MousseMark size={18} />
           <span>
             <b>Sign in on {phone ? 'your phone' : 'it'} with your Mousse ID</b>
             <span className="dp-muted"> and it shows up here by itself. No code.</span>
+            {already.length > 0 && (
+              <span className="dp-already">
+                <span className="dp-muted">Already here:</span>
+                {already.map((view) => (
+                  <TextButton key={view.node} title={`Open ${view.name}`} onClick={() => onOpen(view.node)}>
+                    {view.name}
+                  </TextButton>
+                ))}
+              </span>
+            )}
           </span>
-        </p>
+        </div>
       ) : (
         signIn
       )}
-      <div className="dp-pair">
-        <section className={`dp-card${busyThere ? ' dim' : ''}`} aria-label="This computer">
-          <ThisComputerHead />
-          <div className="dp-show">
-            {ways.error ? (
-              <p role="alert" className="dp-warn">
-                {ways.error}
-              </p>
-            ) : ways.list && !way ? (
-              // Something from the other computer is being entered: this one needs no way of its own for that.
-              !busyThere && <p className="dp-muted">Turn on a way to connect first.</p>
-            ) : invite.is === 'making' ? (
-              <DelayedLoader label="Making a code" />
-            ) : invite.is === 'failed' ? (
-              <p role="alert" className="dp-warn">
-                {invite.error}
-              </p>
-            ) : invite.is === 'ended' ? (
-              <p className="dp-muted">This one doesn’t work any more.</p>
-            ) : invite.is === 'link' ? (
-              <>
-                <QrCode text={invite.uri} size={140} />
-                {status.me && (
-                  <p className="dp-muted" title="Where you paste the link you see this ID too, to check it is really this computer.">
-                    ID <code>{groupedId(status.me.device)}</code>
-                  </p>
-                )}
-              </>
-            ) : (
-              <dl className="dp-facts">
-                <dt>Address</dt>
-                <dd>{invite.address}</dd>
-                {invite.hostName && <dd className="dp-muted">or {invite.hostName}</dd>}
-                <dt>Code</dt>
-                <dd className="dp-code">{invite.code}</dd>
-              </dl>
-            )}
-          </div>
-          {way && (
-            <div className="dp-actions center">
-              {invite.is === 'ended' || invite.is === 'failed' ? (
-                <button type="button" className="settings-btn" onClick={again}>
-                  New code
-                </button>
+      <Duo ways={3}>
+        <Side id="here" label="This computer" dim={busyThere}>
+          <div className="dp-page">
+            <ThisComputerHead />
+            <div className="dp-show">
+              {ways.error ? (
+                <p role="alert" className="dp-warn">
+                  {ways.error}
+                </p>
+              ) : ways.list && !way ? (
+                // Something from the other computer is being entered: this one needs no way of its own for that.
+                !busyThere && <p className="dp-muted">Turn on a way to connect first.</p>
+              ) : invite.is === 'making' ? (
+                <DelayedLoader label="Making a code" />
+              ) : invite.is === 'failed' ? (
+                <p role="alert" className="dp-warn">
+                  {invite.error}
+                </p>
+              ) : invite.is === 'ended' ? (
+                <p className="dp-muted">This one doesn’t work any more.</p>
+              ) : invite.is === 'link' ? (
+                <>
+                  <QrCode text={invite.uri} size={140} />
+                  {status.me && (
+                    <p className="dp-muted" title="Where you paste the link you see this ID too, to check it is really this computer.">
+                      ID <code>{groupedId(status.me.device)}</code>
+                    </p>
+                  )}
+                </>
               ) : (
-                <Copied invite={invite} />
-              )}
-              {TYPED.includes(way) && (
-                <button type="button" className="settings-btn" onClick={() => setAsCode(!asCode)}>
-                  {code ? 'QR code' : 'Type it instead'}
-                </button>
+                <dl className="dp-facts">
+                  <dt>Address</dt>
+                  <dd>{invite.address}</dd>
+                  {invite.hostName && <dd className="dp-muted">or {invite.hostName}</dd>}
+                  <dt>Code</dt>
+                  <dd className="dp-code">{invite.code}</dd>
+                </dl>
               )}
             </div>
-          )}
-        </section>
+            {way && (
+              <div className="dp-actions center">
+                {invite.is === 'ended' || invite.is === 'failed' ? (
+                  <button type="button" className="settings-btn" onClick={again}>
+                    New code
+                  </button>
+                ) : (
+                  <Copied invite={invite} />
+                )}
+                {TYPED.includes(way) && (
+                  <button type="button" className="settings-btn" onClick={() => setAsCode(!asCode)}>
+                    {code ? 'QR code' : 'Type it instead'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </Side>
 
-        <div className="dp-between">
-          <div className="dp-status" role="status">
+        <div className="dp-mid">
+          <div className="dp-slot" role="status">
             {busyThere ? (
-              <>
-                <span>
-                  <Dot tone={join.error ? 'warn' : 'off'} />
-                  {join.running?.line ?? (join.error ? 'Not connected' : there.step !== 'form' || typed ? 'Found how to connect' : 'Keep typing…')}
-                </span>
-              </>
+              <span className="dp-status-text">
+                <Dot tone={join.error ? 'warn' : 'off'} />
+                <Fade text={join.running?.line ?? (join.error ? 'Not connected' : there.step !== 'form' || typed ? 'Found how to connect' : 'Keep typing…')} />
+              </span>
             ) : (
               way && (
-                <span>
+                <span className="dp-status-text">
                   <Dot tone="ask" waiting />
-                  Waiting for your {kind}
+                  <Fade text={`Waiting for your ${kind}`} />
                 </span>
               )
             )}
           </div>
-          <div className="dp-ways">
+          <div className="dp-lanes">
             {busyThere ? (
               <WayLine {...typedWay(typed, there)} />
             ) : (
@@ -236,7 +255,7 @@ export function AddDevice({
                 )}
               </div>
               {(more || (ways.list && !way)) && missing.length > 0 && (
-                <div className="dp-box list">
+                <div className="dp-options">
                   {missing.map((item) => {
                     const fix = wayFix(item, status.reach)
                     return (
@@ -267,71 +286,73 @@ export function AddDevice({
           )}
         </div>
 
-        <section className="dp-card" aria-label={phone ? 'Your phone' : 'The other computer'}>
-          <CardHead icon={<DeviceIcon phone={phone} size={17} />} name={phone ? 'Your phone' : 'Other computer'} sub="Not connected yet">
-            {there.step !== 'form' && (
-              <IconButton
-                label="Back"
-                onClick={() => {
-                  setThere({ step: 'form' })
-                  setText('')
-                }}
-              >
-                <ArrowLeft size={15} />
-              </IconButton>
-            )}
-          </CardHead>
-          {phone ? (
-            <Steps
-              list={
-                code
-                  ? ['On it, open Pair a computer in Mousse', 'Tap Pair with IP', 'Type in what you see here']
-                  : ['On it, open Pair a computer in Mousse', 'Tap Scan QR code', 'Point it at the code']
-              }
-            />
-          ) : there.step === 'ssh' ? (
-            <SshAddSteps start={there.login} onDone={page.reload} />
-          ) : there.step === 'scan' ? (
-            <Scanner
-              camera={defaultCamera}
-              everyMs={status.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS}
-              onText={(value) => {
-                const read = readTyped(value)
-                if (read?.kind !== 'link') return false
-                readLink(read.ticket, 'scan', read.host)
-                return true
-              }}
-            />
-          ) : there.step === 'link' ? (
-            there.code ? (
-              <EnterLinkPanel status={status} initialLink={there.ticket} onJoined={page.reload} />
-            ) : (
-              <CheckStep ticket={there.ticket} host={there.host} arrival={there.arrival} onJoined={page.reload} onCancel={() => setThere({ step: 'form' })} />
-            )
-          ) : (
-            <>
-              {!text && !join.running && (
-                <Steps
-                  list={['Open Mousse on it', 'Go to Settings, Devices, Add a device', code ? 'Type in what you see here' : 'Scan this code, or paste its link']}
-                />
+        <Side id="there" label={phone ? 'Your phone' : 'The other computer'}>
+          <div className="dp-page">
+            <CardHead icon={<DeviceIcon phone={phone} size={17} />} name={phone ? 'Your phone' : 'Other computer'} sub="Not connected yet">
+              {there.step !== 'form' && (
+                <IconButton
+                  label="Back"
+                  onClick={() => {
+                    setThere({ step: 'form' })
+                    setText('')
+                  }}
+                >
+                  <ArrowLeft size={15} />
+                </IconButton>
               )}
-              <TypedForm
-                text={text}
-                onText={(value) => {
-                  setText(value)
-                  join.clear()
-                }}
-                join={join}
-                typed={typed}
-                canSsh={!!status.reach}
-                onLink={(ticket, host) => readLink(ticket, 'link', host)}
-                onSsh={(login) => setThere({ step: 'ssh', login })}
-                onScan={() => setThere({ step: 'scan' })}
+            </CardHead>
+            {phone ? (
+              <Steps
+                list={
+                  code
+                    ? ['On it, open Pair a computer in Mousse', 'Tap Pair with IP', 'Type in what you see here']
+                    : ['On it, open Pair a computer in Mousse', 'Tap Scan QR code', 'Point it at the code']
+                }
               />
-            </>
-          )}
-        </section>
-      </div>
+            ) : there.step === 'ssh' ? (
+              <SshAddSteps start={there.login} onDone={page.reload} />
+            ) : there.step === 'scan' ? (
+              <Scanner
+                camera={defaultCamera}
+                everyMs={status.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS}
+                onText={(value) => {
+                  const read = readTyped(value)
+                  if (read?.kind !== 'link') return false
+                  readLink(read.ticket, 'scan', read.host)
+                  return true
+                }}
+              />
+            ) : there.step === 'link' ? (
+              there.code ? (
+                <EnterLinkPanel status={status} initialLink={there.ticket} onJoined={page.reload} />
+              ) : (
+                <CheckStep ticket={there.ticket} host={there.host} arrival={there.arrival} onJoined={page.reload} onCancel={() => setThere({ step: 'form' })} />
+              )
+            ) : (
+              <>
+                {!text && !join.running && (
+                  <Steps
+                    list={['Open Mousse on it', 'Go to Settings, Devices, Add a device', code ? 'Type in what you see here' : 'Scan this code, or paste its link']}
+                  />
+                )}
+                <TypedForm
+                  text={text}
+                  onText={(value) => {
+                    setText(value)
+                    join.clear()
+                  }}
+                  join={join}
+                  typed={typed}
+                  canSsh={!!status.reach}
+                  onLink={(ticket, host) => readLink(ticket, 'link', host)}
+                  onSsh={(login) => setThere({ step: 'ssh', login })}
+                  onScan={() => setThere({ step: 'scan' })}
+                />
+              </>
+            )}
+          </div>
+        </Side>
+      </Duo>
       {!join.running && (
         <p className="dp-muted dp-add-foot">
           {there.step === 'ssh' || typed?.kind === 'ssh'
@@ -354,12 +375,18 @@ function typedWay(typed: ReturnType<typeof readTyped>, there: There): { way?: De
 }
 
 const WayLine = ({ way, name, ownRelay }: { way?: DeviceWay; name: string; ownRelay?: boolean }) => (
-  <div className="dp-way idle">
-    <div className="dp-way-line">
-      <span className="dp-way-label">
-        {way && <WayIcon way={way} ownRelay={ownRelay} />}
-        <span>{name}</span>
+  <div className="dp-wrap">
+    <div className="dp-lane idle">
+      <i className="dp-lane-line" />
+      <span className="dp-lane-label">
+        <span className="dp-lane-icon" aria-hidden="true">
+          {way && <WayIcon way={way} ownRelay={ownRelay} size={17} />}
+        </span>
+        <span className="dp-lane-text">
+          <Fade text={name} />
+        </span>
       </span>
+      <i className="dp-lane-line end" />
     </div>
   </div>
 )
