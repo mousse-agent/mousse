@@ -18241,7 +18241,7 @@ export class OrchestratorService extends EventEmitter {
     const stagedFiles: HandedFile[] = []
     let assistantText: string
     let aborted = false
-    /** The turn ended where the person cut it with Send now (`TurnResult.noReply`): no text means no reply row. */
+    /** The turn has no reply to show (`TurnResult.noReply`): no text means no reply row. */
     let noReply = false
     /** A steer cut the turn and the model wrote nothing after it (`TurnResult.steerUnanswered`). */
     let steerUnanswered = false
@@ -19150,7 +19150,8 @@ export class OrchestratorService extends EventEmitter {
     // The transcript row the reply ends on: a bot's chat message names it, so its journal holds the reply once.
     let finalMessageId: string | undefined
     // A turn Send now cut before the model wrote anything shows no reply: the steer's answer, or the steer running
-    // again, comes next. "Done." would read as if the turn had finished with nothing to say.
+    // again, comes next. Nor does one opened for a background task Claude never answered: the task's own row says it
+    // finished. "Done." would read as if the turn had finished with nothing to say.
     if (noReply && !finalText) {
       this.transcript.abandonAssistant('', true)
     } else if (this.activeAssistantMessageId) {
@@ -19182,7 +19183,7 @@ export class OrchestratorService extends EventEmitter {
       finalMessageId = this.addMessage('assistant', finalText || 'Done.', undefined, responseMetadata, undefined, undefined, undefined, undefined, undefined, undefined, reservedAssistantMessageId).id
     }
 
-    // No reply row (a Send now cut): an earlier turn's "Done." is not this turn's.
+    // No reply row (`noReply`): an earlier turn's "Done." is not this turn's.
     if (this.appletStore && !executionFailed && !(noReply && !finalText)) {
       const finalMessage = [...session.messages].reverse().find(message => message.role === 'assistant' && !message.kind && message.content === (finalText || 'Done.'))
       if (finalMessage) {
