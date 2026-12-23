@@ -263,22 +263,22 @@ describe.skipIf(process.platform === 'win32')('the tree kill with a slow process
   })
 
   it.each([
-    ['frozen alone', { noGroup: true, reaped: false }, ['SIGSTOP 200', 'SIGKILL 200']],
-    ['reaped before the kill, its group its own', { noGroup: false, reaped: true }, ['SIGSTOP -200', 'SIGKILL -200']]
-  ])('ends a child %s when Mousse exits', (_how, { noGroup, reaped }, signals) => {
+    ['frozen alone', false, [{ pid: 200, ppid: 100, pgid: 100 }, { pid: 300, ppid: 200, pgid: 300 }], ['SIGSTOP 200', 'SIGSTOP -300', 'SIGKILL -300', 'SIGKILL 200']],
+    ['reaped before the kill, with its group', true, [{ pid: 210, ppid: 1, pgid: 200 }, { pid: 300, ppid: 210, pgid: 300 }], ['SIGSTOP -200', 'SIGSTOP -300', 'SIGKILL -300', 'SIGKILL -200']]
+  ])('ends a child %s when Mousse exits', (_how, reaped, tree, signals) => {
     const said = runMousse(`
       let reads = 0
       const table = () => {
         reads += 1
-        if (reads === 1) return ${JSON.stringify(reaped ? [{ pid: 100, ppid: 1, pgid: 100 }, { pid: 210, ppid: 1, pgid: 200 }] : [{ pid: 100, ppid: 1, pgid: 100 }, { pid: 200, ppid: 100, pgid: 100 }])}
+        if (reads === 1) return ${JSON.stringify([{ pid: 100, ppid: 1, pgid: 100 }, ...tree])}
+        setImmediate(() => process.exit(0))
         return new Promise(() => {})
       }
-      setTimeout(() => process.exit(0), 50)
       const kill = (target, name) => {
-        if (${noGroup} && target === -200) throw Object.assign(new Error('none'), { code: 'ESRCH' })
+        if (target === -200 && ${!reaped}) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
         if (name) say(name + ' ' + target)
       }
-      void killProcessTree(200, { self: 100, exited: () => ${reaped}, table, starts: () => new Promise(() => {}), kill })`)
+      void killProcessTree(200, { self: 100, exited: () => ${reaped}, table, starts: () => new Map(), kill })`)
     expect(said.trim().split('\n')).toEqual(signals)
   })
 
