@@ -19,7 +19,7 @@ import { inferModelBrand } from "../../../../shared/modelVariants";
 import { useProviderSnapshotsStore } from "../../../lib/providerSnapshots";
 import { resolveModelChoice } from "../../../lib/modelChoice";
 import { modelLabel, reasoningChange } from "../../../../shared/modelChoice";
-import type { TurnEnd } from "../../../../shared/types";
+import { isTurnActivePhase, type TurnEnd } from "../../../../shared/types";
 import { providerRetryText, type ProviderRetryState } from "../../../../shared/providerRetry";
 
 import { agentOriginOfMessage } from "../../adapters/agentOrigin";
@@ -605,17 +605,20 @@ function LastTurnFinishedLabel(props: { durationMs: number | null; continued?: b
  * finished one does not render again as it changes.
  */
 function LiveWorkLabel({ startedAt, waits, waitingLabel }: { startedAt: number | null; waits: readonly WaitSpan[]; waitingLabel?: string }) {
-  const phase = useTurnProgressState()?.phase;
+  const state = useTurnProgressState();
+  const phase = state?.phase;
+  const offline = state?.offlineComputer;
   const fallbackStartRef = useRef<number | null>(null);
   if (startedAt == null && fallbackStartRef.current == null) fallbackStartRef.current = Date.now();
   const origin = startedAt ?? fallbackStartRef.current!;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (offline) return;
     const tick = () => setNow(Date.now());
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [offline]);
   const waiting = phase === "awaiting_input" || Boolean(waitingLabel);
   const seen = useRef<{ open: number | null; spans: WaitSpan[] }>({ open: null, spans: [] }).current;
   if (waiting && seen.open == null) seen.open = Date.now();
@@ -625,6 +628,9 @@ function LiveWorkLabel({ startedAt, waits, waitingLabel }: { startedAt: number |
   }
   if (waitingLabel) return <div className="turn-work-label">{waitingLabel}</div>;
   if (phase === "awaiting_input") return <div className="turn-work-label">Waiting for your answer</div>;
+  // Its last state came before the connection was lost: it may have finished since, so no time counts up. A message
+  // still on its way has no turn there yet, as far as this computer knows.
+  if (offline) return <div className="turn-work-label">{phase && isTurnActivePhase(phase) ? `Was working when ${offline} went offline` : `${offline} is offline`}</div>;
   const elapsed = activeMs(origin, Math.max(origin, now), [...waits, ...seen.spans]);
   return <div className="turn-work-label" title={`Working for ${formatDurationLong(elapsed)}`}>{formatWorkingFor(elapsed)}</div>;
 }
@@ -1140,15 +1146,18 @@ export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
   return Array.isArray(group) ? (group as UIMessage[]) : undefined;
 }
 
+/** True for a steered message the agent does not have yet: still sending, waiting, or its delivery uncertain. */
+function isPendingSteer(message: UIMessage): boolean {
+  const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
+  return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
+}
+
 /** True when a turn segment is a steer group whose messages are still sending or unread. */
 function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
   if (segment.kind !== "message") return false;
   const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
   if (!group || group.length === 0) return false;
-  return group.every((message) => {
-    const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
-    return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
-  });
+  return group.every(isPendingSteer);
 }
 
 /** True for a message the person sent: not an agent's or a bot's, not a notice, and with something to show. */
@@ -1192,7 +1201,8 @@ function steerGroupRow(members: UIMessage[]): UIMessage {
 export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
-  // Messages steered into the reply one after another, with nothing of the reply between them: one block.
+  // Messages steered into the reply one after another, with nothing of the reply between them: one block. Those the
+  // agent has and those that still wait are two: what it does now shows between them.
   let steered: UIMessage[] = [];
   const flushSteered = () => {
     if (!steered.length || !current) return;
@@ -1205,6 +1215,7 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
 
   for (const msg of messages) {
     if (msg.role === "user" && current && isSteeredMessage(msg) && !isResultNotice(msg)) {
+      if (steered.length && !isPendingSteer(steered[steered.length - 1]!) && isPendingSteer(msg)) flushSteered();
       steered.push(msg);
       continue;
     }

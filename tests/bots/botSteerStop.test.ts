@@ -125,6 +125,7 @@ function botTurn(scripts: Script[]) {
   const log = (event: string) => (token: string) => void events.push(`${event} ${token}`)
   const delivery: TurnDeliveryPort = {
     ...fake.port,
+    taken: (token) => fake.port.taken(token),
     providerOwned: (token) => { fake.port.providerOwned(token); log('owned')(token) },
     consumed: (token) => { fake.port.consumed(token); log('consumed')(token) },
     held: (token) => { fake.port.held(token); log('held')(token) },

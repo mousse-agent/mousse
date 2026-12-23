@@ -1,3 +1,4 @@
+import type { AccessPresetFields } from '../net/accessPresets'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
@@ -27,6 +28,10 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // The Mousse ID picture: the default pictures Plus offers, and choosing one of them
   'netEngine.plus.pictures',
   'netEngine.plus.setPicture',
+  // An own photo as the picture, and the username (whether a name is free, and taking it)
+  'netEngine.plus.setPhoto',
+  'netEngine.plus.checkUsername',
+  'netEngine.plus.setUsername',
   'netEngine.removeEverywhere.plan',
   'netEngine.removeEverywhere.answer',
   'netEngine.loginStart',
@@ -38,6 +43,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
   'netEngine.way.set',
   'netEngine.ended.dismiss',
+  'netEngine.accessNotice.dismiss',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -349,6 +355,8 @@ export interface NetEngineDevice {
   online: boolean
   /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
   notAccepted?: boolean
+  /** What it could do here before it was paired again, while it may do less now and its owner has not read so. */
+  hadAccess?: AccessPresetFields
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
@@ -501,6 +509,8 @@ export interface NetEngineAccessAsk {
   node: string
   request: string
   name: string
+  /** What was chosen for it here before. */
+  access?: AccessPresetFields
 }
 
 /**
@@ -603,6 +613,8 @@ export interface NetEngineInviteApproval {
   device: string
   /** Its endpoint id, when the helper names it. */
   identity?: string
+  /** What it may do here already, or could when it was last paired: an Allow that picks nothing keeps that. */
+  access?: AccessPresetFields
   /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
   kind?: 'direct'
   /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */
@@ -807,6 +819,27 @@ export interface NetEnginePlusProfile {
  * since it or its helper started. The picker reads the list again once when it sees this.
  */
 export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
+
+/** The longest side of a photo the window sends as the picture; Plus keeps 256 by 256 pixels of it. */
+export const PLUS_PHOTO_SIDE = 512
+
+/** The most base64 text a photo may be when the window sends it (a photo of `PLUS_PHOTO_SIDE` is far below it). */
+export const PLUS_PHOTO_MAX_TEXT = 2_000_000
+
+/** Whether a username is free (`netEngine.plus.checkUsername`); when it is not, why, and a free one near it. */
+export interface NetEnginePlusUsernameCheck {
+  available: boolean
+  reason?: 'invalid' | 'reserved' | 'taken'
+  suggestion?: string
+}
+
+/** What Plus takes as a username: 3 to 24 of `a-z 0-9 _ . -`, a letter first, no two of `_ . -` in a row. */
+export const PLUS_USERNAME = /^(?=.{3,24}$)[a-z](?:[a-z0-9]|[_.-](?![_.-]))*$/
+
+export const PLUS_USERNAME_INVALID =
+  'Use 3 to 24 letters, numbers, or single . _ - between them, starting with a letter.'
+export const PLUS_USERNAME_RESERVED = "That username isn't available."
+export const PLUS_USERNAME_TAKEN = 'That username is taken.'
 
 /** One of the default pictures Plus offers (`plus.profile.defaults`): its id and where Plus serves it. */
 export interface NetEnginePlusPicture {

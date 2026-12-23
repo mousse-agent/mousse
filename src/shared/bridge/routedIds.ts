@@ -13,6 +13,7 @@
  */
 import { ensureQualified, parseQualifiedId, qualifyId } from '../threadRef'
 import { BOT_TAG } from '../botLink'
+import { parseRef } from '../ref'
 import { ROUTED_METHODS } from './routed'
 import {
   ROUTED_EVENT_REFS,
@@ -51,6 +52,11 @@ export interface QualifyContext {
   /** This computer, whose own project ids stay as they are. */
   self?: string
   /**
+   * What text sent to `node` calls this computer's thread `threadId`, in a form that opens there (`outgoingThreadId`);
+   * undefined when no thread here has that id. Without it, any plain id is taken for a thread here and named with `self`.
+   */
+  threadHere?(threadId: string): string | undefined
+  /**
    * What this computer calls the computer with a public id (`cmp_…`): `here` for itself, its own pairing for one it is
    * paired with, null for one it is not; undefined when it can't tell.
    */
@@ -68,14 +74,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function incomingReferenceId(id: string, context: QualifyContext): string {
   const parsed = parseQualifiedId(id)
   if (parsed) return parsed.node === context.self ? parsed.id : id
-  return qualifyId(context.node, id)
+  return parseRef(id) ? id : qualifyId(context.node, id)
 }
 
-/** The id a reference carries to the owner: its own ids are plain, and this computer's are qualified with it. */
-function outgoingReferenceId(id: string, context: QualifyContext): string {
+/** The id a reference carries to the owner: its own ids are plain, and this computer's name it. */
+function outgoingReferenceId(id: string, context: QualifyContext, kind: 'thread' | 'project'): string {
   const parsed = parseQualifiedId(id)
   if (parsed) return parsed.node === context.node ? parsed.id : id
-  return context.self ? qualifyId(context.self, id) : id
+  if (parseRef(id)) return id
+  return (kind === 'thread' ? context.threadHere?.(id) : undefined) ?? (context.self ? qualifyId(context.self, id) : id)
+}
+
+/** What text sent to the owner calls this computer's thread `threadId`; undefined when it can't be named there. */
+export function outgoingThreadName(threadId: string, context: QualifyContext): string | undefined {
+  if (context.threadHere) return context.threadHere(threadId)
+  return context.self ? qualifyId(context.self, threadId) : undefined
 }
 
 /**
@@ -90,7 +103,7 @@ function linkId(id: string, writer: string | undefined): string {
 
 function mapReferenceText(
   content: string,
-  map: (id: string) => string
+  map: (id: string, kind: 'thread' | 'project') => string
 ): string {
   if (!content.includes('[Mousse references')) return content
   return content
@@ -101,8 +114,8 @@ function mapReferenceText(
         const rewritten = references.map((reference) => {
           if (!isRecord(reference)) return reference
           const copy: Record<string, unknown> = { ...reference }
-          for (const key of ['threadId', 'projectId'])
-            if (typeof copy[key] === 'string') copy[key] = map(copy[key] as string)
+          for (const [key, kind] of [['threadId', 'thread'], ['projectId', 'project']] as const)
+            if (typeof copy[key] === 'string') copy[key] = map(copy[key] as string, kind)
           return copy
         })
         return `${open}${encodeURIComponent(JSON.stringify(rewritten))}${close}`
@@ -110,7 +123,7 @@ function mapReferenceText(
         return whole
       }
     })
-    .replace(REFERENCE_LINES, (_line, prefix: string, id: string) => `${prefix}${map(id)}`)
+    .replace(REFERENCE_LINES, (_line, prefix: string, id: string) => `${prefix}${map(id, /thread/i.test(prefix) ? 'thread' : 'project')}`)
 }
 
 /** Every thread link in `content`, its id mapped; a link whose id is not a thread's stays as written. */
@@ -154,12 +167,14 @@ export function qualifyThreadLinks(content: string, writer: string): string {
 
 /**
  * A message this computer sends to the owner, with the thread and project references it carries named the way the owner
- * names them, and its plain thread links named with this computer (`linkId`; a link that names a computer keeps it).
+ * names them, and its plain links to threads here named so that they open there (`outgoingThreadName`; a link that names
+ * a computer, or no thread here, stays as written).
  * Without it a reference to a thread of this computer would come back qualified with the owner's node, pointing at a
  * thread that is not there, and the owner's agent would take it for one of its own.
  */
 export function outgoingMessageText(content: string, context: QualifyContext): string {
-  return mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => linkId(id, context.self))
+  return mapThreadLinks(mapReferenceText(content, (id, kind) => outgoingReferenceId(id, context, kind)), (id) =>
+    parseQualifiedId(id) ? id : outgoingThreadName(id, context) ?? id)
 }
 
 /**
@@ -218,27 +233,33 @@ function replaceAt(
 }
 
 /**
- * The record of a thread's `startedFrom` names a project of the computer that asked (`node`), not of
- * the one that runs the thread: it is qualified with that node, and left alone when it is this one.
+ * The computer that started a thread or last sent in it (`startedFrom`, `sentFrom`), or whose agent sent a message
+ * (`AgentOrigin.from`), as this computer names it: the owner's `node` is its private pairing id for that computer, and
+ * `computer`, the public id, says which one it is, so what came from here is known as this computer's. The project it
+ * names is that computer's, not the owner's: it is qualified with that computer, and left alone when it is this one.
  */
-function qualifyStartedFrom(value: Record<string, unknown>, context: QualifyContext): unknown {
-  const startedFrom = value.startedFrom
-  if (!isRecord(startedFrom) || typeof startedFrom.projectId !== 'string') return value
-  const origin = typeof startedFrom.node === 'string' ? startedFrom.node : undefined
-  if (!origin || origin === context.self || parseQualifiedId(startedFrom.projectId)) return value
-  return { ...value, startedFrom: { ...startedFrom, projectId: qualifyId(origin, startedFrom.projectId) } }
+function qualifyFrom(from: unknown, context: QualifyContext): unknown {
+  if (!isRecord(from) || typeof from.node !== 'string') return from
+  const place = typeof from.computer === 'string' ? context.placeOf?.(from.computer) : undefined
+  const node = (place === 'here' ? context.self : place) ?? from.node
+  const projectId = typeof from.projectId === 'string' && node !== context.self ? ensureQualified(node, from.projectId) : from.projectId
+  if (node === from.node && projectId === from.projectId) return from
+  return { ...from, node, ...(projectId === undefined ? {} : { projectId }) }
 }
 
 /**
  * The sender of a message an agent on another computer sent (`AgentOrigin.from { node, thread, run, title }`) names that
  * computer's thread and run by its own ids. They are never rewritten: unchanged on every computer, so on the computer
- * named by `node` they are its own plain ids, and anywhere else `node` says whose they are. An agent origin from another
- * computer never carries `threadId` (a foreign id there would be qualified with the owner and name a thread that does not
- * exist), so the walk does not enter `from`.
+ * named by `node` they are its own plain ids, and anywhere else `node` says whose they are (`qualifyFrom`). An agent
+ * origin from another computer never carries `threadId` (a foreign id there would be qualified with the owner and name a
+ * thread that does not exist), so the walk does not enter `from`.
  */
 function isRemoteAgentFrom(parent: Record<string, unknown>, key: string, inner: unknown): boolean {
   return key === ROUTED_KEY_RULE.pointers.agentFrom && parent.kind === 'agent' && isRecord(inner) && typeof inner.node === 'string'
 }
+
+/** The fields of a thread that `qualifyFrom` names. */
+const FROM_KEYS: readonly string[] = [ROUTED_KEY_RULE.pointers.startedFrom, ROUTED_KEY_RULE.pointers.sentFrom]
 
 /** Keys whose objects are threads or projects, so that their `id` is an id of one. */
 const ID_OBJECT_KEYS = ROUTED_KEY_RULE.objects
@@ -273,8 +294,11 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
       if (next !== inner) set(key, next)
       continue
     }
-    if (key === ROUTED_KEY_RULE.pointers.startedFrom) continue
-    if (isRemoteAgentFrom(value, key, inner)) continue
+    if (FROM_KEYS.includes(key) || isRemoteAgentFrom(value, key, inner)) {
+      const next = qualifyFrom(inner, context)
+      if (next !== inner) set(key, next)
+      continue
+    }
     // A reference to a thread or project is identified `thread:<id>` / `project:<id>`.
     if (key === ROUTED_KEY_RULE.reference && isRecord(inner) && typeof inner.id === 'string') {
       const found = /^(thread|project):(.+)$/.exec(inner.id)
@@ -302,8 +326,7 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
     const next = walk(inner, context, depth + 1, transcript && !TOOL_KEYS.has(key))
     if (next !== inner) set(key, next)
   }
-  const result = out ?? value
-  return ROUTED_KEY_RULE.pointers.startedFrom in result ? qualifyStartedFrom(result, context) : result
+  return out ?? value
 }
 
 function rewritePaths(value: unknown, paths: RefPaths | undefined, context: QualifyContext): unknown {

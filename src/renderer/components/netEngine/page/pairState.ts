@@ -14,6 +14,10 @@ export interface PairLine {
   detail?: string
   /** Try again helps: this computer dials the device at once. */
   again?: true
+  /** It says no more than that all is well, or away: the page shows it by an icon, or not at all. */
+  quiet?: true
+  /** "last seen yesterday", for a device that is away. */
+  seen?: string
 }
 
 /** A state that stops everything until someone does one thing: it takes the place of the ways. */
@@ -50,7 +54,7 @@ export function pairLine(
   const name = device.name
   switch (state.kind) {
     case 'connected':
-      return { tone: 'ok', text: worksAnywhere(ways) ? 'Works anywhere' : mayWorkAnywhere(ways) ? 'Connected' : 'Only on this network' }
+      return worksAnywhere(ways) || mayWorkAnywhere(ways) ? { tone: 'ok', text: 'Connected', quiet: true } : { tone: 'ok', text: 'Only on this network' }
     case 'removing':
       return { tone: 'off', text: 'Removing…' }
     case 'connecting':
@@ -77,6 +81,8 @@ export function pairLine(
       return {
         tone: 'off',
         text: seen ? `Offline, ${seen}` : 'Offline',
+        quiet: true,
+        ...(seen ? { seen } : {}),
         detail: `Mousse is closed on ${name}, or it’s on another network.`,
         ...(device.direction === 'in' ? {} : { again: true as const })
       }

@@ -1,13 +1,15 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { DeviceWay } from '../../../../shared/netEngine/local'
-import { ChevronRight, Plus } from '../../../lib/icons'
+import { AlertTriangle, ChevronRight, Copy, Gauge, Pencil, Plus, RefreshCw, WifiOff } from '../../../lib/icons'
 import { withPort } from '../deviceAddress'
 import { SshAddSteps } from '../SshAddSteps'
 import type { DeviceView } from './deviceView'
+import { problems, quicMiss, quicWords, wayWords } from './diagnostics'
 import { WayIcon } from './marks'
 import { usePage } from './pageApi'
-import { Dot, TextButton } from './parts'
+import type { PairLine } from './pairState'
 import { usableWays, waysToAdd, type PairWay, type WayToAdd } from './pairWays'
+import { deliberate, Dot, Fade, IconButton, Popup, TextButton } from './parts'
 
 /** Where This computer sets up what a way needs on this side. */
 const HERE_ANCHOR: Partial<Record<DeviceWay, string>> = { relay: 'devices-own-relay' }
@@ -19,15 +21,33 @@ const FORM: Partial<Record<DeviceWay, { ask: string; placeholder: string }>> = {
   tunnel: { ask: 'Its tunnel link', placeholder: 'https://…' }
 }
 
+/** What is open between the cards: one way, the list to add one from, or what is wrong. */
+export type BetweenBox = DeviceWay | 'add' | 'issue'
+
 /** The middle: how the two connect, as one shared list for both directions, or the one thing that stops them. */
-export function Between({ view }: { view: DeviceView }) {
+export function Between({
+  view,
+  box,
+  onBox,
+  diagnostics,
+  onDiagnostics
+}: {
+  view: DeviceView
+  box?: BetweenBox
+  onBox: (box: BetweenBox | undefined) => void
+  diagnostics: boolean
+  onDiagnostics: (open: boolean) => void
+}) {
   const page = usePage()
-  const [opened, setOpened] = useState<DeviceWay>()
-  const [more, setMore] = useState(false)
-  const { fix, line, ways } = view
+  const { fix, ways } = view
+  const report = (
+    <IconButton label="Diagnostics" open={diagnostics} move="diagnostics" onClick={() => onDiagnostics(!diagnostics)}>
+      <Gauge size={14} />
+    </IconButton>
+  )
   if (fix)
     return (
-      <div className="dp-between">
+      <div className="dp-mid">
         <div className="dp-fix">
           <b>{fix.title}</b>
           <p>{fix.text}</p>
@@ -35,39 +55,32 @@ export function Between({ view }: { view: DeviceView }) {
             {fix.button}
           </button>
         </div>
+        <div className="dp-under" data-move="under">
+          {report}
+        </div>
       </div>
     )
-  const offline = !view.online
-  const vital = ways.filter((way) => way.state === 'live' || way.state === 'failed' || way.state === 'checking' || way.way === opened)
-  const shown = more || !vital.length ? ways : vital
-  const hidden = ways.length - shown.length
-  const again = line.again && view.engine
   return (
-    <div className="dp-between">
-      <div className="dp-status" role="status">
-        <span title={line.detail}>
-          <Dot tone={line.tone} />
-          {line.text}
-        </span>
-        {line.tone === 'warn' && line.detail && <small>{line.detail}</small>}
-        {again && (
-          <TextButton disabled={page.busy} onClick={() => void page.act('netEngine.retry', { node: view.node })}>
-            Try again
-          </TextButton>
-        )}
-      </div>
-      <div className={`dp-ways${offline ? ' dim' : ''}`}>
-        {shown.map((way) => (
-          <Way key={way.way} way={way} view={view} open={opened === way.way} onToggle={() => setOpened(opened === way.way ? undefined : way.way)} />
+    <div className="dp-mid">
+      <Status
+        view={view}
+        open={box === 'issue'}
+        taken={!!box}
+        onOpen={(open) => onBox(open ? 'issue' : undefined)}
+        onDiagnostics={() => {
+          onBox(undefined)
+          onDiagnostics(true)
+        }}
+      />
+      <div className={`dp-lanes${view.online ? '' : ' dim'}`}>
+        {ways.map((way) => (
+          <Lane key={way.way} way={way} view={view} open={box === way.way} onOpen={(open) => onBox(open ? way.way : undefined)} />
         ))}
       </div>
-      {hidden > 0 ? (
-        <TextButton className="dp-more" onClick={() => setMore(true)}>
-          {hidden} more way{hidden > 1 ? 's' : ''}
-        </TextButton>
-      ) : (
-        view.engine && <AddWay key={`${view.node} ${view.state?.kind === 'no_way'}`} view={view} />
-      )}
+      <div className="dp-under" data-move="under">
+        {view.engine && <AddWay view={view} open={box === 'add'} onOpen={(open) => onBox(open ? 'add' : undefined)} />}
+        {report}
+      </div>
     </div>
   )
 }
@@ -80,106 +93,254 @@ export function runFix(page: ReturnType<typeof usePage>, view: DeviceView): void
   else void page.act('netEngine.retry', { node: view.node })
 }
 
+/** What the line above the ways says: nothing while all is well, an icon and when it was here while it's away. */
+export function LineWords({ line, bare }: { line: PairLine; /** No ways under it say that they're connected. */ bare?: boolean }) {
+  if (line.quiet && line.tone === 'ok' && !bare) return <span className="sr-only">{line.text}</span>
+  if (line.quiet && line.tone === 'off')
+    return (
+      <span className="dp-status-text" title={line.detail}>
+        <span className="dp-status-icon" role="img" aria-label="Offline" title="Offline">
+          <WifiOff size={14} />
+        </span>
+        {line.seen && <Fade text={`${line.seen.charAt(0).toUpperCase()}${line.seen.slice(1)}`} />}
+      </span>
+    )
+  return (
+    <span className="dp-status-text" title={line.detail}>
+      {!(line.tone === 'ok' && !line.quiet) && <Dot tone={line.tone} />}
+      <Fade text={line.text} />
+    </span>
+  )
+}
+
+/** The slot above the ways: what is wrong as one small chip that opens on hover, focus or a press. */
+function Status({
+  view,
+  open,
+  taken,
+  onOpen,
+  onDiagnostics
+}: {
+  view: DeviceView
+  open: boolean
+  /** Something is open: hovering doesn't take its place. */
+  taken: boolean
+  onOpen: (open: boolean) => void
+  onDiagnostics: () => void
+}) {
+  const page = usePage()
+  const found = problems(view)
+  const retry = () => void page.act('netEngine.retry', { node: view.node })
+  // Opened by a press it stays; opened by hovering it goes with the pointer.
+  const pinned = useRef(false)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const latest = useRef({ open, taken, onOpen })
+  latest.current = { open, taken, onOpen }
+  useEffect(() => () => clearTimeout(timer.current), [])
+  if (!open) pinned.current = false
+  const soon = (next: boolean) => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(
+      () => {
+        const now = latest.current
+        if (next ? !now.taken : now.open && !pinned.current) now.onOpen(next)
+      },
+      next ? 80 : 180
+    )
+  }
+  if (!found.length)
+    return (
+      <div className="dp-slot" role="status">
+        <LineWords line={view.line} bare={!view.ways.length} />
+        {view.line.again && view.engine && (
+          <IconButton label="Try again" disabled={page.busy} onClick={retry}>
+            <RefreshCw size={13} />
+          </IconButton>
+        )}
+      </div>
+    )
+  return (
+    <div className="dp-slot" role="status">
+      <div
+        className="dp-wrap"
+        onPointerEnter={(event) => event.pointerType !== 'touch' && soon(true)}
+        onPointerLeave={(event) => event.pointerType !== 'touch' && soon(false)}
+        onBlur={(event) => !event.currentTarget.contains(event.relatedTarget) && soon(false)}
+      >
+        <button
+          type="button"
+          className="dp-chip"
+          data-popup=""
+          data-move="chip"
+          aria-expanded={open}
+          onFocus={(event) => event.currentTarget.matches(':focus-visible') && soon(true)}
+          onClick={() => {
+            clearTimeout(timer.current)
+            const close = open && pinned.current
+            onOpen(!close)
+            pinned.current = !close
+          }}
+        >
+          <AlertTriangle size={13} aria-hidden="true" />
+          <Fade text={found[0]!.chip} />
+          {found.length > 1 && <em>+{found.length - 1}</em>}
+        </button>
+        {open && (
+          <Popup label="What’s wrong" form onClose={() => onOpen(false)}>
+            {found.map((problem) => (
+              <div key={problem.title} className="dp-problem">
+                <b>{problem.title}</b>
+                <p className="dp-muted">{problem.text}</p>
+                {problem.again && (
+                  <button type="button" className="settings-btn" disabled={page.busy} onClick={retry}>
+                    Try again
+                  </button>
+                )}
+              </div>
+            ))}
+            <TextButton onClick={onDiagnostics}>
+              <Gauge size={13} aria-hidden="true" /> Diagnostics
+            </TextButton>
+          </Popup>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** What a way is, where its address doesn't say it. */
+function aboutWay(way: PairWay, view: DeviceView): string {
+  const miss = quicMiss(view)
+  if (way.way === 'relay') {
+    if (way.straight) return 'The relay introduced the two. They talk directly over QUIC now, which is faster and saves relay data.'
+    if (way.state === 'live' && miss) return `${quicWords(miss)}, so everything goes through the relay over TCP.`
+    return way.ownRelay
+      ? 'It runs on a server of your own or one you allowed, so it uses no Mousse relay data.'
+      : 'The relay introduces the two, then they talk directly over QUIC where they can.'
+  }
+  if (way.always) return `This computer finds ${view.name} by itself when both are on the same network.`
+  return ABOUT[way.way]
+}
+
+const ABOUT: Readonly<Record<Exclude<DeviceWay, 'relay'>, string>> = {
+  lan: 'It works while both are on the same network.',
+  tailnet: 'It runs through your Tailscale network.',
+  public: 'It goes straight to a public address.',
+  tunnel: 'It goes through a tunnel link.',
+  ssh: 'It uses your SSH login on that computer.'
+}
+
 /** One way as a line from one card to the other. Clicking it opens its address and what can be done with it. */
-function Way({ way, view, open, onToggle }: { way: PairWay; view: DeviceView; open: boolean; onToggle: () => void }) {
+function Lane({ way, view, open, onOpen }: { way: PairWay; view: DeviceView; open: boolean; onOpen: (open: boolean) => void }) {
+  const live = way.state === 'live'
+  const tcp = way.way === 'relay' && live && !way.straight
+  const slow = tcp && !!quicMiss(view)
+  const words = wayWords(way, view.online)
+  return (
+    <div className="dp-wrap" data-way={way.way}>
+      <button
+        type="button"
+        className={`dp-lane ${way.state}${slow ? ' slow' : ''}`}
+        data-popup=""
+        aria-expanded={open}
+        title={`${way.name}: ${WAY_STATE[way.state]}`}
+        onClick={() => onOpen(!open)}
+      >
+        <i className="dp-lane-line" data-move={`ll-${way.way}`} data-move-as="line" />
+        <span className="dp-lane-label" data-move={`wl-${way.way}`}>
+          <span className="dp-lane-icon" aria-hidden="true">
+            <WayIcon way={way.way} ownRelay={way.ownRelay} size={17} />
+          </span>
+          <span className="dp-lane-text">
+            <span>
+              <Fade text={way.name} />
+              {(way.straight || tcp) && <em className={tcp ? 'tcp' : undefined}>{tcp ? 'TCP' : 'QUIC'}</em>}
+            </span>
+            {words && (
+              <small className={way.state === 'failed' || slow ? 'dp-warn' : undefined}>
+                <Fade text={words} />
+              </small>
+            )}
+          </span>
+        </span>
+        <i className="dp-lane-line end" data-move={`lr-${way.way}`} data-move-as="line" />
+      </button>
+      {open && <WayPopup key={view.node} way={way} view={view} onClose={() => onOpen(false)} />}
+    </div>
+  )
+}
+
+/** One way opened: what it is, its address, and what can be done with it. */
+function WayPopup({ way, view, onClose }: { way: PairWay; view: DeviceView; onClose: () => void }) {
   const page = usePage()
   const [sure, setSure] = useState(false)
   const [changing, setChanging] = useState(false)
   const node = view.node
-  const live = way.state === 'live'
   const last = usableWays(view.ways).length === 1 && way.state !== 'failed'
+  const asked = sure && last
   const set = (on: boolean, force?: boolean) => ({
     method: 'netEngine.way.set' as const,
     params: { node, way: way.way, on, ...(force ? { force: true } : {}) }
   })
   const off = (force: boolean) => {
-    onToggle()
+    onClose()
     void page.change(`${way.name} is off, both ways`, set(false, force), set(true))
   }
   const choose = (key: string) => void page.act('netEngine.route.choose', { node, key })
-  const about =
-    sure && last
-      ? `It’s the only way left. ${view.name} can’t connect until you turn one on.`
-      : way.straight
-        ? 'The relay set up a straight line between them.'
-        : way.always
-          ? `This computer finds ${view.name} by itself when both are on the same network.`
-          : way.address
+  if (changing && way.own)
+    return (
+      <Popup label={way.name} form onClose={onClose}>
+        <AddressForm way={way.way} view={view} now={{ text: way.address!, route: way.own }} onDone={onClose} onBack={() => setChanging(false)} />
+      </Popup>
+    )
+  const first = way.key && way.state !== 'live' && way.state !== 'failed' && view.online
   return (
-    <div className={`dp-way ${way.state}${way.way === 'relay' ? ' relay' : ''}`} data-way={way.way}>
-      <button
-        type="button"
-        className="dp-way-line"
-        aria-expanded={open}
-        title={`${way.name}: ${WAY_STATE[way.state]}`}
-        onClick={() => {
-          setSure(false)
-          setChanging(false)
-          onToggle()
-        }}
-      >
-        <span className="dp-way-label">
-          <WayIcon way={way.way} ownRelay={way.ownRelay} />
-          <span>
-            {way.name}
-            {way.why && <small>{way.why}</small>}
-          </span>
+    <Popup label={way.name} onClose={onClose}>
+      <p className={asked ? undefined : 'dp-muted'}>
+        {asked ? `It’s the only way left. ${view.name} can’t connect until you turn one on.` : aboutWay(way, view)}
+      </p>
+      {way.address && (
+        <span className="dp-address">
+          <code title={way.address}>{way.address}</code>
+          <IconButton label="Copy address" onClick={() => void navigator.clipboard.writeText(way.address!)}>
+            <Copy size={13} />
+          </IconButton>
+          {way.own && (
+            <IconButton label="Change address" disabled={page.busy} onClick={() => setChanging(true)}>
+              <Pencil size={13} />
+            </IconButton>
+          )}
         </span>
-      </button>
-      {open && changing && way.own && (
-        <AddressForm
-          way={way.way}
-          view={view}
-          now={{ text: way.address!, route: way.own }}
-          onDone={() => {
-            setChanging(false)
-            onToggle()
-          }}
-          onBack={() => setChanging(false)}
-        />
       )}
-      {open && !(changing && way.own) && (
-        <div className="dp-box">
-          {about && <p className={sure && last ? undefined : 'dp-muted'}>{about}</p>}
-          <div className="dp-actions">
-            {way.key && !live && way.state !== 'failed' && view.online && (
-              <button type="button" className="settings-btn" disabled={page.busy} onClick={() => choose(way.key!)}>
-                Use this one
-              </button>
-            )}
-            {way.chosen && (
-              <button type="button" className="settings-btn" disabled={page.busy} title="Mousse picks the best way by itself" onClick={() => choose('automatic')}>
-                Pick for me
-              </button>
-            )}
-            {way.address && (
-              <button type="button" className="settings-btn" onClick={() => void navigator.clipboard.writeText(way.address!)}>
-                Copy
-              </button>
-            )}
-            {way.own && (
-              <button type="button" className="settings-btn" disabled={page.busy} onClick={() => setChanging(true)}>
-                Change address
-              </button>
-            )}
-            {way.state === 'failed' && (
-              <button type="button" className="settings-btn" disabled={page.busy} onClick={() => void page.act('netEngine.retry', { node })}>
-                Try again
-              </button>
-            )}
-            {way.always ? null : sure && last ? (
-              <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={() => off(true)}>
-                Turn off anyway
-              </button>
-            ) : (
-              <button type="button" className="settings-btn" disabled={page.busy} onClick={() => (last ? setSure(true) : off(false))}>
-                Turn off
-              </button>
-            )}
-          </div>
+      {(first || way.chosen || way.state === 'failed' || !way.always) && (
+        <div className="dp-actions">
+          {first && (
+            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => choose(way.key!)}>
+              Use this one
+            </button>
+          )}
+          {way.chosen && (
+            <button type="button" className="settings-btn" disabled={page.busy} title="Mousse picks the best way by itself" onClick={() => choose('automatic')}>
+              Pick for me
+            </button>
+          )}
+          {way.state === 'failed' && (
+            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => void page.act('netEngine.retry', { node })}>
+              Try again
+            </button>
+          )}
+          {way.always ? null : asked ? (
+            <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={deliberate(() => off(true))}>
+              Turn off anyway
+            </button>
+          ) : (
+            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => (last ? setSure(true) : off(false))}>
+              Turn off
+            </button>
+          )}
         </div>
       )}
-    </div>
+    </Popup>
   )
 }
 
@@ -222,8 +383,8 @@ function AddressForm({
     else setWhy(failed)
   }
   return (
-    <form className="dp-box" onSubmit={(event) => void submit(event)}>
-      <label>
+    <form className="dp-form" onSubmit={(event) => void submit(event)}>
+      <label className="dp-field">
         <span className="dp-muted">{form.ask}</span>
         <input
           className="settings-input"
@@ -241,7 +402,7 @@ function AddressForm({
           {why}
         </p>
       )}
-      <div className="dp-actions">
+      <div className="dp-actions end">
         <button type="button" className="settings-btn" disabled={saving} onClick={onBack}>
           Back
         </button>
@@ -256,73 +417,75 @@ function AddressForm({
 type Adding = { step: 'list' } | { step: 'form'; way: DeviceWay }
 
 /** Add a way: what can be added now first, what each one needs, and why some can't. */
-function AddWay({ view }: { view: DeviceView }) {
-  const page = usePage()
-  // Nothing connects with every way off: the list to turn one on is the whole point then.
-  const [adding, setAdding] = useState<Adding | undefined>(view.state?.kind === 'no_way' ? { step: 'list' } : undefined)
-  const items = waysToAdd(view.engine!, page.status)
-  if (!items.length && !adding) return null
-  if (!adding)
-    return (
-      <button type="button" className="dp-add" onClick={() => setAdding({ step: 'list' })}>
-        <Plus size={14} aria-hidden="true" /> Add a way
+function AddWay({ view, open, onOpen }: { view: DeviceView; open: boolean; onOpen: (open: boolean) => void }) {
+  const items = waysToAdd(view.engine!, usePage().status)
+  if (!items.length && !open) return null
+  return (
+    <div className="dp-wrap">
+      <button type="button" className="dp-text" data-popup="" aria-expanded={open} onClick={() => onOpen(!open)}>
+        <Plus size={13} aria-hidden="true" /> Add a way
       </button>
-    )
-  const close = () => setAdding(undefined)
+      {open && (
+        <Popup label="Add a way" form onClose={() => onOpen(false)}>
+          <AddSteps key={view.node} view={view} items={items} onClose={() => onOpen(false)} />
+        </Popup>
+      )}
+    </div>
+  )
+}
 
-  if (adding.step === 'list') {
-    const pick = (item: WayToAdd) => {
-      if (item.how === 'form') return setAdding({ step: 'form', way: item.way })
-      if (item.how === 'here') return page.thisComputer(HERE_ANCHOR[item.way] ?? 'devices-engine-reach')
-      close()
-      if (item.how === 'on')
-        return void page.change(
-          `${item.name} is back on`,
-          { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: true } },
-          { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: false } }
-        )
-      if (item.relay) return void page.act('netEngine.relay.allow', { node: view.node, destination: item.relay })
-      void page.act('netEngine.address.use', { node: view.node })
-    }
-    return (
-      <div className="dp-box list">
-        {items.map((item) => (
-          <button
-            key={`${item.way}${item.ownRelay ? '-own' : ''}`}
-            type="button"
-            className={`dp-option${item.how === 'none' || item.how === 'here' ? ' quiet' : ''}`}
-            disabled={page.busy || item.how === 'none'}
-            onClick={() => pick(item)}
-          >
-            <WayIcon way={item.way} ownRelay={item.ownRelay} />
-            <span>
-              {item.name}
-              <small>{item.note}</small>
-            </span>
-            {(item.how === 'form' || item.how === 'here') && <ChevronRight size={13} aria-hidden="true" />}
-          </button>
-        ))}
-        <TextButton className="dp-center" onClick={close}>
-          Close
-        </TextButton>
-      </div>
-    )
-  }
-
-  if (adding.way === 'ssh')
-    return (
-      <div className="dp-box">
+function AddSteps({ view, items, onClose }: { view: DeviceView; items: readonly WayToAdd[]; onClose: () => void }) {
+  const page = usePage()
+  const [adding, setAdding] = useState<Adding>({ step: 'list' })
+  const back = () => setAdding({ step: 'list' })
+  if (adding.step === 'form')
+    return adding.way === 'ssh' ? (
+      <>
         <SshAddSteps
           onDone={() => {
-            close()
+            onClose()
             page.reload()
           }}
         />
-        <TextButton className="dp-center" onClick={() => setAdding({ step: 'list' })}>
+        <TextButton className="dp-center" onClick={back}>
           Back
         </TextButton>
-      </div>
+      </>
+    ) : (
+      <AddressForm way={adding.way} view={view} onDone={onClose} onBack={back} />
     )
 
-  return <AddressForm way={adding.way} view={view} onDone={close} onBack={() => setAdding({ step: 'list' })} />
+  const pick = (item: WayToAdd) => {
+    if (item.how === 'form') return setAdding({ step: 'form', way: item.way })
+    if (item.how === 'here') return page.thisComputer(HERE_ANCHOR[item.way] ?? 'devices-engine-reach')
+    onClose()
+    if (item.how === 'on')
+      return void page.change(
+        `${item.name} is back on`,
+        { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: true } },
+        { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: false } }
+      )
+    if (item.relay) return void page.act('netEngine.relay.allow', { node: view.node, destination: item.relay })
+    void page.act('netEngine.address.use', { node: view.node })
+  }
+  return (
+    <div className="dp-options">
+      {items.map((item) => (
+        <button
+          key={`${item.way}${item.ownRelay ? '-own' : ''}`}
+          type="button"
+          className={`dp-option${item.how === 'none' || item.how === 'here' ? ' quiet' : ''}`}
+          disabled={page.busy || item.how === 'none'}
+          onClick={() => pick(item)}
+        >
+          <WayIcon way={item.way} ownRelay={item.ownRelay} />
+          <span>
+            {item.name}
+            <small>{item.note}</small>
+          </span>
+          {(item.how === 'form' || item.how === 'here') && <ChevronRight size={13} aria-hidden="true" />}
+        </button>
+      ))}
+    </div>
+  )
 }

@@ -117,6 +117,7 @@ import LaptopIcon from '@hugeicons/core-free-icons/LaptopIcon'
 import Layers01Icon from '@hugeicons/core-free-icons/Layers01Icon'
 import Link01Icon from '@hugeicons/core-free-icons/Link01Icon'
 import Unlink01Icon from '@hugeicons/core-free-icons/Unlink01Icon'
+import WifiOff01Icon from '@hugeicons/core-free-icons/WifiOff01Icon'
 import LinkSquare02Icon from '@hugeicons/core-free-icons/LinkSquare02Icon'
 import Loading03Icon from '@hugeicons/core-free-icons/Loading03Icon'
 import Logout01Icon from '@hugeicons/core-free-icons/Logout01Icon'
@@ -449,6 +450,7 @@ export const RowSubagent = /* @__PURE__ */ createIcon('RowSubagent', BotIcon)
 export const RowTools = /* @__PURE__ */ createIcon('RowTools', ToolsIcon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)
 export const Wifi = /* @__PURE__ */ createIcon('Wifi', Wifi01Icon)
+export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiOff01Icon)
 
 export interface ThinkingIconProps extends IconProps {
   /** While the model thinks: the icon pulses gently (thinking-icon.css). */

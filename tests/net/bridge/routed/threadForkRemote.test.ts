@@ -98,6 +98,7 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
     // Started there by this computer's agent, in the caller's mode narrowed to the limit that computer set for this one.
     expect(fork.startedFrom).toMatchObject({ node: t.callerNode, agent: { thread: me.id } })
     expect(t.owner.orchestrator.threadPermissionMode(ref.id)).toBe('accept_edits')
+    expect(out.body).toMatchObject({ permissionMode: 'accept_edits', modeLimit: { asked: 'auto', got: 'accept_edits', by: nameOf() } })
 
     // A retry answers the same fork, and nothing more is made there.
     const before = ownerThreads()
@@ -110,6 +111,16 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
     const archived = await tool('thread_archive', { threadId: out.body.threadId })
     expect(archived.isError, archived.text).toBeUndefined()
     expect(t.owner.threads.getThread(ref.id)?.archivedAt).toBeTruthy()
+  }, 120_000)
+
+  it('a fork held to its source\'s own mode is not put down to that computer\'s limit', async () => {
+    policy.set(t.callerNode, { agentReach: 'launched', maxPermissionMode: 'accept_edits' })
+    const { tool } = await caller()
+    const source = await personThread()
+    t.owner.orchestrator.setThreadPermissionMode(source.thread.id, 'ask')
+    const out = await tool('thread_fork', forkArgs(source.id, 'fork-source'))
+    expect(out.body).toMatchObject({ permissionMode: 'ask' })
+    expect(out.body).not.toHaveProperty('modeLimit')
   }, 120_000)
 
   it('is refused there, with nothing made, when that computer lets no agent of this one work there', async () => {

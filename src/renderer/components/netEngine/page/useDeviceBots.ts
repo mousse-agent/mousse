@@ -19,11 +19,7 @@ export function useDeviceBots(node: string | undefined, again: unknown) {
     setRead((held) => (bots === null && held?.node === node ? held : { node, bots }))
   }, [node])
   useEffect(() => void load(), [load, again])
-  return { bots: read && read.node === node ? read.bots : undefined, load }
-}
-
-/** How many of them it can use, as the card says it. */
-export function botsWord(bots: readonly DeviceBot[]): string {
-  const on = bots.filter((bot) => bot.on).length
-  return on === 0 ? 'None' : on === bots.length ? 'All' : `${on} of ${bots.length}`
+  const here = read?.node === node
+  // The same bots for every device: the last one had some, so this one's are on their way.
+  return { bots: here ? read?.bots : undefined, coming: !here && !!read?.bots?.length, load }
 }

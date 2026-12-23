@@ -84,7 +84,7 @@ const GUARDED: Record<string, string> = {
   'the Automations page (permission modes, schedules)': 'src/renderer/components/AutomationsPage.tsx',
   'the composer\'s permission mode menu': 'src/renderer/components/ComposerPermissionPicker.tsx',
   'an automation draft, also in a chat': 'src/renderer/components/automations/DraftCard.tsx',
-  'what a device can do here, one by one': 'src/renderer/components/netEngine/page/PairPanels.tsx',
+  'what a device can do here, one by one': 'src/renderer/components/netEngine/page/HereCard.tsx',
   'a bot\'s About panel (what it may use, which devices reach it)': 'src/renderer/components/bots/BotAboutPanel.tsx'
 }
 

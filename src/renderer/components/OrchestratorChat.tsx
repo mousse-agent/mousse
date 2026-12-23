@@ -116,7 +116,7 @@ import { openingThreadForSend, saveThreadModel, storeSavedModel, waitForThreadMo
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
-import { UNKNOWN_COMPUTER_NAME, useComputer, useSelfNode } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, useComputer, useComputersStore } from '../lib/computers'
 import { useBotsStore } from '../stores/botsStore'
 import { threadTaggableBots } from '../lib/composerBotChips'
 import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
@@ -132,7 +132,7 @@ import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { keepUnsentWords } from '../voice/unsentWords'
 import { mayAnswerCard } from '../../shared/spokenWords'
-import { isOutcomeUncertain, nextChanceOn, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend } from '../lib/uncertainSend'
+import { isOutcomeUncertain, nextChanceOn, notArrivedLine, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend, unconfirmedLine } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
 import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
@@ -140,7 +140,9 @@ import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
 import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
-import { showToast } from './ui/Toast'
+import { showToast, useToastObstruction } from './ui/Toast'
+import { failureTone } from '../lib/actionToast'
+import { isComputerUnreached } from '../../shared/bridge/computerErrors'
 import { editablePrompt, PromptUndoNotice } from './PromptUndoControls'
 import { invalidateThreadActionHistory, readThreadActionHistory } from '../utils/threadActionHistory'
 import { pendingChangesDetails, type PendingChangesDetails } from '../../shared/workspace'
@@ -543,7 +545,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // `@` also tags the owner's bots (`threadTaggableBots`): the message carries each tag, which tells the agent exactly
   // which bot is meant. A tag alone sends the bot nothing.
   const ownBots = useBotsStore((s) => s.bots)
-  const selfNode = useSelfNode(Boolean(remoteNode))
+  // Only the older networking lists this computer among the devices: over the new one the other computer knows it by
+  // another id, and could not tell whose bot a tag with this one names.
+  const selfNode = useComputersStore((state) => state.devices.find((device) => device.self)?.node)
   const mentionBots = useMemo(() => threadTaggableBots(ownBots, remoteNode, selfNode), [ownBots, remoteNode, selfNode])
   const mentionScope = useMemo(
     () => ({
@@ -923,6 +927,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }
   const pendingRequestId = pendingQuestions?.requestId
   const inputAreaRef = useRef<HTMLDivElement>(null)
+  // Toasts sit above the composer: one over Stop opens under the pointer that pressed it, and a hovered toast stays.
+  useToastObstruction(inputAreaRef)
   const chatRef = useRef<HTMLDivElement>(null)
   const keysInPane = useCallback(() => {
     const focused = document.activeElement
@@ -942,7 +948,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Steers sent here show in the reply from the click, until the copy the service writes there arrives.
   // The live turn's steers it has not read yet (and messages whose delivery is uncertain) show at the tail of the reply,
   // until each one's own row arrives.
-  const transcript = useMemo(() => withPendingSteers(messages, queue.steers, queue.uncertain), [messages, queue.steers, queue.uncertain])
+  const steersTaken = useAppStore((state) => (activeThreadId ? state.turnStates[activeThreadId]?.steersTaken : undefined))
+  const transcript = useMemo(() => withPendingSteers(messages, queue.steers, queue.uncertain, steersTaken), [messages, queue.steers, queue.uncertain, steersTaken])
   const uiMessages = useMemo(() => mousseToUIMessages(transcript, turnSenders), [transcript, turnSenders])
   // Placed in a separate pass, so a permission request arriving or being answered does not convert the transcript again.
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
@@ -1702,7 +1709,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (observed) return true
         // Cancelled while it waited for the window to reconnect, or stopped before its turn started: nothing ran, and nothing is said.
         const cancelled = isSendCancelled(error) || errorCodeOf(error) === 'thread_stopped'
-        const refusal = boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error)
+        const refusal = boundSendRefusal(error, Boolean(expect)) ?? (targetThreadId ? unconfirmedLine(error) : undefined) ?? sendErrorLine(error)
         if (reportUnsent && !uncertain) reportUnsent(cancelled ? '' : refusal)
         // Said already: the thread's own notice has the reason and Retry (`SetupFailureNotice`).
         const known = errorCodeOf(error) === 'folder_not_answering'
@@ -1746,18 +1753,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             const stillThisSend = sendIds.current.retry(signature)?.id === requestId
             if (!stillVisible()) {
               if (outcome === 'missing' && stillThisSend && pane.getState().profileId === profileId) {
-                if (reportUnsent) reportUnsent(`${sendErrorLine(error)} It did not arrive.`)
+                if (reportUnsent) reportUnsent(notArrivedLine(error, 'It'))
                 else {
-                  sayNotSentFrom(targetThreadId, sendErrorLine(error))
+                  sayNotSentFrom(targetThreadId, notArrivedLine(error, 'It'))
                   giveBack()
                 }
               }
               return
             }
             if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId && reportUnsent) {
-              reportUnsent(`${sendErrorLine(error)} It did not arrive.`)
+              reportUnsent(notArrivedLine(error, 'It'))
             } else if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
-              setSendError(`${sendErrorLine(error)} It did not arrive, so it is back in the composer.`, error)
+              setSendError(`${notArrivedLine(error)} It’s back in the message box.`)
               giveBack()
             } else if (outcome === 'arrived') setSendError(null)
           })
@@ -1802,7 +1809,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (activeThreadId) await stopThreadNow(activeThreadId)
       else await window.mousse.orchestrator.abort()
     } catch (error) {
-      showToast({ tone: 'error', message: readableError(error, 'Couldn’t stop the thread. Try again.') })
+      const reason = readableError(error, 'Couldn’t stop the thread. Try again.')
+      showToast({ tone: failureTone(error), message: isComputerUnreached(error) ? `Couldn’t stop it. ${reason}` : reason })
     } finally {
       if (!turnStoppable) useActivityStops.setState((ids) => ids.filter((id) => id !== activityKey), true)
     }
@@ -1882,7 +1890,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // The fork opens once it is made; a turn that can't be forked says why.
       forkFrom: (turnId) => {
         void window.mousse.threads.fork(activeThreadId, { atRunId: turnId }).catch((error: unknown) => {
-          showToast({ tone: 'error', message: readableError(error, "This turn couldn't be forked. Try again.") })
+          showToast({ tone: failureTone(error), message: readableError(error, "This turn couldn't be forked. Try again.") })
         })
       },
       // An edited prompt: the conversation goes back to before that prompt on a new branch, made and switched to in
@@ -1917,7 +1925,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           const sent = await sendMessage(content, chatMode, images.length ? images : undefined, activeThreadId, giveBack, branch.id)
           if (sent === false && pane.getState().profileId === profileId) giveBack()
         } catch (error) {
-          showToast({ tone: 'error', message: readableError(error, "The edited message wasn't sent. Try again.") })
+          showToast({ tone: failureTone(error), message: readableError(error, "The edited message wasn't sent. Try again.") })
           throw error
         }
       }
@@ -3401,7 +3409,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               lastPrompt={lastPrompt}
               {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
-                <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
+                <RemoteSubagentNotice threadId={activeThread?.id} runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
                 {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}
               </>}

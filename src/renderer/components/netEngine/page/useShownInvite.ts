@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { NetEngineDirectInvite, NetEngineStatus, NetEngineWay } from '../../../../shared/netEngine/local'
 import { errorText } from '../../devices/useDaemonCall'
 import { useShownInvitation } from '../inviteAsks'
@@ -18,18 +18,56 @@ type Made = { invitation: string; expiresAt?: number } & ({ uri: string } | { ad
 const request = <T,>(method: 'netEngine.invite' | 'netEngine.invite.code', params: Record<string, unknown>) =>
   window.mousse.platformRequest.request<T>(method, params)
 
-/** What this window made just to show it, that nobody copied yet. */
-const onlyShown = new Set<string>()
-/** Its link or code was copied: it may be on its way to someone, so it stays open until it runs out. */
-export const copiedInvite = (invitation: string): void => void onlyShown.delete(invitation)
-/** A device was added: the open links and codes nobody copied or asks on have done their work. */
-export function endOnlyShown(status: Pick<NetEngineStatus, 'invites'>, asking: ReadonlySet<string | undefined>): void {
-  for (const { invitation } of status.invites ?? [])
-    if (onlyShown.has(invitation) && !asking.has(invitation))
-      void window.mousse.platformRequest.request('netEngine.invite.cancel', { invitation }).then(
-        () => onlyShown.delete(invitation),
-        () => undefined
-      )
+/**
+ * The links and codes the Add page made by itself, just to show them. They end when the page goes: nobody asked for
+ * them. One that was copied, or that a device asks on, is this person's own from then on: it stays open, and
+ * `OpenLinks` lists it.
+ */
+let onlyShown: ReadonlySet<string> = new Set()
+const watching = new Set<() => void>()
+/** How many Add pages are open in this window: a link that is only made once the last one went ends at once. */
+let pages = 0
+
+function setOnlyShown(next: ReadonlySet<string>): void {
+  onlyShown = next
+  for (const told of watching) told()
+}
+
+/** Its link or code was copied: it may be on its way to someone. */
+export const copiedInvite = (invitation: string): void => setOnlyShown(new Set([...onlyShown].filter((item) => item !== invitation)))
+
+/** Ended here: the list may still name them for a moment, and the page never shows them again. */
+const ended = new Set<string>()
+
+const end = (invitation: string) => {
+  ended.add(invitation)
+  void window.mousse.platformRequest.request('netEngine.invite.cancel', { invitation }).catch(() => undefined)
+}
+
+/** What this window's Add page only shows. */
+export const useOnlyShown = (): ReadonlySet<string> =>
+  useSyncExternalStore(
+    (told) => {
+      watching.add(told)
+      return () => void watching.delete(told)
+    },
+    () => onlyShown
+  )
+
+/**
+ * While it is mounted the Add page is open. `asked`: the invitations devices ask on, kept by what stays when the page
+ * goes: the first device to ask closes the page before the page itself hears of it.
+ */
+export function useAddPageOpen(asked: RefObject<ReadonlySet<string | undefined>>): void {
+  useEffect(() => {
+    pages += 1
+    return () => {
+      pages -= 1
+      if (pages) return
+      for (const invitation of onlyShown) if (!asked.current.has(invitation)) end(invitation)
+      setOnlyShown(new Set())
+    }
+  }, [asked])
 }
 
 const open = (expiresAt: number | undefined) => expiresAt === undefined || toMs(expiresAt) > Date.now()
@@ -37,13 +75,13 @@ const open = (expiresAt: number | undefined) => expiresAt === undefined || toMs(
 /** The invitation of this kind and way that is still open here, else a new one: opening the page twice makes one. */
 async function make(status: NetEngineStatus, kind: 'link' | 'code', way: NetEngineWay, fresh: boolean): Promise<Made> {
   if (kind === 'link') {
-    const held = fresh ? undefined : status.invites?.find((item) => item.kind === 'link' && item.way === way && open(item.expiresAt))
+    const held = fresh ? undefined : status.invites?.find((item) => item.kind === 'link' && item.way === way && open(item.expiresAt) && !ended.has(item.invitation))
     const share =
       held && (await request<{ uri?: string }>('netEngine.invite.code', { invitation: held.invitation }).catch(() => undefined))
     if (held && share?.uri) return { invitation: held.invitation, expiresAt: held.expiresAt, uri: share.uri }
     return shown(await request<Made>('netEngine.invite', { way }))
   }
-  const held = fresh ? undefined : status.directs?.find((item) => item.way === way && !item.ended && !item.enrolled && open(item.expiresAt))
+  const held = fresh ? undefined : status.directs?.find((item) => item.way === way && !item.ended && !item.enrolled && open(item.expiresAt) && !ended.has(item.invitation))
   const share =
     held &&
     (await request<{ code: string | null }>('netEngine.invite.code', { invitation: held.invitation }).catch(() => undefined))
@@ -52,7 +90,8 @@ async function make(status: NetEngineStatus, kind: 'link' | 'code', way: NetEngi
 }
 
 function shown<T extends { invitation: string }>(made: T): T {
-  onlyShown.add(made.invitation)
+  if (pages) setOnlyShown(new Set([...onlyShown, made.invitation]))
+  else end(made.invitation)
   return made
 }
 
