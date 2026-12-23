@@ -290,6 +290,20 @@ describe("steers the live turn has not read", () => {
     expect(liveAfter!.querySelector('.turn-live-toggle')).toBeNull()
   })
 
+  it('waiting for a compaction leave its row to say what runs: nothing claims the agent thinks', async () => {
+    const useAppStore = await store()
+    await running()
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'c-4', role: 'assistant', kind: 'context_compaction', content: 'Compacting context…', streaming: true, timestamp: new Date().toISOString(), turnId: 'run-4' } as never)
+      useAppStore.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-4', steerWait: wait({ kind: 'compaction', interruptible: false }) } } as never })
+    })
+    await listQueue([steer])
+    await settle()
+    expect(waitLine()?.textContent).toBe('Waiting for compaction')
+    expect(host.textContent).toContain('Compacting context…')
+    expect(host.textContent).not.toMatch(/Thinking|Waiting…/)
+  })
+
   it('take their place once the agent has them: what it did stays above, what it does from then on shows below', async () => {
     const useAppStore = await store()
     const follows = (a: Element | null | undefined, b: Element | null | undefined): boolean => Boolean(a && b && a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
