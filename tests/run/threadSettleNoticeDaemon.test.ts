@@ -251,7 +251,9 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     const notice = w.messages(w.parent.id).find((entry) => entry.settleNotice)!.settleNotice!
     expect(notice.map((item) => item.threadId).sort()).toEqual([w.other.id, seen.third as string].sort())
     // Each watched run was the first agent message in a row: the notice turn carries one, and adds none.
-    expect(w.d.engine.listRuns(w.parent.id)[0]!.outcome?.agentHops).toBe(1)
+    const [ran, sender] = w.d.engine.listRuns(w.parent.id)
+    expect(ran!.outcome?.agentHops).toBe(1)
+    expect(ran!.outcome?.noticeRuns).toEqual([sender!.runId])
   })
 
   describe('a repeat that joined its first copy (issue #2044) is told when that copy settles, though only the repeat asked for notify', () => {

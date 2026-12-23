@@ -49,6 +49,16 @@ describe('release files', () => {
     expect(newestRelease({}, 'stable')).toBeUndefined()
   })
 
+  it('passes over a release without the file this computer needs', () => {
+    const mac = (version: string) => `Mousse-${version}-arm64-mac.zip`
+    const release = (version: string, files: string[]) => ({ tag_name: `v${version}`, prerelease: true, assets: files.map((name) => ({ name })) })
+    const [older, newer] = ['0.1.6-nightly.20261201.1', '0.1.6-nightly.20261202.2']
+    const list = [release(newer, [linuxAssetName(newer, 'full', 'x64')]), release(older, [linuxAssetName(older, 'full', 'x64'), mac(older)])]
+    expect(newestRelease(list, 'nightly', mac)).toBe(older)
+    expect(newestRelease(list, 'nightly', (version) => linuxAssetName(version, 'full', 'x64'))).toBe(newer)
+    expect(newestRelease(list, 'nightly', (version) => `Mousse.Setup.${version}.exe`)).toBeUndefined()
+  })
+
   it('downloads over HTTPS only, or plain HTTP from this computer', () => {
     expect(allowedUrl('https://github.com/mousse-agent/mousse/releases/download/v1.0.0/x')).toBe(true)
     expect(allowedUrl('http://127.0.0.1:8080/x')).toBe(true)
