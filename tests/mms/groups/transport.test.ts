@@ -52,6 +52,30 @@ afterEach(() => {
 })
 
 describe('profile child transport', () => {
+  it('tells the windows when an account leaves an idle client, and sends nothing for a window before its own next list', async () => {
+    const { child, groups, changed } = setup()
+    const first = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, result: page }))
+    await first
+    await groups.retire()
+    expect(changed).toHaveBeenCalledExactlyOnceWith('disconnect')
+    const [mine, other] = [new AbortController().signal, new AbortController().signal]
+    await expect(groups.call('groups.send', send, mine)).rejects.toMatchObject({ code: 'unavailable' })
+    const again = groups.call('groups.list', {}, mine)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 3, result: page }))
+    await again
+    // Another window has not heard of the change yet: what this one listed releases nothing there.
+    await expect(groups.call('groups.send', send, other)).rejects.toMatchObject({ code: 'unavailable' })
+    const sent = groups.call('groups.send', send, mine)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(4))
+    child.receive(frame({ re: 4, result: receipt }))
+    await expect(sent).resolves.toEqual(receipt)
+    await groups.close()
+  })
+
   it('shares one handshake, accepts split frames and sends one request at a time', async () => {
     const { child, groups, start, changed } = setup()
     const first = groups.call('groups.list', {})

@@ -1616,6 +1616,18 @@ describe('an idle thread’s agent process', () => {
     expect(agent.calls).toEqual(['session/new', 'session/prompt first', 'session/load native-1', 'session/prompt second'])
   })
 
+  it("goes on from no earlier conversation in a chat Group's turn, though the agent saved one, and still notes its own", async () => {
+    const agent = loadingAgent()
+    const { sessions, saved } = core(agent.connect)
+    const inGroup = (prompt: string) => sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt, onText: vi.fn(), headEntryId: 'h1', unwritten: true, botAuthority: { check: () => ({ ok: true }) } as never })
+    await inGroup('first')
+    // As if it had been saved at the same place in the thread: only the turn's being a Group's keeps it from being reopened.
+    saved.set('t', { ...saved.get('t')!, headEntryId: 'h1' })
+    await inGroup('second')
+    expect(agent.calls).toEqual(['session/new', 'session/prompt first', 'session/new', 'session/prompt second'])
+    expect(saved.get('t')?.sessionId).toBe('native-1')
+  })
+
   it('bounds idle processes per instance, evicting delegated children first while preserving saved sessions for resume', async () => {
     let nextSession = 0
     const calls: string[] = []

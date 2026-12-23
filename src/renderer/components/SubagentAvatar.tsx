@@ -23,9 +23,11 @@ export function SubagentAvatar({ providerId, tone, size = 16, chip = false }: Su
   )
 }
 
-/** The provider a thread runs on, so subagents that inherited it show its logo. */
+/** The provider a thread runs on, so subagents that inherited it show its logo; null while a subagent's computer has not said. */
 export function useThreadProviderId(threadId: string | null | undefined): string | null {
-  return useAppStore((s) =>
-    threadId ? threadProviderId(s.threads.find((thread) => thread.id === threadId)?.modelOverride?.llmProvider, s.appInfo?.llmProvider) : null
-  )
+  return useAppStore((s) => {
+    if (!threadId) return null
+    const thread = s.threads.find((entry) => entry.id === threadId)
+    return threadProviderId(thread?.modelOverride?.llmProvider, thread?.runsOn ? null : s.appInfo?.llmProvider)
+  })
 }

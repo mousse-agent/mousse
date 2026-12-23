@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
-import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
+import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isSubagentThread } from '../../../shared/threadLineage'
@@ -28,6 +28,7 @@ import {
 } from '../../net/store/remoteLists'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RemoteListsPort } from '../../protocol/remoteListsPort'
+import { placeOfComputer } from '../../refs/threadRefs'
 import { originFingerprint, refreshProjectOrigins, withProjectOrigin } from '../../sourceControl/projectOrigin'
 import type { BridgeHub } from '../hub'
 import type { ListsSnapshot } from '../remote/MmsListsSource'
@@ -893,6 +894,11 @@ export class MergedLists implements RemoteListsPort {
     return groups
   }
 
+  /** How what `node` sends is named here. */
+  private naming(node: NodeId): QualifyContext {
+    return { node, self: this.options.self(), placeOf: (id) => placeOfComputer(this.options.services, id) }
+  }
+
   /**
    * Makes rows of a snapshot and tells the windows what changed. `live` is false for what was read from the
    * cache: its rows are marked offline and it says nothing about what the threads are doing.
@@ -911,11 +917,8 @@ export class MergedLists implements RemoteListsPort {
       return
     }
     if (live) c.refused = false
-    const context = { node: c.node, offline: !live, notShared: !live && c.refused, self }
-    const qualified = qualifyRoutedResult('lists.snapshot', snapshot, {
-      node: c.node,
-      self
-    }) as ListsSnapshot
+    const context = { node: c.node, offline: !live, notShared: !live && c.refused }
+    const qualified = qualifyRoutedResult('lists.snapshot', snapshot, this.naming(c.node)) as ListsSnapshot
     this.loadPositions(c)
 
     // Projects first: a thread's group depends on which project of this computer its project matches.
@@ -1273,16 +1276,12 @@ export class MergedLists implements RemoteListsPort {
   applyMetadata(node: NodeId, thread: Json): void {
     const c = this.computersByNode.get(node)
     if (!c || !this.options.enabled()) return
-    const found = qualifyRoutedEvent(
-      'thread.metadata',
-      { thread },
-      { node, self: this.options.self() }
-    )
+    const found = qualifyRoutedEvent('thread.metadata', { thread }, this.naming(node))
     const qualified = isRecord(found) && isRecord(found.thread) ? found.thread : undefined
     const known =
       qualified && typeof qualified.id === 'string' ? c.threads.get(qualified.id) : undefined
     if (!qualified || !known) return
-    const row = this.withBot(threadRow(qualified, known.order, { node, offline: known.offline === true, self: this.options.self() }))
+    const row = this.withBot(threadRow(qualified, known.order, { node, offline: known.offline === true }))
     if (sameRow(known, row)) return
     c.threads.set(known.id, row)
     c.settled = undefined

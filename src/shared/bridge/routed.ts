@@ -418,7 +418,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // never answered idle.
   'runs.wait': read('thread', ['threadId', 'runId', 'timeoutMs'], { keys: 'routed', result: { text: ['resultText'] } }, { owned: { runId: 'run' } }),
   'activity.get': read('thread', ['threadId'], KEYS),
-  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'] } }),
+  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'], computers: ['subagents[].computer', 'removed[].computer'] } }),
   'threads.backgroundWork': read('thread', ['threadId'], KEYS),
   'agents.list': read('thread', ['threadId'], KEYS),
   'tasks.list': read('thread', ['threadId'], KEYS),
@@ -479,9 +479,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   ),
   'pullRequests.get': read('folder', [...FOLDER, 'branch', 'force'], KEYS),
   'pullRequests.detail': read('folder', [...FOLDER, 'number', 'force'], KEYS, { required: ['number'] }),
-  // A GitHub pull request a message of the thread links (a chat link), read with this computer's GitHub login, so a
-  // private one the person's own login there can read opens on another computer too. Only one the thread's own messages
-  // link: a window of another computer reads no other pull request through this login (`handlers.ts`).
+  // A GitHub pull request the thread is linked to or a message of it links (a chat link), read with this computer's GitHub login, so a
+  // private one the person's own login there can read opens on another computer too. Only one the thread or its own
+  // messages link: a window of another computer reads no other pull request through this login (`handlers.ts`).
   'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
     required: ['host', 'nameWithOwner', 'number']
   }),

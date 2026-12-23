@@ -8,7 +8,7 @@ import { followSideThread, refreshSideChat, sideChatMessages, useSideChatsStore 
 import { ArrowUpRight, RefreshCw, X } from '../../lib/icons'
 import { setThreadHidden } from '../../lib/threadActions'
 import { readUnlistedThread } from '../../lib/unlistedThreads'
-import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
+import { THIS_COMPUTER_NAME, UNKNOWN_COMPUTER_NAME, computerOfTurns, useComputer } from '../../lib/computers'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { OrchestratorChat } from '../OrchestratorChat'
 import { ForkedBreadcrumb, TakeawayBar } from './ForkedReviewSide'
@@ -49,6 +49,8 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
   const thread = listedThread ?? providedThread
   // A thread on another computer may be opened by qualified id before its row arrives in the store.
   const remoteNode = (thread?.node ?? parseQualifiedId(threadId)?.node) as NodeId | undefined
+  // The badge names the computer the turns run on: a subagent's stand-in is listed by another one.
+  const turns = thread ? computerOfTurns({ ...thread, node: remoteNode }) : { node: remoteNode }
   // Resolve an unlisted thread (e.g., archived or remote link) so its title, project, and model metadata show.
   useEffect(() => {
     if (thread) return
@@ -68,7 +70,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
     const transcript = state.transcripts[threadId] ?? []
     return (kind === 'sideChat' ? sideChatMessages(transcript) : transcript).length > 0
   })
-  const remoteComputer = useComputer(remoteNode)
+  const remoteComputer = useComputer(turns.node)
   const [showingInSidebar, setShowingInSidebar] = useState(false)
 
   // The line above the first turn: a side chat's fork time, or where a forked subagent came from. Kept while its
@@ -89,13 +91,13 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
         <header className="side-thread-header">
           <div className="side-thread-heading">
             <span className="side-thread-title" title={title}>{title}</span>
-            {(subtitle || remoteNode || thread?.hidden) && (
+            {(subtitle || turns.node || thread?.runsOn || thread?.hidden) && (
               <span className="side-thread-meta">
                 {subtitle && <span>{subtitle}</span>}
-                {remoteNode && (
+                {(turns.node || thread?.runsOn) && (
                   <ComputerBadgeView
-                    name={remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME}
-                    state={remoteComputer?.online ? 'online' : 'offline'}
+                    name={turns.node ? remoteComputer?.name ?? turns.name ?? UNKNOWN_COMPUTER_NAME : THIS_COMPUTER_NAME}
+                    state={!turns.node || thread?.runsOn?.unpaired || remoteComputer?.online ? 'online' : 'offline'}
                     offline="Offline"
                     withName
                     className="side-thread-computer"
