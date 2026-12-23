@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { plusLinked, type NetEngineRemoval, type NetEngineStatus, type NetEngineWay } from '../../../shared/netEngine/local'
 import type { SshRecordView } from '../../../shared/net/local'
 import { refreshComputers, useComputers } from '../../lib/computers'
@@ -26,17 +26,17 @@ import { viewTone, type DeviceView } from './page/deviceView'
 import { sendAnswer } from './page/HereCard'
 import { issueItems } from './page/issueItems'
 import { IssueList } from './page/IssueList'
+import { followMoves } from './page/moves'
 import { OldNetworking } from './page/OldNetworking'
 import { OpenLinks } from './page/OpenLinks'
 import { PageProvider, type PageApi } from './page/pageApi'
 import { AskView, PairView } from './page/PairView'
 import { RemoveCard } from './page/RemoveCard'
-import { seenId, useSeenDevices } from './page/seenDevices'
+import { seenId, useKeptDevices } from './page/seenDevices'
 import { useDeviceUpdates } from './page/useDeviceUpdates'
 import { useDeviceViews } from './page/useDeviceViews'
 import { RunningDialog } from './page/RunningDialog'
 import { usePageRequests } from './page/usePageRequests'
-import { endOnlyShown } from './page/useShownInvite'
 import '../../styles/devices.css'
 import './engine.css'
 import './page/devices-page.css'
@@ -87,6 +87,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const { act, busy } = requests
 
   const asks = useMemo(() => deviceAsks(status), [status])
+  const askedOn = useRef<ReadonlySet<string | undefined>>(new Set())
+  askedOn.current = new Set(asks.map((ask) => ask.invitation))
   const editorAsks = useEditorAskStore((state) => state.asks)
   const answerEditor = useEditorAskStore((state) => state.answer)
   const [selected, setSelected] = useState<string>()
@@ -95,6 +97,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const [find, setFind] = useState('')
   const [undoing, setUndoing] = useState<{ record: SshRecordView; name: string }>()
   const [granting, setGranting] = useState<Device>()
+  const root = useRef<HTMLDivElement>(null)
+  const drawn = !!status || !!legacy.status
+  useLayoutEffect(() => (drawn && root.current ? followMoves(root.current) : undefined), [drawn])
 
   // A `mousse://pair` link that opened Mousse opens Add a device with it.
   const offered = useOfferedPairLink()
@@ -155,25 +160,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     show(next)
   }, [here, adding, show])
 
-  // A device came in and Add a device closed: what it showed and nobody took is not left open.
-  const addShown = !!status?.on && (adding || !here.length)
-  const beforeAdd = useRef<ReadonlySet<string> | undefined>(undefined)
-  useEffect(() => {
-    if (!status) return
-    if (addShown) {
-      beforeAdd.current ??= new Set(views.map((view) => view.node))
-      return
-    }
-    if (!beforeAdd.current || !views.some((view) => !beforeAdd.current!.has(view.node))) return
-    beforeAdd.current = undefined
-    endOnlyShown(status, new Set(asks.map((ask) => ask.invitation)))
-  }, [addShown, status, views, asks])
-
-  const seen = useSeenDevices(
-    profile,
-    useMemo(() => views.map(seenId), [views]),
-    !!status?.on
-  )
+  const seen = useKeptDevices(profile)
   const updates = useDeviceUpdates(nodes, current, reload)
   const cutOff = (status?.devices ?? [])
     .filter((device) => device.needsUpdate)
@@ -218,7 +205,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const chosen = views.find((view) => view.node === selected || (selected && view.others.includes(selected)))
   const asked = asks.find((ask) => ask.node === selected)
   const node = chosen?.node ?? asked?.node ?? views[0]?.node ?? asks[0]?.node
-  const open = adding || removing ? undefined : node
+  const open = adding ? undefined : node
   const items = issueItems({
     page,
     views,
@@ -227,8 +214,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     editorAsks: editorAsks.filter((ask) => ask.expiresAt > Date.now()),
     now: Date.now(),
     seen: {
-      isKnown: (view) => seen.isKnown(seenId(view)),
-      know: (view) => seen.know(seenId(view)),
       isKept: (view) => seen.isKept(seenId(view), view.lastSeenAt),
       keep: (view) => seen.keep(seenId(view))
     },
@@ -263,7 +248,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const shown = wanted ? pills.filter((pill) => pill.name.toLowerCase().includes(wanted)) : pills
   const view = views.find((item) => item.node === node)
   const ask = node ? askOf.get(node) : undefined
-  const toRemove = removing ? [...views, ...held].find((item) => item.node === removing) : undefined
+  // One that waits for a yes on the old networking has no page of its own to remove it on.
+  const heldRemoval = removing ? held.find((item) => item.node === removing) : undefined
   const addPage = on && !notInBuild && !!status?.on && (adding || pills.length === 0)
   // Before the first device, Add a device is the page's body, and what needs the owner, their Mousse ID and a phone they
   // turned away stay around it (signed out, Add a device shows Sign in itself). Opened by the button, it is the whole page.
@@ -285,7 +271,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
   return (
     <PageProvider value={page}>
-      <div className="dp" data-settings-anchor="devices-list">
+      <div ref={root} className="dp" data-settings-anchor="devices-list">
         <DevicesHead
           computerMenu={computerMenu}
           find={pills.length >= FIND_FROM && !addPage ? { text: find, onText: setFind } : undefined}
@@ -325,6 +311,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             first={pills.length === 0}
             initialLink={link}
             initialWay={way}
+            mine={views.filter((item) => item.fromAccount)}
+            asked={askedOn}
+            onOpen={show}
             signIn={status!.plus?.configured ? <EnginePlusGroup status={status!} read={read} /> : undefined}
             onBack={() => {
               before.current = undefined
@@ -336,15 +325,16 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         ) : (
           <>
             {pills.length > 0 && <DevicePills pills={shown} selected={node} onSelect={show} />}
-            {toRemove ? (
-              <RemoveCard key={toRemove.node} view={toRemove} onClose={() => setRemoving(undefined)} />
+            {heldRemoval ? (
+              <RemoveCard key={heldRemoval.node} view={heldRemoval} onClose={() => setRemoving(undefined)} />
             ) : view ? (
               <PairView
-                key={view.node}
                 view={view}
                 ask={ask}
                 update={updates.updateOf(view, record)}
                 record={record}
+                removing={removing === view.node}
+                onRemoving={(next) => setRemoving(next ? view.node : undefined)}
                 onRename={rename}
                 onUndoSetup={(found) => setUndoing({ record: found, name: view.name })}
                 onWorksOnThreads={
@@ -361,7 +351,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             )}
           </>
         )}
-        {status && <OpenLinks status={status} oneShown={addPage} />}
+        {status && <OpenLinks status={status} />}
         {!addOnly &&
           blocked.map((phone) => (
             <p key={phone.id} className="dp-note">

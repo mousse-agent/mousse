@@ -4,7 +4,9 @@ import {
   type NetEnginePlusPicture,
   type NetEnginePlusProfile
 } from '../../../shared/netEngine/local'
+import { Upload } from '../../lib/icons'
 import { errorText } from '../devices/useDaemonCall'
+import { PHOTO_TYPES, squarePhoto } from './photo'
 
 /** How many places the picker keeps while the defaults are read (Plus offers 12). */
 const PLACES = 12
@@ -21,24 +23,18 @@ const MOVES: Record<string, (index: number, count: number) => number> = {
 
 const pictureName = (id: string) => id.charAt(0).toUpperCase() + id.slice(1)
 
+/** What is being saved while a photo of this person's own is. */
+const PHOTO = 'photo'
+
 /**
- * The Mousse ID picture picker under the Mousse ID row: the default pictures Plus offers, read each time it opens,
- * with the current one marked (an uploaded photo marks none). Choosing one saves it on the account through the
- * helper; the daemon shows the new profile at once, so the row, the sidebar footer and the account menu change
- * together. Uploads and the username stay on the dashboard.
+ * The account's picture: the default ones Mousse ID offers, read each time it shows, with the current one marked (a
+ * photo marks none), and a photo of one's own. Choosing one saves it on the account through the helper; the daemon
+ * shows the new profile at once, so it changes everywhere together.
  *
  * Keyboard: the grid is one tab stop (the marked picture, else the first); the arrow keys, Home and End move between
- * pictures without saving; Enter or Space chooses; Escape closes.
+ * pictures without saving; Enter or Space chooses.
  */
-export function PlusPicturePicker({
-  profile,
-  onClose,
-  read
-}: {
-  profile: NetEnginePlusProfile
-  onClose: () => void
-  read: () => void
-}) {
+export function PlusPicturePicker({ profile, read }: { profile: NetEnginePlusProfile; read: () => void }) {
   const [pictures, setPictures] = useState<NetEnginePlusPicture[]>()
   const [choosing, setChoosing] = useState<string>()
   const [error, setError] = useState('')
@@ -60,14 +56,8 @@ export function PlusPicturePicker({
   }, [])
   const current = profile.avatarUrl ? pictures?.find((picture) => picture.url === profile.avatarUrl)?.id : undefined
   const tabStop = pictures?.some((picture) => picture.id === stop) ? stop : (current ?? pictures?.[0]?.id)
-  // Opening the picker takes focus to its tab stop, once the pictures are there.
   const grid = useRef<HTMLDivElement>(null)
-  const focused = useRef(false)
-  useEffect(() => {
-    if (focused.current || !pictures?.length) return
-    focused.current = true
-    grid.current?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus()
-  }, [pictures])
+  const file = useRef<HTMLInputElement>(null)
   const save = (id: string) => window.mousse.platformRequest.request('netEngine.plus.setPicture', { id })
   const choose = async (id: string) => {
     if (choosing || id === current) return
@@ -95,12 +85,23 @@ export function PlusPicturePicker({
       read()
     }
   }
-  const keyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      event.stopPropagation()
-      onClose()
-      return
+  const upload = async (photo: File | undefined) => {
+    if (!photo || choosing) return
+    setChoosing(PHOTO)
+    setError('')
+    try {
+      const data = await squarePhoto(photo).catch(() => {
+        throw new Error('That file can’t be read as a picture. Choose a PNG, JPEG or WebP.')
+      })
+      await window.mousse.platformRequest.request('netEngine.plus.setPhoto', { data })
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      setChoosing(undefined)
+      read()
     }
+  }
+  const keyDown = (event: KeyboardEvent) => {
     const pick = event.key === 'Enter' || event.key === ' '
     const move = MOVES[event.key]
     if (!pick && !move) return
@@ -125,14 +126,23 @@ export function PlusPicturePicker({
     grid.current?.querySelector<HTMLButtonElement>(`[data-picture="${next.id}"]`)?.focus()
   }
   return (
-    <div className="plus-picture-picker" onKeyDown={keyDown}>
-      {!error || pictures ? (
+    <div className="plus-row plus-pictures">
+      <span className="plus-row-text">
+        <b>Picture</b>
+        {error && (
+          <small role="alert" className="dp-warn">
+            {error}
+          </small>
+        )}
+      </span>
+      <div className="plus-picture-set">
         <div
           ref={grid}
           className="plus-picture-grid"
           role="radiogroup"
           aria-label="Picture"
           aria-busy={(!pictures && !error) || !!choosing}
+          onKeyDown={keyDown}
         >
           {pictures
             ? pictures.map((picture) => {
@@ -156,16 +166,33 @@ export function PlusPicturePicker({
                   </button>
                 )
               })
-            : Array.from({ length: PLACES }, (_, index) => <span key={index} className="plus-picture-place" />)}
+            : !error && Array.from({ length: PLACES }, (_, index) => <span key={index} className="plus-picture-place" />)}
         </div>
-      ) : null}
-      {error ? (
-        <p role="alert" className="chat-error devices-error">
-          {error}
-        </p>
-      ) : (
-        <p className="settings-muted plus-picture-note">Upload a photo or change your username in the dashboard.</p>
-      )}
+        <button
+          type="button"
+          className="plus-picture-upload"
+          aria-label="Upload a photo"
+          title="Upload a photo"
+          aria-busy={choosing === PHOTO}
+          disabled={!!choosing}
+          onClick={() => file.current?.click()}
+        >
+          <Upload size={14} />
+        </button>
+        <input
+          ref={file}
+          type="file"
+          accept={PHOTO_TYPES}
+          hidden
+          aria-label="Photo"
+          onChange={(event) => {
+            const [photo] = event.target.files ?? []
+            // The same file chosen again counts as a choice too.
+            event.target.value = ''
+            void upload(photo)
+          }}
+        />
+      </div>
     </div>
   )
 }

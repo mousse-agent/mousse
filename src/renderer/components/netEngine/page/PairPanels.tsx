@@ -1,6 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { ACCESS_PRESETS, accessPresetOf } from '../../../../shared/net/accessPresets'
-import type { AgentReach, BridgeNodePolicy } from '../../../../shared/net/local'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
   describeActivityEntry,
   describeDeviceActivity,
@@ -9,26 +7,22 @@ import {
   type DeviceRulesCleared,
   type DeviceRuleView
 } from '../../../../shared/bridge/deviceActivity'
-import { describePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../../../shared/permissionMode'
 import { formatAgo } from '../../../lib/formatAgo'
-import { X } from '../../../lib/icons'
+import { Copy, X } from '../../../lib/icons'
 import { isThreadShownOrOpening, openThread } from '../../../lib/openThread'
 import { useAppStore } from '../../../stores/appStore'
-import { BotFace } from '../../bots/face/BotFace'
+import { reportError, useBugReportStore } from '../../../stores/bugReportStore'
 import { Switch } from '../../settings/SettingsRow'
-import { Select } from '../../ui/Select'
-import { before } from './accessWords'
 import type { DeviceView } from './deviceView'
+import { connectionReport, diagnosis, publicReport } from './diagnostics'
 import { usePage } from './pageApi'
-import { IconButton, PanelRow, TextButton } from './parts'
-import { SET_DEVICE_BOTS, type DeviceBot } from './useDeviceBots'
+import { IconButton, TextButton } from './parts'
 
-function Panel({ title, side, extra, onClose, children }: { title: string; side?: 'here'; extra?: ReactNode; onClose: () => void; children: ReactNode }) {
+function Panel({ id, title, onClose, children }: { id: string; title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <section className={`dp-panel${side ? ' here' : ''}`} aria-label={title}>
+    <section className="dp-panel" aria-label={title} data-move={`panel-${id}`}>
       <div className="dp-panel-head">
         <b>{title}</b>
-        {extra}
         <IconButton label="Close" onClick={onClose}>
           <X size={14} />
         </IconButton>
@@ -39,13 +33,6 @@ function Panel({ title, side, extra, onClose, children }: { title: string; side?
 }
 
 const REFRESH_MS = 10_000
-
-/** What a device's agents may change here, in the order shown. */
-const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
-  { value: 'none', label: 'Nothing' },
-  { value: 'launched', label: 'Threads they started' },
-  { value: 'all', label: 'All threads' }
-]
 
 /** What the device did on this computer lately, and what it may run without asking. */
 export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: () => void }) {
@@ -86,7 +73,7 @@ export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: ()
     activity.refused ? `${activity.refused} refused` : ''
   ].filter(Boolean)
   return (
-    <Panel title={`What ${name} did here`} side="here" onClose={onClose}>
+    <Panel id="activity" title={`What ${name} did here`} onClose={onClose}>
       {activity === undefined ? null : !activity ? (
         <p className="dp-muted">This can’t be read right now.</p>
       ) : (
@@ -96,7 +83,7 @@ export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: ()
             {extra?.length ? ` (${extra.join(', ')})` : ''}.
           </p>
           {activity.entries.length > 0 && (
-            <ul className="dp-activity">
+            <ul className="dp-activity" data-still="">
               {activity.entries.map((entry, index) => (
                 <li key={`${entry.at}-${entry.method}-${index}`} className={entry.kind === 'refused' ? 'refused' : undefined}>
                   <span className="dp-muted">{formatAgo(entry.at, Date.now())}</span>
@@ -159,221 +146,42 @@ function ThreadName({ id, name, onOpen }: { id: string; name: string | null; onO
   )
 }
 
-/** Every single thing Access sets, one by one. Each change counts at once. */
-export function ExactPanel({ view, policy, place, onClose }: { view: DeviceView; policy: BridgeNodePolicy; /** The computer it is about, when it isn't this one. */ place?: string; onClose: () => void }) {
+/** What this computer knows about the link to the device, in plain words and as a report to hand to an agent. */
+export function DiagnosticsPanel({ view, onClose }: { view: DeviceView; onClose: () => void }) {
   const page = usePage()
-  const { node, name } = view
-  const set = (change: Partial<BridgeNodePolicy>, message: string) =>
-    void page.change(message, { method: 'bridge.policy', params: { node, ...change } }, { method: 'bridge.policy', params: { node, ...before(policy, change) } })
-  const preset = accessPresetOf(policy)
-  const here = place ? `on ${place}` : 'here'
-  const flag = (key: 'work' | 'terminal' | 'editor', title: string, text: string) =>
-    policy[key] !== undefined && (
-      <PanelRow title={title} text={text}>
-        <Switch checked={!!policy[key]} label={title} disabled={page.busy} onChange={(on) => set({ [key]: on }, `${title}: ${on ? 'on' : 'off'} for ${name}`)} />
-      </PanelRow>
-    )
+  const [addresses, setAddresses] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const reports = useBugReportStore((state) => state.settings.enabled)
+  const report = connectionReport(view, page, { addresses, now: Date.now() })
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 2_000)
+    return () => clearTimeout(timer)
+  }, [copied])
   return (
-    <Panel
-      title={`What ${name} can do ${here}`}
-      side="here"
-      extra={<span className="dp-muted">{preset && preset !== 'custom' ? ACCESS_PRESETS.find((item) => item.id === preset)!.label : 'Custom'}</span>}
-      onClose={onClose}
-    >
-      <div className="dp-panel-grid" data-mousse-guarded="">
-        {flag('work', 'Work on threads', 'Start, answer and stop them')}
-        {flag('terminal', 'Terminals', `A shell ${here}, as you`)}
-        {flag('editor', 'Editor connections', `Its editor opens folders ${here}, as you`)}
-        <PanelRow title="Highest permission mode" text={`In threads it starts ${here}`}>
-          <Select<PermissionMode>
-            size="small"
-            align="end"
-            className="dp-select"
-            ariaLabel="Highest permission mode"
-            value={policy.maxPermissionMode}
-            options={PERMISSION_MODES.map((mode) => ({ value: mode, label: describePermissionMode(mode) }))}
-            disabled={page.busy}
-            onChange={(maxPermissionMode) => set({ maxPermissionMode }, `${name}: up to ${describePermissionMode(maxPermissionMode)}`)}
-          />
-        </PanelRow>
-        {policy.agentReach !== undefined && (
-          <PanelRow title="Its agents can change" text={place ? `On ${place}` : 'On this computer'}>
-            <Select<AgentReach>
-              size="small"
-              align="end"
-              className="dp-select"
-              ariaLabel="Its agents can change"
-              value={policy.agentReach}
-              options={AGENT_REACH_CHOICES}
-              disabled={page.busy}
-              onChange={(agentReach) => set({ agentReach }, `Changed what ${name}’s agents can do ${here}`)}
-            />
-          </PanelRow>
-        )}
-      </div>
-      <p className="dp-muted">Private threads are never shared.</p>
-    </Panel>
-  )
-}
-
-/** Which of this computer's bots the device can use, one switch each. */
-export function BotsPanel({ view, bots, reload, onClose }: { view: DeviceView; bots: readonly DeviceBot[]; reload: () => void; onClose: () => void }) {
-  const page = usePage()
-  const { node, name, policy } = view
-  const on = bots.filter((bot) => bot.on).map((bot) => bot.botId)
-  const set = (botIds: string[], message: string) =>
-    void page
-      .change(message, { method: SET_DEVICE_BOTS, params: { node, botIds } }, { method: SET_DEVICE_BOTS, params: { node, botIds: on } })
-      .then(reload)
-  const all = on.length === bots.length
-  return (
-    <Panel
-      title={`Bots ${name} can use`}
-      side="here"
-      extra={
-        <TextButton
-          disabled={page.busy}
-          onClick={() => (all ? set([], `${name} can’t use your bots`) : set(bots.map((bot) => bot.botId), `${name} can use all your bots`))}
-        >
-          {all ? 'Turn all off' : 'Turn all on'}
-        </TextButton>
-      }
-      onClose={onClose}
-    >
-      <div className="dp-panel-grid">
-        {bots.map((bot) => (
-          <div key={bot.botId} className="dp-panel-row">
-            <BotFace look={bot.look} state="idle" size={24} view="head" still />
-            <span className="dp-panel-text">
-              <b>{bot.name}</b>
-              {bot.every && <small>On all your devices</small>}
-            </span>
-            <Switch
-              checked={bot.on}
-              label={`${name} can use ${bot.name}`}
-              disabled={page.busy}
-              onChange={(next) =>
-                set(next ? [...on, bot.botId] : on.filter((id) => id !== bot.botId), `${name} ${next ? 'can' : 'can’t'} use ${bot.name}`)
-              }
-            />
-          </div>
-        ))}
-      </div>
-      {policy && (
-        <p className="dp-muted">
-          {policy.bots === 'full'
-            ? 'With this access it can also set these bots up and make new ones.'
-            : 'It chats with them. With Full control it can also set them up.'}
-        </p>
-      )}
-    </Panel>
-  )
-}
-
-/** Something to do about the device's Mousse version, and why, as the Details panel shows it. */
-export interface VersionAction {
-  label: string
-  title: string
-  primary?: boolean
-  run: () => void
-}
-
-/** The device's name here, its version, and its id. */
-export function DetailsPanel({
-  view,
-  version,
-  versionNote,
-  onRename,
-  onUndoSetup,
-  onClose
-}: {
-  view: DeviceView
-  version?: VersionAction
-  /** Where it is updated, when it can't be done from here. */
-  versionNote?: string
-  onRename: (name: string | undefined) => Promise<void>
-  /** Mousse set the device up over SSH, and can take that back. */
-  onUndoSetup?: () => void
-  onClose: () => void
-}) {
-  const page = usePage()
-  const [name, setName] = useState(view.name)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => setName(view.name), [view.name])
-  const save = async (next: string | undefined) => {
-    setSaving(true)
-    setError('')
-    try {
-      await onRename(next)
-    } catch {
-      setError('The name couldn’t be saved. Try again.')
-    } finally {
-      setSaving(false)
-    }
-  }
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    void save(name.trim() || undefined)
-  }
-  const mousse = view.version ? `Mousse ${view.version}` : 'It hasn’t said'
-  return (
-    <Panel title={view.name} onClose={onClose}>
-      <div className="dp-panel-grid">
-        <form className="dp-panel-row" onSubmit={submit}>
-          <span className="dp-panel-text">
-            <b>Name</b>
-            <small>
-              {error ? (
-                <span role="alert" className="dp-warn">
-                  {error}
-                </span>
-              ) : view.realName ? (
-                <>
-                  Its own name is {view.realName}.{' '}
-                  <button type="button" className="dp-link" disabled={saving} onClick={() => void save(undefined)}>
-                    Use it
-                  </button>
-                </>
-              ) : (
-                'Only on this computer'
-              )}
-            </small>
-          </span>
-          <input className="settings-input dp-name-input" aria-label="Name" autoComplete="off" maxLength={64} value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
-          <button type="submit" className="settings-btn" disabled={saving || name.trim() === view.name}>
-            Save
-          </button>
-        </form>
-        <PanelRow
-          title={view.phone ? 'Phone app' : 'Version'}
-          text={
-            <span title={view.versionDetail}>
-              {view.behind ? `Behind this computer: ${view.behind}.` : mousse}
-              {versionNote && ` ${versionNote}`}
-            </span>
-          }
-        >
-          {version && (
-            <button type="button" className={`settings-btn${version.primary ? ' ui-btn-primary' : ''}`} title={version.title} disabled={page.busy} onClick={version.run}>
-              {version.label}
+    <Panel id="diagnostics" title="Diagnostics" onClose={onClose}>
+      <p>{diagnosis(view)}</p>
+      <pre className="dp-report" data-still="">
+        {report}
+      </pre>
+      <div className="dp-report-foot">
+        <label className="dp-tog">
+          <Switch checked={addresses} label="Include IP addresses" onChange={setAddresses} /> Include IP addresses
+        </label>
+        <span className="dp-actions">
+          {reports && (
+            <button type="button" className="settings-btn" onClick={() => reportError({ title: 'Connection problem between two devices', message: publicReport(view, page, Date.now()), surface: 'settings-devices' })}>
+              Report a bug
             </button>
           )}
-        </PanelRow>
-        {view.shortId && (
-          <PanelRow title="ID" text={view.phone ? view.shortId : `${view.shortId}. Add a device on it shows the same one.`}>
-            <button type="button" className="settings-btn" onClick={() => void navigator.clipboard.writeText(view.shortId!)}>
-              Copy
-            </button>
-          </PanelRow>
-        )}
-        {onUndoSetup && (
-          <PanelRow title="Set up over SSH" text="Mousse installed it there from this computer">
-            <button type="button" className="settings-btn" disabled={page.busy} onClick={onUndoSetup}>
-              Undo setup…
-            </button>
-          </PanelRow>
-        )}
+          <button
+            type="button"
+            className="settings-btn ui-btn-primary"
+            onClick={() => void navigator.clipboard.writeText(report).then(() => setCopied(true), () => undefined)}
+          >
+            <Copy size={13} aria-hidden="true" /> {copied ? 'Copied' : 'Copy for agent'}
+          </button>
+        </span>
       </div>
     </Panel>
   )

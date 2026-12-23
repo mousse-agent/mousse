@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
 import {
   cutsCaller,
@@ -23,14 +23,15 @@ import { Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
+import { LineWords } from './page/Between'
 import { DevicePills } from './page/DevicePills'
 import { DevicesHead } from './page/DevicesHead'
 import type { DeviceView } from './page/deviceView'
-import { HereCard, type PanelId } from './page/HereCard'
-import { DeviceIcon } from './page/marks'
+import { HereCard, type HerePage } from './page/HereCard'
+import { followMoves } from './page/moves'
 import { PageProvider, type PageApi, type PageCall } from './page/pageApi'
-import { ExactPanel } from './page/PairPanels'
-import { CardHead, Dot, IconButton, Line, TextButton } from './page/parts'
+import { Duo } from './page/PairView'
+import { Fade, IconButton, Line, Side, SideName, TextButton } from './page/parts'
 import { RunningDialog, type RunningAsk } from './page/RunningDialog'
 import { platformWord, shortVersion } from './page/versions'
 import '../../styles/devices.css'
@@ -103,8 +104,8 @@ function rowView(row: RemoteDevice, place: string, removable: boolean): DeviceVi
     line: row.removing
       ? { tone: 'warn', text: `Removing from ${place}…`, detail: `Started on ${place}, not finished.` }
       : row.online
-        ? { tone: 'ok', text: 'Connected' }
-        : { tone: 'off', text: 'Offline' },
+        ? { tone: 'ok', text: 'Connected', quiet: true }
+        : { tone: 'off', text: 'Offline', quiet: true },
     ways: [],
     removable,
     stale: false
@@ -131,9 +132,11 @@ interface Cut {
 export function RemoteDevicesSection({ node, name, picker, onBack }: { node: string; name: string; picker: ReactNode; onBack: () => void }) {
   const { state, writes } = useRemoteDevices(node)
   const [selected, setSelected] = useState<string>()
-  const [panel, setPanel] = useState<PanelId>()
+  const [shown, setShown] = useState<HerePage>('home')
   const [cut, setCut] = useState<Cut>()
   const [asking, setAsking] = useState<RunningAsk>()
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => (root.current ? followMoves(root.current) : undefined), [])
   const list: RemoteDevicesView | undefined = state.kind === 'ready' || state.kind === 'stale' ? state.view : undefined
   const callerRow = list?.devices.find((row) => row.caller)
   const self = callerRow?.name ?? 'This computer'
@@ -225,7 +228,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const work = list?.workOnThreads
   return (
     <PageProvider value={page}>
-      <div className="dp" data-remote-devices={node} data-remote-state={state.kind}>
+      <div ref={root} className="dp" data-remote-devices={node} data-remote-state={state.kind}>
         <DevicesHead computerMenu={picker} />
         <p className="dp-banner">
           <span>
@@ -244,55 +247,44 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
             selected={device}
             onSelect={(next) => {
               setSelected(next)
-              setPanel(undefined)
+              setShown('home')
             }}
           />
         )}
         {row && view && (
-          <div className={`dp-pair${state.kind === 'stale' ? ' stale' : ''}`} key={device}>
-            <HereCard
-              view={view}
-              panel={panel}
-              onPanel={setPanel}
-              place={{
-                name,
-                head: <CardHead icon={<DeviceIcon phone={false} size={17} />} name={name} sub="The computer you’re changing" />,
-                note: (
-                  <>
-                    {lines(prefix)}
-                  </>
-                )
-              }}
-            />
-            <div className="dp-between">
-              <div className="dp-status" role="status">
-                <span>
-                  <Dot tone={view.line.tone} />
-                  {view.line.text}
-                </span>
-                {view.line.detail && <small>{view.line.detail}</small>}
+          <Duo ways={1} stale={state.kind === 'stale'}>
+            <HereCard view={view} shown={shown} onShow={setShown} place={{ name, note: <>{lines(prefix)}</> }} />
+            <div className="dp-mid">
+              <div className="dp-slot" role="status">
+                <LineWords line={view.line} bare />
               </div>
+              {view.line.detail && <small className="dp-muted">{view.line.detail}</small>}
             </div>
-            <section className="dp-card" aria-label={row.name}>
-              <CardHead
-                icon={<DeviceIcon phone={view.phone} size={17} />}
+            <Side id="there" label={row.name} shape={view.phone ? (view.tablet ? 'tablet' : 'phone') : undefined}>
+              <SideName
+                id="there"
                 name={row.name}
                 sub={
-                  row.caller
-                    ? 'This computer'
-                    : [view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (view.phone ? 'Phone' : 'Computer')
+                  <Fade
+                    text={
+                      row.caller
+                        ? 'This computer'
+                        : [view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (view.phone ? 'Phone' : 'Computer')
+                    }
+                  />
                 }
-              >
-                <IconButton label={row.removing ? `Remove ${row.name} again` : `Remove ${row.name}…`} danger disabled={page.busy} onClick={remove}>
-                  <Trash2 size={15} />
+              />
+              {!view.phone && (
+                <p className="dp-muted">{view.outside === 'on' ? `${name} can use it. ${row.name} decides what for.` : `${name} doesn’t use it.`}</p>
+              )}
+              <div className="dp-manage">
+                <IconButton label={row.removing ? `Remove ${row.name} again` : `Remove ${row.name}…`} danger disabled={page.busy} move="there-remove" onClick={remove}>
+                  <Trash2 size={14} />
+                  {view.phone && <span>Remove</span>}
                 </IconButton>
-              </CardHead>
-              <p className="dp-muted">
-                {view.phone ? 'Nothing to use on a phone.' : view.outside === 'on' ? `${name} can use it. ${row.name} decides what for.` : `${name} doesn’t use it.`}
-              </p>
-            </section>
-            {panel === 'exact' && <ExactPanel view={view} policy={row.policy} place={name} onClose={() => setPanel(undefined)} />}
-          </div>
+              </div>
+            </Side>
+          </Duo>
         )}
         {work && (
           <div className="dp-remote-work">

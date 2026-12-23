@@ -91,8 +91,9 @@ export function openPlusPage(url: string): void {
     void window.mousse.providers?.openLoginUrl?.(url)
 }
 
-/** Manage in dashboard: the Plus dashboard on the Plus website this computer uses, where the account is managed. */
-export const openPlusDashboard = (plus: NetEnginePlus | undefined): void => openPlusPage(plusDashboardUrl(plus?.dashboard))
+/** A page of the Plus website this computer uses: its plan, or its account (password, sessions and history). */
+export const openPlusDashboard = (plus: NetEnginePlus | undefined, page?: '/plan' | '/account'): void =>
+  openPlusPage(plusDashboardUrl(plus?.dashboard, page))
 
 /** The dashboard's Devices page: where a phone or computer is removed from the account. */
 export const openPlusDevices = (plus: NetEnginePlus | undefined): void =>

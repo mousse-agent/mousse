@@ -1,63 +1,38 @@
 import { useCallback, useEffect, useState } from 'react'
 import { profilePreferenceKey } from '../../../lib/profilePreferences'
 
-/**
- * Which devices this person has said are theirs, and which long-gone ones they keep: small reminders of the page, kept
- * on this computer per profile. Losing them only asks once more.
- */
-interface Seen {
-  /** Devices already known here. Undefined until the page was first open: nothing is new then. */
-  known?: string[]
-  /** Devices kept though they were gone for long, until they are seen again: when Keep was pressed, by device. */
-  kept: Record<string, number>
-}
+/** Devices kept though they were gone for long, until they are seen again: when Keep was pressed, by device. */
+type Kept = Record<string, number>
 
 const NAME = 'devices.seen'
-/** More than a person has: a list that somehow grows past it forgets its oldest. */
-const KNOWN_MAX = 500
 
-function read(profile: string): Seen {
+function read(profile: string): Kept {
   try {
-    const value = JSON.parse(localStorage.getItem(profilePreferenceKey(profile, NAME)) ?? 'null') as Partial<Seen> | null
-    const kept = value?.kept && typeof value.kept === 'object' ? value.kept : {}
-    return Array.isArray(value?.known)
-      ? { known: value.known.filter((id): id is string => typeof id === 'string'), kept }
-      : { kept }
+    const value = JSON.parse(localStorage.getItem(profilePreferenceKey(profile, NAME)) ?? 'null') as { kept?: Kept } | null
+    return value?.kept && typeof value.kept === 'object' ? value.kept : {}
   } catch {
-    return { kept: {} }
-  }
-}
-
-function write(profile: string, seen: Seen): void {
-  try {
-    localStorage.setItem(profilePreferenceKey(profile, NAME), JSON.stringify(seen))
-  } catch {
-    // No storage: the answers last while the page is open.
+    return {}
   }
 }
 
 /** A device as the reminders name it: the same one across pairings, where its id is known. */
 export const seenId = (device: { node: string; deviceId?: string }): string => device.deviceId ?? device.node
 
-export function useSeenDevices(profile: string, ids: readonly string[], ready: boolean) {
-  const [seen, setSeen] = useState<Seen>(() => read(profile))
-  useEffect(() => setSeen(read(profile)), [profile])
-  const save = useCallback(
-    (next: Seen) => {
-      setSeen(next)
-      write(profile, next)
+/** Which long-gone devices this person keeps: a reminder on this computer, per profile. Losing it only asks once more. */
+export function useKeptDevices(profile: string) {
+  const [kept, setKept] = useState<Kept>(() => read(profile))
+  useEffect(() => setKept(read(profile)), [profile])
+  const keep = useCallback(
+    (id: string) => {
+      const next = { ...kept, [id]: Date.now() }
+      setKept(next)
+      try {
+        localStorage.setItem(profilePreferenceKey(profile, NAME), JSON.stringify({ kept: next }))
+      } catch {
+        // No storage: the answers last while the page is open.
+      }
     },
-    [profile]
+    [profile, kept]
   )
-  const all = ids.join(' ')
-  // The first time, every device already here is known: only what links by itself after that is new.
-  useEffect(() => {
-    if (ready && !seen.known) save({ ...seen, known: all ? all.split(' ') : [] })
-  }, [ready, seen, all, save])
-  return {
-    isKnown: (id: string) => !seen.known || seen.known.includes(id),
-    know: (id: string) => save({ ...seen, known: [...(seen.known ?? []).filter((item) => item !== id), id].slice(-KNOWN_MAX) }),
-    isKept: (id: string, lastSeenAt: number | undefined) => (seen.kept[id] ?? 0) > (lastSeenAt ?? 0),
-    keep: (id: string) => save({ ...seen, kept: { ...seen.kept, [id]: Date.now() } })
-  }
+  return { isKept: (id: string, lastSeenAt: number | undefined) => (kept[id] ?? 0) > (lastSeenAt ?? 0), keep }
 }

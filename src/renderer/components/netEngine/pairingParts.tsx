@@ -39,8 +39,8 @@ export type TakeInvite = (<T extends { invitation: string }>(
 /**
  * The invitations a dialog shows, kept above its tabs: a panel that goes away and comes back (another tab, another
  * way and back) gets the same one, even while it is still being made, until it ended. Ended means the daemon listed
- * it among the open invitations once and no longer does (used, expired or revoked). Nothing is ended here: an
- * invitation outlives the dialog, and Active invites lists it.
+ * it among the open invitations once and no longer does (used, expired or revoked). Nothing is ended here: what only
+ * the page showed ends with the page (`useAddPageOpen`).
  */
 export function useInviteKeeper(open: readonly { invitation: string }[] | undefined): TakeInvite {
   const kept = useRef({
