@@ -16,7 +16,7 @@ vi.hoisted(() => {
 
 const eventually = (check: () => void) => waitFor(check, 10_000)
 const fabric = fabricOf()
-fabric.network.features.push('account-computers', 'account-access', 'pair-with-ip')
+fabric.network.features.push('account-computers', 'account-access')
 const { network } = fabric
 const accounts: Account[] = []
 afterAll(async () => {

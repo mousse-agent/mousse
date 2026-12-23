@@ -2283,7 +2283,7 @@ export class EnginePairing {
     const { members } = await helper.request('account.devices')
     const { grants } = await helper.request('grants.list')
     // A Pair with IP join the helper finished whose row is still to be written.
-    const joined = helper.has('pair-with-ip') ? (await helper.request('join.status', {})).direct : []
+    const { direct: joined } = await helper.request('join.status', {})
     if (![members, grants, joined].every(Array.isArray)) return
     const named = (list: unknown, identity: string, also: (item: Record<string, unknown>) => boolean = () => true): boolean =>
       (list as Array<Record<string, unknown> | null>).some((item) => item?.identity === identity && also(item))
@@ -2723,11 +2723,11 @@ export class EnginePairing {
     const resumed = new Set(peers.all().map((row) => row.localId))
     let written = reconciled
     const direct = await this.recoverDirect().catch((): NodeId[] => {
-      if (helper?.has('pair-with-ip')) written = false
+      written = false
       return []
     })
     for (const node of direct) resumed.add(node)
-    if (written) {
+    if (written && helper) {
       this.recovered = helper
       void this.forgetUnused(helper).catch(() => undefined)
     }
