@@ -92,6 +92,11 @@ export class MmsWorkflowBrowser {
     this.workflowRuns.clear()
   }
 
+  /** The workflow run is over: its tabs are free, and close as those of any earlier run do. */
+  runEnded(runId: string): void {
+    if (this.workflowRuns.delete(runId)) this.browser()?.runEnded(runId)
+  }
+
   private async invoke(request: Parameters<BrowserExecutorAdapter['invoke']>[0]) {
     if (this.stopped) throw new DomainRpcError('cancelled', 'Workflow browser adapter is disposed')
     if (request.signal.aborted) throw new DomainRpcError('cancelled', 'Workflow browser call cancelled')
@@ -111,7 +116,8 @@ export class MmsWorkflowBrowser {
           if (url !== undefined && (url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(url))) {
             throw new DomainRpcError('invalid_input', 'browser-session url must be an http or https address')
           }
-          const tab = await browser.open(caller, url, request.signal)
+          // Later steps name each session's tab, so every session brings up one of its own and loads over none.
+          const { tab } = await browser.open(caller, url, { newTab: true, keepAll: true, maySeeImages: false, signal: request.signal })
           return { output: { ...tab, tabId: tab.id } }
         }
         case 'browser-observe': {

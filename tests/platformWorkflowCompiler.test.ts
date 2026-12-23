@@ -154,11 +154,12 @@ describe('workflow compiler', () => {
         if (message.op === 'openTab') {
           const tab: BrowserHostLiveTab = {
             id: 'tab-1', threadId: message.params.threadId, url: message.params.url ?? '', title: 'Example',
-            loading: false, canGoBack: false, canGoForward: false, documentVersion: 1
+            loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: message.params.openedBy, pageCount: 1
           }
           tabs.push(tab)
           return void ok({ tab })
         }
+        if (message.op === 'readPage') return void ok({ page: { tabId: 'tab-1', threadId: 't1', documentVersion: 1, url: tabs[0]!.url, title: 'Example', loading: false, text: '' } })
         if (message.op === 'captureFrame') {
           return void ok({ frame: { tabId: 'tab-1', threadId: 't1', documentVersion: 1, mimeType: 'image/png', data: PNG, width: 100, height: 80 } })
         }

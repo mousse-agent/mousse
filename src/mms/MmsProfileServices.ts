@@ -153,7 +153,7 @@ import type { MousseExtensionToolResult } from '../shared/extensions/sdk'
 import { permissionModeAllows } from '../shared/permissionMode'
 import type { ExtensionPanelDomainServices } from './extensions/registerPanelMethods'
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
-import { bindExtensionToolHost, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
+import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
 import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
 import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
@@ -1259,6 +1259,7 @@ export class MmsProfileServices {
         forgetBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: true }),
         resumeAsk: (tabId, askId) => this.agentBrowser.resumeParkedAsk(tabId, askId),
         cancelAsk: (tabId, askId) => this.agentBrowser.cancelParkedAsk(tabId, askId),
+        ownerWrote: (botId) => this.agentBrowser.personWrote((threadId) => this.personalBots?.liveBotOfThread(threadId) === botId),
         tab: (botId) => {
           const host = this.browserHostInstance
           if (!host) return undefined
@@ -1569,6 +1570,10 @@ export class MmsProfileServices {
       if (typeof payload?.threadId !== 'string' || !payload.message || !isStepMessage(payload.message)) return
       const threadId = payload.threadId
       try { personalBots.stepStarted(threadId, () => this.orchestrator.liveMessagesForSave(threadId), payload.message.activity?.kind) } catch { /* a status never fails the call */ }
+    })
+    // A bot's owner writes in its chat instead (`ownerWrote`).
+    this.orchestrator.on('thread-message', ({ threadId, message }: { threadId: string; message: ChatMessage }) => {
+      if (isPersonMessage(message) && !personalBots?.liveBotOfThread(threadId)) this.agentBrowser.personWrote((id) => id === threadId)
     })
     this.orchestrator.setBotDispatcher(personalBots)
     // The bots' side of a work's subagents: without it none starts, runs or is delivered.

@@ -497,6 +497,13 @@ describe('a hold and its input', () => {
     expect(renew.details).toMatchObject({ reason: 'hold_ended' })
   })
 
+  it('ends as run out, not as taken by someone else, when the person’s message to the bot gives the tab back', async () => {
+    const { c, view, send } = await held()
+    c.host.controls.get('tab-a')!.handBackOwn()
+    await vi.waitFor(() => expect(view.updates().some((event) => event.holdEnded === 'expired')).toBe(true))
+    expect((await send([{ seq: 1, input: { kind: 'type', text: 'x' } }]).catch((error) => error))).toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
+  })
+
   it('lets go of the first view’s pressed button, while that view still has the tab, before a forced take', async () => {
     const { c, picture, send } = await held()
     await send([{ seq: 1, picture, input: { kind: 'pointer', type: 'down', x: 100, y: 150, button: 'left', buttons: 1, clicks: 1 } }])

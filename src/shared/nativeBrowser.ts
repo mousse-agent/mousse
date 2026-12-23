@@ -13,6 +13,8 @@ export interface NativeBrowserTab {
   canGoForward: boolean
   /** Set on a page another tab opened (a sign-in window, a link to a new tab): it closes back to its opener. */
   openerId?: string
+  /** Its opener's page still talks to it (a sign-in window): it closes with that tab. */
+  tied?: true
   /** The site's icon as an image `data:` address; only the panel's window is given it. */
   icon?: string
 }

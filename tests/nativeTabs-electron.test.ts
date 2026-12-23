@@ -70,7 +70,7 @@ it('opens a live native page through MMS before there is any desktop window', as
     try {
       await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
       await expect(mms.browserHost.whenReconciled()).resolves.toEqual([])
-      const tab = await mms.browserHost.openTab(thread.id, { url })
+      const tab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url })
       await vi.waitFor(async () => {
         expect(await mms.browserHost.listTabs()).toMatchObject([{ id: tab.id, threadId: thread.id, url, title: 'Background document', loading: false }])
       }, { timeout: 4000 })
@@ -188,7 +188,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       const agent = mms.agentBrowser
       const caller = { runId: 'test-agent', threadId: hiddenThread.id }
       const signal = new AbortController().signal
-      const hiddenTab = await agent.open(caller, url, signal)
+      const { tab: hiddenTab } = await agent.open(caller, url, { signal })
       let version = 0
       await vi.waitFor(async () => {
         const live = await readTab(hiddenTab.id)
@@ -199,7 +199,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       }, { timeout: 5000 })
 
       // A newer tab must not displace the agent's target for a remote viewer.
-      await mms.browserHost.openTab(hiddenThread.id)
+      await mms.browserHost.openTab(hiddenThread.id, { openedBy: 'agent' })
       const { botBrowserView, botBrowserControl } = await import('../src/mms/bridge/remote/botBrowser')
       const { createRemoteBrowserFrameAssembler } = await import('../src/shared/bots/personal/remoteBrowser')
       const source: import('../src/mms/bridge/remote/botBrowser').BotBrowserSource = {
@@ -357,18 +357,18 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
     }
     try {
       await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
-      // A person's own tab nobody controls takes their clicks at once: opening and showing it grants or blocks nothing.
+      // A person's own tab nobody controls takes their clicks at once, and the first makes it theirs until they hand it back.
       const mine = mms.threads.createThread('Desktop browsing')
       const opened = await desk('open', { threadId: mine.id })
       const mineAt = { threadId: mine.id, tabId: opened.selectedId }
       await desk('navigate', { ...mineAt, url })
       await vi.waitFor(async () => expect((await desk('view', mineAt)).title).toBe('clicks:0'), { timeout: 5000 })
       await desk('place', { threadId: mine.id })
-      expect(await desk('click', mineAt)).toMatchObject({ control: null, locked: false, title: 'clicks:1' })
+      expect(await desk('click', mineAt)).toMatchObject({ control: { holder: 'you' }, locked: false, title: 'clicks:1' })
       const agent = mms.agentBrowser
       const caller = { runId: 'run-takeover', threadId: thread.id }
       const signal = new AbortController().signal
-      const tab = await agent.open(caller, url, signal)
+      const { tab } = await agent.open(caller, url, { signal })
       const at = { threadId: thread.id, tabId: tab.id }
       await vi.waitFor(async () => expect((await mms.browserHost.listTabs()).find((t) => t.id === tab.id)?.title).toBe('clicks:0'), { timeout: 5000 })
 
@@ -444,7 +444,7 @@ it('reads only the kind of the focused field, raises its generation on each chan
   await runFixture('tests/fixtures/native-tabs/focus.ts', ['run'])
 }, 20000)
 
-it('never saves a download or picks a device, keeps a closed tab closed, caps agent tabs and erases a gone bot\'s or thread\'s data', async () => {
+it('never saves a download or picks a device, keeps a closed tab closed, keeps a page that asks to stay, limits what pages open and erases a gone bot\'s or thread\'s data', async () => {
   await runFixture('tests/fixtures/native-tabs/guards.ts', ['run'])
 }, 40000)
 
@@ -524,7 +524,7 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
     child.stderr.on('data', data => { stderr += data })
     try {
       await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
-      const tab = await mms.browserHost.openTab(thread.id, { url: `${base}/` })
+      const tab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/` })
       await vi.waitFor(async () => {
         const listed = await mms.browserHost.listTabs()
         expect(listed).toMatchObject([{ id: tab.id, url: `${base}/`, loading: false }])
@@ -564,7 +564,7 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
       }
 
       // Closed <details> keeps only its first <summary>, and opening reveals its body.
-      const detailsTab = await mms.browserHost.openTab(thread.id, { url: `${base}/details` })
+      const detailsTab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/details` })
       await vi.waitFor(async () => {
         expect((await mms.browserHost.listTabs()).find((entry) => entry.id === detailsTab.id)?.loading).toBe(false)
       }, { timeout: 5000 })
@@ -581,7 +581,7 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
       }, { timeout: 5000 })
 
       // Truncation bound is enforced.
-      const longTab = await mms.browserHost.openTab(thread.id, { url: `${base}/long` })
+      const longTab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/long` })
       await vi.waitFor(async () => {
         expect((await mms.browserHost.listTabs()).find((entry) => entry.id === longTab.id)?.loading).toBe(false)
       }, { timeout: 5000 })

@@ -5,16 +5,16 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, BrowserWindow, session } from 'electron'
-import { AGENT_TABS_PER_BOT, AGENT_TABS_PER_THREAD, NativeBrowserHost } from '../../../src/main/browser/NativeBrowserHost'
+import { NativeBrowserHost } from '../../../src/main/browser/NativeBrowserHost'
 import { NativeTabs, TABS_PER_PROFILE, browserPartition } from '../../../src/main/browser/NativeTabs'
 import { browserPartitionDirectory, drainBrowserPartitionPurges, eraseBrowserPartition } from '../../../src/main/browser/partitionPurge'
-import { BROWSER_DOWNLOAD_MAX_BYTES } from '../../../src/shared/browserHostTransport'
+import { AGENT_TABS_MAX, BROWSER_DOWNLOAD_MAX_BYTES } from '../../../src/shared/browserHostTransport'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 /**
  * What a native tab's session never does and what the host cleans up: no Save dialog (a download is refused and its tab
- * told), no device picker or device permission, no closed tab put back by a capture, agent tabs capped per thread and
- * per bot (the least recently used one not held closes), and a deleted bot's or thread's site data erased.
+ * told), no device picker or device permission, no page that asks to stay left behind, no closed tab put back by a
+ * capture, no page of an agent opening tabs without end, and a deleted bot's or thread's site data erased.
  */
 runWithoutGpu({ app, BrowserWindow })
 if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
@@ -73,7 +73,7 @@ app.whenReady().then(async () => {
     }
   })
   const open = (threadId: string, botId?: string, downloadDir?: string) =>
-    host.background.openTab({ threadId, session: botId ? { kind: 'bot', botId } : { kind: 'thread' }, ...(downloadDir ? { downloadDir } : {}) }, context('br_open')) as ReturnType<NativeTabs['info']> & { id: string }
+    host.background.openTab({ threadId, session: botId ? { kind: 'bot', botId } : { kind: 'thread' }, openedBy: 'agent', ...(downloadDir ? { downloadDir } : {}) }, context('br_open')) as ReturnType<NativeTabs['info']> & { id: string }
 
   // Without a download folder, a download is cancelled: no Save dialog, nothing in OS Downloads, tab notified.
   const first = open('thread-a')
@@ -83,7 +83,7 @@ app.whenReady().then(async () => {
     assert.ok(guarded.listenerCount(event) > 0, `${event} is handled`)
   assert.ok(page.listenerCount('select-bluetooth-device') > 0, 'Web Bluetooth picker is handled')
   const loaded = once(page, 'did-finish-load')
-  tabs.navigate(first.id, url)
+  void tabs.navigate(first.id, url)
   await loaded
   const refused = new Promise<void>((resolve) => guarded.once('will-download', () => resolve()))
   await page.executeJavaScript(`document.getElementById('get').click()`)
@@ -101,7 +101,7 @@ app.whenReady().then(async () => {
   const dlTab = open('thread-dl', undefined, dlDir)
   const dlPage = tabs.contents(dlTab.id)
   const dlLoaded = once(dlPage, 'did-finish-load')
-  tabs.navigate(dlTab.id, url)
+  void tabs.navigate(dlTab.id, url)
   await dlLoaded
   const waitCount = async (expected: number): Promise<void> => {
     const deadline = Date.now() + 3000
@@ -139,6 +139,28 @@ app.whenReady().then(async () => {
   tabs.close(dlTab.id)
   rmSync(dlDir, { recursive: true, force: true })
 
+  // A page that asks to stay (`beforeunload`: unsaved input) is not left, and the caller is told; any other is.
+  const form = open('thread-form')
+  const formPage = tabs.contents(form.id)
+  const move = (to: { url: string } | { history: 'reload' }) => host.background.navigate({ threadId: 'thread-form', tabId: form.id, documentVersion: tabs.documentVersion(form.id), to }, context('br_move'))
+  const formLoaded = once(formPage, 'did-finish-load')
+  assert.equal(await move({ url: `${url}form` }), true)
+  await formLoaded
+  await formPage.executeJavaScript(`document.title = 'typed'; onbeforeunload = (event) => event.preventDefault(); true`, true)
+  const shown = tabs.pageCount(form.id)
+  for (const to of [{ url: `${url}next` }, { history: 'reload' }] as const) {
+    assert.equal(await move(to), false)
+    assert.deepEqual([formPage.getURL(), formPage.getTitle(), tabs.pendingUrl(form.id), tabs.pageCount(form.id)], [`${url}form`, 'typed', undefined, shown], 'the page stays as it was')
+    // Chromium drops a navigation asked for in the same moment it kept the page; the service's next one is never that near.
+    await delay(20)
+  }
+  await formPage.executeJavaScript('onbeforeunload = null')
+  const left = once(formPage, 'did-finish-load')
+  assert.equal(await move({ url: `${url}next` }), true)
+  await left
+  assert.equal(tabs.pageCount(form.id), shown + 1)
+  tabs.close(form.id)
+
   // A tab closed while a hidden capture runs is never put back on the host.
   const racing = open('thread-a')
   const view = (tabs as unknown as { tabs: Map<string, { view: unknown }> }).tabs.get(racing.id)!.view
@@ -149,33 +171,23 @@ app.whenReady().then(async () => {
   const hostWindow = (tabs as unknown as { host: { contentView: { children: unknown[] } } }).host
   assert.equal(hostWindow.contentView.children.includes(view), false, 'a closed tab stays off the host')
 
-  // Agent tabs are capped per thread: past the cap the least recently used one closes, never one a person holds.
-  host.background.control?.(PROFILE, { tabId: first.id, epoch: 1, holder: 'person' })
-  const opened = [first.id]
-  for (let index = 0; index < AGENT_TABS_PER_THREAD + 2; index++) {
-    await delay(2)
-    opened.push(open('thread-a').id)
+  // Nothing here closes a tab to make room: the service decides which close. But a page of an agent opens tabs only up to
+  // the agents' limit for their browser, a thread's or a bot's across its threads.
+  const crowd = async (openerId: string) => {
+    const openerLoaded = once(tabs.contents(openerId), 'did-finish-load')
+    void tabs.navigate(openerId, url)
+    await openerLoaded
+    for (let index = 0; index < AGENT_TABS_MAX + 3; index++)
+      await tabs.contents(openerId).executeJavaScript(`window.open(${JSON.stringify(url)}, '_blank'); true`, true)
+    await delay(100)
   }
-  const live = tabs.list({ profileId: PROFILE, threadId: 'thread-a' }).map((tab) => tab.id)
-  assert.equal(live.length, AGENT_TABS_PER_THREAD)
-  assert.ok(live.includes(first.id), 'the held tab stays')
-  assert.ok(!live.includes(opened[1]!) && !live.includes(opened[2]!), 'the oldest free tabs closed')
-  assert.ok(live.includes(opened.at(-1)!), 'the newest is open')
-
-  // And per bot, across its threads.
-  for (let index = 0; index < AGENT_TABS_PER_BOT + 3; index++) open(index % 2 ? 'bot-run' : 'bot-home', 'helper')
+  await crowd(open('thread-p').id)
+  assert.equal(tabs.list({ profileId: PROFILE, threadId: 'thread-p' }).length, AGENT_TABS_MAX)
+  const helperTab = open('bot-home', 'helper').id
+  const ran = open('bot-run', 'helper').id
+  await crowd(ran)
   const botTabs = tabs.owners().filter(({ owner }) => owner.session.kind === 'bot' && owner.session.botId === 'helper')
-  assert.equal(botTabs.length, AGENT_TABS_PER_BOT)
-
-  // Tabs a page opens have the same cap: past it, the page's new tab is refused.
-  const opener = open('thread-p')
-  const openerLoaded = once(tabs.contents(opener.id), 'did-finish-load')
-  tabs.navigate(opener.id, url)
-  await openerLoaded
-  for (let index = 0; index < AGENT_TABS_PER_THREAD + 3; index++)
-    await tabs.contents(opener.id).executeJavaScript(`window.open(${JSON.stringify(url)}, '_blank'); true`, true)
-  await delay(100)
-  assert.equal(tabs.list({ profileId: PROFILE, threadId: 'thread-p' }).length, 1 + AGENT_TABS_PER_THREAD)
+  assert.equal(botTabs.length, AGENT_TABS_MAX)
 
   // However many threads: one profile never holds more tabs than the service can list in one answer.
   const many = { profileId: 'many', session: { kind: 'thread' } as const }
@@ -185,9 +197,8 @@ app.whenReady().then(async () => {
 
   // A deleted bot's tabs close and its site data is erased; nothing of another bot or thread.
   const other = open('other-home', 'other')
-  const helperTab = botTabs[0]!.id
   const helperLoaded = once(tabs.contents(helperTab), 'did-finish-load')
-  tabs.navigate(helperTab, url)
+  void tabs.navigate(helperTab, url)
   await helperLoaded
   await tabs.contents(helperTab).executeJavaScript(`localStorage.setItem('signedIn', 'yes')`)
   const helperPartition = browserPartition(PROFILE, { kind: 'bot', botId: 'helper' }, '')
@@ -195,7 +206,7 @@ app.whenReady().then(async () => {
   await helperSession.cookies.set({ url, name: 'sid', value: 'abc' })
   await helperSession.flushStorageData()
   const closed = await host.background.forgetSession({ session: { kind: 'bot', botId: 'helper' }, erase: true }, context('br_forget'))
-  assert.equal(closed, AGENT_TABS_PER_BOT)
+  assert.equal(closed, AGENT_TABS_MAX)
   assert.deepEqual(erased, [helperPartition])
   assert.deepEqual(await helperSession.cookies.get({ name: 'sid' }), [])
   assert.ok(tabs.ownerOf(other.id), "another bot's tab stays")
@@ -207,7 +218,7 @@ app.whenReady().then(async () => {
   // A thread the service confirms gone: its tabs close and its own site data is erased. An archived one is only closed.
   const gone = open('gone-thread')
   const goneLoaded = once(tabs.contents(gone.id), 'did-finish-load')
-  tabs.navigate(gone.id, url)
+  void tabs.navigate(gone.id, url)
   await goneLoaded
   host.threadRemoved(PROFILE, 'gone-thread')
   for (let tries = 0; tries < 100 && tabs.ownerOf(gone.id); tries++) await delay(10)

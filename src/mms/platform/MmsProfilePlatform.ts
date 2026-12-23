@@ -85,6 +85,7 @@ export class MmsProfilePlatform {
         // narrowed parent policy; helper grant unions are for top-level admission.
         return { ...prepared, executionBindings: { ...prepared.executionBindings, agents: agents.bindings } }
       },
+      onEnded: (runId) => this.workflowBrowser.runEnded(runId),
       onError: (runId, error) => services.events.emit({
         channel: 'workflow-runs:error',
         data: { profileId, runId, message: error instanceof Error ? error.message : String(error) }

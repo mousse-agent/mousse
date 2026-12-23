@@ -25,7 +25,7 @@ app.whenReady().then(async () => {
 
   // Mount desktop Tab A in `panel` and focus its input before MMS drives hidden Tab B.
   const desktopTab = host.background.openTab(
-    { threadId: process.env.TEST_DESKTOP_THREAD!, session: { kind: 'thread' }, url: process.env.TEST_URL! },
+    { threadId: process.env.TEST_DESKTOP_THREAD!, session: { kind: 'thread' }, openedBy: 'person', url: process.env.TEST_URL! },
     { profileId: process.env.TEST_PROFILE!, requestId: 'br_desktop_open', signal: new AbortController().signal }
   )
   const desktopPage = tabs.contents(desktopTab.id)

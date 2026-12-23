@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,7 +57,9 @@ function makeTab(id: string, threadId: string, url = ''): BrowserHostLiveTab {
     canGoBack: false,
     canGoForward: false,
     documentVersion: 1,
-    threadId
+    threadId,
+    openedBy: 'agent',
+    pageCount: 1
   }
 }
 
@@ -170,7 +173,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       const reconciled = await mms.browserHost.whenReconciled()
       expect(reconciled).toEqual([existing])
 
-      const opened = await mms.browserHost.openTab(thread.id, { url: 'https://example.test/hidden' })
+      const opened = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: 'https://example.test/hidden' })
       expect(opened).toMatchObject({
         id: 'tab-opened',
         url: 'https://example.test/hidden',
@@ -194,6 +197,59 @@ describe('local MMS <-> Electron main browser host transport', () => {
     } finally {
       await host.disconnect()
       await observer.close()
+    }
+  })
+
+  it("holds a workflow's page while the workflow waits for a person, and frees it when the workflow ends", async () => {
+    const thread = mms.threads.createThread('Workflow', undefined, undefined, { started: true })
+    const tabs: BrowserHostLiveTab[] = []
+    const host = new BrowserHostClient({
+      homeDir: home, endpoint, ownerToken, profileId: defaultProfileId,
+      handler: makeHandler({
+        listTabs: () => [...tabs],
+        openTab: (params) => {
+          tabs.push(makeTab('tab-1', params.threadId, params.url))
+          return tabs[0]!
+        },
+        readPage: ({ tabId, threadId }) => ({ tabId, threadId, documentVersion: 1, url: tabs[0]!.url, title: '', loading: false, text: '' })
+      })
+    })
+    const { workflowDefinitions, workflowRuns, workflowTools } = mms.platform
+    // A run's policy gives browser steps no capability today, so the app refuses them: this one may.
+    const prepare = workflowTools.prepare.bind(workflowTools)
+    vi.spyOn(workflowTools, 'prepare').mockImplementation((...run) => {
+      const policy = prepare(...run)
+      return { ...policy, allowedCapabilities: [...policy.allowedCapabilities ?? [], 'browser.session'] }
+    })
+    const id = randomUUID()
+    const draft = workflowDefinitions.saveDraft({ bundle: { assets: [], manifest: {
+      schemaVersion: 1, id, name: 'Page', slug: 'page', inputSchema: { type: 'object' }, outputSchema: {}, entryNodeId: 'start',
+      permissions: { capabilities: ['browser.session', 'human.input'] },
+      nodes: [
+        { id: 'start', type: 'start', version: 1, config: {} },
+        { id: 'page', type: 'browser-session', version: 1, config: { url: 'https://example.test/' } },
+        { id: 'ask', type: 'ask-user', version: 1, config: { prompt: 'Go on?', answerSchema: { type: 'string' } } },
+        { id: 'end', type: 'end', version: 1, config: {} }
+      ],
+      edges: [{ from: 'start', port: 'next', to: 'page' }, { from: 'page', port: 'success', to: 'ask' }, { from: 'ask', port: 'success', to: 'end' }]
+    } } })
+    const published = workflowDefinitions.publish({ definitionId: id, expectedDraftSemanticHash: draft.semanticHash, expectedHeadRevisionId: null })
+    const owner = { profileId: mms.profileId, deferExecution: true }
+    try {
+      await host.connect()
+      await mms.browserHost.whenReconciled()
+      const { manifest: { runId } } = await workflowRuns.start(
+        { profileId: mms.profileId, threadId: thread.id, definitionId: id, revisionId: published.head!.revisionId, requestId: randomUUID(), input: {} },
+        { connectionId: 'window', source: 'gui', permissionMode: 'full' })
+      const run = () => workflowRuns.runtime.get(runId, owner)
+      await vi.waitFor(async () => expect((await run()).manifest).toMatchObject({ state: 'waiting-input' }), 5_000)
+      const held = () => mms.browserHost.controls.get('tab-1')?.current
+      expect(held()).toMatchObject({ kind: 'agent', runId })
+      await workflowRuns.runtime.answer(runId, owner, { instanceKey: (await run()).pendingWaits![0]!.instanceKey, data: 'yes' })
+      await vi.waitFor(async () => expect((await run()).manifest).toMatchObject({ state: 'succeeded' }), 5_000)
+      await vi.waitFor(() => expect(held()).toMatchObject({ kind: 'idle' }))
+    } finally {
+      await host.disconnect()
     }
   })
 
@@ -223,21 +279,21 @@ describe('local MMS <-> Electron main browser host transport', () => {
     })
 
     // Before a host connects, authorized thread fails with no_host (never spawns another browser).
-    await expect(mms.browserHost.openTab(validThread.id)).rejects.toMatchObject({ code: 'no_host' })
+    await expect(mms.browserHost.openTab(validThread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'no_host' })
 
     try {
       await host.connect()
       await mms.browserHost.whenReconciled()
 
-      await expect(mms.browserHost.openTab('missing-thread')).rejects.toMatchObject({ code: 'unauthorized_thread' })
-      await expect(mms.browserHost.openTab('nod_remote:t1')).rejects.toMatchObject({ code: 'unauthorized_thread' })
-      await expect(mms.browserHost.openTab(botOwnedThread.id)).rejects.toMatchObject({ code: 'unauthorized_thread' })
-      await expect(mms.browserHost.openTab(remoteThread.id)).rejects.toMatchObject({ code: 'unauthorized_thread' })
-      await expect(mms.browserHost.openTab(archivedThread.id)).rejects.toMatchObject({ code: 'unauthorized_thread' })
-      await expect(mms.browserHost.openTab(validThread.id, { url: 'file:///etc/passwd' })).rejects.toMatchObject({
+      await expect(mms.browserHost.openTab('missing-thread', { openedBy: 'agent' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      await expect(mms.browserHost.openTab('nod_remote:t1', { openedBy: 'agent' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      await expect(mms.browserHost.openTab(botOwnedThread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      await expect(mms.browserHost.openTab(remoteThread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      await expect(mms.browserHost.openTab(archivedThread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      await expect(mms.browserHost.openTab(validThread.id, { openedBy: 'agent', url: 'file:///etc/passwd' })).rejects.toMatchObject({
         code: 'invalid_request'
       })
-      await expect(mms.browserHost.openTab(validThread.id, { url: 'javascript:alert(1)' })).rejects.toMatchObject({
+      await expect(mms.browserHost.openTab(validThread.id, { openedBy: 'agent', url: 'javascript:alert(1)' })).rejects.toMatchObject({
         code: 'invalid_request'
       })
       expect(openCalls).toBe(0)
@@ -263,17 +319,19 @@ describe('local MMS <-> Electron main browser host transport', () => {
     try {
       await host.connect()
       await mms.browserHost.whenReconciled()
-      await mms.browserHost.openTab(bot.id)
-      await mms.browserHost.openTab(independent.id)
+      await mms.browserHost.openTab(bot.id, { openedBy: 'agent' })
+      await mms.browserHost.openTab(independent.id, { openedBy: 'agent' })
       expect(received).toEqual([
         {
           threadId: bot.id,
           session: { kind: 'bot', botId: 'bot-a' },
+          openedBy: 'agent',
           downloadDir: expect.stringMatching(/bots[\\/]files[\\/]bot-a[\\/]downloads$/)
         },
         {
           threadId: independent.id,
           session: { kind: 'thread' },
+          openedBy: 'agent',
           downloadDir: expect.stringMatching(new RegExp(`${independent.id}[\\\\/]downloads$`))
         }
       ])
@@ -319,7 +377,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await host.connect()
       await mms.browserHost.whenReconciled()
 
-      const pendingOpen = mms.browserHost.openTab(thread.id)
+      const pendingOpen = mms.browserHost.openTab(thread.id, { openedBy: 'agent' })
       const pendingOpenExpectation = expect(pendingOpen).rejects.toMatchObject({ code: 'host_disconnected' })
       await enteredOpen.promise
       expect(mms.browserHost.pendingCount).toBe(1)
@@ -342,7 +400,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       expect(listAttempts).toBe(2)
 
       // A fresh explicit openTab works normally on the new session.
-      const created = await mms.browserHost.openTab(thread.id)
+      const created = await mms.browserHost.openTab(thread.id, { openedBy: 'agent' })
       expect(created.id).toBe('tab-new-2')
       expect(openAttempts).toBe(2)
     } finally {
@@ -382,7 +440,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       // 1. Caller cancellation via AbortSignal aborts host handler and frees slot.
       arrived[0] = deferred<void>()
       const callerAbort = new AbortController()
-      const cancelledReq = mms.browserHost.openTab(thread.id, { signal: callerAbort.signal })
+      const cancelledReq = mms.browserHost.openTab(thread.id, { openedBy: 'agent', signal: callerAbort.signal })
       await arrived[0].promise
       callerAbort.abort()
 
@@ -398,10 +456,10 @@ describe('local MMS <-> Electron main browser host transport', () => {
       const pending: Array<Promise<BrowserHostLiveTab>> = []
       for (let i = 0; i < BROWSER_HOST_MAX_PENDING_REQUESTS; i++) {
         arrived[baseIndex + i] = deferred<void>()
-        pending.push(mms.browserHost.openTab(thread.id))
+        pending.push(mms.browserHost.openTab(thread.id, { openedBy: 'agent' }))
       }
       expect(mms.browserHost.pendingCount).toBe(BROWSER_HOST_MAX_PENDING_REQUESTS)
-      await expect(mms.browserHost.openTab(thread.id)).rejects.toMatchObject({ code: 'busy' })
+      await expect(mms.browserHost.openTab(thread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'busy' })
 
       // Wait until all admitted requests reach the host, then release them cleanly.
       await Promise.all(arrived.slice(baseIndex, baseIndex + BROWSER_HOST_MAX_PENDING_REQUESTS).map((d) => d.promise))
@@ -506,7 +564,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await rebindClient.request('profiles.bind', { profile: defaultProfileId })
       await rebindClient.request('browser.host.attach', {})
       expect(mms.browserHost.attached).toBe(true)
-      const pendingBeforeRebind = expect(mms.browserHost.openTab(threadA.id)).rejects.toMatchObject({
+      const pendingBeforeRebind = expect(mms.browserHost.openTab(threadA.id, { openedBy: 'agent' })).rejects.toMatchObject({
         code: 'host_disconnected'
       })
       await rebindClient.request('profiles.bind', { profile: secondProfile.id })
@@ -538,13 +596,13 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await Promise.all([mms.browserHost.whenReconciled(), secondServices.browserHost.whenReconciled()])
 
       // Profile A cannot open a tab for Profile B's thread, and vice versa.
-      await expect(mms.browserHost.openTab(threadB.id)).rejects.toMatchObject({ code: 'unauthorized_thread' })
-      await expect(secondServices.browserHost.openTab(threadA.id)).rejects.toMatchObject({
+      await expect(mms.browserHost.openTab(threadB.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      await expect(secondServices.browserHost.openTab(threadA.id, { openedBy: 'agent' })).rejects.toMatchObject({
         code: 'unauthorized_thread'
       })
 
-      const tabA = await mms.browserHost.openTab(threadA.id)
-      const tabB = await secondServices.browserHost.openTab(threadB.id)
+      const tabA = await mms.browserHost.openTab(threadA.id, { openedBy: 'agent' })
+      const tabB = await secondServices.browserHost.openTab(threadB.id, { openedBy: 'agent' })
       expect(tabA.id).toBe(`a-${threadA.id}`)
       expect(tabB.id).toBe(`b-${threadB.id}`)
     } finally {
@@ -585,11 +643,11 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await host.connect()
       await mms.browserHost.whenReconciled()
 
-      const first = mms.browserHost.openTab(thread.id)
+      const first = mms.browserHost.openTab(thread.id, { openedBy: 'agent' })
       await entered.promise
 
       // Second concurrent request exceeds client's maxConcurrentRequests=1 -> host responds busy without running handler.
-      await expect(mms.browserHost.openTab(thread.id)).rejects.toMatchObject({ code: 'busy' })
+      await expect(mms.browserHost.openTab(thread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'busy' })
       expect(openCount).toBe(1)
 
       gate.resolve()
@@ -626,7 +684,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await host.connect()
       await mms.browserHost.whenReconciled()
 
-      const timedOut = mms.browserHost.openTab(thread.id, { timeoutMs: 80 })
+      const timedOut = mms.browserHost.openTab(thread.id, { openedBy: 'agent', timeoutMs: 80 })
       await entered.promise
       await expect(timedOut).rejects.toMatchObject({ code: 'timeout' })
       expect(mms.browserHost.pendingCount).toBe(0)
@@ -670,7 +728,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await host.connect()
       await mms.browserHost.whenReconciled()
 
-      const pendingOpen = mms.browserHost.openTab(thread.id)
+      const pendingOpen = mms.browserHost.openTab(thread.id, { openedBy: 'agent' })
       const pendingOpenExpectation = expect(pendingOpen).rejects.toMatchObject({ code: 'host_disconnected' })
       await entered.promise
 
@@ -706,7 +764,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
     try {
       await misbehavingHost.connect()
       await mms.browserHost.whenReconciled()
-      await expect(mms.browserHost.openTab(thread.id)).rejects.toMatchObject({ code: 'host_error' })
+      await expect(mms.browserHost.openTab(thread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'host_error' })
       expect(await mms.browserHost.listTabs()).toEqual([])
     } finally {
       await misbehavingHost.disconnect()
@@ -745,7 +803,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
           hostSessionId: attached.hostSessionId,
           requestId: 'br_duplicate_req_1234',
           op: 'openTab' as const,
-          params: { threadId: thread.id, session: { kind: 'thread' } }
+          params: { threadId: thread.id, session: { kind: 'thread' }, openedBy: 'agent' }
         }
       }
       // Deliver the same requestId twice to the attached client's connection event handler.
@@ -904,6 +962,9 @@ describe('local MMS <-> Electron main browser host transport', () => {
       ownerOf: (id: string) =>
         id === 'tab-1' ? { profileId: 'profile-a', threadId: 'thread-a', session: { kind: 'thread' as const } } : undefined,
       documentVersion: () => 1,
+      pageCount: () => 1,
+      pendingUrl: () => undefined,
+      mountOf: () => ({ kind: 'hidden' }),
       capture: async () => {
         captureCalls += 1
         throw new Error('should not touch view for mismatched owner')
@@ -918,7 +979,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
     })
     // Instantiate registry by opening one tab for profile-a / thread-a.
     host.background.openTab(
-      { threadId: 'thread-a', session: { kind: 'thread' } },
+      { threadId: 'thread-a', session: { kind: 'thread' }, openedBy: 'agent' },
       { profileId: 'profile-a', requestId: 'br_init_1234', signal: new AbortController().signal }
     )
     await expect(
@@ -1092,6 +1153,9 @@ describe('local MMS <-> Electron main browser host transport', () => {
       ownerOf: (id: string) =>
         id === 'tab-1' ? { profileId: 'profile-a', threadId: 'thread-a', session: { kind: 'thread' as const } } : undefined,
       documentVersion: () => 5,
+      pageCount: () => 1,
+      pendingUrl: () => undefined,
+      mountOf: () => ({ kind: 'hidden' }),
       input: async () => {
         inputCalls += 1
         throw new Error('should not touch view on mismatch or stale version')
@@ -1105,7 +1169,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       createTabs: () => fakeTabs as never
     })
     nativeHost.background.openTab(
-      { threadId: 'thread-a', session: { kind: 'thread' } },
+      { threadId: 'thread-a', session: { kind: 'thread' }, openedBy: 'agent' },
       { profileId: 'profile-a', requestId: 'br_init_input', signal: new AbortController().signal }
     )
     await expect(
@@ -1161,7 +1225,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await mms.browserHost.whenReconciled()
       expect(mms.personalBots!.browserTabSummary('bot-sum')).toBeUndefined()
 
-      await mms.browserHost.openTab(bot.id, { url: 'https://bank.example.com/statements/2026-12?token=secret' })
+      await mms.browserHost.openTab(bot.id, { openedBy: 'agent', url: 'https://bank.example.com/statements/2026-12?token=secret' })
       expect(mms.personalBots!.browserTabSummary('bot-sum')).toEqual({
         title: 'Monthly Statement',
         site: 'bank.example.com'
@@ -1179,13 +1243,34 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await mms.browserHost.closeTab(bot.id, 'tab-sum-1')
       expect(mms.personalBots!.browserTabSummary('bot-sum')).toBeUndefined()
 
-      await mms.browserHost.openTab(bot.id, { url: 'https://bank.example.com/home' })
+      await mms.browserHost.openTab(bot.id, { openedBy: 'agent', url: 'https://bank.example.com/home' })
       expect(mms.personalBots!.browserTabSummary('bot-sum')?.site).toBe('bank.example.com')
       await host.disconnect()
       expect(mms.personalBots!.browserTabSummary('bot-sum')).toBeUndefined()
     } finally {
       lookup.mockRestore()
       await host.disconnect().catch(() => {})
+    }
+  })
+
+  it("gives a thread's agent the tab a person used there when that person writes to it, never when an agent or a schedule does", async () => {
+    const thread = mms.threads.createThread('Browser work')
+    const message = { id: 'm-1', role: 'user', content: 'Do this here', timestamp: '2026-12-23T00:00:00.000Z' }
+    const written = (over: object = {}, threadId = thread.id) => mms.orchestrator.emit('thread-message', { threadId, message: { ...message, ...over } })
+    const control = mms.browserHost.controls.observe('tab-1', 1)
+    const cached = vi.spyOn(mms.browserHost, 'cachedTabs').mockReturnValue([makeTab('tab-1', thread.id)])
+    try {
+      control.takeOver(new AbortController().signal, control.current.epoch)
+      written({ origin: { kind: 'agent', threadId: 'other' } })
+      written({ scheduled: { jobId: 'job-1' } })
+      written({ role: 'assistant' })
+      written({}, 'another-thread')
+      expect(control.current.kind).toBe('human')
+      written()
+      expect(control.current.kind).toBe('idle')
+      expect(control.page.touched).toBe(true)
+    } finally {
+      cached.mockRestore()
     }
   })
 

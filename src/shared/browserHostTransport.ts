@@ -29,6 +29,8 @@ export const BROWSER_HOST_MAX_PENDING_REQUESTS = 8
 export const BROWSER_HOST_DEFAULT_TIMEOUT_MS = 15_000
 /** Maximum live tabs returned in one listTabs snapshot. */
 export const BROWSER_HOST_MAX_TABS = 256
+/** The most tabs agents, and the pages they use, keep open in one browser: a thread's, or a bot's across its threads. */
+export const AGENT_TABS_MAX = 12
 /** Maximum serialized UTF-8 byte length of non-frame `browser.host.respond` payloads. */
 export const BROWSER_HOST_MAX_RESPONSE_BYTES = 256 * 1024
 /** Maximum raw encoded bytes of one captured remote frame (fits inside DomainHandlerRegistry 512 KiB limit as base64). */
@@ -85,7 +87,15 @@ export interface BrowserHostLiveTab extends NativeBrowserTab {
   threadId: string
   /** Requested http(s) URL while a main-frame navigation is pending and differs from `url`. */
   pendingUrl?: string
+  /** Who opened the tab, or for a page's own new tab whoever was using that page. */
+  openedBy: BrowserTabOpener
+  /** Counts the pages the tab has shown: a load that is refused or becomes a download is none. */
+  pageCount: number
+  /** The tab is on screen in this computer's window. */
+  onScreen?: true
 }
+
+export type BrowserTabOpener = 'agent' | 'person'
 
 export type BrowserHostFrameMimeType = 'image/jpeg' | 'image/png'
 
@@ -180,6 +190,7 @@ export type BrowserHostListTabsParams = Record<string, never>
 export interface BrowserHostOpenTabParams {
   threadId: string
   session: BrowserSession
+  openedBy: BrowserTabOpener
   url?: string
   /** Absolute directory on this computer where the tab saves downloads without a Save dialog. */
   downloadDir?: string
@@ -228,8 +239,8 @@ export interface BrowserHostCloseTabParams {
 }
 
 /**
- * A person at another device goes to an address in a tab they hold, or back, forward or reloads it (`navigate`): only
- * on the page they saw (`documentVersion`), and only a web address.
+ * A person at another device goes to an address in a tab they hold, or back, forward or reloads it, or an agent loads its
+ * next page in its own tab (`navigate`): only on the page they saw (`documentVersion`), and only a web address.
  */
 export interface BrowserHostNavigateParams {
   threadId: string
@@ -319,7 +330,8 @@ export interface BrowserHostRequestMap {
   }
   navigate: {
     params: BrowserHostNavigateParams
-    result: { navigated: { tabId: string } }
+    /** `left` is false when the page objected to being left (unsaved input), so the tab still shows it. */
+    result: { navigated: { tabId: string; left: boolean } }
   }
   setPageSize: {
     params: BrowserHostSetPageSizeParams
@@ -411,10 +423,12 @@ export interface BrowserHostDetachParams {
  * went away (`end`: its window page closed, reloaded or changed profile), which leaves a run it interrupted paused.
  * `lease` names the surface for this host session; `epoch` is the control epoch the person's surface last showed.
  * `open` comes before the surface opens a tab of `threadId`: an erase still waiting for its browser session runs first,
- * and a failed one refuses the open.
+ * and a failed one refuses the open. `used` says the person pressed or typed on a page nobody else's hold kept them off:
+ * it takes a free tab for them, and never changes who has any other.
  */
 export type BrowserHostControlParams =
   | { hostSessionId: string; lease: string; op: 'take' | 'release'; threadId: string; tabId: string; epoch: number; documentVersion: number }
+  | { hostSessionId: string; lease: string; op: 'used'; threadId: string; tabId: string; documentVersion: number }
   | { hostSessionId: string; lease: string; op: 'closed'; threadId: string; tabId: string }
   | { hostSessionId: string; lease: string; op: 'open'; threadId: string }
   | { hostSessionId: string; lease: string; op: 'end' }
@@ -664,6 +678,11 @@ export function parseBrowserHostControlParams(value: unknown): BrowserHostContro
       !isValidLocalThreadId(value.threadId) || !isValidBrowserTabId(value.tabId)) return null
     return { hostSessionId: value.hostSessionId, lease: value.lease, op: 'closed', threadId: value.threadId, tabId: value.tabId }
   }
+  if (value.op === 'used') {
+    if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op', 'threadId', 'tabId', 'documentVersion']) ||
+      !isValidLocalThreadId(value.threadId) || !isValidBrowserTabId(value.tabId) || !isValidDocumentVersion(value.documentVersion)) return null
+    return { hostSessionId: value.hostSessionId, lease: value.lease, op: 'used', threadId: value.threadId, tabId: value.tabId, documentVersion: value.documentVersion }
+  }
   if (value.op !== 'take' && value.op !== 'release') return null
   if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op', 'threadId', 'tabId', 'epoch', 'documentVersion'])) return null
   if (!isValidLocalThreadId(value.threadId) || !isValidBrowserTabId(value.tabId) || !isPositiveInt(value.epoch) || !isValidDocumentVersion(value.documentVersion)) return null
@@ -698,8 +717,12 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
       'canGoForward',
       'documentVersion',
       'openerId',
+      'tied',
       'threadId',
-      'pendingUrl'
+      'pendingUrl',
+      'openedBy',
+      'pageCount',
+      'onScreen'
     ])
   ) {
     return null
@@ -728,6 +751,8 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
   }
   if (value.openerId !== undefined && !isValidBrowserTabId(value.openerId)) return null
   if (!isValidLocalThreadId(value.threadId)) return null
+  if (!isTabOpener(value.openedBy) || !isPositiveInt(value.pageCount) || (value.onScreen !== undefined && value.onScreen !== true) ||
+    (value.tied !== undefined && value.tied !== true)) return null
   return {
     id: value.id,
     url: value.url,
@@ -736,10 +761,18 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
     canGoBack: value.canGoBack,
     canGoForward: value.canGoForward,
     ...(value.openerId !== undefined ? { openerId: value.openerId } : {}),
+    ...(value.tied ? { tied: true as const } : {}),
     ...(value.pendingUrl !== undefined ? { pendingUrl: value.pendingUrl } : {}),
     documentVersion: value.documentVersion,
-    threadId: value.threadId
+    threadId: value.threadId,
+    openedBy: value.openedBy,
+    pageCount: value.pageCount,
+    ...(value.onScreen ? { onScreen: true as const } : {})
   }
+}
+
+function isTabOpener(value: unknown): value is BrowserTabOpener {
+  return value === 'agent' || value === 'person'
 }
 
 export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
@@ -853,8 +886,8 @@ const OP_PARSERS: OpParsers = {
   },
   openTab: {
     parseParams: (raw) => {
-      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'session', 'url', 'downloadDir'])) return null
-      if (!isValidLocalThreadId(raw.threadId) || !isPlainRecord(raw.session)) return null
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'session', 'openedBy', 'url', 'downloadDir'])) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isPlainRecord(raw.session) || !isTabOpener(raw.openedBy)) return null
       let session: BrowserSession
       if (raw.session.kind === 'thread' && hasOnlyKeys(raw.session, ['kind'])) session = { kind: 'thread' }
       else if (raw.session.kind === 'bot' && hasOnlyKeys(raw.session, ['kind', 'botId']) && isValidLocalThreadId(raw.session.botId)) {
@@ -867,6 +900,7 @@ const OP_PARSERS: OpParsers = {
       return {
         threadId: raw.threadId,
         session,
+        openedBy: raw.openedBy,
         ...(raw.url !== undefined ? { url: raw.url } : {}),
         ...(raw.downloadDir !== undefined ? { downloadDir: raw.downloadDir } : {})
       }
@@ -978,8 +1012,8 @@ const OP_PARSERS: OpParsers = {
     maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
     parseResult: (raw) => {
       if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['navigated']) || !isPlainRecord(raw.navigated)) return null
-      if (!hasOnlyKeys(raw.navigated, ['tabId']) || !isValidBrowserTabId(raw.navigated.tabId)) return null
-      return { navigated: { tabId: raw.navigated.tabId } }
+      if (!hasOnlyKeys(raw.navigated, ['tabId', 'left']) || !isValidBrowserTabId(raw.navigated.tabId) || typeof raw.navigated.left !== 'boolean') return null
+      return { navigated: { tabId: raw.navigated.tabId, left: raw.navigated.left } }
     }
   },
   setPageSize: {
