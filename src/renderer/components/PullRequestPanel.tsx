@@ -1,6 +1,6 @@
 import { takePanelMerge } from './pullRequestPanelRequests'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { PullRequestComment, PullRequestDetail, PullRequestReview } from '../../shared/pullRequests'
+import { sameLinkedPullRequest, type PullRequestComment, type PullRequestDetail, type PullRequestReview } from '../../shared/pullRequests'
 import { useActiveThreadPullRequest } from '../hooks/useActiveThreadPullRequest'
 import { useProjectComputerName } from '../hooks/useProjectComputerName'
 import { useTransientError } from '../hooks/useTransientError'
@@ -434,8 +434,8 @@ function PanelHeader({
   onRefresh: () => void
   /** Merge… and the overflow menu of an open pull request. */
   actions?: ReactNode
-  /** A pull request opened from a link: its repository, and the way back to the thread's own. */
-  linked?: { repo: string; onBack: () => void } | null
+  /** A pull request read by its repository: that repository, and the way back to the thread's own when it was opened from a link. */
+  linked?: { repo: string; onBack: (() => void) | null } | null
 }) {
   const badge = pullRequestBadge(detail)
   const decision = detail.state === 'open'
@@ -447,7 +447,7 @@ function PanelHeader({
   return (
     <header className="pr-panel-header">
       <div className="pr-panel-title-row">
-        {linked ? (
+        {linked?.onBack ? (
           <button
             type="button"
             className="pr-panel-icon-btn"
@@ -581,8 +581,8 @@ export interface PullRequestPanelViewProps {
   createAction?: ReactNode
   /** The computer that reads the pull request, when it is another of the user's computers. */
   computerName?: string | null
-  /** A pull request opened from a link: its repository, and the way back to the thread's own. */
-  linked?: { repo: string; onBack: () => void } | null
+  /** A pull request read by its repository: that repository, and the way back to the thread's own when it was opened from a link. */
+  linked?: { repo: string; onBack: (() => void) | null } | null
   /** Draws reviews and comments at once instead of behind Load comments. */
   initiallyShowComments?: boolean
 }
@@ -747,7 +747,9 @@ export function PullRequestPanel() {
     && viewedCandidate.host.toLowerCase() === threadIdentity.host.toLowerCase()
     && viewedCandidate.nameWithOwner.toLowerCase() === threadIdentity.nameWithOwner.toLowerCase()
   )
-  const viewedIdentity = matchesThreadPr ? null : viewedCandidate
+  // A thread linked to another repository's pull request shows that one while its own branch has none.
+  const elsewhere = (lookup ? lookup.state !== 'found' : branch === null) ? source.elsewhere : null
+  const viewedIdentity = matchesThreadPr ? null : viewedCandidate ?? elsewhere?.viewed ?? null
   const viewedEntry = useViewedPullRequestDetail(viewedIdentity)
   const [refreshing, setRefreshing] = useState(false)
   const state = viewedIdentity
@@ -841,8 +843,10 @@ export function PullRequestPanel() {
   }
   const createLock = gitActionLock(running, 'pullRequest')
 
+  // Nothing to go back to when what is viewed is what the panel shows for the thread anyway.
+  const ownShown = !viewedCandidate || sameLinkedPullRequest(viewedCandidate, elsewhere?.viewed)
   const linked = viewedIdentity
-    ? { repo: viewedIdentity.nameWithOwner, onBack: clearViewedPullRequest }
+    ? { repo: viewedIdentity.nameWithOwner, onBack: ownShown ? null : clearViewedPullRequest }
     : null
 
   return (
