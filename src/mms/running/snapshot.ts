@@ -102,13 +102,6 @@ export async function readProcessTable(platform: NodeJS.Platform = process.platf
   return rows.length ? rows : undefined
 }
 
-/** Which of `shells` have something else in their terminal's foreground: macOS and Linux, which tell. */
-export async function readBusyShells(shells: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Set<number>> {
-  if (!shells.length || platform === 'win32') return new Set()
-  const stdout = await run('ps', ['-o', 'pid=,ppid=,pgid=,tpgid=,etime=,args=', '-p', shells.join(',')])
-  return new Set(parsePosixProcessTable(stdout ?? '', 0).filter((row) => row.tpgid! > 0 && row.tpgid !== row.pgid).map((row) => row.pid))
-}
-
 // ------------------------------------------------------------------ listening ports
 
 /** `host:port` as `lsof`, `ss` and `netstat` print it (`[::1]:5173`, `*:3000`, `127.0.0.53%lo:53`). */

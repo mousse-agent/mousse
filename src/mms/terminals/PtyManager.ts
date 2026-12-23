@@ -9,7 +9,7 @@ import { programEnvironment } from './programEnvironment'
 import { WorkerHandle } from './WorkerHandle'
 import { countLineBreaks } from './terminalText'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
-import { readBusyShells } from '../running/snapshot'
+import { readProcessTable } from '../running/snapshot'
 import {
   ProcessLifecycleController,
   createDefaultProcessTreeSignaler,
@@ -526,15 +526,18 @@ export class PtyManager extends EventEmitter {
   /** What tells terminals from each other in a list (a thread's, or all), by terminal. */
   async shownIn(threadId?: string): Promise<Map<string, TerminalShown>> {
     const sessions = [...this.sessions.values()].filter((session) => !threadId || session.threadId === threadId)
-    // By name alone, a shell in the shell and `cat log | less` once `cat` is done look like the shell.
-    const busy = await readBusyShells(sessions.map((session) => session.pty.pid).filter(isRecordablePid))
+    const told = process.platform !== 'win32'
+    const processes = (told && sessions.length && (await readProcessTable())) || []
     return new Map(sessions.map((session) => {
       const shell = programName(session.shell)
-      const foreground = this.foregroundOf(session)
-      const program = foreground === undefined ? shell : programName(foreground)
+      const foreground = programName(this.foregroundOf(session) ?? shell)
+      // By that name alone, a shell in the shell and `cat log | less` once `cat` is done look like the shell.
+      const { pid } = session.pty
+      const group = processes.find((row) => row.pid === pid)?.tpgid
+      const job = group === pid ? undefined : processes.find((row) => row.pgid === group)
       return [session.id, {
-        program,
-        ...(foreground === undefined ? {} : { busy: program !== shell || busy.has(session.pty.pid) }),
+        program: foreground === shell && job ? programName(job.command.split(' ')[0]!) : foreground,
+        ...(told ? { busy: foreground !== shell || job !== undefined } : {}),
         ...(session.label ? { label: session.label } : {}),
         ...(session.title ? { title: session.title } : {}),
         cwd: session.cwd
