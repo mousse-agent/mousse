@@ -184,7 +184,7 @@ export const UNDO_MS = 5_000
 
 /**
  * What Cancel does on the service: `now` at once (a reminder is cancelled, an automation paused, so neither goes off
- * while the row says "Cancelled"), `undo` to put that back, and `finish` once Undo is gone (an automation is removed).
+ * while the row says "Cancelled"; when it rejects, nothing was cancelled), `undo` to put that back, and `finish` once Undo is gone (an automation is removed).
  */
 export interface CancelSteps {
   now(): Promise<unknown>
@@ -200,6 +200,8 @@ const going = new Set<string>()
 const listeners = new Set<() => void>()
 let version = 0
 const changed = () => { version += 1; for (const listener of listeners) listener() }
+/** What `now` came to when it was refused. */
+const NOT_CANCELLED = Symbol('not cancelled')
 const settled = (step: () => Promise<unknown>) => step().catch(() => undefined)
 
 /**
@@ -209,7 +211,14 @@ const settled = (step: () => Promise<unknown>) => step().catch(() => undefined)
  */
 export function cancelLater(key: string, steps: CancelSteps, ms = UNDO_MS): void {
   if (pending.has(key) || going.has(key)) return
-  const done = settled(steps.now)
+  const done = steps.now().catch(() => {
+    // Not cancelled after all: the row is as it was, and its `now` step says why.
+    const entry = pending.get(key)
+    if (entry) clearTimeout(entry.timer)
+    pending.delete(key)
+    changed()
+    return NOT_CANCELLED
+  })
   pending.set(key, {
     done,
     steps,
@@ -218,7 +227,7 @@ export function cancelLater(key: string, steps: CancelSteps, ms = UNDO_MS): void
       pending.delete(key)
       going.add(key)
       changed()
-      void done.then(() => settled(steps.finish)).finally(() => { going.delete(key); changed() })
+      void done.then((result) => (result === NOT_CANCELLED ? undefined : settled(steps.finish))).finally(() => { going.delete(key); changed() })
     }, ms)
   })
   changed()
@@ -231,7 +240,7 @@ export function undoCancel(key: string): void {
   clearTimeout(entry.timer)
   undoing.add(key)
   changed()
-  void entry.done.then(() => settled(entry.steps.undo)).finally(() => { pending.delete(key); undoing.delete(key); changed() })
+  void entry.done.then((result) => (result === NOT_CANCELLED ? undefined : settled(entry.steps.undo))).finally(() => { pending.delete(key); undoing.delete(key); changed() })
 }
 
 export const cancelPending = (key: string) => pending.has(key)

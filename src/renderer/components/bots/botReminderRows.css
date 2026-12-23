@@ -70,6 +70,9 @@
 .bot-reminder-row:is(:hover, :has(:focus-visible), [data-revealed]) .bot-reminder-time-hover { opacity: 1; }
 .bot-reminder-row:is(:hover, :has(:focus-visible), [data-revealed]) .bot-reminder-time-rest:has(+ .bot-reminder-time-hover) { opacity: 0; }
 
+/* Why Pause, Resume, Cancel or Undo did not work, on a line under the row's words. */
+.bot-reminder-failed { grid-column: 2 / -1; margin: -4px 0 0; padding-bottom: 6px; color: var(--danger); font-size: 12.5px; overflow-wrap: anywhere; }
+
 .bot-reminder-end {
   position: relative;
   display: flex;
