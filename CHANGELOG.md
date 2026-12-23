@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
 - On the Devices page, "You can use it" now works for a computer from your own Mousse ID. If that computer already lets you in it just turns on, and if the switch can't be used the page says why.
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.

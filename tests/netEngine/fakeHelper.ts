@@ -418,14 +418,30 @@ export class FakeNetwork {
     let held = this.grants.get(host)
     if (!held) this.grants.set(host, (held = new Map()))
     const had = held.get(caller)
-    if (grant === undefined && had !== undefined) return { grant: had, already: true }
+    // A grant made by hand takes the place of an automatic computer link's, as at the helper (`add_grant_as`).
+    const link = this.accountGrants.has(String(had)) && this.computerBindings.has(String(had))
+    if (grant === undefined && had !== undefined && !link) return { grant: had, already: true }
     const given = grant ?? this.nextGrant++
     held.set(caller, given)
     if (role && role !== 'owner') this.roles.set(String(given), { role, revision: 1 })
     if (ways) this.grantWays.set(String(given), [...ways])
     // As `PAIRED`: the caller records the role it was given, and keeps it until its app says another.
     this.peer(caller, host, role ?? 'owner')
+    if (grant === undefined && link) this.redial(caller, host)
     return { grant: given, already: false }
+  }
+
+  /** Another grant took the place of `caller`'s at `host`: its connections under the old one close, and its helper dials again. */
+  redial(caller: string, host: string): void {
+    const open = [...this.conns].filter((conn) => conn.a.identity === caller && conn.b.identity === host)
+    for (const conn of open) this.down(conn, 'grant_revoked')
+    const from = this.helpers.get(caller)
+    if (open.length && from?.alive)
+      try {
+        this.dial(from, host)
+      } catch {
+        // Out of reach now, or not to be dialled: its app dials when it needs to.
+      }
   }
 
   /**
@@ -1161,7 +1177,10 @@ export class FakeHelper {
     const held = this.directProvisional.get(joiner.identity)
     if (!held) return
     this.directProvisional.delete(joiner.identity)
-    if (held.repair) this.network.grant(this.identity, joiner.identity, held.grant, held.role)
+    if (held.repair) {
+      this.network.grant(this.identity, joiner.identity, held.grant, held.role)
+      this.network.redial(joiner.identity, this.identity)
+    }
     this.network.receipts.set(String(held.grant), held.invitation)
     this.event({ ev: 'grant.committed', grant: held.grant, identity: joiner.identity })
   }

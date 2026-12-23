@@ -1827,6 +1827,7 @@ export class NetEngineService implements EngineDirectoryPort {
             grant,
             inUnused: null,
             accountGrant: null,
+            accountOnly: null,
             ...(row.source === 'ssh' ? { source: null, state: 'connected' as const } : {}),
             ...(row.state === 'consented'
               ? { state: 'connected' as const, ways: 'in' as const, oneWay: null, ticket: null, arrival: null, confirmed: null, link: null }
