@@ -520,6 +520,35 @@ describe('the helper, as the app sees it', () => {
     }
   })
 
+  it('uses a computer that connects before the helper answers hello only once it knows its own identity', async () => {
+    const p = pipe()
+    const attached: Array<{ conn: string; identity: unknown }> = []
+    const helper: EngineHelper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint) => ({ node: 'node' as NodeId, grant: '1', endpoint }) },
+      attach: async (connection) => void attached.push({ conn: connection.id, identity: helper.info.identity }),
+      name: () => 'Desk'
+    })
+    const heard: unknown[] = []
+    helper.onEvent((event) => heard.push(event.conn))
+    const up = (conn: number) => p.push(jsonFrame({ ev: 'conn.up', conn, identity: 'ab', dir: 'in', grant: 1 }))
+    const hello = helper.hello()
+    up(1)
+    up(2)
+    p.push(jsonFrame({ ev: 'conn.down', conn: 2 }))
+    expect(attached).toEqual([])
+    const { id } = JSON.parse(p.written[0]!.body.toString('utf8')) as { id: number }
+    // In one piece with the answer, as the helper may write them.
+    p.push(Buffer.concat([
+      jsonFrame({ re: id, proto: [1, 2], identity: 'cd' }),
+      jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'in', grant: 1 })
+    ]))
+    await hello
+    expect(attached.map((each) => each.identity)).toEqual(['cd', 'cd', 'cd'])
+    expect(attached.map((each) => each.conn)).toEqual(['1', '2', '3'])
+    expect(heard).toEqual([1, 2, 2, 3])
+    expect(helper.holds('ab', 'in')).toBe(true)
+  })
+
   it('says its name and profile in hello, and keeps whether networking is paused', async () => {
     const p = pipe()
     const helper = new EngineHelper(new AppChannel(p.app), {
