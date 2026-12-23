@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
 - A message you send after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
+- Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.
@@ -233,6 +234,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - A bot you add to a Group now answers when people mention it, also right after you add it. In Group info, choose which tools it may use there: none until you do.
+- You can let your bot use its memory in a Group, in Group info. It then reads what it saved from your private chats, which can show in its answers, and keeps notes for that Group alone, encrypted on your computer. It is off until you switch it on.
 - Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.

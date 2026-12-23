@@ -122,7 +122,7 @@ import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PR_WATCH_BACKGROUND_PREFIX, type PullRequestWatchService } from '../git/PullRequestWatchService'
 import { PROVIDER_BACKGROUND_ID, providerTaskOfStopId, type BackgroundScheduledJob, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
-import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
+import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type GroupMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
 import { botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
 import { OWNER_ASK_REQUEST_PREFIX } from '../bots/ownerAsks'
@@ -144,6 +144,7 @@ import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/thre
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
+import type { SettingsToolHost } from '../run/mcp/appTools/settings'
 import type { VoiceSettingsToolHost } from '../run/mcp/appTools/voice'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
@@ -1569,6 +1570,9 @@ export class OrchestratorService extends EventEmitter {
   /** The profile's voice chat settings, for the agents' `voice_settings_read` and `voice_settings_set`. */
   private voiceTools?: VoiceSettingsToolHost
   setVoiceTools(tools: VoiceSettingsToolHost | undefined): void { this.voiceTools = tools }
+  /** The profile's settings, for a bot's `settings_read` and `settings_set`. */
+  private settingsTools?: SettingsToolHost
+  setSettingsTools(tools: SettingsToolHost | undefined): void { this.settingsTools = tools }
   /**
    * Secrets agents asked for in threads (#595): the tools' host, and each thread's masker. Every message of a thread
    * that may use a secret is masked before it is sent to a window, saved, handed off or forked, so a value an agent's
@@ -2320,9 +2324,9 @@ export class OrchestratorService extends EventEmitter {
    * activity chips, the model resolver, and the memory tools' host. Read at each call: `bots.db`
    * opens after the app-tool registry is built. Null: the tools refuse.
    */
-  private botAppTools: { bots: BotAppToolDeps; memory: BotMemoryToolHost } | null = null
+  private botAppTools: { bots: BotAppToolDeps; memory: BotMemoryToolHost; groupMemory?: GroupMemoryToolHost } | null = null
 
-  setBotAppTools(tools: { bots: BotAppToolDeps; memory: BotMemoryToolHost } | null): void {
+  setBotAppTools(tools: { bots: BotAppToolDeps; memory: BotMemoryToolHost; groupMemory?: GroupMemoryToolHost } | null): void {
     this.botAppTools = tools
   }
 
@@ -5916,6 +5920,7 @@ export class OrchestratorService extends EventEmitter {
       turns: this.appToolTurns,
       bots: () => this.botAppTools?.bots,
       botMemory: () => this.botAppTools?.memory,
+      groupMemory: () => this.botAppTools?.groupMemory,
       // The user's own MCP servers, proxied for Pi's agent (`userMcp: 'proxy'`), and a bot's granted ones on Pi.
       // Extension servers follow the same caller-aware policy as the relay's (`relayServerHidden`), listed and called.
       ...(this.mcpManager ? { options: { userMcp: userMcpProxy(this.mcpManager), hiddenServer: (threadId: string, installationId: string) => this.relayServerHidden(threadId, installationId), ...(this.botMcp() ? { botMcp: this.botMcp()! } : {}) } } : {})
@@ -6203,7 +6208,8 @@ export class OrchestratorService extends EventEmitter {
       ownerReplyTarget: (callerThreadId, ownerReply) => this.ownerReplyTarget(callerThreadId, ownerReply),
       automations: () => this.automationTools,
       appearance: () => this.appearanceTools,
-      voice: () => this.voiceTools
+      voice: () => this.voiceTools,
+      settings: () => this.settingsTools
     }
   }
 
