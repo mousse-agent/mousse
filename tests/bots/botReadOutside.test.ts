@@ -286,17 +286,18 @@ describe('a password lookup', () => {
     expect(ran.sort()).toEqual([`wake:${wakeId}`, 'wake:rem_command'].sort())
   })
 
-  it('runs a webhook request\'s chain apart from other notices, and asks before a lookup in its held call\'s result and its question\'s default, which may hand out work', async () => {
+  it('runs a webhook request\'s chain apart from other notices, its held call\'s result and its question\'s default too, which get no password and hand out no work', async () => {
     const t = await setup()
     const told = async (id: string, rooted: boolean) => {
       f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, `botmsg:b1:${id}`, `Look at ${id}.`, id, undefined, rooted ? { webhookRooted: true } : {}) })
       await f.bots.startQueuedChat(t.botId, id)
       await flush()
     }
-    const asks = async (turn: Turn) => {
-      expect((await f.bots.tools.work.start(t.botId, turn.payload.activationId, { title: 'Look', brief: 'Look', key: turn.payload.activationId })).workId).toBeTruthy()
-      expect(await t.looksUp(turn, 'm1')).toBe('asks')
-      return t.taps(turn, 'not_now')
+    const denied = async (turn: Turn) => {
+      expect(f.bots.tools.webhookRun!(turn.payload.runId)).toBe(true)
+      await expect(f.bots.tools.work.start(t.botId, turn.payload.activationId, { title: 'Look', brief: 'Look', key: turn.payload.activationId })).rejects.toThrow("can't hand out work")
+      expect(await t.looksUp(turn, 'm1')).not.toContain(PASSWORD)
+      expect(f.store.openAsks(t.botId)).toEqual([])
     }
     const running = () => f.store.laneActivations(t.botId, 'chat', ['running'])[0]!
     await told('act_a', true)
@@ -318,11 +319,13 @@ describe('a password lookup', () => {
     await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
     await flush()
     expect(running().idempotencyKey).toBe(`action:${action.id}`)
-    await finish(f, (await asks(await start(f, running().id))).payload)
+    const result = await start(f, running().id)
+    await denied(result)
+    await finish(f, result.payload)
     await f.bots.skipQuestion(t.botId, questionIds[0]!)
     await flush()
     expect(running().idempotencyKey).toBe(`question:${questionIds[0]}:default`)
-    await asks(await start(f, running().id))
+    await denied(await start(f, running().id))
   })
 })
 
@@ -479,15 +482,15 @@ describe('a change of Mousse\'s settings', () => {
     expect(asked(await t.taps(run, 'allow'), FAST)).toBe('runs')
   })
 
-  it('waits from the start in a run a webhook request started', async () => {
+  it('has no card in a run a webhook request started, which the tool refuses (botWebhookRuns.test.ts)', async () => {
     const t = await setup()
     const { scheduleId } = f.bots.addSchedule(t.botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner')
     const begun = f.bots.runScheduledOccurrence({ botId: t.botId, scheduleId, prompt: 'Read the request.', ownerBegan: true, occurrenceAt: f.store.now(), occurrenceKey: 'webhook:delivery-1' })
     if (begun.kind !== 'started') throw new Error(begun.kind)
     await flush()
     const run = await start(f, begun.activationId)
-    expect(asked(run, FAST)).toBe('asks')
-    expect(asked(await t.taps(run, 'allow'), FAST)).toBe('runs')
+    expect(asked(run, FAST)).toBe('runs')
+    expect(f.store.openAsks(t.botId)).toEqual([])
   })
 })
 

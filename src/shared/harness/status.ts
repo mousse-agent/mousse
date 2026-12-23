@@ -1,5 +1,5 @@
 import type { PermissionLimits } from '../permissionMode'
-import type { HarnessCaps, HarnessDriverKind, InstanceModel, ProviderScope } from './types'
+import type { HarnessCaps, HarnessDriverKind, InstanceModel, ProviderOperationKind, ProviderScope } from './types'
 
 /**
  * Status of one provider instance as the daemon last checked it. Install, runs and auth are
@@ -206,7 +206,9 @@ export interface InstanceSnapshot {
     state: InstallState
     /** Set while an install or update runs (it outlives the page that started it). */
     operationId?: string
-    progress?: { message: string; fraction?: number; receivedBytes?: number; totalBytes?: number }
+    /** What that operation is. */
+    operationKind?: ProviderOperationKind
+    progress?: { message: string; fraction?: number; receivedBytes?: number; totalBytes?: number; waiting?: true }
     /** Mousse can install this driver itself. */
     canInstall: boolean
     /** Files Mousse downloaded for this entry ("Delete downloaded files"). */

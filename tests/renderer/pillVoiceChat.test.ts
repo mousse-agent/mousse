@@ -142,7 +142,8 @@ function mockBridge() {
     onThreadMessageUpdated: updated.on,
     onTurnState: turn.on,
     onQuestionsPending: () => () => undefined,
-    onQuestionsCleared: () => () => undefined
+    onQuestionsCleared: () => () => undefined,
+    onOpenQuestionsChanged: () => () => undefined
   }
   const speech = {
     claimMicrophone: vi.fn(async (): Promise<MicrophoneClaim> => ({ token: 7 })),
