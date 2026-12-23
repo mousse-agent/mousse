@@ -13,6 +13,18 @@ export function pathPriority(route?: EngineRoute): number {
   return routePriority(route?.class ?? (route?.kind === 'quic' ? 'quic' : undefined))
 }
 
+/** A relay connection's bulk companion: the caller's helper dials it for large streams, and its app never hears of it. */
+const isCompanion = (connection: EngineConnection): boolean => connection.route?.class === 'relay_bulk'
+
+/** Whether `companion` is a bulk companion made by the endpoint, and under the grant, `main` was made by and under. */
+const belongsTo = (companion: EngineConnection, main: EngineConnection): boolean =>
+  isCompanion(companion) &&
+  !isCompanion(main) &&
+  companion.endpoint !== undefined &&
+  companion.endpoint === main.endpoint &&
+  companion.grant === main.grant &&
+  companion.peer === main.peer
+
 export interface EngineSessionHooks {
   /** Each pairing owns its access exchange even when several share one transport. */
   onPairingPathReady?(connection: EngineConnection): void
@@ -66,8 +78,13 @@ export class EngineSessions {
       // A connection whose hello failed (or never came) serves nothing more: it no longer counts as one the other
       // computer can reach this one on. Its transport stays the helper's; every stream on it is refused.
       const host: EngineHost = new EngineHost(connection, this.options.host, {
-        closed: () => {
+        opened: () => {
+          if (isCompanion(connection)) return
+          for (const other of [...this.hosts]) if (belongsTo(other.connection, connection)) other.follow()
+        },
+        closed: (reason) => {
           if (!this.hosts.delete(host)) return
+          console.warn(`[net] ${connection.peer}: its ${connection.route?.class ?? 'unnamed'} connection serves nothing more (${reason})`)
           this.refusedHosts.add(host)
           this.options.hooks.onServingChanged?.(connection.peer)
         }
@@ -78,6 +95,8 @@ export class EngineSessions {
         this.refusedHosts.delete(host)
         this.options.hooks.onServingChanged?.(connection.peer)
       })
+      if ([...this.hosts].some((other) => other.ready() && other.connection.isOpen() && belongsTo(connection, other.connection)))
+        host.follow()
       this.options.hooks.onServingChanged?.(connection.peer)
       return
     }

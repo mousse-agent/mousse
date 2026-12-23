@@ -666,7 +666,7 @@ export class EngineHelper {
   callBack(identity: string, node?: NodeId): number | undefined {
     if (this.options.peers.byIdentity(identity, undefined, node)?.uses === false) return undefined
     for (const [conn, event] of this.ups) {
-      if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
+      if (event.identity !== identity || event.dir !== 'in' || !callsBack(event)) continue
       const inbound = this.connections.get(conn)
       if (!inbound?.isOpen() || (node && inbound.peer !== node)) continue
       if (!this.reverse.get(conn)?.isOpen()) this.attachReverse(conn, event, 'outbound')
@@ -681,7 +681,7 @@ export class EngineHelper {
    */
   async served(identity: string, node?: NodeId): Promise<boolean> {
     for (const [conn, event] of [...this.ups]) {
-      if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
+      if (event.identity !== identity || event.dir !== 'in' || !callsBack(event)) continue
       const incoming = this.connections.get(conn)
       if (!incoming?.isOpen() || (node && incoming.peer !== node)) continue
       if (await this.tryCallBack(conn, event)) return true
@@ -915,7 +915,7 @@ export class EngineHelper {
       if (reversed) {
         if (
           event.dir === 'in' &&
-          event.both === true &&
+          callsBack(event) &&
           this.connections.get(conn)?.isOpen() &&
           !this.reverse.get(conn)?.isOpen()
         )
@@ -1141,7 +1141,8 @@ export class EngineHelper {
       connection.incoming(handle, label as EngineLabel, cls, role)
       // The dialler opened a stream: this computer may call it back on the same connection, when it uses that one.
       if (
-        up?.both === true &&
+        up &&
+        callsBack(up) &&
         !this.reverse.get(event.conn as number)?.isOpen() &&
         this.options.peers.byIdentity(String(up.identity), undefined, connection.peer)?.uses !== false
       )
@@ -1149,6 +1150,13 @@ export class EngineHelper {
     }
   }
 }
+
+/**
+ * Whether this computer may call back on the other one's connection. Never on a relay's bulk companion: the helper that
+ * dialled it refuses every stream opened there, a hello too.
+ */
+const callsBack = (event: Record<string, unknown>): boolean =>
+  event.both === true && readRoute(event.route)?.class !== 'relay_bulk'
 
 function readGrant(value: unknown): string | undefined {
   return typeof value === 'number' || typeof value === 'string' ? String(value) : undefined

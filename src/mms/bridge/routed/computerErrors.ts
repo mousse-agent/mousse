@@ -89,6 +89,7 @@ const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string>
   bots_full_needed: (name) => `${name} lets this device use its bots, not set them up. That needs Full control there.`,
   full_access_needed: (name) => `Allow this on ${name}.`,
   answer_on_computer: (name) => `Answer this on ${name}.`,
+  not_greeted: (name) => `${name} dropped a connection that was not set up in time. Restart Mousse here to connect again.`,
   unknown: (name) => `${name} refused this request.`
 }
 

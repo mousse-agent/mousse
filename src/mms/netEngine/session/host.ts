@@ -6,7 +6,7 @@ import type { DurableRpcDispatcher } from '../../net/sync/rpcDispatcher'
 import { engineLimits } from '../limits'
 import { helloAbout, type HelloAbout } from './about'
 import type { HelloProofPort } from '../computerProof'
-import { HelloGate, type HeldStream } from './helloGate'
+import { HelloGate, type HeldStream, notGreeted } from './helloGate'
 import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
@@ -200,7 +200,7 @@ export class EngineHost {
     readonly connection: EngineConnection,
     private readonly port: EngineHostPort,
     /** `closed`: the gate closed for good (a refused proof, no hello in time); the connection serves nothing more. */
-    private readonly hooks: { closed?(reason: string): void } = {}
+    private readonly hooks: { opened?(): void; closed?(reason: string): void } = {}
   ) {
     this.gate = new HelloGate(connection, {
       caller: () => {
@@ -210,6 +210,7 @@ export class EngineHost {
       ...(port.proof ? { proof: port.proof } : {}),
       calledBy: (caller, h) => this.calledByHello(caller, h),
       reply: (role) => this.helloReply(role),
+      opened: () => this.hooks.opened?.(),
       closed: (reason) => {
         // The connection itself closing needs no word: its own close listeners hear it.
         if (this.closed) return
@@ -247,6 +248,11 @@ export class EngineHost {
   /** Whether the connection's hello is done, so its other streams are served. */
   ready(): boolean {
     return this.gate.state === 'open'
+  }
+
+  /** Opens a relay's bulk companion on the hello of the connection it belongs to (`HelloGate.follow`). */
+  follow(): void {
+    this.gate.follow()
   }
 
   /** Whether the connection's caller is served now (`EngineHostPort.caller`). */
@@ -312,7 +318,8 @@ export class EngineHost {
       // way), what follows is read and dropped: a reset now could discard the answer before it leaves.
       if (!channel.isOpen()) return
       try {
-        channel.send({ t: 'error', error: this.wireError(stream.label, error, phone) })
+        // A live view reads why it ended from its `end`.
+        channel.send({ t: isViewLabel(stream.label) ? 'end' : 'error', error: this.wireError(stream.label, error, phone) })
         channel.end()
       } catch {
         channel.reset('internal')
@@ -336,7 +343,7 @@ export class EngineHost {
       // `access.open`, access messages and pairback before the gate opens: refused.
       if (stream.label === 'mousse.hello') return this.gate.message(channel, stream.role, message, (error) => refuse(error))
       // A caller refused now is refused at once, not held for a hello.
-      if (this.gate.state === 'closed') return refuse(new NetError('forbidden'))
+      if (this.gate.state === 'closed') return refuse(notGreeted())
       try {
         this.port.caller(this.connection)
       } catch (error) {
@@ -387,7 +394,7 @@ export class EngineHost {
           view = this.port.threadview(caller, channel)
           return view(message)
         }
-        if (stream.label === 'mousse.sub' || stream.label === 'mousse.botsub') {
+        if (isViewLabel(stream.label)) {
           view = () => refuse(new NetError('bad_request'))
           void this.serveView(channel, message.header, caller, stream.label).catch((error) => endView(channel, error))
           return
@@ -419,6 +426,9 @@ export class EngineHost {
 
   private wireError(label: EngineStream['label'], error: unknown, phone: boolean) {
     const wire = toWireError(error)
+    // The connection was never set up here, which says nothing of what the caller may read: a live view asks again, and
+    // what the caller keeps of it stays.
+    if (isViewLabel(label) && wire.reason === 'not_greeted') return toWireError(new NetError('peer_offline'))
     // A refused bot and an unknown bot stay indistinguishable.
     return phone &&
       !wire.reason &&
@@ -878,6 +888,9 @@ export class EngineHost {
     }
   }
 }
+
+/** The streams of live views: a bot's, and every other. */
+const isViewLabel = (label: EngineStream['label']): boolean => label === 'mousse.sub' || label === 'mousse.botsub'
 
 /** Says why a view is not served, and ends its stream. */
 function endView(channel: Channel, error: unknown): void {
