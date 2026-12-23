@@ -483,14 +483,15 @@ export class ThreadDataStore extends EventEmitter {
   private unwrittenAt(threadDir: string): boolean {
     const known = this.unwrittenDirs.get(threadDir)
     if (known !== undefined) return known
-    const metaPath = join(threadDir, 'meta.json')
-    if (!existsSync(metaPath)) return false
     let unwritten: boolean
     try {
-      unwritten = readThreadMeta<ThreadMeta>(metaPath).unwritten === true
+      const meta = readThreadMeta<ThreadMeta>(join(threadDir, 'meta.json'))
+      if (!meta.id) throw new Error('This thread has no details')
+      unwritten = meta.unwritten === true
     } catch {
-      // A damaged meta.json must not cost the thread its messages. What the index says counts then, and is not
-      // remembered, as the file may be repaired.
+      // A missing or damaged meta.json must not cost the thread its messages. What the index says counts then, and is
+      // not remembered, as the file may be repaired. No Group's turn runs on a thread that does not say it is one
+      // (`ensureExecutionThread`).
       return this.standaloneIndexEntries().some((thread) => thread.unwritten === true && this.resolveThreadDir(thread) === threadDir)
     }
     this.unwrittenDirs.set(threadDir, unwritten)
