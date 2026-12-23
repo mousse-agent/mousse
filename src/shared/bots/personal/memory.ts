@@ -8,6 +8,10 @@
 export const BOT_MEMORY_TOOLS = ['memory_search', 'memory_read', 'memory_list', 'memory_save', 'memory_forget'] as const
 export type BotMemoryTool = (typeof BOT_MEMORY_TOOLS)[number]
 
+/** A bot's memory while it answers in a chat Group, where its owner switched it on (`groupMemory.ts`). */
+export const GROUP_MEMORY_TOOLS = ['group_memory_read', 'group_memory_save', 'group_memory_forget'] as const
+export type GroupMemoryTool = (typeof GROUP_MEMORY_TOOLS)[number]
+
 /** The memory tool a call names, bare or as Mousse's MCP tool (`mcp__mousse__memory_save`); undefined for any other. */
 export function memoryToolOf(tool: string): BotMemoryTool | undefined {
   const name = /(?:^|__)(memory_[a-z]+)$/.exec(tool)?.[1]
