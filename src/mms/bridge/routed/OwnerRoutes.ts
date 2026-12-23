@@ -13,6 +13,7 @@ import {
   ROUTED_DISPLAY_ONLY_KEYS,
   ROUTED_SECRET_KEYS,
   ROUTED_AGENT_CHAIN_KEY,
+  ROUTED_AGENT_JOIN_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_SEND_PERSON_KEYS,
   routedKeyForbidden,
@@ -270,6 +271,9 @@ export function validateRoutedParams(
   // So does the sender's chain, which only lets an agent's message be held there instead of refused.
   if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
     throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
+  // An agent's message that joins the running reply: a person's own joins with `steer`.
+  if (value[ROUTED_AGENT_JOIN_KEY] !== undefined && (value[ROUTED_AGENT_KEY] === undefined || typeof value[ROUTED_AGENT_JOIN_KEY] !== 'boolean'))
+    throw new NetError('bad_request', `${ROUTED_AGENT_JOIN_KEY} is true, false or left out, and comes only with ${ROUTED_AGENT_KEY}.`)
   // A person's Steer and a voice chat's message come from a window: an agent's message never carries them.
   if ((method === 'orchestrator.send' || method === 'queue.enqueue' || method === 'orchestrator.steer') && value[ROUTED_AGENT_KEY] !== undefined) {
     const personal = ROUTED_SEND_PERSON_KEYS.find((key) => value[key] !== undefined)
@@ -980,14 +984,23 @@ export class OwnerRoutes {
    * What a routed caller gets of a result that a window would get whole, where whole is too much: a
    * snapshot of a long thread carries the newest messages that fit 16 MiB (and says where the older
    * ones begin), images keep their data only for the newest, and queued images are fetched one at a
-   * time (`thread.messageImage`).
+   * time (`thread.messageImage`): the answer to a queued message does not carry its own pictures back.
    */
   private shape(
     method: string,
     result: unknown
   ): unknown {
-    if (method !== 'thread.snapshot' || !isPlainObject(result)) return result
     type WithImages = { images?: unknown }
+    if (method.startsWith('queue.') && isPlainObject(result)) {
+      const { item, items, claimed } = result as { item?: WithImages; items?: WithImages[]; claimed?: WithImages[] }
+      return {
+        ...result,
+        ...(isPlainObject(item) ? { item: withoutImageData(item) } : {}),
+        ...(Array.isArray(items) ? { items: items.map(withoutImageData) } : {}),
+        ...(Array.isArray(claimed) ? { claimed: claimed.map(withoutImageData) } : {})
+      }
+    }
+    if (method !== 'thread.snapshot' || !isPlainObject(result)) return result
     const snapshot = result as {
       messages?: unknown[]
       queue?: WithImages[]

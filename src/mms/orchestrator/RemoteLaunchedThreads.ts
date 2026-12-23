@@ -1,4 +1,4 @@
-import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threadRef'
@@ -187,12 +187,12 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
 }
 
 /** A message that computer took. */
-export type RemoteSent = { status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string }
+export type RemoteSent = { status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string; joinedRunId?: string; notJoined?: string }
 /** A message that computer keeps at its chain's limit for a person there to Continue or Stop (issue #2045). */
 export type RemoteHeld = { status: 'held'; holdId: string; replayed: boolean; joined?: true; note: string }
 /** What became of a held message there (`ROUTED_HELD_SEND_METHOD`): sent by Continue, still held, stopped, failed, or unknown. */
 export type RemoteHeldState =
-  | { status: 'sent'; runId?: string; queued: boolean }
+  | { status: 'sent'; runId?: string; queued: boolean; joinedRunId?: string; notJoined?: string }
   | { status: 'held'; holdId: string }
   | { status: 'stopped' }
   | { status: 'failed'; reason: string }
@@ -566,8 +566,11 @@ export class RemoteLaunchedThreads {
    * `thread_send`: a marked `orchestrator.send` there, keyed by the caller's request key, so a retry reaches the first
    * send and never makes a second run. A send that computer may or may not have taken is `uncertain`. With the sender's
    * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
+   * With `joinRunning` it joins the reply running there when that computer lets it (`joinedRunId`), else it goes first in
+   * the queue there (`false`: always); one from before that is sent the message as always, which waits at the back of its
+   * queue (`notJoined`).
    */
-  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
+  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string; joinRunning?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
     // A later message from here is new work: a Stop still on its way there from before must not end it. So the Stop is
     // set aside while the message is on its way, and waits again when that computer does not take the message.
     const stop = target.record ? this.deps.records.setStopAside(target.record.creationKey, 'A later message from this computer superseded it.') : undefined
@@ -577,7 +580,10 @@ export class RemoteLaunchedThreads {
       this.kick()
     }
     let result: unknown
+    let knowsJoin = false
     try {
+      // The key goes only to a computer known to take it: an unknown key would refuse the message there.
+      knowsJoin = options.joinRunning !== undefined && ((await this.versions(target.node))?.['orchestrator.send'] ?? 0) >= ROUTED_AGENT_JOIN_SINCE
       result = await this.call(target, 'orchestrator.send', {
         threadId: target.remoteThreadId,
         content: outgoingMessageText(input.content, outgoingTo(this.deps.port(), target.node)),
@@ -585,6 +591,7 @@ export class RemoteLaunchedThreads {
         // A personal bot's message: that computer shows its name and face.
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
         ...(options.chain ? { [ROUTED_AGENT_CHAIN_KEY]: options.chain } : {}),
+        ...(knowsJoin ? { [ROUTED_AGENT_JOIN_KEY]: options.joinRunning } : {}),
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.clientRequestId, what: 'the message' })
     } catch (error) {
@@ -603,11 +610,16 @@ export class RemoteLaunchedThreads {
       stopWaitsAgain()
       return { status: 'held', holdId: sent.holdId, replayed: sent.replayed === true, ...(sent.joined === true ? { joined: true as const } : {}), note: typeof sent.note === 'string' ? sent.note : '' }
     }
+    // A computer that knows `agentJoin` always says why a message waits. An answer without a reason is from before it
+    // did, also when that computer repeats it after its update.
+    const notJoined = typeof sent.notJoined === 'string' ? sent.notJoined : options.joinRunning && typeof sent.joinedRunId !== 'string' ? 'computer_outdated' : undefined
     return {
       status: 'sent',
       ...(typeof sent.runId === 'string' ? { runId: sent.runId } : {}),
       queued: sent.queued === true,
       replayed: sent.replayed === true,
+      ...(typeof sent.joinedRunId === 'string' ? { joinedRunId: sent.joinedRunId } : {}),
+      ...(sent.queued === true && notJoined ? { notJoined } : {}),
       ...(typeof sent.mode === 'string' ? { mode: sent.mode } : {})
     }
   }
@@ -627,7 +639,13 @@ export class RemoteLaunchedThreads {
     const state = isRecord(result) ? result : {}
     switch (state.status) {
       case 'sent':
-        return { status: 'sent', ...(typeof state.runId === 'string' ? { runId: state.runId } : {}), queued: state.queued === true }
+        return {
+          status: 'sent',
+          ...(typeof state.runId === 'string' ? { runId: state.runId } : {}),
+          queued: state.queued === true,
+          ...(typeof state.joinedRunId === 'string' ? { joinedRunId: state.joinedRunId } : {}),
+          ...(typeof state.notJoined === 'string' ? { notJoined: state.notJoined } : {})
+        }
       case 'held':
         return { status: 'held', holdId: typeof state.holdId === 'string' ? state.holdId : '' }
       case 'stopped':
@@ -639,14 +657,17 @@ export class RemoteLaunchedThreads {
     }
   }
 
-  /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
-  async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
+  /**
+   * A note (`thread_send` intent note): a marked `orchestrator.steer` there. Without `runId` it goes into the run that is
+   * active there. What the owner refuses is thrown with its code.
+   */
+  async steer(target: RemoteTarget, runId: string | undefined, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId?: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
     let result: unknown
     try {
       result = await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
         text: outgoingMessageText(text, outgoingTo(this.deps.port(), target.node)),
-        runId,
+        ...(runId ? { runId } : {}),
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.clientRequestId, what: 'the steer' })
@@ -654,14 +675,15 @@ export class RemoteLaunchedThreads {
       const code = codeOf(error)
       if (code === 'outcome_uncertain' || code === 'cancelled')
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the steer. Call thread_send again with the same clientRequestId to learn what became of it; it is never sent twice.` }
-      if (code === 'run_not_found') return { status: 'ignored', reason: 'run_not_found', runId }
+      if (code === 'run_not_found') return { status: 'ignored', reason: 'run_not_found', ...(runId ? { runId } : {}) }
       // A refusal of that computer about the run or the thread (a looser run, a question waiting) keeps its own code and details.
       if (error instanceof DomainRpcError && !isUnreachedCode(code) && !['computer_forbidden', 'computer_outdated', 'computer_needs_update', 'agent_reach', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
         throw new RemoteThreadRefusal(code, error.message, target.computer, isRecord(error.details) ? error.details : undefined)
       throw remoteReachRefusal(error, target.computer, 'the steer', { known: Boolean(target.record) })
     }
     const steered = isRecord(result) ? result : {}
-    if (steered.ok === true) return { status: 'accepted', runId: typeof steered.runId === 'string' ? steered.runId : runId }
+    const reached = typeof steered.runId === 'string' ? steered.runId : runId
+    if (steered.ok === true) return { status: 'accepted', ...(reached ? { runId: reached } : {}) }
     return { status: 'ignored', reason: typeof steered.reason === 'string' ? steered.reason : 'run_not_active', ...(typeof steered.runId === 'string' ? { runId: steered.runId } : {}) }
   }
 

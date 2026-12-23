@@ -601,6 +601,27 @@ describe('the queue once a turn has ended', () => {
     await drained(['added', 'new', 'typed'])
   })
 
+  it.each(['before', 'after'])('a message sent with Send now runs next also when an agent\'s message came %s it and the turn they waited for cannot be set up', async (came) => {
+    const running = await runningWithQueue('a turn from a window', ['typed', 'added'])
+    await orch.stopThread(threadId, 'user')
+    await ended(running)
+    let fail = (_error: Error) => {}
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    const fromAgent = () => orch.send('from an agent', false, { threadId, agentFirst: true, agent: { threadId: 'elsewhere', runId: 'run', title: 'Other' } as never })
+    if (came === 'before') await fromAgent()
+    orch.promoteQueueItem(threadId, orch.listQueue(threadId).find((item) => item.content === 'added')!.id)
+    if (came === 'after') await fromAgent()
+    fail(new Error('it broke'))
+    await sent
+    await waitFor(() => ran.length > 0 && idle(), 'the message sent now to run', 3_000).catch(() => undefined)
+    await quiet()
+    // The agent's message waits for the message kept for Retry, as a person's does.
+    expect(ran.map((prompt) => prompt.includes('from an agent') ? 'from an agent' : prompt)).toEqual(['added'])
+    expect(waiting()).toEqual([['from an agent', false], ['typed', false]])
+  })
+
   it('two messages sent with Send now both run when the turn they were to join cannot be set up', async () => {
     const running = await runningWithQueue('a turn from a window', ['typed', 'added'])
     await orch.stopThread(threadId, 'user')

@@ -226,6 +226,20 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       restart('update')
       expect(runsOf('bg').filter((run) => run.source === 'restart')).toHaveLength(1)
     })
+
+    it.each([
+      ['a message that joined its last reply does not', true, 1],
+      ['a person\'s Stop does', false, 0]
+    ])('keeps that background work from waking its thread: %s', async (_what, joined, woken) => {
+      boot()
+      const done = await f!.runningRun('bg')
+      f!.engine.markTerminal(done.runId, 'completed')
+      const later = f!.store.createRun({ threadId: 'bg', source: 'mcp', clientRequestId: 'later' })
+      f!.engine.markTerminal(later.runId, 'cancelled', { interruptedBy: 'user', ...(joined ? { joinedRunId: done.runId } : {}) })
+      f!.engine.backgroundWork.record('bg', [{ id: 'task-1', kind: 'shell', description: 'Run the tests', command: 'npm test' }])
+      restart('update')
+      expect(runsOf('bg').filter((run) => run.source === 'restart')).toHaveLength(woken)
+    })
   })
 
   describe('end to end (orchestrator, effect worker, scripted provider)', () => {

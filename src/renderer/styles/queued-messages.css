@@ -237,8 +237,8 @@
   background-image: var(--ui-focus-layer);
 }
 
-/* What other agents sent, waiting above the person's own messages (QueuedAgentMessages): the small row it will be, its
-   buttons at the end of the same line. */
+/* What other agents sent (QueuedAgentMessages): the small row it will be, its buttons at the end of the same line. As a
+   rule above the person's own messages; between two of them or below them all when it runs there. */
 .queued-agent-messages {
   display: flex;
   align-items: flex-start;
@@ -247,7 +247,8 @@
   color: color-mix(in oklab, var(--color-an-foreground-muted) 70%, transparent);
 }
 
-.queued-agent-messages:has(+ .queued-messages-fold .queued-message) {
+.queued-agent-messages:has(+ .queued-messages-fold .queued-message),
+.queued-message > .queued-agent-messages {
   margin-bottom: 8px;
 }
 
@@ -269,6 +270,12 @@
   position: absolute;
   top: 1px;
   right: 0;
+}
+
+/* Its buttons show for itself, not for the person's message it stands before. */
+.queued-message .queued-agent-message:not(:hover, :focus-within) > .queued-message-actions {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .queued-agent-message:is(:hover, :focus-within) > .queued-message-actions {

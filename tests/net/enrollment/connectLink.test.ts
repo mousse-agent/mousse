@@ -139,7 +139,8 @@ describe('making a link', () => {
     const made = await make(net, { passphrase: 'connect-link-fresh' })
     expect(made).toMatchObject({ add: true, created: true })
     expect(net.status().self?.isAuthority).toBe(true)
-    expect((await device(net, self(net))).name).toBe(hostname())
+    // A Mac's host name ends in `.local`; the name leaves that out.
+    expect((await device(net, self(net))).name).toBe(hostname().replace(/\.local$/i, ''))
     const link = parseLink(made.link)
     expect(link.add).toBe(true)
     // Beacons off and no published route: the LAN listener on loopback is the one address, and the maker says so.

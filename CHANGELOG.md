@@ -7,14 +7,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A computer of your own Mousse ID connects again by itself after it signs out and in. Before, another of your computers could keep waiting for an Allow and show it as offline.
+- When you type a folder path in New project, the box now lists the folders there, also on another computer. Tab or a click goes into one, and it tells you when a folder does not exist.
 - Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
 - A computer you pair again by address and code connects right away. Before, it could show offline for a minute or more.
 - Phones and computers on other networks connect directly again, instead of always through the relay.
+- Computers paired by invitation over your own relay now connect directly by themselves.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.
 - Two of your computers in the same Mousse ID connect through the relay again after their old pairing by hand was removed on only one of them.
 - The Devices page has a new look. Each device has its own card, a phone looks like a phone, every way the two connect has its own row, and changes move smoothly.
 - The Mousse relay now shows in Devices whether it runs directly (QUIC) or over TCP, and how fast it is. Diagnostics explains a poor connection in plain words, with a report you can copy for your agent.
+- Queueing a message with a picture from your phone uses much less mobile data: the picture is no longer sent back to the phone each time.
 - Your Mousse ID now opens in a window of its own, with how much relay data you used, your devices, your picture and username, which you can now change there, and Sign out.
 - Devices still says when a computer from your Mousse ID was last seen after Mousse restarts. Before, that was lost if the computer was away.
 - "You can use it" is gone from Devices. The other computer decides what you may do on it, and when it gives you no access an Ask button asks for it.
@@ -70,6 +73,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you queue for a thread on another computer no longer stays stuck when that computer doesn't answer. The queue says so after 10 seconds, you can remove the message or put it back in the composer, and it clears by itself once the computer answers.
 - A worktree that cleanup trimmed no longer stays "Trimmed" after a thread works in it again, so it can be trimmed again and a nearly full drive gets that space back.
 - Grok's usage no longer says "Session expired" when Grok only could not be reached, for example while you are offline. It now says "Not reachable".
+- A message one agent sends another thread now goes into the reply that thread is writing, instead of waiting for it to end. It never cuts off a running command. When it can't go in, it goes first in the queue, ahead of what you queued there. An agent can still ask to wait its turn, and you can still move it.
+- An agent's note to a subagent on another of your computers now reaches that subagent while it works. Before, a note to all subagents started a stray turn on this computer, whose words could come back as the subagent's answer.
 - An agent that waits for another thread to be done now also waits while that thread watches a pull request, instead of being woken too early.
 - A turn that was stopped or failed is no longer recorded as finished when saving how it ended fails the first time, for example because the drive is full for a moment.
 - Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.
