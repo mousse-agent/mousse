@@ -647,8 +647,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let stop: (() => void) | undefined
   // The open Group's row while no list shows it: the same attachment connected again, or the list was refused.
   let carried: GroupSummary | undefined
-  // Connected again and the open Group has not answered since: this may be another account.
-  let reconnected = false
   let listing: number | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryAttempt = 0
@@ -754,7 +752,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   function clear() {
     session++
     carried = undefined
-    reconnected = false
     navigation++
     read++
     resetRetry()
@@ -861,8 +858,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
      * A read that failed, or was refused, leaves the open Group selected without its details, and it is read again.
      * A refusal is no proof of a removal: the client also answers one while a sign-in is read, or when the server
      * refused two new passes in a row, and admits this device a moment later. So nothing of the Group is shown until it
-     * answers, but only the person opens another screen. Except after connecting again: an account still refused after
-     * the last try is another one, which is not in the Group.
+     * answers, but only the person opens another screen. Except when another account signed in: one still refused after
+     * the last try is not in the Group.
      */
     function failedRead(error: unknown, listFailed = true, close = false) {
       const code = codeOf(error)
@@ -870,12 +867,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const last = retryAttempt >= RETRY_DELAYS_MS.length
       const kept = close || !current() ? null : target
       if (kept && refused) get().chat?.forgetGroupHistory(kept.groupId)
-      if (kept && last && reconnected && (refused || code?.startsWith('pass_'))) {
-        // The other account's drafts were held for it, unseen, in case it was the same one.
-        if (carried) get().chat?.forgetDrafts(carried)
-        // Without a pass nobody can tell yet whose Group it is: it stays, empty.
-        if (refused) return redirect(null, get().groups)
-      }
+      if (kept && last && refused && get().chat?.switched()) return redirect(null, get().groups)
       const failure = refused
         ? { message: last ? NO_ACCESS : UNCONFIRMED, retryable: true }
         : channelFailure(code ?? (port.online() ? undefined : 'offline'), true)
@@ -930,7 +922,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         } else {
           groups = rows
           const { row } = unanswered ?? {}
-          get().chat?.reconcile(row ? groups.filter((g) => g.groupId !== row.groupId) : groups, row)
+          get().chat?.reconcile(row ? groups.filter((g) => g.groupId !== row.groupId) : groups)
         }
         set({
           groups,
@@ -994,8 +986,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const view = checkDetails(group, channel.channelId, info, detail)
       if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId, true)
       prefs().last.set(group.groupId, channel.channelId)
-      reconnected = false
-      chat?.outbox.admit(group.groupId)
+      chat?.answered()
       resetRetry()
       const prevChannelError = get().channelError
       set({
@@ -1345,7 +1336,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (!port) return
       api = port
       carried = row
-      reconnected = !!row
       stop = port.subscribe(() => {
         if (owner === session) void get().refresh()
       })
@@ -1962,7 +1952,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (unsettled.get(key) === attempt) unsettled.delete(key)
         if (owner !== navigation) return
         if (departing(change)) {
-          // This device is revoked there now: the Group leaves the list.
+          // This device is revoked there now: the Group leaves the list, with what was written for it.
+          get().chat?.forgetDrafts(view.group)
           set({
             departure: null,
             view: null,
