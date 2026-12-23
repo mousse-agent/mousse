@@ -22,7 +22,7 @@ import { newId, type NodeId } from '../../src/shared/net/ids'
 import type { TurnState } from '../../src/shared/types'
 import type { WorkflowChatRun } from '../../src/shared/workflowChat'
 import { queueWaitOf } from '../../src/renderer/components/QueuedMessages'
-import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { holdTurnStarts, piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
 import { createOrchestrator } from './testOrchestrator'
 
 vi.setConfig({ testTimeout: 30_000 })
@@ -412,6 +412,47 @@ describe('the queue once a turn has ended', () => {
       await restart()
       await drained(['new', 'typed'])
     })
+  })
+
+  it.each([...Object.keys(SENT), 'that starts a workflow'])('a message %s stopped after it was admitted and before its setup began never runs, whatever its setup would find', async (how) => {
+    await stopped('a turn from a window', ['typed'], 'the window')
+    const shown = orch.getTurnState(threadId)
+    const inner = orch as unknown as { runEngine: Parameters<typeof holdTurnStarts>[0]; effectWorker: { notify(): void }; recordRemoteRun(...args: unknown[]): Promise<string> }
+    let letGo = () => {}
+    if (how !== 'from a phone') letGo = holdTurnStarts(inner.runEngine, threadId)
+    else {
+      // Its turn does not wait for the worker: it is admitted while its run is written.
+      const record = inner.recordRemoteRun.bind(inner)
+      const held = new Promise<void>((resolve) => { letGo = resolve })
+      vi.spyOn(inner, 'recordRemoteRun').mockImplementationOnce(async (...args) => { await held; return record(...args) })
+    }
+    const sent = (SENT[how] ?? (() => orch.send(workflowInput, false, { threadId })))().then(() => 'answered', (error: { code?: string }) => error.code)
+    await waitFor(() => !idle(), 'the message to be admitted')
+    await orch.stopThread(threadId, 'user')
+    letGo()
+    inner.effectWorker.notify()
+    await waitFor(idle, 'the turn to end')
+    await quiet()
+    expect(ran).toEqual([])
+    const queued = how === 'added by a phone'
+    expect(waiting()).toEqual([['typed', true], ...(queued ? [['new', true]] : [])])
+    // The phone's answer says itself that the message was stopped; a window's text goes back into its composer.
+    expect(await sent).toEqual(queued || how === 'from a phone' ? 'answered' : 'send_cancelled')
+    expect(orch.getTurnState(threadId)).toMatchObject({ phase: 'stopped', turnId: shown.turnId })
+    // The Stop was for that message alone: the next one runs.
+    ran = []
+    void orch.send('later', false, { threadId })
+    await drained(['later', 'typed', ...(queued ? ['new'] : [])])
+  })
+
+  it('a Stop of a thread that runs nothing starts none of the messages waiting there: they are held', async () => {
+    orch.enqueueForThread(threadId, 'new')
+    orch.enqueueForThread(threadId, 'typed')
+    await orch.stopThread(threadId, 'user')
+    await waitFor(idle, 'the thread to be idle')
+    await quiet()
+    expect(ran).toEqual([])
+    expect(waiting()).toEqual([['new', true], ['typed', true]])
   })
 
   // Its own Stop cancels the phone's call; someone else's ends it as it ends a turn that runs.

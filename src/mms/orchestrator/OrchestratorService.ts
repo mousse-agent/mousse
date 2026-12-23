@@ -4500,6 +4500,7 @@ export class OrchestratorService extends EventEmitter {
     }
     let passedThrough = false
     const passedOwner = session.admissionRunId
+    const stopsBefore = currentStopGeneration(engine.store, payload.threadId)
     if (!hold?.reserved) {
       const busy = session.isTurnRunning() || engine.getActiveRun(payload.threadId)
       if (busy) {
@@ -4535,6 +4536,8 @@ export class OrchestratorService extends EventEmitter {
       if (passedThrough && !session.turnAdmitted && session.admissionRunId === undefined) {
         session.turnAdmitted = true
         session.admissionRunId = passedOwner
+        // A Stop of the turn that went first was one of the thread: the turn behind it does not start either.
+        if (currentStopGeneration(engine.store, payload.threadId) !== stopsBefore) void this.endTurnSetups([payload.threadId])
       }
       this.effectWorker?.notify()
     }
@@ -5205,8 +5208,8 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Ends the setup of the turns of `threadIds` that are still being set up (`ThreadSession.setupStop`): a Stop of a
-   * thread whose start waits for its repository or worktree ends that wait, and the turn ends before it started. Only a
+   * Ends the turns of `threadIds` that have not started (`ThreadSession.setupStop`), from their admission on: a wait of
+   * their setup for the repository or worktree ends, and a setup that has not begun does not begin. Only a
    * Stop does this; an internal abort lets the setup finish and stops the turn as it begins. A worktree the draft was
    * preparing for that turn stops too; the result settles once its checkout has exited and let go of the disk slot and lease.
    */
@@ -5214,12 +5217,24 @@ export class OrchestratorService extends EventEmitter {
     const preparations: Promise<void>[] = []
     for (const id of threadIds) {
       const session = this.boundSession.threadId === id ? this.boundSession : this.sessions.get(id)
-      if (!session || session.activeTurn || !session.setupStop) continue
+      if (!session || !this.beforeTurnStart(session)) continue
+      session.setupStop ??= new AbortController()
       session.setupStop.abort(new DOMException('Thread stopped', 'AbortError'))
       const preparing = this.preparationWaits.get(id)
       if (preparing) preparations.push(stopPreparation(preparing))
     }
     return Promise.all(preparations)
+  }
+
+  /** Whether the session holds a turn that has not started. One that ended holds it too, until it has settled. */
+  private beforeTurnStart(session: ThreadSession): boolean {
+    if (!session.turnAdmitted || session.activeTurn || this.admittedByDefinition(session.threadId)) return false
+    return !(session.admissionRunId && this.runEngine.getRun(session.admissionRunId)?.startedAt)
+  }
+
+  /** Whether a definition run holds the thread's admission, for its whole execution. */
+  private admittedByDefinition(threadId: string): boolean {
+    return [...(this.definitionStops.get(threadId) ?? [])].some((entry) => entry.admitted)
   }
 
   /** The thread's project folder, or undefined (no project, unbound session). */
@@ -5336,6 +5351,8 @@ export class OrchestratorService extends EventEmitter {
       if (!result.activeRuns.some((run) => run.threadId === threadId) && this.abortActiveTurn(threadId)) {
         aborted = true
         this.showStopped(threadId, stoppedBy)
+        // The turn may be one the drain above began: it does not start either.
+        void this.endTurnSetups([threadId])
       }
       this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined)
       if (opts.releaseQueuedOfBot) this.releaseOwnQueuedAfterStop(threadId, opts.releaseQueuedOfBot)
@@ -12790,6 +12807,7 @@ export class OrchestratorService extends EventEmitter {
   /** The thread has no turn admitted any more. One that never took the lease releases nothing: a lease wait looks again. */
   private endAdmission(session: ThreadSession): void {
     session.turnAdmitted = false
+    session.setupStop = null
     const wait = this.leaseWaits.get(session.threadId)
     if (wait) this.queueLeaseWake(session.threadId, wait)
   }
@@ -15922,7 +15940,7 @@ export class OrchestratorService extends EventEmitter {
     // and so is an ordinary turn the Stop also reaches: one does not hide the other.
     let stopped = id ? this.stopDefinitionRuns(id, opts?.runId) : false
     // The session's admission held by a definition run for its whole execution is not an ordinary turn's.
-    const fencedByDefinition = Boolean(id && [...(this.definitionStops.get(id) ?? [])].some((entry) => entry.admitted))
+    const fencedByDefinition = Boolean(id && this.admittedByDefinition(id))
     // With `runId`, a turn that has not marked its run starting yet is a queued run, which a Stop cancels by id instead.
     const reaches = active
       ? !(opts?.runId && active.runId && active.runId !== opts.runId)
@@ -17175,6 +17193,7 @@ export class OrchestratorService extends EventEmitter {
       const held = this.releaseSessionClaim(session, item.id, claimOwnerToken, true)
       if (held) return { message: '', actions: [], queued: true, queueItem: held }
     }
+    const stopped = session.setupStop?.signal.aborted
     session.setupStop?.abort()
     if (runId) this.markRun(runId, (engine, id) => {
       const current = engine.getRun(id)
@@ -17182,7 +17201,7 @@ export class OrchestratorService extends EventEmitter {
     })
     if (queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
     // A Stop is no error: whoever sent the message hears that it was stopped.
-    if (runId && this.runEngine.isStale(runId)) throw new DomainRpcError(SEND_CANCELLED_CODE, 'Stopped before its turn started.')
+    if (stopped) throw new DomainRpcError(SEND_CANCELLED_CODE, 'Stopped before its turn started.')
     // The run is ended: the same refusal a turn of an ended run always gets.
     this.markRunStarting(runId)
     return { message: '', actions: [] }
@@ -17383,8 +17402,9 @@ export class OrchestratorService extends EventEmitter {
     const startedAtAdmission = !reuseLastUser && displayUserMessage && !rerunOfSavedMessage()
     if (startedAtAdmission) this.touchUserActivityAndNotify(session.threadId)
     // A Stop while the turn is still being set up ends the setup's waits and discards the name of the cancelled send.
-    const setupStop = new AbortController()
-    session.setupStop = setupStop
+    // One that came since the turn was admitted waits here: nothing is set up.
+    const setupStop = session.setupStop ??= new AbortController()
+    if (setupStop.signal.aborted) return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
     const setupSignal = opts?.externalSignal ? AbortSignal.any([opts.externalSignal, setupStop.signal]) : setupStop.signal
     const turnAbort = new AbortController()
     const draftTitleSignal = admission.rollback.signal
@@ -17400,9 +17420,8 @@ export class OrchestratorService extends EventEmitter {
     // (never a replacement at the tail); anything else is queued with its run.
     const requeueUnstarted = (): OrchestratorResponse => {
       // A Stop, or the phone that sent it going away, came before the shutdown: the turn ends as it does without one.
-      // A Stop that came before the setup leaves a queued message held; one that has no place in the queue ends too.
       const phoneLeft = opts?.source === 'remote' && opts.externalSignal?.aborted && !this.isShutdownAbort(opts.externalSignal.reason)
-      if (setupStop.signal.aborted || (!queueItemId && (session.abortRequested || phoneLeft)))
+      if (setupStop.signal.aborted || (!queueItemId && phoneLeft))
         return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
       // An edited prompt never waits in the queue, where nothing would check its branch: it is refused instead.
       if (expectedBranchOf(input)) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')

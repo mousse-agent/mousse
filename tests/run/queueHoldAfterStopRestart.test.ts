@@ -111,28 +111,14 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
   })
 
   // It was sent straight from the window: no queue row, and the worker has not taken its start yet.
-  it.each(['a crash', 'a shutdown', 'a shutdown while it is set up'])('a message stopped before its turn began does not run after %s', async (how) => {
+  it.each(['a crash', 'a shutdown'])('a message stopped before its turn began does not run after %s', async (how) => {
     const w = setup([])
-    const letGo = holdTurnStarts(w.d.engine, w.thread.id)
+    holdTurnStarts(w.d.engine, w.thread.id)
     void w.send('first').catch(() => undefined)
     const run = (d: Phase6Daemon) => d.engine.listRuns(w.thread.id)[0]
     await waitFor(() => run(w.d) !== undefined, 'the message to be saved')
     await w.d.orch.stopThread(w.thread.id, 'user')
-    let answer = () => {}
-    if (how === 'a shutdown while it is set up') {
-      const drive = vi.spyOn(w.d.orch, 'waitForThreadFolders').mockImplementation(async () => {
-        await new Promise<void>((resolve) => { answer = resolve })
-        return 'aborted'
-      })
-      letGo()
-      w.d.worker.notify()
-      await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
-    }
-    if (how !== 'a crash') {
-      const down = w.d.shutdown()
-      answer()
-      await down
-    }
+    if (how === 'a shutdown') await w.d.shutdown()
 
     const { d, adapter } = await restart(w.dir, w.d)
     new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
@@ -192,6 +178,20 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
 
   it.each(['at once', 'after a restart'])('a queued message stopped while its turn is set up waits, held, and Send now runs it %s', async (when) => {
     const w = setup()
+    const answer = await settingUp(w)
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    answer()
+    await settle()
+    expect(saved(w.d, w.thread.id)).toEqual([['A', true], ['B', true], ['new', true]])
+    expect(prompts(w.adapter)).toEqual(['first'])
+
+    const { d, adapter } = when === 'at once' ? w : await restart(w.dir, w.d)
+    expect(saved(d, w.thread.id)).toEqual([['A', true], ['B', true], ['new', true]])
+    d.orch.promoteQueueItem(w.thread.id, d.engine.queue.list(w.thread.id)[2]!.id)
+    await idle(d, w.thread.id, 'the queue to drain')
+    expect(prompts(adapter).slice(-3)).toEqual(['new', 'A', 'B'])
+  })
+
   /** The runs that wait to start, and the ones the queue's messages carry. */
   const waitingRuns = (d: Phase6Daemon, threadId: string) => d.engine.listRuns(threadId).filter((run) => run.status === 'queued').map((run) => run.runId)
   const carriedRuns = (d: Phase6Daemon, threadId: string) => d.engine.queue.list(threadId).flatMap((item) => item.runId ?? [])
@@ -225,20 +225,6 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     await settle()
     expect(waitingRuns(d, w.thread.id).sort()).toEqual(carriedRuns(d, w.thread.id).sort())
     expect(d.engine.getRun(item.runId!)?.status).toBe('cancelled')
-  })
-
-    const answer = await settingUp(w)
-    await w.d.orch.stopThread(w.thread.id, 'user')
-    answer()
-    await settle()
-    expect(saved(w.d, w.thread.id)).toEqual([['A', true], ['B', true], ['new', true]])
-    expect(prompts(w.adapter)).toEqual(['first'])
-
-    const { d, adapter } = when === 'at once' ? w : await restart(w.dir, w.d)
-    expect(saved(d, w.thread.id)).toEqual([['A', true], ['B', true], ['new', true]])
-    d.orch.promoteQueueItem(w.thread.id, d.engine.queue.list(w.thread.id)[2]!.id)
-    await idle(d, w.thread.id, 'the queue to drain')
-    expect(prompts(adapter).slice(-3)).toEqual(['new', 'A', 'B'])
   })
 
   it('a queued message whose run something else ended while its turn is set up stays ended', async () => {
