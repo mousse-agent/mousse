@@ -168,7 +168,12 @@ until Mousse restarts.
   | Codex | an `ephemeral` thread |
   | Pi | `--no-session`, as every bot turn |
   | OpenCode | a server of its own for the turn, with its database in memory. It is handed the user's sign-in for the model so that it has no need to renew it; one about to end is renewed there and saved as theirs |
-  | Antigravity | **not possible**: `agy` writes `conversations/<session>.db` in its app data and has no switch for it |
+  | Antigravity | **the one exception, accepted on purpose**: `agy` saves its own copy of each conversation (`conversations/<session>.db` and `brain/` in its app data), readable, and has no switch for it |
+
+  A bot on Antigravity answers in Groups all the same: it is not stopped, nor moved to another
+  program. Everything Mousse itself keeps of its turns is protected as above, and each turn starts
+  a new conversation, so none is given what another was told. Mousse can't take a forgotten
+  password out of Antigravity's copy.
 
   Cursor and other ACP agents run no bots. What the model's provider keeps on its servers is not
   in Mousse's hands.

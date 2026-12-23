@@ -163,7 +163,8 @@ export interface TurnInput {
   session?: 'thread' | 'ephemeral'
   /**
    * Nothing of the turn may stay on disk (a bot's turn in a chat Group): the runtime runs it in a session it does not
-   * save, and resumes none. The turn brings all it needs.
+   * save, and resumes none. The turn brings all it needs. Antigravity has no such session: it saves its own copy, which
+   * the owner accepted (docs/group-chats.md).
    */
   unwritten?: true
   /**
