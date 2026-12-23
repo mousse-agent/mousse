@@ -1,11 +1,8 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_FORBIDDEN_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
-import { cleanup } from '../hub/fixture'
-
-afterEach(cleanup)
 
 const VERSIONS_FILE = fileURLToPath(new URL('./routedVersions.json', import.meta.url))
 
