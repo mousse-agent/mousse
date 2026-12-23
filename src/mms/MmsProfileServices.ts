@@ -459,6 +459,8 @@ export class MmsProfileServices {
   readonly groups: GroupService
   /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
   readonly groupBotBindings: BotBindings
+  /** Replies of Group bots that are not posted yet (`GroupBotBridge`). */
+  private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private managedHosted?: ManagedHosted
@@ -1972,6 +1974,13 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
+    // Also without a bound bot: what an earlier version wrote must not stay readable.
+    this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
+    try {
+      this.groupBotReplies.convert()
+    } catch (error) {
+      console.warn('[groups] waiting bot replies are not encrypted yet', { code: (error as NodeJS.ErrnoException)?.code })
+    }
     groupMessages.onForgotten = (what) =>
       this.events.emit({
         channel: 'protocol:event',
@@ -4248,7 +4257,7 @@ export class MmsProfileServices {
     const bridge = new GroupBotBridge(
       this.groups,
       engineGroupTurns({ engine, store }),
-      fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge')),
+      this.groupBotReplies,
       // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
       (binding) => {
         try {

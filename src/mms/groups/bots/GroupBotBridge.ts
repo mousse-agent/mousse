@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import { groupMessageTooLong, isGroupMessageText, type BotMention, type GroupCalls, type GroupMethod } from '../../../shared/groups'
 import type { GroupSendGuard } from '../GroupService'
 
@@ -25,6 +26,7 @@ import type { GroupSendGuard } from '../GroupService'
  * - Who may mention the bot, and which channels it is in, are read again for each mention, and before its answer is
  *   posted. The answer waits its turn, and maybe for a new pass, after that: they are read once more right before each
  *   write. Once written, it can't be taken back.
+ * - No reply's text is on disk unencrypted (`fileBridgeStore`).
  * - Keys never pass through here: the client keeps them.
  */
 
@@ -47,7 +49,10 @@ export interface PendingGroupReply {
   channelId: string
   /** Who asked: an answer kept for them is dropped once they may no longer mention the bot (absent in older states). */
   memberId?: string
-  text: string
+  /** Missing while it cannot be read: `sealed` waits for the OS vault, and without either the text is gone. */
+  text?: string
+  /** The text as the OS vault encrypted it. The only form of it on disk. */
+  sealed?: string
   /** What the answer rests on (`GroupBotTurns.mention`): dropped once its owner took that back. */
   needs?: readonly string[]
   /** Written to the client: from now on it may have committed. Saved directly before the write, not while it waits. */
@@ -174,34 +179,165 @@ const nodeFiles: BridgeFiles = {
  * One JSON file per binding in `dir`, each replaced atomically (written beside it, then renamed), so a failed save
  * never touches another binding. Only a missing file is a fresh start: any other read or parse fault throws, and the
  * file is kept.
+ *
+ * The text of a pending reply is on disk only as the OS vault encrypted it, for its binding and opId. Without a vault
+ * it is kept in memory: a restart then loses a reply not posted yet, and never posts it twice. What was encrypted once
+ * stays so while the vault does not answer. `convert` does the same to what an earlier version wrote as plain text,
+ * also for bindings that are gone. A binding whose file can't be converted is not used until it can.
  */
-export function fileBridgeStore(dir: string, files: Partial<BridgeFiles> = {}) {
+export function fileBridgeStore(
+  dir: string,
+  files: Partial<BridgeFiles> = {},
+  codec: () => SecretCodec = createSecretCodec
+) {
   const io: BridgeFiles = { ...nodeFiles, ...files }
-  const path = (binding: GroupBotBinding) => join(dir, `${key(binding)}.json`)
+  const path = (name: string) => join(dir, `${name}.json`)
+  /** Values the vault did not take, by binding and ID. */
+  const unsealed = new Map<string, unknown>()
+  /** The encrypted form of each value in use, so that a save needs the vault only for a new one. */
+  const known = new Map<string, { plain: string; sealed: string }>()
+  const at = (name: string, id: string) => JSON.stringify([name, id])
+  function encrypt(plain: string): string | undefined {
+    try {
+      const vault = codec()
+      return (vault.osProtected?.() && vault.encrypt(plain)?.toString('base64')) || undefined
+    } catch {
+      return undefined
+    }
+  }
+  /** Encrypts a value for its binding and ID. Undefined when the vault did not take it: it is kept in memory then. */
+  function seal(name: string, id: string, value: unknown): string | undefined {
+    const plain = JSON.stringify([name, id, value])
+    const before = known.get(at(name, id))
+    const sealed = before?.plain === plain ? before.sealed : encrypt(plain)
+    if (sealed === undefined) unsealed.set(at(name, id), value)
+    else known.set(at(name, id), { plain, sealed })
+    return sealed
+  }
+  /** The value `seal` kept. Undefined while the vault does not answer, or when it was kept in memory of an earlier run. */
+  function open(name: string, id: string, sealed: string | undefined): unknown {
+    if (sealed === undefined) return unsealed.get(at(name, id))
+    try {
+      const vault = codec()
+      const plain = vault.osProtected?.() ? vault.decrypt(Buffer.from(sealed, 'base64')) : null
+      const [of, itsId, value] = JSON.parse(plain ?? '[]') as unknown[]
+      if (of !== name || itsId !== id) return undefined
+      known.set(at(name, id), { plain: plain!, sealed })
+      return value
+    } catch {
+      return undefined
+    }
+  }
+  function sealReply(name: string, { text, sealed, ...reply }: PendingGroupReply): PendingGroupReply {
+    // The text of an opId never changes, so what is encrypted stays as it is, also while the vault does not answer.
+    const kept = sealed ?? (text === undefined ? undefined : seal(name, reply.opId, text))
+    return { ...reply, ...(kept === undefined ? {} : { sealed: kept }) }
+  }
+  function openReply(name: string, reply: PendingGroupReply): PendingGroupReply {
+    const text = open(name, reply.opId, reply.sealed)
+    return typeof text === 'string' ? { ...reply, text } : reply
+  }
+  function replace(name: string, data: unknown) {
+    io.writeFile(`${path(name)}.tmp`, JSON.stringify(data))
+    io.rename(`${path(name)}.tmp`, path(name))
+  }
+  function write(name: string, state: GroupBotBridgeState) {
+    replace(name, { ...state, pending: state.pending.map((p) => sealReply(name, p)) })
+    // Only now is it on disk: a value stays in memory until its encrypted form is, or it is not used any more.
+    const used = new Set(state.pending.map((p) => at(name, p.opId)))
+    const ours = (id: string) => (JSON.parse(id) as string[])[0] === name
+    for (const id of known.keys()) if (ours(id) && !used.has(id)) known.delete(id)
+    for (const id of unsealed.keys()) if (ours(id) && (!used.has(id) || known.has(id))) unsealed.delete(id)
+  }
+  const valid = (state: GroupBotBridgeState | undefined) => Array.isArray(state?.handled) && Array.isArray(state.pending)
+  function convertFile(name: string) {
+    let raw: string
+    try {
+      raw = io.readFile(path(name))
+    } catch (error) {
+      if (codeOf(error) === 'ENOENT') return
+      throw error
+    }
+    let state: (GroupBotBridgeState & { damaged?: unknown }) | undefined
+    try {
+      state = JSON.parse(raw) as GroupBotBridgeState
+    } catch {
+      // Not JSON: treated as any other damaged file.
+    }
+    if (valid(state)) {
+      if (state!.pending.some((p) => p.text !== undefined)) write(name, state!)
+    } else if (state?.damaged === undefined) {
+      // It may hold text and still stops its binding. Encrypted it stays for a repair.
+      replace(name, { damaged: encrypt(raw) ?? '' })
+    }
+  }
+  /** Files not converted yet, by name. Undefined until the folder was read. */
+  let waiting: Set<string> | undefined
+  /** Left by writes cut short: the files they were for are whole. */
+  let leftovers = new Set<string>()
+  function convert() {
+    if (!waiting) {
+      const found = io.list(dir)
+      leftovers = new Set(found.filter((file) => file.endsWith('.json.tmp')))
+      waiting = new Set(found.filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)))
+    }
+    let failed: unknown
+    for (const name of waiting) {
+      try {
+        convertFile(name)
+        waiting.delete(name)
+      } catch (error) {
+        failed ??= error
+      }
+    }
+    for (const file of leftovers) {
+      try {
+        io.remove(join(dir, file))
+        leftovers.delete(file)
+      } catch (error) {
+        failed ??= error
+      }
+    }
+    if (failed !== undefined) throw failed
+  }
+  function ready(name: string) {
+    if (waiting && !waiting.has(name) && !leftovers.size) return
+    try {
+      convert()
+    } catch (error) {
+      if (!waiting || waiting.has(name)) throw error
+    }
+  }
   return {
+    /** Leaves no text of an earlier version readable. Call it once at the start; it is tried again with each use. */
+    convert,
     load(binding: GroupBotBinding): GroupBotBridgeState {
+      const name = key(binding)
+      ready(name)
       let text: string
       try {
-        text = io.readFile(path(binding))
+        text = io.readFile(path(name))
       } catch (error) {
         if (codeOf(error) === 'ENOENT') return empty()
         throw error
       }
       const state = JSON.parse(text) as GroupBotBridgeState
-      if (!state || !Array.isArray(state.handled) || !Array.isArray(state.pending)) throw new Error('Unreadable bot bridge state')
-      return state
+      if (!valid(state)) throw new Error('Unreadable bot bridge state')
+      const opened = { ...state, pending: state.pending.map((p) => openReply(name, p)) }
+      // The vault answers again: what waited in memory goes to disk, encrypted.
+      if (opened.pending.some((p) => p.sealed === undefined && p.text !== undefined) && encrypt(name) !== undefined) write(name, opened)
+      return opened
     },
     save(binding: GroupBotBinding, state: GroupBotBridgeState): void {
-      const target = path(binding)
-      io.writeFile(`${target}.tmp`, JSON.stringify(state))
-      io.rename(`${target}.tmp`, target)
+      ready(key(binding))
+      write(key(binding), state)
     },
     /** Forget the state of bindings that are no longer active. */
     prune(active: readonly GroupBotBinding[]): void {
       const keep = new Set(active.map((binding) => `${key(binding)}.json`))
       for (const name of io.list(dir)) if (name.endsWith('.json') && !keep.has(name)) io.remove(join(dir, name))
     }
-  } satisfies GroupBotBridgeStore & { prune(active: readonly GroupBotBinding[]): void }
+  } satisfies GroupBotBridgeStore & { convert(): void; prune(active: readonly GroupBotBinding[]): void }
 }
 
 /** A Group message holds at most 16 KiB: cut a longer answer at a code point. Undefined when nothing is left to post. */
@@ -357,6 +493,10 @@ export class GroupBotBridge {
       state = { ...state, pending: state.pending.filter((p) => p.opId !== opId) }
       save()
     }
+    const forget = (reply: PendingGroupReply) => {
+      state = { ...state, uncertain: [...(state.uncertain ?? []), reply.opId].slice(-KEPT) }
+      done(reply.opId)
+    }
     const send = async (reply: PendingGroupReply) => {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const still = () => {
@@ -376,6 +516,12 @@ export class GroupBotBridge {
         }
       }
       if (!still()) return done(reply.opId)
+      const { text } = reply
+      if (text === undefined) {
+        // Sealed: sent once the OS vault answers. Otherwise a restart without a vault lost it.
+        if (reply.sealed === undefined) forget(reply)
+        return
+      }
       const inChannel: GroupSendGuard<'groups.channels.info'>['first'] = {
         method: 'groups.channels.info',
         input: { groupId: binding.groupId, channelId: reply.channelId },
@@ -389,7 +535,7 @@ export class GroupBotBridge {
           botId: binding.botId,
           opId: reply.opId,
           channelId: reply.channelId,
-          text: reply.text
+          text
         }, undefined, false, { still, written: mark, ...(offered.includes('groups.channels.info') ? { first: inChannel } : {}) })
       } catch (error) {
         if (codeOf(error) === 'withdrawn') return done(reply.opId)
@@ -442,8 +588,7 @@ export class GroupBotBridge {
         }
         if (status === 'forgotten') {
           // The client no longer has its receipt: it may have been posted. Never sent again.
-          state = { ...state, uncertain: [...(state.uncertain ?? []), reply.opId].slice(-KEPT) }
-          done(reply.opId)
+          forget(reply)
         } else if (status.state === 'not_committed') await send(reply)
         else done(reply.opId)
       }
