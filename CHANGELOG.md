@@ -6,6 +6,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- What you type while a window still says Connecting is now kept when the window reloads or closes.
+- Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
+- Archiving or removing a profile no longer fails because another of your computers waits on one of its agents. When it is refused because work there did not end in time, the profile opens again by itself once that work ends.
+- Updating all your computers: a computer you retried no longer shows Downloading forever when Mousse restarts meanwhile, and a computer whose update never started takes the next one again.
+- A question or approval that was answered or closed while Mousse's window had lost its connection no longer stays on screen once the window is connected again.
+- A worktree that cleanup trimmed no longer stays "Trimmed" after a thread works in it again, so it can be trimmed again and a nearly full drive gets that space back.
+- Grok's usage no longer says "Session expired" when Grok only could not be reached, for example while you are offline. It now says "Not reachable".
+- An agent that waits for another thread to be done now also waits while that thread watches a pull request, instead of being woken too early.
+- A turn that was stopped or failed is no longer recorded as finished when saving how it ended fails the first time, for example because the drive is full for a moment.
 - Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.
 - For agents and bots to work with threads or schedules on another of your computers, both computers now need this version.
 - Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
@@ -51,6 +60,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
 - The older Spaces chat and the local agent group chats are gone from the Chats tab, with their commands. Groups and your bots stay as they are. Chats you made there stay on disk but no longer show.
 - Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
+- `mousse-cli update` now picks the newest version made for your computer, instead of failing when the latest one is not out for it.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
 - Bots follow fewer rules: a bot can now tell you which model it runs on and what stopped it, and sign in to a site in its browser.
