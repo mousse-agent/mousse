@@ -224,6 +224,7 @@ describe('a run whose tree a webhook started', () => {
       // The bots know nothing of its runs any more.
       fx!.engine.botWebhook = () => undefined
       const woken = wokenFor(w, run, 'wake-1')
+      for (const id of [bots, run, woken]) expect(fx!.engine.getRun(id)!.outcome?.webhookRooted).toBe(webhook)
       expect(await setsTheme(w, woken)).toBe(outcome)
       // A message of the bot's that starts now can't be told, so it counts as a webhook's.
       const late = await w.started('late', { clientRequestId: 'bot-2', source: 'bot' })

@@ -54,6 +54,13 @@ describe('bot method params', () => {
   const bad = (method: RemoteBotMethod, params: unknown) =>
     expect(() => validateRemoteBotParams(method, params)).toThrow(NetError)
 
+  it('a thread\'s message says only that its turn is held as a webhook\'s, or nothing', () => {
+    const message = { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' }
+    expect(validateRemoteBotParams('bots.threadMessage.send', message)).toBeTruthy()
+    expect(validateRemoteBotParams('bots.threadMessage.send', { ...message, webhookRooted: true })).toBeTruthy()
+    for (const webhookRooted of [false, 'unknown']) bad('bots.threadMessage.send', { ...message, webhookRooted })
+  })
+
   it('names a picture a message shows anywhere on the bot’s computer as one plain place, read back as that message and path alone', () => {
     // Each row: the path as a message shows it, and whether it can be named.
     const paths: Array<[string, boolean]> = [
