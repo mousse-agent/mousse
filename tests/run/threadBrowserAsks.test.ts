@@ -113,7 +113,7 @@ describe('a step a thread asks a person to do in its browser', () => {
       return w.results[0]!.askId!
     }
     const cards = (daemon = w.d) => daemon.questions.listShownForThread(thread.id)
-    const notes = (daemon = w.d) => daemon.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'system').map((message) => message.content)
+    const notes = (daemon = w.d) => daemon.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'system').map(({ kind, content }) => ({ kind, content }))
     /** Delivers what waits for the agent; the prompt of the one turn that started, or undefined when none did. */
     const next = async () => {
       const before = w.adapter.turns.length
@@ -244,7 +244,8 @@ describe('a step a thread asks a person to do in its browser', () => {
     w.transport.controls.reconcile([])
     expect(w.cards()).toEqual([])
     expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'tab_closed' })
-    expect(w.notes().join('\n')).toContain(REASON)
+    // A warning is a line people see; Mousse's other lines are kept for agents.
+    expect(w.notes()).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because its browser tab closed.` })
     expect(await w.next()).toBeUndefined()
   })
 
@@ -268,7 +269,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     await waitFor(() => again.d.engine.openQuestions.get(id)!.status === 'closed', 'the request to close')
     expect(again.d.engine.openQuestions.get(id)).toMatchObject({ closeReason: 'restarted' })
     expect(w.cards(again.d)).toEqual([])
-    expect(w.notes(again.d).join('\n')).toContain('Mousse restarted')
+    expect(w.notes(again.d)).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because Mousse restarted. Send a message to go on.` })
     expect(again.deliver().wakes).toEqual([])
   })
 

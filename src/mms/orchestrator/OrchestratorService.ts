@@ -4172,18 +4172,20 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting (`only`: a tab that is
-   * gone closes the request made there): nothing would act on their answers. The thread says which were closed, so the
-   * card's going away is explained.
+   * gone closes the request made there): nothing would act on their answers. The thread keeps which were closed.
    */
   closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason, only?: readonly OpenQuestionRecord[]): void {
     try {
       const closed = this.questions.closeOpen(only ?? threadId, reason)
       if (closed.length === 0 || reason === 'thread_deleted') return
-      const what = closed.length === 1 ? `The open question "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} open questions were`
+      // A request whose page went away by itself is said to the person too; a Stop or an archive is their own doing.
+      const lost = reason === 'tab_closed' || reason === 'restarted'
+      const noun = lost ? 'request' : 'open question'
+      const what = closed.length === 1 ? `The ${noun} "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} ${noun}s were`
       const why = reason === 'tab_closed' ? 'its browser tab closed'
         : reason === 'restarted' ? 'Mousse restarted. Send a message to go on'
           : `the thread was ${reason}`
-      this.noteProviderNotice(threadId, `${what} closed because ${why}.`)
+      this.noteProviderNotice(threadId, `${what} closed because ${why}.`, lost ? 'warning' : undefined)
     } catch (error) {
       console.warn('open questions could not be closed', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -4427,10 +4429,11 @@ export class OrchestratorService extends EventEmitter {
   noteThreadNotice(threadId: string, text: string): void { this.noteProviderNotice(threadId, text) }
 
   /** A line in the thread about its provider's process (a helper's result that may not have arrived). */
-  private noteProviderNotice(threadId: string, text: string): void {
+  /** Kept for agents (`thread_read`); a `warning` shows in the thread too. */
+  private noteProviderNotice(threadId: string, text: string, kind?: 'warning'): void {
     try {
       const session = this.getOrCreateSession(threadId)
-      this.sessionAls.run(session, () => this.addSystemMessage(text))
+      this.sessionAls.run(session, () => this.addSystemMessage(text, undefined, kind))
     } catch (error) {
       console.warn('provider notice could not be written', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
