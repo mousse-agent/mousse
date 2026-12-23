@@ -3409,7 +3409,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               lastPrompt={lastPrompt}
               {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
-                <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
+                <RemoteSubagentNotice threadId={activeThread?.id} runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
                 {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}
               </>}

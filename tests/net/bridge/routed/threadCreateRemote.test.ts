@@ -136,6 +136,11 @@ describe('thread_create on another computer (issue #1160)', () => {
     // Auto narrowed to the limit that computer set for this one (Auto-accept edits).
     expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'accept_edits', startedFrom: { node: t.callerNode, agent: { thread: thread.id, mode: 'accept_edits' } } })
     expect(far!.createdByThreadId).toBeUndefined()
+    // The agent and the person are told that this is that computer's limit, not what was asked, and where it is changed.
+    expect(out.body).toMatchObject({ permissionMode: 'accept_edits', modeLimit: { asked: 'auto', got: 'accept_edits', by: name } })
+    expect(out.body.note).toContain(`not Auto: the most ${name} lets this computer use.`)
+    const told = () => t.caller.orchestrator.getMessages(thread.id).filter((message) => message.role === 'system' && message.kind === 'warning').map((message) => message.content)
+    expect(told()).toEqual([expect.stringContaining(`You can change that on ${name}, in Settings → Devices.`)])
     // A handoff (#2004): an agent's thread shows in that computer's sidebar.
     expect(far!.hidden).toBeUndefined()
     // The first message runs there as the agent's: source mcp, the sender stored, in the narrowed mode.
@@ -333,6 +338,8 @@ describe('thread_create on another computer (issue #1160)', () => {
     it('not allowed there: that computer lets no agent of this one work on it', async () => {
       const body = await refusal({}, {}, () => policy.set(t.callerNode, { agentReach: 'none' }))
       expect(body).toMatchObject({ code: 'computer_not_allowed', refused: { code: 'scope_denied', retry: 'never' } })
+      // Which computer holds it, at what access level, and where a person changes it.
+      expect(body.message).toMatch(/gives this computer “Custom” access, which does not let agents here change any thread there\. A person can change it on .+, in Settings → Devices/)
     }, 120_000)
 
     it('outdated: a computer that does not know the agent mark gets no unmarked call', async () => {

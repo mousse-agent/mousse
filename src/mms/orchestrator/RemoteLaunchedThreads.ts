@@ -3,13 +3,14 @@ import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords, RemoteLaunchStop } from '../run/delegation/remoteLaunches'
 import type { RunWaitReply } from '../run/runWait'
 import type { ThreadEvent } from '../run/types'
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
 import type { GitStatusSnapshot, ThreadActivityState } from '../../shared/types'
 import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
+import { agentReachChange, agentReachOf, agentReachText } from '../../shared/bridge/deviceLimit'
 
 /**
  * The thread tools on a thread of another of the user's computers (issue #1160): `thread_read`, `thread_wait`,
@@ -19,7 +20,7 @@ import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shar
  * - **Which threads.** `reach` is the one place that decides. A thread `remote_launches` records as launched by the
  *   calling thread or a thread of its lineage is reached as before. Any other thread there is reached when agents here
  *   may work on that computer (`computerRefusal`): read as that computer shares it, and changed only by a marked call
- *   that computer decides by the reach its person gave this one ("Agents on … may change"). A refusal names why; never
+ *   that computer decides by the reach its person gave this one ("Its agents can change"). A refusal names why; never
  *   a bare not-found.
  * - **Calls.** Every call is a routed call through Bridge (`RoutedClient`), the writes marked as the calling agent's.
  *   The client alone decides whether it goes (the computer's status: a computer connecting is waited for, an offline one
@@ -164,18 +165,14 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
     case 'computer_outdated':
       return new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${computer}: it is too old for ${what} from an agent on this computer.`, computer)
     case 'agent_reach': {
-      // That computer's person decided it, for this device: told as such, with where it is changed, and never retried.
-      // The reach is in the refusal's details; a computer from before it says so only in words.
-      const given = isRecord((error as { details?: unknown }).details) ? (error as { details: Record<string, unknown> }).details.reach : undefined
-      const reach = given === 'none' || given === 'launched' ? given : /work here/.test(message) ? 'none' : 'launched'
-      const limit = reach === 'none'
-        ? `the person on ${computer} does not let this computer's agents change any thread there`
-        : `the person on ${computer} lets this computer's agents change only the threads they started there`
+      // That computer's person decided it, for this device: told with the level it keeps for this one and where that is
+      // changed, and never retried.
+      const { reach, level } = agentReachOf((error as { details?: unknown }).details, message)
       return new RemoteThreadRefusal(
         'outside_agent_reach',
-        `${what[0]!.toUpperCase()}${what.slice(1)} was refused: ${limit}, so nothing was changed. This is their choice; do not try again. They can change it on ${computer} in Settings → Devices, under this computer's limits ("Agents on … may change": All threads). Tell the user, or ask them to make the change themselves.`,
+        `${what[0]!.toUpperCase()}${what.slice(1)} was refused: ${agentReachText(computer, reach, level)}. Nothing was changed. Do not try again; tell the user. ${agentReachChange(computer, 'All threads')}.`,
         computer,
-        { reach }
+        { reach, ...(level ? { level } : {}) }
       )
     }
     case 'thread_not_found':
@@ -571,7 +568,6 @@ export class RemoteLaunchedThreads {
    * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
    */
   async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
-    const self = this.deps.port()?.self?.()
     // A later message from here is new work: a Stop still on its way there from before must not end it. So the Stop is
     // set aside while the message is on its way, and waits again when that computer does not take the message.
     const stop = target.record ? this.deps.records.setStopAside(target.record.creationKey, 'A later message from this computer superseded it.') : undefined
@@ -584,7 +580,7 @@ export class RemoteLaunchedThreads {
     try {
       result = await this.call(target, 'orchestrator.send', {
         threadId: target.remoteThreadId,
-        content: outgoingMessageText(input.content, { node: target.node, ...(self ? { self } : {}) }),
+        content: outgoingMessageText(input.content, outgoingTo(this.deps.port(), target.node)),
         clientRequestId: options.clientRequestId,
         // A personal bot's message: that computer shows its name and face.
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
@@ -645,12 +641,11 @@ export class RemoteLaunchedThreads {
 
   /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
   async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
-    const self = this.deps.port()?.self?.()
     let result: unknown
     try {
       result = await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
-        text: outgoingMessageText(text, { node: target.node, ...(self ? { self } : {}) }),
+        text: outgoingMessageText(text, outgoingTo(this.deps.port(), target.node)),
         runId,
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
@@ -747,7 +742,7 @@ export class RemoteLaunchedThreads {
     target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'threadId' | 'record'>,
     input: { atRunOrdinal?: number | 'latest_stable'; title?: string; clientRequestId: string },
     options: { idem: string; mark: RoutedAgentMark }
-  ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
+  ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; limit?: string; replayed: boolean } | RemoteUncertain> {
     const what = 'the fork'
     let result: unknown
     try {
@@ -778,6 +773,7 @@ export class RemoteLaunchedThreads {
       remoteThreadId: done.threadId,
       ...(typeof done.transferId === 'string' ? { transferId: done.transferId } : {}),
       ...(typeof done.permissionMode === 'string' ? { permissionMode: done.permissionMode } : {}),
+      ...(typeof done.limit === 'string' ? { limit: done.limit } : {}),
       replayed: done.replayed === true
     }
   }

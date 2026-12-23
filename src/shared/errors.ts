@@ -150,6 +150,8 @@ const ERROR_DETAIL_KEYS = new Set(['supportId', 'operation', 'operationId', 'req
   'problem', 'host', 'cause',
   // Which threads a device's agents may change on the computer that refused (`agent_reach`): none, launched or all.
   'reach',
+  // The access level that computer keeps for the device (`agent_reach`): view, work, full or custom.
+  'level',
   // How many retries a provider's failed request had (`ProviderRetries`): `{ attempt, max }`.
   'retries', 'max',
   // A harness `rate_limited` error's reset (ISO), and whether it holds the whole entry or one model (`HarnessError.scope`).
