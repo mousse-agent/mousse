@@ -1,5 +1,5 @@
 import type { BotBudget } from './definition'
-import { isPasswordAsk, isSpecialAsk, type BotAskRequest } from './escalation'
+import { isPasswordAsk, isSettingsAsk, isSpecialAsk, type BotAskRequest } from './escalation'
 import { botGrantTool } from './manifest'
 
 /**
@@ -118,12 +118,13 @@ function budgetText(key: string, amount: number | undefined, budget: BotBudget |
   }
 }
 
-/** Why a turn asks before it looks up a password. The card adds which one, read as it is shown (`BotChatProjection.card`). */
-export const PASSWORD_ASK_NOTE = 'It has read something from outside in this turn, so it asks first.'
+/** Why a turn asks before it looks up a password or changes a setting. The card adds which (`BotChatProjection.card`). */
+export const READ_OUTSIDE_ASK_NOTE = 'It has read something from outside in this turn, so it asks first.'
 
 /** `request` in plain words. `budget`, the bot's current limits, turns a limit ask into its new total. */
 export function askText(request: BotAskRequest, options: { budget?: BotBudget; computer?: string } = {}): AskText {
-  if (isPasswordAsk(request)) return { title: 'look up a password it keeps', note: PASSWORD_ASK_NOTE }
+  if (isPasswordAsk(request)) return { title: 'look up a password it keeps', note: READ_OUTSIDE_ASK_NOTE }
+  if (isSettingsAsk(request)) return { title: "change Mousse's settings", note: READ_OUTSIDE_ASK_NOTE }
   if (isSpecialAsk(request)) return request.ask === 'export_memory' ? { title: 'save its memory to a folder', note: 'You pick the folder. Nothing else changes.' } : { title: 'allow this request', note: 'This request grants no tools.' }
   if ('path' in request) return OLD_FILES_TEXT
   // A folder ask: "read F: on Desktop" (its card: "Read F: on Desktop?"). The owner may widen it on the card.

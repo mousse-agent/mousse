@@ -73,6 +73,15 @@ describe('the chain a run belongs to', () => {
     expect(f.engine.getRun(wake)).toMatchObject({ threadId: 'p', source: 'wake', outcome: { agentChain: 'chain:run:origin' } })
   })
 
+  it('a turn a provider starts itself stays in the chain, and at the count, of the run whose task it reports on', async () => {
+    f = delegationFixture()
+    const agents = started(f, await dispatch(f, 'p', 'from-agent', 'mcp', { actor: { kind: 'agent', threadId: 'sender', runId: 'run:sender', toolCallId: 'mcp:t', hops: 3, chain: 'chain:run:origin' } }))
+    f.engine.markTerminal(agents.runId, 'completed')
+    f.engine.markTerminal(started(f, await dispatch(f, 'p', 'person', 'gui')).runId, 'completed')
+    const sent = await f.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'continuation', source: 'provider-continuation', noticeRuns: [agents.runId] })
+    expect(f.engine.getRun((sent as { runId: string }).runId)?.outcome).toMatchObject({ agentHops: 3, agentChain: 'chain:run:origin' })
+  })
+
   it('a held message leaves its hold only with the run that sends it, counted once, and is never sent twice', async () => {
     f = delegationFixture()
     const root = started(f, await dispatch(f, 'p', 'first', 'gui'))

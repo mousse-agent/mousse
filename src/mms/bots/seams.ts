@@ -198,6 +198,12 @@ export interface BotToolHost {
     /** Whether `questionId` is a question this bot's work asked its owner, in any state (`request_answer`'s kind). */
     asked?(botId: string, questionId: string): boolean
   }
+  /** Why turn `activationId` may not save these changes of settings now, in words for the bot: they wait for the owner. */
+  settingsHeld?(activationId: string, changes: unknown): string | undefined
+  /** Whether a webhook request started the turn run `runId` is of (`BotEngine.webhookRooted`); undefined: no turn's run. */
+  webhookRun?(runId: string): boolean | undefined
+  /** Mousse's line about settings turn `activationId` changed, with what its Undo goes by (`putSettingsBack`). */
+  settingsChanged?(activationId: string, changed: readonly import('../../shared/bots/personal/mousseSettings').SettingChanged[], undo: import('../../shared/bots/personal/cards').BotSettingsUndo): void
   /**
    * `show_card` (issue #1123): a small card, already checked for shape (`cardOf`), kept for the turn's next message. A
    * gallery's pictures are checked here to be pictures in the bot's files folder. `shown` is false, with why, when it was
