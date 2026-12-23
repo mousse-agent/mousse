@@ -62,13 +62,16 @@ export const CHAT_REPLY_WAIT_MS = 5_000
  * for a thread's message (`threadMessageTurnOfRow`, whose row carries none either) the turn it started. That
  * turn answers it while it is queued or running, and when it ended done while its reply still waits for its final
  * message (`CHAT_REPLY_WAIT_MS`), unless `readerId` took it in itself (a notice its batch merged). One parked on a wall
- * or a question shows as before, so its question stays in view. The owner's side and the notices' side run side by side
+ * or a question shows as before, so its question stays in view. Words said while a question is open are their own turn's
+ * too, before it is queued (`BotStore.holdSpoken`). The owner's side and the notices' side run side by side
  * (`ChatSide`): without this, a notice turn that starts while the owner's turn runs reads the owner's message as
  * unanswered and acts on it too, and the other way round.
  */
-export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now'>, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
+export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now' | 'spokenWaitsFor'>, botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
   const id = turnOfRow(store, row)
   if (!id || id === readerId) return false
+  // Said while a question was open: its own turn, not queued yet, reads it.
+  if (store.spokenWaitsFor(botId, id)) return true
   const turn = store.activation(id)
   if (!turn || turn.lane !== 'chat' || !stillAnswering(store, turn)) return false
   return !(store.dispatch(readerId, 1)?.prompt.merged ?? []).includes(id)
