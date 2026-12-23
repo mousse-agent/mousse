@@ -31,6 +31,9 @@ const CHECKOUT_CHILD_BUILD = {
   }
 }
 
+/** For a filter that waits for the test: `endWithTest()` ends it once this process is gone, however the run was stopped. */
+const END_WITH_TEST = `const endWithTest = () => { try { process.kill(${process.pid}, 0) } catch { process.exit(1) } }`
+
 function gate() {
   let open!: () => void
   const wait = new Promise<void>((resolve) => { open = resolve })
@@ -41,12 +44,15 @@ describe('the first turn in a new worktree', () => {
   let home: string | undefined
   let daemon: Phase6Daemon | undefined
   let unblock: (() => void) | undefined
+  let releaseStalled: (() => void) | undefined
   let pty: PtyManager | undefined
   const pending: Promise<unknown>[] = []
 
   afterEach(async () => {
     unblock?.()
     unblock = undefined
+    releaseStalled?.()
+    releaseStalled = undefined
     await Promise.allSettled(pending.splice(0))
     await pty?.shutdown()
     pty = undefined
@@ -104,17 +110,20 @@ describe('the first turn in a new worktree', () => {
   /**
    * A trusted smudge filter on every file. Git writes .gitattributes and .gitignore through it first. Its first run for
    * keep/tracked.txt starts a child and both wait until `proceed` exists, so Git holds the worktree's index.lock
-   * meanwhile. Every other run passes the file through at once.
+   * meanwhile. Every other run passes the file through at once. The end of the test lets them go, also when it failed, and
+   * they end by themselves once this process is gone.
    */
   function stallingCheckout(w: ReturnType<typeof world>) {
     const started = join(home!, 'stalled-checkout-pids')
     const proceed = join(home!, 'release-stalled-checkout')
     const filter = join(home!, 'stalled-checkout.cjs')
+    releaseStalled = () => { writeFileSync(proceed, '') }
     writeFileSync(filter, [
       'const fs = require("node:fs")',
       'const { spawn } = require("node:child_process")',
       'const [started, proceed, path, parent] = process.argv.slice(2)',
-      'const wait = (finish) => { const timer = setInterval(() => { if (fs.existsSync(proceed)) { clearInterval(timer); finish() } }, 15) }',
+      END_WITH_TEST,
+      'const wait = (finish) => { const timer = setInterval(() => { endWithTest(); if (fs.existsSync(proceed)) { clearInterval(timer); finish() } }, 15) }',
       'if (parent) {',
       '  fs.writeFileSync(started, JSON.stringify([Number(parent), process.pid]))',
       '  wait(() => {})',
@@ -606,7 +615,8 @@ describe('the first turn in a new worktree', () => {
       'const fs = require("node:fs")',
       'const bytes = fs.readFileSync(0)',
       `fs.writeFileSync(${JSON.stringify(started)}, String(process.pid))`,
-      `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(proceed)})) { clearInterval(timer); process.stdout.write(bytes) } }, 15)`
+      END_WITH_TEST,
+      `const timer = setInterval(() => { endWithTest(); if (fs.existsSync(${JSON.stringify(proceed)})) { clearInterval(timer); process.stdout.write(bytes) } }, 15)`
     ].join('\n'))
     writeFileSync(join(w.repo, '.gitattributes'), 'keep/tracked.txt filter=slow\n')
     w.git(w.repo, 'add', '.gitattributes')
