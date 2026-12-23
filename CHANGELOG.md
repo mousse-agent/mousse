@@ -8,6 +8,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - A message one agent sends another thread now goes into the reply that thread is writing, instead of waiting for it to end. It never cuts off a running command, and an agent can still ask to wait its turn.
 - An agent's note to a subagent on another of your computers now reaches that subagent while it works. Before, a note to all subagents started a stray turn on this computer, whose words could come back as the subagent's answer.
+- A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
+- What a bot is asked and says in a Group is now encrypted in its records on this computer. Records from before stay as they are, and a bot that runs on Antigravity still leaves the copy Antigravity saves itself.
+- The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
 - A thread linked to a pull request of another repository shows that pull request, with its repository's name, instead of an error or this repository's pull request with the same number.
 - Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
