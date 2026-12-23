@@ -13,7 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
-- A message that waits for Retry because its folder could not be set up is no longer lost when you send a later one with Send now, when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
+- A message that waits for Retry because its folder could not be set up is no longer lost when you send another one, when a subagent finishes or when Retry is refused, and it runs before the messages that wait after it.
 - A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
 - An edited message that cannot be sent is now kept in the composer, with its pictures and files.
 - When another of your computers goes offline, a thread that was working there no longer says "Working" with a running clock. It says it was working when that computer went offline.

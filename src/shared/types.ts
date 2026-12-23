@@ -619,6 +619,8 @@ export interface ThreadSetupFailure {
   runId?: string
   /** The message can be sent again with Retry: Mousse kept it. */
   retryable: boolean
+  /** A later message got past the setup: the queue no longer waits for Retry. */
+  passed?: true
 }
 
 export interface OrchestratorContextUsageRequest {

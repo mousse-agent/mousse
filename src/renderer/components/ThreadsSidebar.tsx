@@ -15,6 +15,7 @@ import { openBotMessage } from '../lib/botMessageLink'
 import { BotFace } from './bots/face/BotFace'
 
 import type { Project, Thread, ThreadActivitySnapshot, ThreadActivityState } from '../../shared/types'
+import { lastMessageFailure } from '../../shared/setupFailure'
 import { isDefaultThreadName, isThreadStarted } from '../../shared/threadTitle'
 import { arrangeThreadFeed, sortArchivedThreads, sortSidebarThreads, sortThreadFeed } from '../../shared/threadSidebarSort'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
@@ -422,7 +423,7 @@ export function ThreadCardBody({
           {unsent ? (
             <ThreadRowStatusIcon threadId={threadId} live={false} awaitsApproval={false} draft />
           ) : (
-            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} linkStatus={linkStatus} terse={terseStatus} offline={offline} />
+            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={lastMessageFailure(thread)} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} linkStatus={linkStatus} terse={terseStatus} offline={offline} />
           )}
           <ThreadModelIcon thread={thread} />
         </span>
@@ -556,11 +557,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   // A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. A chat
   // not sent yet has no status or age.
   const statusNode = layout === 'row' && !unsentChat ? (
-    <ThreadCardStatus threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} terse icon={false} offline={offline} />
+    <ThreadCardStatus threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} setupFailed={lastMessageFailure(thread)} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} terse icon={false} offline={offline} />
   ) : null
   // A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
   // row keeps a second line for them.
-  const wordy = !!statusNode && (!!thread.setupFailure || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(activity, awaitsApproval)))
+  const wordy = !!statusNode && (!!lastMessageFailure(thread) || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(activity, awaitsApproval)))
   const menuTarget: ThreadsContextMenuTarget = {
     type: 'thread', id: thread.id, name: thread.name, pinned: Boolean(thread.pinnedAt), archived: isArchived,
     ...(thread.node ? { node: thread.node, computerName: computerName ?? UNKNOWN_COMPUTER_NAME } : {}),
@@ -738,7 +739,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           with its time and model after the title (ThreadBranchLine's data-single). The gap shows that it is read
           aloud, else its status, else its unsent draft. */}
       <span className="threads-sidebar-thread-gutter">{speaking ? <ThreadSpeechMark /> : (
-        <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} offline={offline} />
+        <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={lastMessageFailure(thread)} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} offline={offline} />
       )}</span>
       <span className="threads-sidebar-thread-text">
         <span className="threads-sidebar-thread-line">
