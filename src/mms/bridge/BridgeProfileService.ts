@@ -518,9 +518,9 @@ export class BridgeProfileService {
     })
     this.views = views
     // A device's call may arrive after it let go of the terminal: it has the terminal only as long as it reads it.
-    const terminalUsed = ({ ptyId, threadId, used }: PtyUse): void => {
+    const terminalUsed = ({ ptyId, threadId, used, moved }: PtyUse): void => {
       const botId = terminalOwnerBot(threadId)
-      if (used) views.leaves({ kind: 'terminal', ...(botId === undefined ? { threadId } : { botId }), ptyId }, used as NodeId)
+      if (used && moved) views.leaves({ kind: 'terminal', ...(botId === undefined ? { threadId } : { botId }), ptyId }, used as NodeId)
     }
     services.ptyManager.on('used', terminalUsed)
     this.admitLiveView = (caller, subject) => {

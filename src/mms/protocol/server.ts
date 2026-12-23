@@ -924,7 +924,7 @@ export class MmsProtocolServer {
     onEmitter(
       pty,
       'used',
-      ({ used, ...payload }: PtyUse) => {
+      ({ used, moved: _moved, ...payload }: PtyUse) => {
         emitToSubscribers(this.ring.push('pty.used', { ...payload, here: isUsed(used) }, payload.threadId))
       }
     )

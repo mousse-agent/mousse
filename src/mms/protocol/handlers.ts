@@ -4724,7 +4724,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       const afterSequence = asAfterSequence(p.afterSequence)
-      return { ...ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence), here: ctx.mms.ptyManager.usedOn(ptyId, ctx.connection?.bridgeCaller?.node) }
+      return { ...ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence), ...ctx.mms.ptyManager.usedOn(ptyId, ctx.connection?.bridgeCaller?.node) }
     }
     // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, made if it is
     // missing. The call names the bot and nothing about where or how the shell runs, so neither a window here nor another
@@ -4761,7 +4761,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (method === 'pty.bot.isAlive') return { alive: mine, ptyId }
       if (!mine) throw new DomainRpcError('pty_not_found', 'That terminal has ended.', { ptyId })
       const screen = ctx.connection?.bridgeCaller?.node
-      if (method === 'pty.bot.outputSince') return { ...ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence)), here: ctx.mms.ptyManager.usedOn(ptyId, screen) }
+      if (method === 'pty.bot.outputSince') return { ...ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence)), ...ctx.mms.ptyManager.usedOn(ptyId, screen) }
       if (method === 'pty.bot.write') {
         if (typeof p.data !== 'string') throw new Error('data must be a string')
         if (p.data.length > 256_000) throw new Error('data exceeds max size')
