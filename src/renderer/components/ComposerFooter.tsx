@@ -550,12 +550,12 @@ export function ComposerFooter({
   const steerKey = formatBinding(STEER_BINDING, platform)
   // In Steer mode the send button steers, as Enter does.
   const steers = sendMode?.mode === 'steer'
-  const runningTitle = steers ? `Steer · ${enterKey} — Queue · ${steerKey}` : `Queue · ${enterKey} — Steer · ${steerKey}`
+  const runningTitle = steers ? `Send now, into this reply · ${enterKey}\nSend after this reply · ${steerKey}` : `Send after this reply · ${enterKey}\nSend now, into this reply · ${steerKey}`
   const switchBinding = bindings['composer.switchSendMode']
   const dictateBinding = bindings['composer.dictate']
   const modeTitle = [
-    steers ? 'Steer' : 'Queue',
-    `${steerKey} ${steers ? 'queues' : 'steers'}`,
+    steers ? 'Steer: messages go into this reply now' : 'Queue: messages wait for this reply to end',
+    `${steerKey} does the other`,
     ...(switchBinding ? [`${formatBinding(switchBinding, platform)} switches`] : [])
   ].join(' · ')
 

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { QueuedMessage } from '../../shared/types'
 import type { ProfileDatabase } from './db/ProfileDatabase'
 import { stableStringify } from './json'
-import { normalizeQueuedMessages, QueueConflictError, sortQueue } from '../queue/ThreadMessageQueue'
+import { heldByStop, normalizeQueuedMessages, QueueConflictError, sortQueue } from '../queue/ThreadMessageQueue'
 import {
   deleteMessageImages,
   loadMessageImages,
@@ -405,7 +405,7 @@ export class MessageQueue {
       if (!row) return false
       const item = this.toItem(row, false)
       if (!item) return false
-      return this.transition(row, 'held', null, { ...waiting(item), heldAfterStop: true }, ['dispatched', 'provider_owned'])
+      return this.transition(row, 'held', null, heldByStop(waiting(item)), ['dispatched', 'provider_owned'])
     })
   }
 

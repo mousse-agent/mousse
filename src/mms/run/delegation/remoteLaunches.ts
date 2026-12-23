@@ -291,6 +291,21 @@ export class RemoteLaunchRecords {
     return this.get(creationKey)
   }
 
+  /** Expires the pending Stop, with why, and returns it as it was, for `resumeStop`. Undefined when none is pending. */
+  setStopAside(creationKey: string, why: string): RemoteLaunchStop | undefined {
+    const stop = this.get(creationKey)?.stop
+    if (stop?.state !== 'pending') return undefined
+    this.settleStop(creationKey, stop.key, 'expired', why)
+    return stop
+  }
+
+  /** A Stop set aside is pending again, unless a newer one took its place. */
+  resumeStop(creationKey: string, stop: RemoteLaunchStop): void {
+    this.store.db
+      .statement(`UPDATE remote_launches SET stop_state = 'pending', stop_result = ?, updated_at = ? WHERE creation_key = ? AND stop_key = ? AND stop_state = 'expired'`)
+      .run(stop.result, this.now(), creationKey, stop.key)
+  }
+
   /** Notes why a kept Stop is still pending (it stays pending). */
   updateStopResult(creationKey: string, key: string, result: string): void {
     this.store.db

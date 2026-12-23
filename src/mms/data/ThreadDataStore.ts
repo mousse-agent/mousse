@@ -36,6 +36,7 @@ import type {
   ThreadStartedFrom
 } from '../../shared/types'
 import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
+import type { ComputerId } from '../../shared/ref'
 import { showChatOnly } from '../../shared/chatOnly'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
@@ -455,7 +456,11 @@ export class ThreadDataStore extends EventEmitter {
   private readonly storageLayout: ThreadStorageLayout
   readonly lifecycleStore: ResourceLifecycleStore
 
-  constructor(private projectManager: ProjectManager, private readonly homeDir = getMousseHomeDir(), options: { profileId?: string } = {}) {
+  constructor(private projectManager: ProjectManager, private readonly homeDir = getMousseHomeDir(), private readonly options: {
+    profileId?: string
+    /** The public id of the computer behind a pairing (`EngineComputers.computerOf`), kept with who started or sent in a thread. */
+    computerOf?: (pairing: string) => ComputerId | undefined
+  } = {}) {
     super()
     this.indexWriterKey = resolve(join(homeDir, 'threads-index.json'))
     this.indexWriter.users += 1
@@ -1201,7 +1206,7 @@ export class ThreadDataStore extends EventEmitter {
     if (typeof opts?.worktreeEnabled === 'boolean') meta.worktreeEnabled = opts.worktreeEnabled
     if (opts?.lineage) meta.lineage = structuredClone(opts.lineage)
     if (opts?.createdByThreadId) meta.createdByThreadId = opts.createdByThreadId
-    if (opts?.startedFrom) meta.startedFrom = structuredClone(opts.startedFrom)
+    if (opts?.startedFrom) meta.startedFrom = this.withComputer(structuredClone(opts.startedFrom))
     if (opts?.startedByBot) meta.startedByBot = { botId: opts.startedByBot.botId, name: opts.startedByBot.name }
     if (opts?.answeredAs) meta.answeredAs = structuredClone(opts.answeredAs)
     if (opts?.hidden === true) meta.hidden = true
@@ -1710,6 +1715,12 @@ export class ThreadDataStore extends EventEmitter {
 
   private nameGuard: ((thread: Thread, name: string) => void) | null = null
 
+  /** `from` with its computer's public id, by which that computer knows itself when it reads the thread (`qualifyFrom`). */
+  private withComputer<From extends ThreadSentFrom>(from: From): From {
+    const computer = this.options.computerOf?.(from.node)
+    return computer ? { ...from, computer } : from
+  }
+
   /** `touch: false` keeps `updatedAt`, for repairs that must not reorder the sidebar. */
   updateThreadMeta(
     id: string,
@@ -1730,6 +1741,8 @@ export class ThreadDataStore extends EventEmitter {
       return {
         ...base,
         ...partial,
+        ...(partial.startedFrom ? { startedFrom: this.withComputer(partial.startedFrom) } : {}),
+        ...(partial.sentFrom ? { sentFrom: this.withComputer(partial.sentFrom) } : {}),
         ...('pullRequest' in partial ? linkedPullRequests(base, partial.pullRequest, opts.pullRequestInfo) : {}),
         // Every write of the model or the permission mode, by any route, moves the revision on (`ifRevision`).
         ...('modelOverride' in partial || 'permissionMode' in partial ? { settingsRevision: (base.settingsRevision ?? 0) + 1 } : {}),

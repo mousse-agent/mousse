@@ -19,6 +19,7 @@ import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import { cleanup, fixture, resources } from '../hub/fixture'
+import { holdTurn, scriptTurns } from './routerFixture'
 
 afterEach(cleanup)
 
@@ -254,6 +255,9 @@ describe('a routed call runs as a person on another computer', () => {
   it('gives a queued message the limit of its device, and a steer that must wait too', async () => {
     const { ok, thread, f } = await owner({ maxMode: 'ask' })
     const t = thread()
+    const turn = holdTurn(f.mms, 'Done.')
+    void ok('orchestrator.send', { threadId: t.id, content: 'work' })
+    await turn.entered
     const queued = await ok('queue.enqueue', { threadId: t.id, content: 'wait' })
     expect(queued.item.permissionMode).toBe('ask')
     expect(
@@ -269,6 +273,63 @@ describe('a routed call runs as a person on another computer', () => {
       expect.objectContaining({ source: 'gui', permissionMode: 'ask' })
     )
     vi.restoreAllMocks()
+    turn.release()
+  }, 60_000)
+
+  it('runs a message a phone adds to the queue of an idle thread, first after a Stop, and then what the Stop held', async () => {
+    const { ok, thread, f } = await owner({ maxMode: 'full' })
+    const t = thread()
+    const ran: string[] = []
+    const first = Promise.withResolvers<void>()
+    scriptTurns(f.mms, async ({ prompt, signal }) => {
+      ran.push(prompt)
+      if (prompt === 'first') {
+        signal.addEventListener('abort', () => first.resolve(), { once: true })
+        await first.promise
+      }
+      return 'Done.'
+    })
+    const idle = () => vi.waitFor(() => expect(f.mms.orchestrator.isActiveTurnRunning(t.id)).toBe(false), { timeout: 10_000 })
+    void ok('orchestrator.send', { threadId: t.id, content: 'first' }).catch(() => undefined)
+    await vi.waitFor(() => expect(ran).toEqual(['first']), { timeout: 10_000 })
+    await ok('queue.enqueue', { threadId: t.id, content: 'held' })
+    await ok('orchestrator.abort', { threadId: t.id })
+    await idle()
+    expect(f.mms.orchestrator.listQueue(t.id)).toMatchObject([{ content: 'held', heldAfterStop: true }])
+
+    // The phone app adds to the queue whenever something waits there, also when nothing runs.
+    await ok('queue.enqueue', { threadId: t.id, content: 'new' })
+    await vi.waitFor(() => expect(ran).toEqual(['first', 'new', 'held']), { timeout: 10_000 })
+    await idle()
+    expect(f.mms.orchestrator.listQueue(t.id)).toEqual([])
+  }, 60_000)
+
+  it('brings an archived thread back when a message is added to its queue, and runs it', async () => {
+    const { ok, thread, f } = await owner({ maxMode: 'full' })
+    const t = thread()
+    const ran: string[] = []
+    scriptTurns(f.mms, async ({ prompt }) => { ran.push(prompt); return 'Done.' })
+    await f.mms.orchestrator.archiveThread(t.id, true)
+    await ok('queue.enqueue', { threadId: t.id, content: 'back to it' })
+    await vi.waitFor(() => expect(ran).toEqual(['back to it']), { timeout: 10_000 })
+    expect(f.mms.threads.getThread(t.id)!.archivedAt).toBeUndefined()
+  }, 60_000)
+
+  it.each([
+    ['a subagent on another computer', 'runs_on_other_computer', { runsOn: { node: 'n_far', computerName: 'Laptop' } }],
+    ['a helper its runtime runs', 'runtime_owned', {
+      native: { runtime: 'claude', instanceId: 'claude', sessionEpoch: 'e1', agentId: 'toolu_1', sendTo: 'helper-a', hostRunId: 'run-1', state: 'running' }
+    }]
+  ] as const)('queues nothing on the thread that stands in for %s: no turn of it runs here', async (_what, code, marks) => {
+    const { call, thread, f } = await owner({ maxMode: 'full' })
+    const parent = thread('Lead')
+    const relationship = 'native' in marks ? 'native' as const : 'subagent' as const
+    const t = f.mms.threads.createThread('Stand-in', undefined, undefined, { ...marks, lineage: { parentThreadId: parent.id, rootThreadId: parent.id, relationship } })
+    const ran: string[] = []
+    scriptTurns(f.mms, async ({ prompt }) => { ran.push(prompt); return 'Done.' })
+    expect(await call('queue.enqueue', { threadId: t.id, content: 'run here' })).toMatchObject({ ok: false, error: { code } })
+    expect(f.mms.orchestrator.listQueue(t.id)).toEqual([])
+    expect(ran).toEqual([])
   }, 60_000)
 
   it('is refused the things only a window of this computer may do', async () => {

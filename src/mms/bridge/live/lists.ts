@@ -351,7 +351,7 @@ export class ListsSource implements LiveSource {
     const activity = this.services.threadRuntimes.knownActivity(id) ?? 'idle'
     const turn = this.services.orchestrator.getTurnState(id)
     const status = statusOf(activity, turn)
-    const marks = this.marks.of(this.services, [thread], { [id]: activity }, { [id]: turn })[id]
+    const marks = this.marks.of(this.services, [thread], { [id]: activity })[id]
     const secrets = this.openSecrets(id)
     const { updatedAt, ...rest }: ListsThread = {
       id,

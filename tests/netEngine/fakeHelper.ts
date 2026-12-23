@@ -386,11 +386,18 @@ export class FakeNetwork {
   candidates(from: string, to: string): string[] {
     const known = this.knownFor(from, to)
     const out: string[] = []
-    for (const route of [...known.owner, ...known.hints, ...(this.ofAccount(from, to) ? this.listensOn(to) : [])])
+    for (const route of [...known.owner, ...known.hints, ...(this.ofAccount(from, to) || this.nearby.has(to) ? this.listensOn(to) : [])])
       if (!out.includes(route) && (this.automatic(route) || known.approved.has(route))) out.push(route)
     return out
   }
 
+  /**
+   * A computer of the same Mousse ID called a computer that does not let it in: whether its owner is asked there, as the
+   * helper does (`awaiting_approval`). A test shows the card.
+   */
+  asksOwner?: (from: FakeHelper, host: string) => boolean
+  /** By identity: on the same network, where a helper finds it with no address stored for it. */
+  readonly nearby = new Set<string>()
   /** The account's other computers are dialled with no peer stored, where the network finds them. */
   private ofAccount(from: string, to: string): boolean {
     const own = String(this.grants.get(from)?.get(to))
@@ -638,7 +645,7 @@ export class FakeNetwork {
     if (!to || !to.alive || this.outboundOnly.has(identity))
       throw Object.assign(new Error('unreachable'), { code: 'unreachable' })
     const grant = this.grants.get(identity)?.get(from.identity)
-    if (grant === undefined) throw Object.assign(new Error('not allowed'), { code: 'not_authorized' })
+    if (grant === undefined) throw Object.assign(new Error('not allowed'), { code: this.asksOwner?.(from, identity) ? 'awaiting_approval' : 'not_authorized' })
     const route = this.route(from.identity, identity, candidates)
     if (this.strict && route && !this.waysOf(grant).includes(wayOfRoute(route)))
       throw Object.assign(new Error('not allowed over this way'), { code: 'not_authorized' })
@@ -1856,8 +1863,8 @@ export class FakeHelper {
           } catch (error) {
             // As the helper: a refused dial is `unreachable`, and `why` says who ended it.
             const why = (error as { code?: string }).code
-            if (why !== 'not_authorized') throw error
-            return reply({ error: 'unreachable', why, reason: 'the host does not know this device (NOT_AUTHORIZED)' })
+            if (why !== 'not_authorized' && why !== 'awaiting_approval') throw error
+            return reply({ error: 'unreachable', why, reason: `closed by the peer (${why})` })
           }
         }
         case 'routes.config': {

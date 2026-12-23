@@ -280,6 +280,75 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     }
   }, 120_000)
 
+  describe('a Stop that waits for that computer, when a later message is sent there (#3835)', () => {
+    /** Work running there, and the person's Stop of its launcher waiting because that computer is offline. */
+    async function waitingStop() {
+      const turn = holdTurn(t.owner, 'Built.')
+      const launched = await launcher()
+      const { far, id, runId } = await launched.launch('Build it.')
+      expect(await turn.entered).toBe(runId)
+      const offline = t.statusIs('offline')
+      const key = t.caller.runEngine.remoteLaunches.listForLauncher(launched.thread.id)[0]!.creationKey
+      const stop = () => t.caller.runEngine.remoteLaunches.get(key)!.stop
+      await t.caller.orchestrator.stopThread(launched.thread.id, 'user', { clientRequestId: `person-stop-${++seq}` })
+      await vi.waitFor(() => expect(stop()).toMatchObject({ state: 'pending', result: expect.stringContaining('undelivered') }), { timeout: 20_000 })
+      const target = remoteOf().reach(launched.thread.id, id)
+      if (!target.ok) throw new Error(target.message)
+      const mark = { thread: launched.thread.id, run: launched.runId, title: launched.thread.name, hops: 1, mode: 'auto', webhookRooted: false }
+      const send = () => remoteOf().send(target, { content: 'Build this too.' }, { clientRequestId: `later-${++seq}`, mark })
+      return { ...launched, far, runId: runId!, offline, stop, send, turn }
+    }
+
+    it('it still goes out when the message is refused', async () => {
+      const { runId, offline, stop, send } = await waitingStop()
+      await expect(send()).rejects.toMatchObject({ code: 'computer_offline' })
+      expect(stop()).toMatchObject({ state: 'pending', result: expect.stringContaining('undelivered') })
+      offline.restore()
+      await vi.waitFor(() => expect(stop()).toMatchObject({ state: 'sent' }), { timeout: 20_000 })
+      expect(t.owner.runEngine.getRun(runId)?.outcome).toMatchObject({ stopRequested: true })
+    }, 120_000)
+
+    it('it still goes out when the message is held there for a person', async () => {
+      const { stop, send, offline } = await waitingStop()
+      const real = portOf().call.bind(portOf())
+      vi.spyOn(portOf(), 'call').mockImplementation((node, method, params, options) =>
+        method === 'orchestrator.send' ? Promise.resolve({ status: 'held', holdId: 'hold-1', note: 'Held.' }) : real(node, method, params, options))
+      expect(await send()).toMatchObject({ status: 'held' })
+      expect(stop()).toMatchObject({ state: 'pending' })
+      offline.restore()
+      await vi.waitFor(() => expect(stop()).toMatchObject({ state: 'sent' }), { timeout: 20_000 })
+    }, 120_000)
+
+    it.each([
+      ['that computer takes it', false],
+      ['nobody can tell whether it arrived', true]
+    ])('it never ends the new work when %s', async (_name, unsure) => {
+      const { thread, far, runId, offline, stop, send } = await waitingStop()
+      // Nothing but the message goes there until it was sent.
+      remoteOf().close()
+      offline.restore()
+      const real = portOf().call.bind(portOf())
+      vi.spyOn(portOf(), 'call').mockImplementation(async (node, method, params, options) => {
+        const answer = await real(node, method, params, options)
+        if (unsure && method === 'orchestrator.send') throw new DomainRpcError('outcome_uncertain', 'It may have happened.')
+        return answer
+      })
+      try {
+        expect(await send()).toMatchObject({ status: unsure ? 'uncertain' : 'sent' })
+      } finally {
+        remoteOf().start()
+      }
+      await remoteOf().pass()
+      expect(stop()).toMatchObject({ state: 'expired' })
+      expect(t.owner.runEngine.getRun(runId)?.outcome?.stopRequested).toBeUndefined()
+      expect(t.owner.orchestrator.listQueue(far)).toHaveLength(1)
+      const notes = t.caller.orchestrator.getMessages(thread.id).filter((message) => message.role === 'system').map((message) => String(message.content))
+      expect(notes.filter((text) => text.includes('did not send your Stop'))).toHaveLength(unsure ? 1 : 0)
+      // Nothing of it runs into the next test.
+      await t.owner.orchestrator.stopThread(far, 'user', { clearQueue: true, clientRequestId: `clear-${++seq}` })
+    }, 120_000)
+  })
+
   it('archiving the launcher leaves the thread it handed work to there running', async () => {
     const turn = holdTurn(t.owner, 'Built.')
     const { thread, launch } = await launcher()

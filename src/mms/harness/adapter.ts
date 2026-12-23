@@ -185,7 +185,7 @@ export interface TurnSink {
   thinking(event: StreamingLlmThinkingEvent): void
   tool(event: StreamingLlmToolEvent): void
   nativeMessages?(messages: Message[]): void
-  compaction(phase: 'start' | 'complete' | 'unchanged'): void
+  compaction(phase: 'start' | 'complete' | 'unchanged' | 'failed'): void
   /**
    * A failed provider request is tried again; `detail` says how many attempts there are and how long until this one
    * starts, when the runtime says. `noResponse`: the provider answered nothing in time.
@@ -360,6 +360,12 @@ export interface TurnDeliveryPort {
    * send, as a queued one does.
    */
   providerOwned(token: string, opts?: { until?: 'turn_end' }): void
+  /**
+   * The provider works on the batch now: its next output answers it, and it has shown none yet. For display only (the
+   * message takes its place in the reply and no longer looks like it waits). Its fate is still open: a Stop or a failure
+   * before that output hands it back as before.
+   */
+  taken(token: string): void
   /** The provider read the batch: it is written to the transcript once. */
   consumed(token: string): void
   /**
