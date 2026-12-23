@@ -528,6 +528,22 @@ describe('remote composer methods on a real profile', () => {
     expect(goal).toHaveBeenCalledWith(thread.id)
   })
 
+  it('says a Stop held a message in the list a phone reads after its change, as in the snapshot and the updates', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Held')
+    const session = mms.orchestrator.getOrCreateSession(thread.id)
+    session.turnAdmitted = true
+    const item = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
+    const list = () => backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })
+    expect(await list()).toEqual({ items: [expect.not.objectContaining({ heldAfterStop: true })] })
+    ;(mms.orchestrator as unknown as { holdQueueAfterStop: (session: unknown) => void }).holdQueueAfterStop(session)
+    const held = [{ id: item.id, heldAfterStop: true }]
+    expect((backend.snapshot(thread.id) as { queue: unknown[] }).queue).toMatchObject(held)
+    expect(await list()).toMatchObject({ items: held })
+    session.turnAdmitted = false
+  })
+
   it('hides internal system notice steers, late notices, and settle notices from snapshot, queue.list, and queue-updated events', async () => {
     const { mms } = await profile()
     const backend = new MmsRemoteBackend(mms)
