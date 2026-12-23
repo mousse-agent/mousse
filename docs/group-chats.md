@@ -42,7 +42,7 @@ this adapter.
 
 ## What a bot can use in a Group
 
-Each of your bots starts with no tools in a Group. **Group info > Your bots here > Tools** lets you switch on, for that Group only:
+Each of your bots starts with no tools in a Group, except asking the channel a question (below). **Group info > Your bots here > Tools** lets you switch on, for that Group only:
 
 - **Web**: search and open pages.
 - **Folders**: read the folders you allowed the bot one by one. Never its own files folder, which holds files from your private chat with it, and not offered to a bot that may use the whole computer.
@@ -64,6 +64,24 @@ The notes are on the bot's computer, in `bots/group-notes/<bot>/<account>/<Group
 A bot that runs commands with its sandbox off can read any file you can on that computer, so its private work could open the notes through the same vault, as it could the rest of Mousse's data (see "sandbox" in `docs/bots.md`).
 
 The switch is read again at every call (`BotEngine.groupMemoryTurn`). Once it is off, the person is taken off, or the bot is removed, the next call is refused, and an answer that used memory and is not posted yet is dropped. An answer already posted stays in the Group. Switching memory off, or taking the bot out of the Group, keeps the notes; **Delete** in the same window deletes them. Deleting the bot for good, or moving it to another computer, deletes its notes of every Group.
+
+## A bot's question in a Group
+
+A bot that can't answer well without knowing something asks the channel, with `question_ask`: one question, with choices, own words, or both. It shows in the bot's own message, never above the message box. Anyone who may mention that bot can answer it, not only the person it was helping.
+
+- **One answer counts, for everyone.** The computer the bot runs on takes answers in the order the server gave them. The first valid one counts, the question then says who answered what, and the bot carries on in the same channel with what it was first asked. Later answers do nothing.
+- **Who may answer is checked when the answer is read**, not when it was asked or sent: on the owner's list for that bot, still in the Group and the channel. A person who is not gets no word back, as with a mention; their window says so after 20 seconds and gives the buttons back.
+- **It never gives a permission.** The choices are words. One that would act for the owner, a permission request and the question of one of the owner's threads are refused in a Group. The turn an answer starts holds what the owner chose for that Group and that person, and nothing more.
+- **It survives a restart.** Open questions, and answers that counted but were not yet carried on with, are kept with the bot's state in `groups/bot-bridge`, their words encrypted as those of waiting replies are. When the words can't be read there, as without an OS vault after a restart, they are read from the channel, where the question stands. A question or reply that was not posted yet is taken from the bot's own record, which has it before the bot is told that it was saved. A mention whose turn had not ended is taken up again; its turn never runs twice.
+- **None is lost for want of room.** A bot keeps 16 questions open. To ask another, it closes the oldest for all to see. One that still waits to be posted is never closed. Should 64 be open or wait to be told, the bot is told that it can't ask for now.
+
+On the wire these are plain messages in ordinary words (`src/shared/groupQuestions.ts`), so an app that doesn't know them, the phone app included, shows them as they are:
+
+- **The question** is the last paragraph of what the bot says: one line each for the question, its numbered choices (a detail on a line of its own), and how to answer.
+- **An answer** mentions the bot and quotes the question (`> Which colour?`), with the answer under it.
+- **What became of it** quotes the question too: "Answered by Ben: Blue", or "Closed without an answer."
+
+The quote says which question is meant, so a bot never asks the same words twice in a channel: asked again, the question reads "Which colour? (asked again)". Its computer remembers the last 256 of each channel, and once a channel has had that many, every new one carries its number instead: "Which colour? (question 257)". So a late answer to an earlier question never counts for a later one. Nor do words that stand in the channel before the question they quote. A quote of anything else is an ordinary mention. A message is read as a question or its outcome only when a bot wrote it and it is exactly what Mousse writes; a bot's own words that would read as one are changed before they are posted.
 
 ## Messages kept on this computer
 
@@ -114,6 +132,55 @@ retention removed. Messages read within an hour of each other count from the fir
 them. A channel's 30 days are written once a day, so they can end up to a day early.
 When something in the cache itself fails, all of it is deleted and nothing more is kept
 until Mousse restarts.
+
+## What sending leaves on disk
+
+- The Group's client keeps no text of a sent message or bot reply, only what it needs to
+  send the same one again when Mousse repeats it with its text. Text an earlier version
+  stored is wiped from its database when the client starts. If that fails the client does
+  not start, and tries again the next time. No OS vault is needed for this.
+- A bot's reply that is not posted yet waits in `groups/bot-bridge`, encrypted by the OS
+  vault. Without one it is kept in memory only, and after a restart it is taken from the bot's
+  own record. It is never posted twice.
+- Copies elsewhere, such as backups, are not reached.
+
+### What a bot keeps of a Group
+
+- What a bot is asked in a Group, what it answers and the question it asks are in its records
+  (`bots/bots.db`, the `group-words:` rows) only as the OS vault encrypted them
+  (`GroupWords`). Without a vault they are in memory only.
+- After a restart a reply that can't be read yet waits, and is posted once it can. A turn that a
+  restart left without what it was asked, or without its answer, is asked again once, with the
+  message from the channel.
+- When its owner has the bot forget a password, it is cut from these words too. Words that can't
+  be read at that moment may hold it, so they are given up; what still waited for them is asked
+  again.
+  Forgetting removes nothing from the Group. A bot sees the password again while it stands in the
+  channel's recent messages, or in the message that a turn asked again starts from.
+  A message leaves a Group only by the Group's retention.
+- A Group turn runs on a thread of its own (`Thread.unwritten`). That thread's file says that a
+  message was there, whose and when, never what it said, so search has nothing to find.
+- The program the bot runs on saves no session of a Group turn (`TurnInput.unwritten`):
+
+  | Runs on | How |
+  |---|---|
+  | Claude Code | `persistSession: false` |
+  | Codex | an `ephemeral` thread |
+  | Pi | `--no-session`, as every bot turn |
+  | OpenCode | a server of its own for the turn, with its database in memory. It is handed the user's sign-in for the model so that it has no need to renew it; one about to end is renewed there and saved as theirs |
+  | Antigravity | **the one exception, accepted on purpose**: `agy` saves its own copy of each conversation (`conversations/<session>.db` and `brain/` in its app data), readable, and has no switch for it |
+
+  A bot on Antigravity answers in Groups all the same: it is not stopped, nor moved to another
+  program. Everything Mousse itself keeps of its turns is protected as above, and each turn starts
+  a new conversation, so none is given what another was told. Mousse can't take a forgotten
+  password out of Antigravity's copy.
+
+  Cursor and other ACP agents run no bots. What the model's provider keeps on its servers is not
+  in Mousse's hands.
+- This holds for new turns, also in a bot's existing chats. Records an earlier version wrote stay
+  as they are, readable where they were: nothing goes over them, moves them or deletes them.
+- An earlier version of Mousse can't open the new records and does not post them. A Group turn
+  that had not ended when you go back to one tells the bot to stay silent.
 
 ## Checking the integration
 
