@@ -1,3 +1,4 @@
+import { isTurnActivePhase, type TurnState } from '../../shared/types'
 import { useComputersStore } from './computers'
 
 /**
@@ -107,4 +108,47 @@ async function settleOnce(deps: UncertainSendDeps): Promise<'arrived' | 'missing
   }
   deps.dropOptimistic()
   return arrived ? 'arrived' : 'missing'
+}
+
+interface TurnStates { turnStates: Record<string, TurnState | undefined> }
+
+/**
+ * Calls `onTaken` once the service says it accepted send `requestId` of a thread here. The send itself answers only
+ * when its turn ends, so that a message whose turn could not start still comes back to the composer. The service shows
+ * the thread's turn as it accepts a message, so each such change is when it is asked, by the send's own id: another
+ * message's turn is never taken for this one's. A read that fails says nothing, and the next change asks again.
+ * Returns the stop, after which nothing is called.
+ */
+export function watchSendTaken(
+  store: { subscribe: (listener: (state: TurnStates, previous: TurnStates) => void) => () => void },
+  threadId: string,
+  requestId: string,
+  onTaken: () => void
+): () => void {
+  let over = false
+  let asking = false
+  let changed = false
+  let unsubscribe = () => {}
+  const stop = () => {
+    over = true
+    unsubscribe()
+  }
+  const ask = async (): Promise<void> => {
+    changed = true
+    if (asking) return
+    asking = true
+    while (changed && !over) {
+      changed = false
+      const taken = await sendAccepted(threadId, requestId).catch(() => false)
+      if (over || !taken) continue
+      stop()
+      onTaken()
+    }
+    asking = false
+  }
+  unsubscribe = store.subscribe((state, previous) => {
+    const turn = state.turnStates[threadId]
+    if (turn && turn !== previous.turnStates[threadId] && isTurnActivePhase(turn.phase)) void ask()
+  })
+  return stop
 }
