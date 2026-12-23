@@ -109,3 +109,20 @@ describe('a fresh profile can reach hosted creation', () => {
   })
 })
 
+
+it.each([
+  ['named', { available: true, linked: true, account: 'acct', known: true }],
+  ['signed_out', { available: true, linked: false, known: true }],
+  // The helper just started and has not read its sign-in: not the same as signed out.
+  ['unknown', { available: true, linked: false, known: false }],
+  ['unknown', { available: true, linked: true, known: true }],
+  ['unknown', { available: false, linked: false, known: true }]
+] as const)('tells a window the account is %s for %o', async (identity, is) => {
+  const state = await new HostedGroups('p', {
+    available: async () => is.available,
+    linked: () => is.linked,
+    known: () => is.known,
+    account: () => ('account' in is ? is.account : undefined)
+  }).state()
+  expect(state.identity).toBe(identity)
+})

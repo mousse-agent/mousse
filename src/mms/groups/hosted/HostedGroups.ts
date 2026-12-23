@@ -26,6 +26,8 @@ export interface SpacesTransport {
   linked(): boolean
   /** A stable, non-secret name for the signed-in account, when known. */
   account(): string | undefined
+  /** The helper has said whether it is signed in. Until then `linked` is false without meaning signed out. */
+  known?(): boolean
   post(route: SpacesRoute, body: Uint8Array): Promise<SpacesReply>
   /** Monotonic link generation from `EnginePlus` to fence stale async discovery/pass results. */
   linkGeneration?(): number
@@ -59,7 +61,7 @@ export interface HostedCreator {
 export class HostedGroups {
   constructor(
     private readonly profileId: string,
-    private readonly transport: Pick<SpacesTransport, 'available' | 'linked' | 'account'>,
+    private readonly transport: Pick<SpacesTransport, 'available' | 'linked' | 'account' | 'known'>,
     private readonly displayName: () => string = () => 'Owner',
     private readonly creator?: HostedCreator
   ) {}
@@ -67,7 +69,9 @@ export class HostedGroups {
   async state(includeUsage = false): Promise<HostedGroupsState> {
     const available = await this.transport.available().catch(() => false)
     const linked = available && this.transport.linked()
-    const account = linked ? (this.transport.account() ?? 'linked') : 'signed-out'
+    const named = linked ? this.transport.account() : undefined
+    const account = linked ? (named ?? 'linked') : 'signed-out'
+    const signedOut = available && !linked && !!this.transport.known?.()
     const scope = `${this.profileId}:${account}`
     const name = this.displayName().trim().slice(0, 120) || 'Owner'
     const usage = includeUsage && linked ? await this.creator?.usage() : undefined
@@ -75,6 +79,7 @@ export class HostedGroups {
       usage,
       available,
       linked,
+      identity: named ? 'named' : signedOut ? 'signed_out' : 'unknown',
       recoveryScope: Buffer.from(scope).toString('base64url'),
       displayName: name
     }

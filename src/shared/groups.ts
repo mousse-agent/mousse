@@ -627,6 +627,11 @@ export type HostedGroupsState = {
   usage?: GroupUsage
   available: boolean
   linked: boolean
+  /**
+   * What is known of the account now. `unknown`: the helper has not read its sign-in yet, or does not say which account
+   * it is. `linked: false` alone does not tell that from being signed out.
+   */
+  identity?: 'named' | 'signed_out' | 'unknown'
   recoveryScope: string
   displayName: string
 }
