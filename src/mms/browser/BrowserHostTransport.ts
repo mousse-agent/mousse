@@ -357,6 +357,8 @@ export class BrowserHostTransport {
       }
     }
     control?.close()
+    // Tabs its page opened may have closed with it.
+    void this.listTabs().catch(() => {})
   }
 
   /** Who controls `id` as main may know it: never a run id or another device's connection. */
@@ -405,6 +407,10 @@ export class BrowserHostTransport {
       session.connection.profileId === profileId && session.connection.profileEpoch === profileEpoch &&
       session.hostSessionId === params.hostSessionId && !session.connection.lifetime.aborted
     if (!current()) throw new DomainRpcError('connection_closed', 'The browser host session changed')
+    if (params.op === 'gone') {
+      await this.listTabs()
+      return {}
+    }
     if (params.op === 'end') {
       const lease = this.leases.get(params.lease)
       this.leases.delete(params.lease)

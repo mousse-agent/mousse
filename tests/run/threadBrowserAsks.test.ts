@@ -39,7 +39,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     home = undefined
   })
 
-  /** The desktop app as the transport sees it: its tabs, opened and listed. */
+  /** The desktop app as the transport sees it: its tabs, opened and listed. Answers its host session. */
   const desktop = (transport: BrowserHostTransport, tabs: BrowserHostLiveTab[]) => {
     const { hostSessionId } = transport.attach({
       connectionId: 'main', profileId: 'p1', profileEpoch: 1, lifetime: never,
@@ -56,6 +56,7 @@ describe('a step a thread asks a person to do in its browser', () => {
         if (message.op === 'captureFrame') ok({ frame: { tabId: message.params.tabId, threadId: message.params.threadId, documentVersion: 1, mimeType: 'image/png', data: 'iVBORw0KGgo=', width: 200, height: 100, url: '', title: '', loading: false, text: 'Private text' } })
       }
     })
+    return hostSessionId
   }
 
   /** One service process over `home`. The agent browses and asks in a turn whose prompt says "sign in". */
@@ -88,12 +89,12 @@ describe('a step a thread asks a person to do in its browser', () => {
       const run = event.payload as RunRecord
       if (event.type === 'run.status' && TERMINAL_RUN_STATUSES.has(run.status)) browser.runEnded(run.runId)
     })
-    desktop(transport, tabs)
+    const hostSessionId = desktop(transport, tabs)
     const runtimes = new ThreadRuntimeManager()
     runtimes.attach({ threadStore: d.store, orchestrator: d.orch, ptyManager: new PtyManager(), questions: d.questions })
     // In the app an inbox write runs this pass at once; here each test runs it where the app would.
     const reconciler = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools, capabilitiesFor: (id) => d.orch.capabilitiesForThread(id) })
-    return { d, adapter, browser, transport, tabs, results, runtimes, held, deliver: () => reconciler.runOnce().wakes }
+    return { d, adapter, browser, transport, hostSessionId, tabs, results, runtimes, held, deliver: () => reconciler.runOnce().wakes }
   }
 
   const world = (onDelegate?: (host: DelegationToolHost) => Promise<void>) => {
@@ -241,14 +242,15 @@ describe('a step a thread asks a person to do in its browser', () => {
   })
 
   it.each([
-    ['by itself', (w: ReturnType<typeof world>) => w.transport.controls.reconcile([])],
+    ['by itself', (w: ReturnType<typeof world>) => w.transport.desktopControl('main', 'p1', 1, { hostSessionId: w.hostSessionId, op: 'gone' })],
+    ['with the tab that opened it, by a person', (w: ReturnType<typeof world>) => w.transport.notifyPersonClosed(w.thread.id, 'tab-0')],
     ['by a person', (w: ReturnType<typeof world>) => w.transport.notifyPersonClosed(w.thread.id, 'tab-1')]
   ])('its tab closed %s: the card goes without a word to the person, and the agent is told once to look and go on', async (_how, close) => {
     const w = world()
     const id = await w.asked()
     w.tabs.splice(0)
-    close(w)
-    expect(w.cards()).toEqual([])
+    await close(w)
+    await waitFor(() => w.cards().length === 0, 'the card to go')
     expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'tab_closed' })
     expect(w.notes().filter((note) => note.kind === 'warning')).toEqual([])
     const told = await w.next()

@@ -242,6 +242,9 @@ describe('the control messages', () => {
     expect(parseBrowserHostControlParams(take)).toEqual(take)
     expect(parseBrowserHostControlParams({ ...take, profileId: 'p1' })).toEqual(take)
     expect(parseBrowserHostControlParams({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })).toEqual({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })
+    const gone = { hostSessionId: take.hostSessionId, op: 'gone' }
+    expect(parseBrowserHostControlParams(gone)).toEqual(gone)
+    expect(parseBrowserHostControlParams({ ...gone, tabId: 'tab' })).toBeNull()
     const { epoch: _epoch, ...used } = { ...take, op: 'used' }
     expect(parseBrowserHostControlParams(used)).toEqual(used)
     expect(parseBrowserHostControlParams({ ...used, epoch: 2 })).toBeNull()
