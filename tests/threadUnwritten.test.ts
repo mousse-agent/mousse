@@ -1,5 +1,5 @@
 /** A thread that keeps no words (`Thread.unwritten`): what is said on it is in no file, while it runs and after a restart. */
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -114,18 +114,34 @@ describe('an execution thread whose meta.json is damaged', () => {
   it('keeps its mark whoever opens it, and none is given to a thread that keeps what is said', async () => {
     const quiet = store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true })
     await break_(quiet.id)
-    expect(store.ensureExecutionThread('quiet', 'Quiet').unwritten).toBe(true)
-    const other = store.ensureExecutionThread('other', 'Other')
+    expect(store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { botOwned: true }).unwritten).toBe(true)
+    // No copy of a Group's thread is left, as it may hold a preview of what was said.
+    expect(files(home).filter((path) => path.endsWith('.damaged'))).toEqual([])
+    const other = store.ensureExecutionThread('other', 'Other', undefined, undefined, { botOwned: true })
     const metaPath = await break_(other.id)
-    expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, { unwritten: true })).toThrow('This thread keeps what is said on it')
+    expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, { botOwned: true, unwritten: true })).toThrow('This thread keeps what is said on it')
     expect(readFileSync(metaPath, 'utf8')).toBe('{"id":')
   })
 
-  it('does not come back when it was archived', async () => {
-    const { id } = store.ensureExecutionThread('other', 'Other')
-    store.setThreadArchived(id, true)
+  it.each([['archived', true, { botOwned: true }, 'Execution thread identity or state changed'], ['not a bot’s', false, {}, 'JSON']] as const)('stays as it is when it is %s', async (_what, archived, opts, message) => {
+    const { id } = store.ensureExecutionThread('other', 'Other', undefined, undefined, opts)
+    if (archived) store.setThreadArchived(id, true)
     const metaPath = await break_(id)
-    expect(() => store.ensureExecutionThread('other', 'Other')).toThrow('Execution thread identity or state changed')
+    expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, opts)).toThrow(message)
     expect(readFileSync(metaPath, 'utf8')).toBe('{"id":')
+  })
+
+  it('writes nothing when the file only can’t be read now', () => {
+    const { id } = store.ensureExecutionThread('other', 'Other', undefined, undefined, { botOwned: true })
+    const metaPath = join(store.getThreadDir(id), 'meta.json')
+    const good = readFileSync(metaPath, 'utf8')
+    // A folder in its place can't be read as a file: the same path as a lock (EISDIR for EPERM or EBUSY).
+    rmSync(metaPath)
+    mkdirSync(metaPath)
+    expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, { botOwned: true })).toThrow(/EISDIR|EPERM/)
+    expect(readdirSync(join(metaPath, '..')).filter((name) => name.includes('damaged'))).toEqual([])
+    rmSync(metaPath, { recursive: true })
+    writeFileSync(metaPath, good)
+    expect(store.ensureExecutionThread('other', 'Other', undefined, undefined, { botOwned: true })).toMatchObject({ id })
   })
 })

@@ -424,7 +424,11 @@ export interface ThreadSearchOptions {
  * A thread's metadata and its settings revision.
  */
 function readThreadMeta<T extends { settingsRevision?: number }>(path: string): T {
-  const meta = JSON.parse(readFileSync(path, 'utf-8')) as T
+  return threadMetaOf<T>(readFileSync(path, 'utf-8'))
+}
+
+function threadMetaOf<T extends { settingsRevision?: number }>(text: string): T {
+  const meta = JSON.parse(text) as T
   if (!meta || typeof meta !== 'object') return meta
   // A thread saved before the settings revision existed is at 0: said, so no reader has to guess it.
   return typeof meta.settingsRevision === 'number' ? meta : { ...meta, settingsRevision: 0 }
@@ -1448,16 +1452,19 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * The details of an execution thread. A damaged file is set aside and made again, else every later turn on the thread
-   * would fail: from its place in the list of threads, or as for a thread whose file is gone. A project's thread is in no
-   * such list, so nothing would tell that it was archived: that one still fails. What is said on the thread is not touched.
+   * The details of an execution thread. A bot's thread whose file is damaged gets it made again, else every later turn
+   * there would fail: from its place in the list of threads, or as for a thread whose file is gone. Only a bot's: what a
+   * bot runs on comes from the bot at each turn, and one archived with its bot is brought back when that needs it
+   * (`BotEngine.ensureBotThread`), so a list that is behind the file does no harm. Any other thread still fails.
+   * A file that can't be read is not damaged: that throws, and nothing is written. `thread.db` is not touched.
    */
   private executionMeta(metaPath: string, initial: ThreadMeta): ThreadMeta {
+    const text = readFileSync(metaPath, 'utf-8')
     const known = this.unwrittenDirs.get(dirname(metaPath)) === true
     let meta: ThreadMeta | undefined
     let failure: unknown = new Error('This thread has no details')
     try {
-      meta = readThreadMeta<ThreadMeta>(metaPath)
+      meta = threadMetaOf<ThreadMeta>(text)
     } catch (error) {
       failure = error
     }
@@ -1466,13 +1473,14 @@ export class ThreadDataStore extends EventEmitter {
       if (!known || meta.unwritten === true || meta.id !== initial.id) return meta
       meta = { ...meta, unwritten: true }
     } else {
-      if (initial.projectId) throw failure
+      if (!initial.botOwned || initial.projectId) throw failure
       const listed = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
       const unwritten = known || (listed ? listed.unwritten === true : initial.unwritten === true)
       meta = { ...(listed ?? initial), ...(unwritten ? { unwritten: true as const } : {}) }
       // Archived, or not known as a Group's thread though one is asked for: refused as it was, with the file as it is.
       if (meta.archivedAt || (initial.unwritten === true && !unwritten)) return meta
-      copyFileSync(metaPath, `${metaPath}.damaged`)
+      // No copy of a Group's: nothing may be readable there.
+      if (!unwritten) copyFileSync(metaPath, `${metaPath}.damaged`)
       console.warn('[threads] damaged thread details were made again', { threadId: initial.id })
     }
     this.writeJsonAtomic(metaPath, meta)
