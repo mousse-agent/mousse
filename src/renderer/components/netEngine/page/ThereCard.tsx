@@ -11,6 +11,20 @@ import { usePage } from './pageApi'
 import { CardHead, IconButton, Line, TextButton } from './parts'
 import { offThere, useAccessThere } from './useAccessThere'
 
+/** The line under "You can use it" while that is off: what turning it on does, or why it can't be turned on now. */
+export function notUsedLine(view: DeviceView): string {
+  const { name, outside, fromAccount } = view
+  const other = view.engine?.other
+  if (outside === 'asking') return fromAccount ? `Connecting. Someone may have to say yes on ${name}.` : `Someone has to say yes on ${name}.`
+  if (other?.offer !== 'ask') return `${name} can’t be asked right now.`
+  if (other.blocked) return `${name} isn’t connected right now.`
+  if (other.asked === 'away') return `Couldn’t reach ${name}. Open Mousse on it and try again.`
+  if (other.asked === 'expired') return `No one said yes on ${name}.`
+  if (outside === 'stopped') return 'You stopped using it.'
+  if (outside === 'refused') return fromAccount ? `${name} doesn’t let this computer in right now.` : `${name} said no.`
+  return fromAccount ? `Someone may have to say yes on ${name}.` : `${name} is asked first.`
+}
+
 /** The right card: the device, and what this computer can do on it. The device decides that, so nothing here edits it. */
 export function ThereCard({
   view,
@@ -27,8 +41,8 @@ export function ThereCard({
   const page = usePage()
   const { name, phone, node, outside } = view
   const there = useAccessThere(!phone && outside === 'on' && view.online ? node : undefined, view.online, `${view.engine?.accessSaid} ${view.engine?.listsError}`)
-  // Just let in and not connected yet: whether it is a phone or a computer is for it to say.
-  const unmet = !phone && outside === 'never' && !view.platform && !view.version
+  // Just let in and not connected yet: whether it is a phone or a computer is for it to say, or for the Mousse ID.
+  const unmet = !phone && !view.fromAccount && outside === 'never' && !view.platform && !view.version
   const words = accessThereWords(there)
   const off = offThere(there)
   const bots = useBotsStore((state) => state.bots.filter((bot) => bot.lives?.node === node).length)
@@ -87,7 +101,7 @@ export function ThereCard({
                 <ArrowRight size={15} aria-hidden="true" /> You can use it
               </>
             }
-            title={off ? `Turned off on ${name}` : outside !== 'on' && other?.blocked ? other.blocked : undefined}
+            title={off ? `Turned off on ${name}` : undefined}
           >
             {outside === 'asking' ? (
               <span className="dp-value">
@@ -108,26 +122,21 @@ export function ThereCard({
           {off ? (
             <p className="dp-muted">{name} turned this off. It can be turned on there.</p>
           ) : outside === 'on' ? (
-            words && (
-              <>
-                <Line label="Access" title={`${name} decides this`}>
-                  <b>{words}</b>
-                </Line>
-                <Line label="Bots" title={`${name} decides which of its bots you can use`}>
-                  <b>{bots || 'None'}</b>
-                </Line>
-              </>
-            )
+            <>
+              {words && (
+                <>
+                  <Line label="Access" title={`${name} decides this`}>
+                    <b>{words}</b>
+                  </Line>
+                  <Line label="Bots" title={`${name} decides which of its bots you can use`}>
+                    <b>{bots || 'None'}</b>
+                  </Line>
+                </>
+              )}
+              {view.legacy && <p className="dp-muted">{view.removable ? 'Remove it to stop using it.' : 'Remove it on the computer that paired it to stop using it.'}</p>}
+            </>
           ) : (
-            <p className="dp-muted">
-              {outside === 'asking'
-                ? `Someone has to say yes on ${name}.`
-                : outside === 'stopped'
-                  ? 'You stopped using it.'
-                  : outside === 'refused'
-                    ? `${name} said no.`
-                    : `${name} is asked first.`}
-            </p>
+            <p className="dp-muted">{notUsedLine(view)}</p>
           )}
         </>
       )}
