@@ -10,8 +10,8 @@ import { useDictationStore } from './dictationStore'
 import { cancelFirstDictationModel, firstDictationModel } from './firstModel'
 import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
-import { startLiveTranscription, type LiveTranscription } from './liveTranscription'
-import { warmLocalEngine } from './localEngine'
+import { listenLive, prepareToListen } from './listen'
+import type { LiveTranscription } from './liveTranscription'
 import { postProcessDictation, transcribeRecording } from './transcribe'
 
 const NOTICE_VISIBLE_MS = 4000
@@ -187,7 +187,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         release()
         return
       }
-      if (selection?.source === 'local') warmLocalEngine(selection.modelId)
+      if (selection) prepareToListen(selection)
       const { dictationIsolateVoice } = currentSpeechPreferences()
       const device = await openMicrophone({ reduceNoise: false, isolateVoice: dictationIsolateVoice })
       const releaseClaim = release
@@ -211,11 +211,8 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         setIsRecording(true)
         recordingTimerRef.current = window.setInterval(() => setRecordingDuration(Math.floor((Date.now() - recordingStartRef.current) / 1000)), 200)
       }
-      if (selection?.source === 'local') {
-        const live = await startLiveTranscription(selection.modelId, microphone.stream).catch((error: unknown) => {
-          console.warn('[dictation] Live transcription is unavailable; transcribing after the stop.', error)
-          return null
-        })
+      if (selection) {
+        const live = await listenLive(selection, microphone.stream)
         if (!captureMounted.current || ticket !== captureTicket.current) {
           live?.cancel()
           microphone.stop()
