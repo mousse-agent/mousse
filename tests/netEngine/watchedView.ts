@@ -7,6 +7,8 @@ export interface WatchedView {
   /** The whole state it was sent first (or last, when it was sent again). */
   full?: any
   changes: LiveChange[]
+  /** The last batch it was sent: a whole state sent again is newer than every change before it. */
+  last?: LiveBatch
   notices: LiveChange[]
   error?: NetError
   close(): void
@@ -17,6 +19,7 @@ export function watchView(client: Pick<EngineClient, 'view'>, subject: LiveSubje
   const view = client.view(subject, {
     after: () => undefined,
     batch: (batch: LiveBatch) => {
+      seen.last = batch
       if ('full' in batch) seen.full = batch.full
       else seen.changes.push(...batch.changes)
     },

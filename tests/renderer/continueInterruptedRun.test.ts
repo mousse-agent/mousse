@@ -6,7 +6,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CONTINUE_INTERRUPTED_TEXT } from '../../src/renderer/chat/components/agent-elements/turn-actions'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -49,6 +49,9 @@ async function settle(rounds = 10): Promise<void> {
 const notice = () => host.querySelector<HTMLElement>('.chat-run-interrupted')
 const continueButton = () => [...host.querySelectorAll<HTMLButtonElement>('.chat-run-interrupted button')].find((button) => button.textContent === 'Continue')
 const sent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls as Array<[string, { content: string; continuationOfRunId?: string }]>
+
+// Loading the whole chat takes longer than one test may, on a busy computer.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

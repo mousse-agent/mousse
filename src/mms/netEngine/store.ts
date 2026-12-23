@@ -277,6 +277,14 @@ export function directionOf(row: Pick<EnginePeerRow, 'deviceKind' | 'source' | '
 }
 
 /**
+ * Whether no pairing made by hand lets the computer of `row` in here: only the Mousse ID account does, or nothing. One
+ * its owner paired by hand just to use it, or added over SSH, is such a row too: a refusal by the account ends its level
+ * as well.
+ */
+export const notLetInByHand = (row: EnginePeerRow): boolean =>
+  !row.deviceKind && (row.source === 'account' || !!row.accountOnly || directionOf(row) === 'out')
+
+/**
  * A Send link joined from this computer (kind 2): its ticket, and what Connect approved and shares back, kept so a
  * join repeated after a restart sends the same lists. `pending` until the ticket's `PAIRED`: on a row added another
  * way (over SSH) it is a pending link beside the row, whose own columns change only on that `PAIRED` (§3.6).
@@ -682,18 +690,50 @@ export class DeviceRegistry {
    */
   private capKeptBlocks(): void {
     if (!this.hasPolicies()) return
-    const { fields } = accessPreset('work')
     const kept = this.db.database
       .prepare(
         "SELECT node FROM net_node_policy WHERE blocked=1 AND node IN (SELECT local_id FROM net_engine_pending_access WHERE invitation LIKE 'account:computer:%')"
       )
       .all()
-    for (const { node } of kept) {
-      const { maxPermissionMode, agentReach } = this.savedAccess(node as NodeId)!
-      this.db.database
-        .prepare('UPDATE net_node_policy SET max_permission_mode=?,terminal=0,editor=0,agent_reach=? WHERE node=?')
-        .run(narrowPermissionMode(maxPermissionMode, fields.maxPermissionMode), agentReach === 'all' ? fields.agentReach : agentReach, node!)
-    }
+    for (const { node } of kept) this.capLevel(node as NodeId)
+  }
+
+  /** The access saved for `node` gets no more than the default. What its owner gave less stays at that, and a block stays. */
+  private capLevel(node: NodeId): void {
+    const { fields } = accessPreset('work')
+    const { maxPermissionMode, agentReach } = this.savedAccess(node)!
+    this.db.database
+      .prepare('UPDATE net_node_policy SET max_permission_mode=?,terminal=0,editor=0,agent_reach=? WHERE node=?')
+      .run(narrowPermissionMode(maxPermissionMode, fields.maxPermissionMode), agentReach === 'all' ? fields.agentReach : agentReach, node)
+    this.db.afterCommit(() => this.policyMoved?.())
+  }
+
+  /**
+   * The Mousse ID account's request of the computer `endpoint` was refused or blocked: what its owner chose for it before
+   * is over, whether or not it was let in. The row the account made goes only once the helper has forgotten that computer,
+   * one that computer's own sign-out ended stays, and so does a pairing made by hand only to use it: the next one made by
+   * hand takes up what any of them has, which from here on is no more than the default.
+   */
+  forgetLevel(endpoint: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.forgetKeptLevel(endpoint)
+      for (const row of this.all()) {
+        if (row.endpoint !== endpoint || !notLetInByHand(row) || !this.hasAccess(row.localId)) continue
+        this.capLevel(row.localId)
+        this.update(row.localId, { hadAccess: null })
+      }
+    })
+  }
+
+  /** What is kept of a computer for the account gets no more than the default. What its owner gave less, and a block, stay. */
+  private capKeptLevel(endpoint: string): void {
+    const key = computerReservation(endpoint)
+    const kept = this.reserved(key)
+    if (!kept || !this.hasAccess(kept)) return
+    this.db.charge(1)
+    this.capLevel(kept)
+    this.db.database.prepare('UPDATE net_engine_pending_access SET had_access=NULL WHERE invitation=?').run(key)
   }
 
   /** A computer was removed: what is kept of it for the account is no level, only its owner's block. */
@@ -756,6 +796,20 @@ export class DeviceRegistry {
         this.db.afterCommit(() => this.policyMoved?.())
       }
       if (had) this.update(to, { hadAccess: had })
+    })
+  }
+
+  /**
+   * The row `localId`, which waited for the answer to an add over SSH, becomes that computer's, with the access its owner
+   * chose for it before and no block of then. One write: a row still waiting has no computer's access, as the next answer
+   * may be another one's. Answers undefined when it no longer waits.
+   */
+  addedOverSsh(localId: NodeId, change: EnginePeerChange & { endpoint: string }): EnginePeerRow | undefined {
+    return this.db.transaction(() => {
+      if (this.get(localId)?.state !== 'ssh_requested') return undefined
+      const earlier = this.earlierAccess(change.endpoint)
+      if (earlier) this.carryAccess(earlier, localId, true)
+      return this.advance(localId, ['ssh_requested'], change)
     })
   }
 
@@ -1364,7 +1418,7 @@ export class DeviceRegistry {
    *
    * `keepAccess`: nobody removed that computer. Only what linked it here by itself is over (it or this computer left the
    * Mousse ID account, its binding there changed, automatic computers were turned off), so what its owner chose for it is
-   * kept for when it is back. After a Remove it starts from the default.
+   * kept for when it is back. After a Remove, or once let in by an Allow, it starts from the default.
    */
   prune(localId: NodeId, keepAccess = false): void {
     this.db.transaction(() => {
@@ -1389,7 +1443,10 @@ export class DeviceRegistry {
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
         this.db.afterCommit(() => this.policyMoved?.())
       }
-      if (row && !phone && !keepAccess) this.forgetKeptLevel(row.endpoint)
+      // One let in by an Allow keeps none of its own, and what its owner chose there is newer than what was kept before:
+      // that is over with a refusal, and gives no more than the default after a sign-out, which itself raises nothing.
+      if (row && !keepAccess) this.forgetKeptLevel(row.endpoint)
+      else if (row && phone) this.capKeptLevel(row.endpoint)
       this.dropRows(localId)
       this.db.database
         .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
