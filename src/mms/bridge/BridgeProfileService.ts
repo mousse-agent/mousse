@@ -1008,15 +1008,16 @@ export class BridgeProfileService {
       privateStreams: {
         access: (stream) => this.threads.privateAccess(stream),
         close: (filter) => {
-          // The network layer ends what it closes on its own sessions only (a block, a disconnect). A bot stream also
-          // goes to engine pairings, which a block below Full control does not stop serving: it ends there too, as
-          // one the device may no longer read, so nothing waits on a stream that was closed under it.
+          // The network layer ends what it closes on its own sessions only (a block, a disconnect, the terminal switch
+          // going off). A device connected through the network helper keeps its connection then, so its streams end
+          // there too, as ones it may no longer read: nothing waits on a stream that was closed under it.
           const bots =
             filter?.kind === undefined || isBotStreamKind(filter.kind)
               ? this.threads.closePrivate({ ...filter, kinds: BOT_STREAM_KINDS })
               : []
-          for (const stream of bots) void this.track(this.peers.failStream(stream, 'forbidden')).catch(() => undefined)
-          return [...bots, ...this.threads.closePrivate(filter)]
+          const closed = [...bots, ...this.threads.closePrivate(filter)]
+          for (const stream of closed) void this.track(this.peers.failStream(stream, 'forbidden')).catch(() => undefined)
+          return closed
         },
         release: (granted) => {
           // Everything held for a computer: its streams, the results it waits for and the values it staged.
