@@ -290,7 +290,7 @@ describe('what a view shows of its shell', () => {
     made.dispose()
   })
 
-  it.each(['pointerdown', 'keydown', 'beforeinput', 'paste', 'drop'])('leaves the shell and its programs to another screen in use, and has them back on %s', async (used) => {
+  it.each(['click', 'wheel', 'keydown', 'beforeinput', 'paste', 'drop'])('leaves the shell and its programs to another screen in use, and has them back on %s', async (used) => {
     const made = view(), shell = shellFor('p')
     const size = (cols: number, rows: number) => act(() => { for (const cb of sizeListeners) cb({ ptyId: 'p', cols, rows }) })
     const use = () => made.wrapper.dispatchEvent(new Event(used))
@@ -302,6 +302,8 @@ describe('what a view shows of its shell', () => {
     size(45, 40)
     // Laid out again, at the size it had.
     made.fit()
+    // The start of a click: the program is told of neither half.
+    made.wrapper.dispatchEvent(new Event('pointerdown'))
     await emit('p', '\u001b[6n')
     expect(shell.resize).not.toHaveBeenCalled()
     expect(shell.write).not.toHaveBeenCalled()

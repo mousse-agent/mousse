@@ -160,14 +160,15 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   }
 
   // The shell has one size, that of the screen used last. Used again here, it gets this one's back; while another is used
-  // this one changes nothing, so the two never resize it in turn.
+  // this one changes nothing, so the two never resize it in turn. A click counts once it is over, and only takes the size
+  // back: a program told of the button before the new size and of its release after it reads the two as a drag.
   const use = (): void => {
     if (!taken) return
     taken = false
     told = undefined
     view.fit()
   }
-  for (const event of ['pointerdown', 'keydown', 'beforeinput', 'paste', 'drop']) wrapper.addEventListener(event, use, true)
+  for (const event of ['click', 'wheel', 'keydown', 'beforeinput', 'paste', 'drop']) wrapper.addEventListener(event, use, true)
 
   const view: TerminalView = {
     wrapper,
