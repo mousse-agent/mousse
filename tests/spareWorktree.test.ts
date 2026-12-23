@@ -19,19 +19,31 @@ import { crashChild } from './support/build'
 import { pressed } from './support/userRequest'
 
 /** Every move out of a spare into a worktree asks this first; it throws to make the move fail. */
-const moves = vi.hoisted(() => ({ before: undefined as ((kind: 'folder' | 'file', from: string) => void) | undefined, into: 0 }))
+const moves = vi.hoisted(() => ({ before: undefined as ((kind: 'folder' | 'file', from: string) => void | Promise<void>) | undefined, into: 0 }))
 vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof import('node:fs/promises')>()
   const inSpare = /[\\/]spare[\\/][^\\/]+[\\/]files[\\/]/
-  const watched = (kind: 'folder' | 'file', from: string, to: string): void => {
+  const watched = async (kind: 'folder' | 'file', from: string, to: string): Promise<void> => {
     if (inSpare.test(to)) moves.into++
-    if (inSpare.test(from)) moves.before?.(kind, from)
+    if (inSpare.test(from)) await moves.before?.(kind, from)
   }
   return {
     ...real,
-    rename: async (from: string, to: string) => { watched('folder', from, to); return real.rename(from, to) },
-    link: async (from: string, to: string) => { watched('file', from, to); return real.link(from, to) }
+    rename: async (from: string, to: string) => { await watched('folder', from, to); return real.rename(from, to) },
+    link: async (from: string, to: string) => { await watched('file', from, to); return real.link(from, to) }
   }
+})
+/** Runs before and after each Git command that clears a worktree before its files are checked out after all. */
+const clearing = vi.hoisted(() => ({ before: undefined as ((args: string[]) => void) | undefined, after: undefined as ((args: string[]) => void) | undefined }))
+vi.mock('../src/mms/workspace/checkoutProcess', async (original) => {
+  const real = await original<typeof import('../src/mms/workspace/checkoutProcess')>()
+  const clearUnindexedCheckoutFiles: typeof real.clearUnindexedCheckoutFiles = (worktree, admin, run) => real.clearUnindexedCheckoutFiles(worktree, admin, async (args, input) => {
+    clearing.before?.(args)
+    const output = await run(args, input)
+    clearing.after?.(args)
+    return output
+  })
+  return { ...real, clearUnindexedCheckoutFiles }
 })
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
@@ -73,7 +85,7 @@ beforeEach(async () => {
   await setSpareWorktrees(true)
 })
 afterEach(async () => {
-  spareProbe.step = undefined; moves.before = undefined
+  spareProbe.step = undefined; moves.before = undefined; clearing.before = clearing.after = undefined
   await setSpareWorktrees(false)
   Object.assign(SPARE_TIMING, timing)
   vi.restoreAllMocks()
@@ -455,6 +467,40 @@ describe('when a file cannot be moved into the worktree', () => {
     spareProbe.step = (at, folder) => { if (at === step) change(folder) }
     const made = await newThread().provision()
     expect(made.from).toBe('checkout')
+    expect(stateOf(made.cwd)).toEqual(await fresh())
+  })
+
+  it('a file edited while the worktree is cleared for the checkout stays, and the thread names it', async () => {
+    await withSpare()
+    // The files are in the worktree by then, and the index cannot follow.
+    spareProbe.step = (at, folder) => { if (at === 'claim-moving') rmSync(join(folder, 'git', 'index'), { force: true }) }
+    // One gets longer and one keeps its size.
+    const mine = { 'app/a.txt': 'a\nmine\n', 'root.txt': 'mine\n' }
+    let edited = 0
+    clearing.after = ([command]) => {
+      // Mousse has read every file as the commit's own, and has deleted none.
+      if (command === 'hash-object') for (const [path, text] of Object.entries(mine)) { expect(readFileSync(join(making(), path), 'utf8')).toBe(readFileSync(join(repo, path), 'utf8')); writeFileSync(join(making(), path), text); edited++ }
+    }
+    await expect(newThread().provision()).rejects.toThrow(/app\/a\.txt[\s\S]*root\.txt/)
+    expect(edited).toBe(2)
+    for (const [path, text] of Object.entries(mine)) expect(readFileSync(join(making(), path), 'utf8')).toBe(text)
+  })
+
+  it('the checkout waits for the files that still move', async () => {
+    write('app/slow.txt', 'slow\n'); commit('slow')
+    await withSpare()
+    let cleared: boolean | undefined
+    clearing.before = () => { cleared ??= existsSync(join(making(), 'app', 'slow.txt')) }
+    moves.before = async (kind, from) => {
+      if (kind === 'folder') throw new Error('refused')
+      // It cannot be copied either.
+      if (basename(from) === 'a.txt') { rmSync(from); throw new Error('refused') }
+      // Long enough for a checkout that does not wait.
+      if (basename(from) === 'slow.txt') for (let i = 0; i < 200 && cleared === undefined; i++) await new Promise((resolve) => { setTimeout(resolve, 10) })
+    }
+    const made = await newThread().provision()
+    expect([made.from, cleared]).toEqual(['checkout', true])
+    moves.before = undefined
     expect(stateOf(made.cwd)).toEqual(await fresh())
   })
 
