@@ -271,8 +271,8 @@ export function validateRoutedParams(
   if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
     throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
   // An agent's message that joins the running reply: a person's own joins with `steer`.
-  if (value[ROUTED_AGENT_JOIN_KEY] !== undefined && (value[ROUTED_AGENT_KEY] === undefined || value[ROUTED_AGENT_JOIN_KEY] !== true))
-    throw new NetError('bad_request', `${ROUTED_AGENT_JOIN_KEY} is true or left out, and comes only with ${ROUTED_AGENT_KEY}.`)
+  if (value[ROUTED_AGENT_JOIN_KEY] !== undefined && (value[ROUTED_AGENT_KEY] === undefined || typeof value[ROUTED_AGENT_JOIN_KEY] !== 'boolean'))
+    throw new NetError('bad_request', `${ROUTED_AGENT_JOIN_KEY} is true, false or left out, and comes only with ${ROUTED_AGENT_KEY}.`)
   // A person's Steer and a voice chat's message come from a window: an agent's message never carries them.
   if ((method === 'orchestrator.send' || method === 'queue.enqueue' || method === 'orchestrator.steer') && value[ROUTED_AGENT_KEY] !== undefined) {
     const personal = ROUTED_SEND_PERSON_KEYS.find((key) => value[key] !== undefined)

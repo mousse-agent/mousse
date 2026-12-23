@@ -226,7 +226,7 @@ export interface RemoteThreadsHost {
   gitDiff?(target: RemoteTarget, path: string, staged: boolean): Promise<string>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
   /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
-  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean; joinRunning?: true }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
+  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean; joinRunning?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
   steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
   interrupt(target: RemoteTarget, runId: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain>
   /**
@@ -617,13 +617,12 @@ export interface AppToolHost extends DelegationToolsHost {
   /**
    * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, run under
    * the caller's permission mode when that is stricter than the thread's. With `joinRunning` it goes into the reply that
-   * runs there at its next safe point; without it, or when it may not (`AgentSendResult.notJoined`), it waits in the
-   * queue for its own turn. A retry with the same
-   * `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
+   * runs there at its next safe point, or goes first in the queue when it may not (`AgentSendResult.notJoined`); `false`:
+   * first in the queue; left out, at its back. A retry with the same `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
    * thread continues at most once and never after a Stop (`RunEngine.continuationRefusal`).
    */
   /** `predecessor`: a restart the owner tapped, admitted only while that run is still the thread's latest. */
-  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; joinRunning?: true; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
+  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; joinRunning?: boolean; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
   /**
    * Counts a note that asks for attention as one message of `actor`'s chain (issue #1442). Past the chain's budget the
    * note is kept for the person's Continue or Stop and `AgentMessageHeld` is thrown.

@@ -9,13 +9,39 @@ import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue
 
 type AgentItem = QueuedMessage & { origin: AgentOrigin }
 
-/** Whether another thread's agent queued it: it waits above the person's own messages as a small row. */
+/** Whether another thread's agent queued it: it waits as a small row, not as a bubble of the person's. */
 export const isAgentItem = (item: QueuedMessage): item is AgentItem => item.origin?.kind === 'agent'
 
 /** The whole queue's order for a new `order` of the person's messages: the agents' ones keep their places. */
 export function queueOrderWith(all: readonly QueuedMessage[], order: readonly string[]): string[] {
   let next = 0
   return all.flatMap((item) => (isAgentItem(item) ? item.id : isOptimisticQueueItem(item) ? [] : order[next++] ?? []))
+}
+
+/** The queue as it runs: the person's messages, each with the agents' ones right before it, and those behind them all. */
+export interface QueueByPerson {
+  /** Ahead of every message of the person's. */
+  first: AgentItem[]
+  /** Between two of the person's messages, by the id of the one that follows. */
+  before: Map<string, AgentItem[]>
+  /** Behind the person's last message. */
+  last: AgentItem[]
+}
+
+/** Where the agents' messages of `items` (in the queue's order) stand among the person's. */
+export function queueByPerson(items: readonly QueuedMessage[]): QueueByPerson {
+  const before = new Map<string, AgentItem[]>()
+  let first: AgentItem[] | undefined
+  let waiting: AgentItem[] = []
+  for (const item of items) {
+    if (isAgentItem(item)) waiting.push(item)
+    else {
+      if (!first) first = waiting
+      else if (waiting.length) before.set(item.id, waiting)
+      waiting = []
+    }
+  }
+  return first ? { first, before, last: waiting } : { first: waiting, before, last: [] }
 }
 
 /** The message as its row in the conversation: the same one it has once it is sent. */
@@ -28,9 +54,9 @@ const Message = memo(function Message({ item }: { item: AgentItem }) {
 })
 
 /**
- * What other agents sent and still waits, above the person's queued messages and apart from them: each the small row it
- * will be once it is sent, with Send now and Remove at its end, and several behind one row that opens on them. However
- * many there are, they take one line and push none of the person's messages out of view.
+ * What other agents sent and still waits, at its place in the queue: each the small row it will be once it is sent, with
+ * Send now and Remove at its end, and several in a row behind one that opens on them. They go first, ahead of the
+ * person's messages, unless the agent asked to wait its turn or the person moved them.
  */
 export function QueuedAgentMessages({ items, queue, sendLabel, state }: {
   items: readonly AgentItem[]

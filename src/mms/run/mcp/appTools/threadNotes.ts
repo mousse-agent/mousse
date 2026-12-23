@@ -40,15 +40,16 @@ const NOT_JOINED: Readonly<Record<string, string>> = {
   run_input_closed: 'the reply there has just ended',
   run_stopping: 'the reply there is being stopped',
   compacting: 'the thread is compacting its context',
-  runs_in_another_process: 'the reply there runs in another process',
   started_by_webhook: 'a webhook started your work, which stays in turns of its own',
   bot_reach_required: 'the running reply answers as a bot this thread may not message',
   computer_outdated: 'that computer has an older version of Mousse, which queues messages'
 }
 
-/** What the sender of queued work is told: why it waits, or undefined when it asked to queue (`queue: true`). */
+/** What the sender of queued work is told: where and why it waits, or undefined when it asked to queue (`queue: true`). */
 export function notJoinedNote(reason: string | undefined): string | undefined {
-  return reason && `Your message waits in the thread's queue and runs as a turn of its own${NOT_JOINED[reason] ? `: ${NOT_JOINED[reason]}` : ''}.`
+  // A computer from before `agentJoin` puts it at the back of its queue.
+  const place = reason === 'computer_outdated' ? 'in' : 'first in'
+  return reason && `Your message waits ${place} the thread's queue and runs as a turn of its own${NOT_JOINED[reason] ? `: ${NOT_JOINED[reason]}` : ''}.`
 }
 
 /** How long a note's sender waits to see the note reach a running turn, or start a notice turn, before it is told where the note waits. */

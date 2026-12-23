@@ -270,7 +270,7 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 **Work**
 - Work is a new assignment.
 - Sent to your own child, it writes the assignment, the run and the result subscription in one transaction. Today that send is refused (`thread.ts:1561`).
-- It joins the reply the thread is writing, at its next safe point; `queue: true` waits for a turn of its own. When it may not join, it queues and `notJoined` says why. A follow-up on your own child stays a task of its own and queues behind running work.
+- It joins the reply the thread is writing, at its next safe point; `queue: true` waits for a turn of its own, at the back of the queue. When it may not join, it goes to the front of the queue, ahead of what people queued and behind earlier agent messages, and `notJoined` says why. A follow-up on your own child stays a task of its own and queues behind running work, also at the front.
 - It runs no wider than the stricter of the sender's mode and the target's mode.
 
 **Note**

@@ -8,7 +8,7 @@ import { useAfterTurnsLayout } from '../chat/components/agent-elements/after-tur
 import { shortTokens } from '../lib/promptCache'
 import { mousseToUIMessages } from '../chat/adapters/mousseToUI'
 import { UserMessage } from '../chat/components/agent-elements/user-message'
-import { isAgentItem, QueuedAgentMessages, queueOrderWith } from './QueuedAgentMessages'
+import { isAgentItem, QueuedAgentMessages, queueByPerson, queueOrderWith } from './QueuedAgentMessages'
 import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 import { canEditQueued, queuedContentWithText, queuedWords, splitQueuedContent, unansweredSendOf } from '../lib/queuedContent'
 import { formatBinding } from '../../shared/commands'
@@ -195,7 +195,7 @@ function QueuedEditor({ draft, width, saving, canBeEmpty, changed, label, onDraf
  * While a compaction holds the queue, "Queued" has a small spinner, and Send now on the first message skips
  * the compaction: it stops (nothing is cut) and that message goes with the full history.
  *
- * What other agents sent waits apart, above these (`QueuedAgentMessages`).
+ * What other agents sent is a small row at its place among these (`QueuedAgentMessages`): ahead of them all, as a rule.
  */
 export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   const { busyIds, hold } = queue
@@ -329,7 +329,9 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   }, [editing?.itemId, threadId, shownCount])
 
   if (queue.items.length === 0) return null
-  const fromAgents = queue.items.filter(isAgentItem)
+  const byId = new Map(queue.items.map((item) => [item.id, item]))
+  // While a drag moves the person's messages, the agents' ones keep the places they will have once it is dropped.
+  const agents = queueByPerson(dragOrder ? queueOrderWith(queue.items, dragOrder).flatMap((id) => byId.get(id) ?? []) : queue.items)
   const firstHeldId = queue.items.find((item) => !isOptimisticQueueItem(item) && item.state === 'pending')?.id
   // No reply runs, yet the queue waits: the last turn is still finishing, the next one is being set up, or other work
   // holds the thread. "Queued" alone would look stuck.
@@ -400,6 +402,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   const folded = folds && !showAll
   const pinnedHeight = measure && !showAll && (folds || !dragId) ? measure.height : null
   const lastShown = folded ? fitCount - 1 : shown.length - 1
+  const agentSendLabel = (item: QueuedMessage): string =>
+    hold !== null && item.id === firstHeldId ? skipCompactionLabel(hold.historyTokens) : item.intent === 'steer' ? 'Sent into the running reply' : 'Send now'
   const onListFocus = (event: FocusEvent<HTMLDivElement>) => {
     if (folded && focusedIndex(event.currentTarget) >= fitCount) setShowAll(true)
   }
@@ -413,10 +417,10 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
       onDrop={(event) => { if (!dragId) return; event.preventDefault(); dropDrag() }}
     >
       <QueuedAgentMessages
-        items={fromAgents}
+        items={agents.first}
         queue={queue}
-        sendLabel={(item) => hold !== null && item.id === firstHeldId ? skipCompactionLabel(hold.historyTokens) : item.intent === 'steer' ? 'Sent into the running reply' : 'Send now'}
-        state={shown.length > 0 ? null : <span className="queued-message-state">{fromAgents[0]?.heldAfterStop ? 'Held after Stop' : wait ? QUEUE_WAIT_LABELS[wait].label : 'Queued'}</span>}
+        sendLabel={agentSendLabel}
+        state={shown.length > 0 ? null : <span className="queued-message-state">{agents.first[0]?.heldAfterStop ? 'Held after Stop' : wait ? QUEUE_WAIT_LABELS[wait].label : 'Queued'}</span>}
       />
       <div className={pinnedHeight !== null ? 'queued-messages-fold is-pinned' : 'queued-messages-fold'} style={pinnedHeight !== null ? { height: pinnedHeight } : undefined}>
       <div ref={listRefCallback} id={listId} className="queued-messages-list" role="list" aria-label="Queued messages" onFocus={onListFocus}>
@@ -457,6 +461,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             aria-label={edit ? undefined : unanswered ? `Queued message. No answer from ${unanswered.computer} yet.` : optimistic ? 'Sending queued message' : `Queued message. ${steerKey} sends it now.`}
             onKeyDown={(event) => {
               if (edit || busy || fixed || !isSteerKey(event, platform)) return
+              // The chord on an agent's row in here is not for the person's message below it.
+              if ((event.target as HTMLElement).closest('.queued-agent-message')) return
               event.preventDefault()
               event.stopPropagation()
               // The chord pressed again a moment after a steer lands on the next message (focus moved there): it sends
@@ -475,6 +481,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             onDragOver={(event) => onDragOverItem(event, item.id)}
             onDragEnd={endDrag}
           >
+            <QueuedAgentMessages items={agents.before.get(item.id) ?? []} queue={queue} sendLabel={agentSendLabel} />
             {edit ? (
               <QueuedEditor
                 draft={edit.draft}
@@ -564,6 +571,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
           {showAll ? <ChevronUp size={12} strokeWidth={2} aria-hidden="true" /> : <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />}
         </button>
       )}
+      <QueuedAgentMessages items={agents.last} queue={queue} sendLabel={agentSendLabel} />
     </div>
   )
 }

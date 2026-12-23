@@ -222,7 +222,7 @@ export class RemoteAgentCalls {
             // The agent that started the thread sends its tasks: the guidance before a subagent's task stays out of the chat.
             ...(launchedBySender ? { fromLauncher: true } : {}),
             ...(method === 'queue.enqueue' || params.forceQueue === true ? { forceQueue: true } : {}),
-            ...(params[ROUTED_AGENT_JOIN_KEY] === true ? { joinRunning: true } : {}),
+            ...(typeof params[ROUTED_AGENT_JOIN_KEY] === 'boolean' ? { joinRunning: params[ROUTED_AGENT_JOIN_KEY] } : {}),
             ...(params.refuseWhilePaused === true ? { refuseWhilePaused: true } : {}),
             // The running time the run may use here: this computer counts it and stops the run (`RunTimeLimits`).
             ...(deadline !== undefined ? { runningMinutes: deadline as number } : {})

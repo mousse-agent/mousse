@@ -280,6 +280,8 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       return
     }
     expect(host.sendToThread).toHaveBeenCalledTimes(1)
+    // Where it has to wait it goes first in the queue, and at the back only when the bot asks to queue.
+    expect(vi.mocked(host.sendToThread!).mock.calls[0]![2].joinRunning).toBe(input.args?.queue ? undefined : false)
     if (!input.steer) expect(host.steerRun).not.toHaveBeenCalled()
     expect(body.delivery).toBe('started')
     expect(body.notJoined).toBe(conflict)

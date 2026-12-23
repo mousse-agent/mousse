@@ -568,18 +568,19 @@ export class RemoteLaunchedThreads {
    * `thread_send`: a marked `orchestrator.send` there, keyed by the caller's request key, so a retry reaches the first
    * send and never makes a second run. A send that computer may or may not have taken is `uncertain`. With the sender's
    * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
-   * With `joinRunning` it joins the reply running there when that computer lets it (`joinedRunId`); one from before that
-   * is sent the message as always, which waits in its queue (`notJoined`).
+   * With `joinRunning` it joins the reply running there when that computer lets it (`joinedRunId`), else it goes first in
+   * the queue there (`false`: always); one from before that is sent the message as always, which waits at the back of its
+   * queue (`notJoined`).
    */
-  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string; joinRunning?: true }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
+  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string; joinRunning?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
     const self = this.deps.port()?.self?.()
     // A later message from here is new work: a Stop still on its way there from before must not end it.
     if (target.record?.stop?.state === 'pending') this.deps.records.settleStop(target.record.creationKey, target.record.stop.key, 'expired', 'A later message from this computer superseded it.')
     let result: unknown
-    let joins = false
+    let knowsJoin = false
     try {
       // The key goes only to a computer known to take it: an unknown key would refuse the message there.
-      joins = options.joinRunning === true && ((await this.versions(target.node))?.['orchestrator.send'] ?? 0) >= ROUTED_AGENT_JOIN_SINCE
+      knowsJoin = options.joinRunning !== undefined && ((await this.versions(target.node))?.['orchestrator.send'] ?? 0) >= ROUTED_AGENT_JOIN_SINCE
       result = await this.call(target, 'orchestrator.send', {
         threadId: target.remoteThreadId,
         content: outgoingMessageText(input.content, { node: target.node, ...(self ? { self } : {}) }),
@@ -587,7 +588,7 @@ export class RemoteLaunchedThreads {
         // A personal bot's message: that computer shows its name and face.
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
         ...(options.chain ? { [ROUTED_AGENT_CHAIN_KEY]: options.chain } : {}),
-        ...(joins ? { [ROUTED_AGENT_JOIN_KEY]: true } : {}),
+        ...(knowsJoin ? { [ROUTED_AGENT_JOIN_KEY]: options.joinRunning } : {}),
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.clientRequestId, what: 'the message' })
     } catch (error) {
@@ -598,7 +599,7 @@ export class RemoteLaunchedThreads {
     const sent = isRecord(result) ? result : {}
     if (sent.status === 'held' && typeof sent.holdId === 'string')
       return { status: 'held', holdId: sent.holdId, replayed: sent.replayed === true, ...(sent.joined === true ? { joined: true as const } : {}), note: typeof sent.note === 'string' ? sent.note : '' }
-    const notJoined = typeof sent.notJoined === 'string' ? sent.notJoined : options.joinRunning && !joins ? 'computer_outdated' : undefined
+    const notJoined = typeof sent.notJoined === 'string' ? sent.notJoined : options.joinRunning && !knowsJoin ? 'computer_outdated' : undefined
     return {
       status: 'sent',
       ...(typeof sent.runId === 'string' ? { runId: sent.runId } : {}),

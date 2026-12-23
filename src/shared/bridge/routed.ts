@@ -272,7 +272,8 @@ export const ROUTED_AGENT_BOT_SINCE = 9
 /**
  * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon: the message joins the reply
  * running there at its next safe point when that computer lets it (its own checks decide, as for an agent of its own),
- * and waits in the queue otherwise. Without it, and on a computer from before it, the message waits as it always did.
+ * and goes first in the thread's queue otherwise. `false`: first in the queue, never into the reply. Without it, and on a
+ * computer from before it, the message waits at the back as it always did.
  */
 export const ROUTED_AGENT_JOIN_KEY = 'agentJoin'
 /** The version of `orchestrator.send` that added `agentJoin`. */
@@ -615,7 +616,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // keys only: never with `agent` (`ROUTED_SEND_PERSON_KEYS`).
     // Version 14: `sentFiles`, files sent raw with the message, each a value of its send (`ROUTED_SENT_FILES_KEY`).
     // Version 15: `agent` says whether a webhook request started the sender's work (`RoutedAgentMark.webhookRooted`).
-    // Version 16: `agentJoin`, an agent's message that joins the reply running there (`ROUTED_AGENT_JOIN_KEY`).
+    // Version 16: `agentJoin`, an agent's message that joins the reply running there or goes first in the queue there (`ROUTED_AGENT_JOIN_KEY`).
     { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_AGENT_JOIN_SINCE, since: { [ROUTED_AGENT_JOIN_KEY]: ROUTED_AGENT_JOIN_SINCE, [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['orchestrator.send'], [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['orchestrator.send'], [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).

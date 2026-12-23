@@ -53,12 +53,21 @@ class TalkingAdapter implements ProviderAdapter {
   readonly held = new Set<string>()
   /** Turns that never read what they are offered. */
   readonly deaf = new Set<string>()
+  /** Turns that take one offer and read it only at `readNow`, as a provider between two steps does. */
+  readonly slow = new Set<string>()
+  readonly unread: Array<() => void> = []
   readonly limited = new Set<string>()
   readonly sinks = new Map<string, TurnSink>()
   private readonly releases = new Map<string, () => void>()
 
   configured(): boolean {
     return true
+  }
+
+  /** The slow turn reads what it was offered, and from now on everything at once. */
+  readNow(prompt: string): void {
+    this.slow.delete(prompt)
+    for (const read of this.unread.splice(0)) read()
   }
 
   release(prompt: string): void {
@@ -76,9 +85,13 @@ class TalkingAdapter implements ProviderAdapter {
     const unregister = ctl.delivery.register({
       offer: (batch) => {
         if (this.deaf.has(input.prompt)) return ctl.delivery.rejected(batch.token, { until: 'turn_end' })
-        this.read.push({ runId: input.runId, text: batch.text })
-        heard.push(batch.text)
-        ctl.delivery.consumed(batch.token)
+        const read = (): void => {
+          this.read.push({ runId: input.runId, text: batch.text })
+          heard.push(batch.text)
+          ctl.delivery.consumed(batch.token)
+        }
+        if (this.slow.has(input.prompt)) this.unread.push(read)
+        else read()
       }
     })
     const mcp = host.bridge?.mcp
@@ -516,5 +529,147 @@ describe('work an agent sends a thread that is writing a reply', () => {
     w.adapter.release('first')
     await waitFor(() => w.notices().length === 1, 'the notice')
     expect(w.notices()[0]).toContain('answer with 1 more')
+  })
+
+  describe('it goes before what a person queued or steered', () => {
+    /** The person's messages in the worker, each queued behind the reply that runs. */
+    const queued = async (w: World, ...contents: string[]) => {
+      for (const content of contents) await w.d.orch.send(content, false, { threadId: w.worker, clientRequestId: content, forceQueue: true, awaitMode: 'ack' })
+    }
+    /** The person's Steers of the running reply. */
+    const steered = async (w: World, ...contents: string[]) => {
+      for (const content of contents) await w.d.orch.send(content, false, { threadId: w.worker, clientRequestId: content, steer: true, awaitMode: 'ack' })
+    }
+    const NAMES = /\b(?:agent|person) (?:one|two|three|last|queued)\b/
+    const named = (texts: string[]): string[] => texts.map((text) => NAMES.exec(text)?.[0] ?? text)
+    /** What waits as the app and the phone show it, and as `queue_list` answers an agent: always the same order. */
+    const shown = async (w: World): Promise<string[]> => {
+      const list = named(w.d.orch.listQueue(w.worker).filter((item) => item.state !== 'claimed').map((item) => item.content))
+      let answer: Json | undefined
+      await w.bossTurn(async (tool) => { answer = await tool('queue_list', { threadId: w.worker }) })
+      await waitFor(() => answer !== undefined, 'the answer of queue_list')
+      expect(named((answer!.items as Array<{ content: string }>).map((item) => item.content))).toEqual(list)
+      return list
+    }
+    /** An open question keeps every message out of the reply until `answer`. */
+    const asking = (w: World) => {
+      void w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], w.worker).catch(() => undefined)
+      gates.push(() => w.d.questions.dismissAllForThread(w.worker))
+      return { answer: () => w.d.questions.submitAnswers(w.d.questions.listPendingForThread(w.worker)[0]!.requestId, { q: 'a' }, { kind: 'user' }) }
+    }
+    /** The reply ends, and every message runs as a turn of its own, once. */
+    const ranInOrder = async (w: World, expected: string[]) => {
+      w.adapter.release('first')
+      await waitFor(() => w.workerPrompts().length === expected.length + 1, 'every message\'s turn')
+      await w.idle()
+      await settle()
+      expect(named(w.workerPrompts())).toEqual(['first', ...expected])
+    }
+
+    it('those that cannot join run first, in the order they were sent; queue: true and the person\'s keep their places', async () => {
+      const w = await world()
+      await w.working()
+      await queued(w, 'person one')
+      const question = asking(w)
+      expect(await w.send({ content: 'agent last', queue: true })).toMatchObject({ delivery: 'queued' })
+      await queued(w, 'person two')
+      expect(await w.send({ content: 'agent one' })).toMatchObject({ delivery: 'queued', notJoined: 'questions_pending', note: expect.stringContaining('first in the thread\'s queue') })
+      expect(await w.send({ content: 'agent two' })).toMatchObject({ delivery: 'queued', notJoined: 'questions_pending' })
+      await queued(w, 'person three')
+      const order = ['agent one', 'agent two', 'person one', 'agent last', 'person two', 'person three']
+      expect(await shown(w)).toEqual(order)
+      expect(w.adapter.read).toEqual([])
+      question.answer()
+      await ranInOrder(w, order)
+    })
+
+    it('a place the person gave by hand holds, for theirs and for an agent\'s', async () => {
+      const w = await world()
+      await w.working()
+      await queued(w, 'person one', 'person two')
+      const question = asking(w)
+      await w.send({ content: 'agent one' })
+      const ids = new Map(w.d.orch.listQueue(w.worker).map((item) => [named([item.content])[0]!, item.id]))
+      const move = (...names: string[]) => w.d.orch.reorderQueue(w.worker, names.map((name) => ids.get(name)!))
+      move('person one', 'person two', 'agent one')
+      move('person two', 'person one', 'agent one')
+      await w.send({ content: 'agent two' })
+      const order = ['agent two', 'person two', 'person one', 'agent one']
+      expect(await shown(w)).toEqual(order)
+      question.answer()
+      await ranInOrder(w, order)
+    })
+
+    it('one that joins goes in ahead of the steers that wait for the same reply', async () => {
+      const w = await world()
+      w.adapter.slow.add('first')
+      await w.working()
+      await queued(w, 'person queued')
+      // The provider has the first Steer; the others wait until it has read that one.
+      await steered(w, 'person one')
+      await waitFor(() => w.adapter.unread.length === 1, 'the first Steer with the provider')
+      await steered(w, 'person two')
+      for (const content of ['agent one', 'agent two']) expect(await w.send({ content })).toMatchObject({ delivery: 'presented' })
+      await steered(w, 'person three')
+      const order = ['person one', 'agent one', 'agent two', 'person two', 'person three']
+      expect((await shown(w)).filter((name) => name !== 'person queued')).toEqual(order.slice(1))
+      expect(named(w.d.orch.listQueue(w.worker).map((item) => item.content)).filter((name) => name !== 'person queued')).toEqual(order)
+      expect(w.adapter.read).toEqual([])
+      w.adapter.readNow('first')
+      const read = (): string[] => w.adapter.read.map((entry) => entry.text).join('\n').match(new RegExp(NAMES, 'g')) ?? []
+      await waitFor(() => read().length === order.length, 'every message in the reply')
+      expect(read()).toEqual(order)
+      await ranInOrder(w, ['person queued'])
+    })
+
+    it('a reply that ends without reading them hands them back in that order, before the queue', async () => {
+      const w = await world()
+      w.adapter.deaf.add('first')
+      await w.working()
+      await queued(w, 'person queued')
+      await steered(w, 'person one')
+      expect(await w.send({ content: 'agent one' })).toMatchObject({ delivery: 'presented' })
+      await ranInOrder(w, ['agent one', 'person one', 'person queued'])
+    })
+
+    it('a thread whose reply is over runs it before what waits there', async () => {
+      const w = await world()
+      await w.working()
+      await queued(w, 'person one', 'person two')
+      // A Stop ends the reply and holds the queue: the thread is idle with messages that wait.
+      w.d.orch.abortActiveTurn(w.worker)
+      await waitFor(() => !w.d.orch.isActiveTurnRunning(w.worker), 'the stopped reply')
+      await settle()
+      expect(named(w.workerPrompts())).toEqual(['first'])
+      expect(await w.send({ content: 'agent one' })).toMatchObject({ queued: false, delivery: 'started' })
+      await w.idle()
+      expect(named(w.workerPrompts())).toEqual(['first', 'agent one', 'person one', 'person two'])
+    })
+
+    it('behind a usage pause it waits first, and the pause stays', async () => {
+      const w = await world()
+      w.adapter.limited.add('first')
+      const first = await w.d.orch.send('first', false, { threadId: w.worker, clientRequestId: 'first' })
+      await w.d.orch.send('person one', false, { threadId: w.worker, clientRequestId: 'person one', forceQueue: true, queueBehindPause: true, awaitMode: 'ack' } as never)
+      expect(await w.send({ content: 'agent one' })).toMatchObject({ delivery: 'queued', notJoined: 'run_paused' })
+      expect(await shown(w)).toEqual(['agent one', 'person one'])
+      await settle()
+      expect(w.d.engine.getRun(first.runId!)!.status).toBe('paused')
+      expect(w.workerPrompts()).toEqual(['first'])
+    })
+
+    it('the order outlives a crash', async () => {
+      const w = await world()
+      await w.working()
+      await queued(w, 'person one')
+      asking(w)
+      await w.send({ content: 'agent one' })
+      await w.send({ content: 'agent two' })
+      await w.crash()
+      const next = await w.restart()
+      const prompts = () => named(next.adapter.turns.filter((turn) => turn.threadId === w.worker).map((turn) => turn.prompt)).filter((name) => /^(agent|person) /.test(name))
+      await waitFor(() => prompts().length === 3, 'every message after the restart')
+      expect(prompts()).toEqual(['agent one', 'agent two', 'person one'])
+    })
   })
 })

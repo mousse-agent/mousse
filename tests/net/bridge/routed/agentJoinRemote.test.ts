@@ -123,7 +123,7 @@ async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode
   // The person at that computer starts the reply there, in the thread's mode.
   t.owner.orchestrator.setThreadPermissionMode(far, reply)
   const sent = await t.owner.orchestrator.send(`held ${seq}`, false, { threadId: far, clientRequestId: `join-reply-${seq}`, awaitMode: 'ack' })
-  await waitFor(() => owner.prompts.length === 1 && Boolean(t.owner.runEngine.bindingForRun(sent.runId!)), 'the reply there')
+  await waitFor(() => owner.prompts.some((turn) => turn.runId === sent.runId) && Boolean(t.owner.runEngine.bindingForRun(sent.runId!)), 'the reply there')
   const calls = vi.spyOn(portOf(), 'call')
   return {
     thread, far, tool, reply: sent.runId!,
@@ -132,6 +132,11 @@ async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode
     sends: () => calls.mock.calls.filter(([, method]) => method === 'orchestrator.send').map((call) => call[2] as Loose),
     notices: () => delivered.filter((entry) => entry.threadId === thread.id)
   }
+}
+
+/** What still waits there goes, so nothing of this test runs in the next one's turns. */
+const emptyQueue = (threadId: string): void => {
+  for (const item of t.owner.orchestrator.listQueue(threadId)) t.owner.orchestrator.removeQueuedItem(threadId, item.id)
 }
 
 /** The message ran there as the next turn, in `mode`, and never went into the reply. */
@@ -216,5 +221,28 @@ describe('work an agent sends a thread that is writing a reply on another comput
     expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'questions_pending' })
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(owner.read).toEqual([])
+    emptyQueue(w.far)
+  }, 60_000)
+
+  it.each<[string, boolean, string[]]>([
+    ['goes before what the person there queued, and queue: true waits at the back', false, ['agent one', 'agent two', 'person one', 'agent last', 'person two']],
+    ['on a computer from before this waits at the back, as always', true, ['person one', 'agent last', 'person two', 'agent one', 'agent two']]
+  ])('one that cannot join %s', async (_what, older, order) => {
+    const w = await working()
+    if (older) {
+      const client = t.client()
+      const versions = client.versions.bind(client)
+      vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({ ...(await versions(node, session)), 'orchestrator.send': ROUTED_AGENT_JOIN_SINCE - 1 }))
+    }
+    vi.spyOn(t.owner.orchestrator as unknown as Loose, 'awaitsAnswer').mockImplementation(((id: string) => id === w.far) as never)
+    const person = (content: string) => t.owner.orchestrator.send(content, false, { threadId: w.far, clientRequestId: `${content} ${seq}`, forceQueue: true, awaitMode: 'ack' })
+    await person('person one')
+    await w.send({ content: 'agent last', queue: true })
+    await person('person two')
+    const sent = await w.send({ content: 'agent one' })
+    expect(sent.note.includes('first in the thread\'s queue')).toBe(!older)
+    await w.send({ content: 'agent two' })
+    expect(t.owner.orchestrator.listQueue(w.far).map((item) => /(agent|person) (one|two|last)/.exec(item.content)![0])).toEqual(order)
+    emptyQueue(w.far)
   }, 60_000)
 })
