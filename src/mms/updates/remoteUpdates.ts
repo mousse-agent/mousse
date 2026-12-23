@@ -156,7 +156,8 @@ export class RemoteUpdates {
       if (job.phase !== 'waiting') this.set(job, { phase: 'waiting' })
       return { go: false, wait: true, job: this.view(job) }
     }
-    this.set(job, { phase: 'installing' })
+    // Counted anew: an install ends with this service, so one still here after that long never happened.
+    this.set(job, { phase: 'installing', expiresAt: this.now() + this.limits.returnMs })
     return { go: true }
   }
 
@@ -275,8 +276,8 @@ export class RemoteUpdates {
   /** The request, after its time ran out if it did. */
   private live(): Job | null {
     const job = this.job
-    if (job && !isFinishedPhase(job.phase) && job.phase !== 'installing' && this.now() > job.expiresAt)
-      this.finish(job, 'failed', 'expired')
+    if (job && !isFinishedPhase(job.phase) && this.now() > job.expiresAt)
+      this.finish(job, 'failed', job.phase === 'installing' ? 'install_failed' : 'expired')
     return this.job
   }
 
