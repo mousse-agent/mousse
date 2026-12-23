@@ -15,6 +15,7 @@ import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
 import { cueClipReady, playCue, warmCues } from './cueClips'
 import { ProcessingCues, type CuePlayback } from './processingCues'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
+import { heardNote } from './unheard'
 import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
 import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 import { VoiceTurn } from './voiceTurn'
@@ -40,6 +41,8 @@ export interface VoiceSessionOptions {
 }
 
 const END_LATE_REPLY_GRACE_MS = 400
+/** Words wait at most this long for the note of what was not heard: a computer that does not answer never holds them. */
+const NOTE_HEARD_WAIT_MS = 1_500
 
 /** Said aloud, once each time, when an answer cannot come by itself. */
 const CARD_NOTICE = "There's a question waiting on your screen."
@@ -54,8 +57,8 @@ interface Reply {
   rows: Map<string, string>
   suppressed: boolean
   speaker?: StreamingSpeaker
-  /** Speech stretches started this turn: a tool call ends one, and the text after it starts the next. */
-  stretches: number
+  /** The speech stretches started this turn: a tool call ends one, and the text after it starts the next. */
+  stretches: StreamingSpeaker[]
   /** Last non-empty prose row text spoken this turn, for deduplicating end-of-turn attachments. */
   lastProse: string
   /** Row ID and highlight key currently attached to `speaker` (independent of `rows`, which may store empty strings). */
@@ -115,6 +118,12 @@ export class VoiceSession {
   private input: VoiceInput | undefined
   private reply: Reply | undefined
   private readonly draining = new Set<StreamingSpeaker>()
+  /** The replies given to the voice whose hearing is not settled: heard to the end, or the agent told (`settleHeard`). */
+  private spoken: Reply[] = []
+  /** The agent is told that the reply it writes now is not read aloud, whatever it still adds. */
+  private toldRest = false
+  /** The notes of what was not heard, on their way to the conversation's computer. */
+  private noting: Promise<void> = Promise.resolve()
   private audible: StreamingSpeaker | undefined
   private readonly paused = new WeakSet<StreamingSpeaker>()
   /** Where the conversation stands. Every change goes through its table (`VOICE_TURN_TABLE`). */
@@ -345,6 +354,7 @@ export class VoiceSession {
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
     for (const speaker of this.draining) speaker.abort()
     this.draining.clear()
+    this.noteUnheard()
     this.reply = undefined
     this.audible = undefined
     this.microphone?.stop()
@@ -449,6 +459,46 @@ export class VoiceSession {
     if (this.reply) this.reply.suppressed = true
     this.turn.apply({ type: 'stop' })
     this.silence()
+    this.noteUnheard()
+  }
+
+  /**
+   * Tells the agent what was not heard of the replies that stopped now, once for each. `next`: words are about to be
+   * sent. Whatever the reply still writes before the agent reads them is not read aloud either, even if nothing of it
+   * is known here.
+   */
+  private noteUnheard(next = false): void {
+    const replies = this.spoken
+    this.spoken = []
+    const writing = this.reply !== undefined && replies.includes(this.reply)
+    const rest = !this.toldRest && (writing || (next && this.target.status().awaiting))
+    if (rest) this.toldRest = true
+    this.tellHeard(replies, rest)
+  }
+
+  /** A reply that is over by itself: nothing to tell when it was heard to its end. */
+  private settleHeard(): void {
+    const over = (reply: Reply): boolean => reply !== this.reply && !reply.stretches.some((speaker) => this.draining.has(speaker))
+    const ended = this.spoken.filter(over)
+    if (!ended.length) return
+    this.spoken = this.spoken.filter((reply) => !over(reply))
+    this.tellHeard(ended)
+  }
+
+  private tellHeard(replies: readonly Reply[], more = false): void {
+    const parts = heardNote(replies.map((reply) => reply.stretches.flatMap((speaker) => speaker.heard())), more)
+    if (!parts.length) return
+    // A note that does not arrive costs only itself: the words go without it.
+    const told = this.target.noteHeard(parts).catch((error: unknown) => {
+      console.warn('[voice chat] what was heard of the reply could not be told', error)
+    })
+    this.noting = Promise.all([this.noting, told]).then(() => undefined)
+  }
+
+  private async noted(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([this.noting, new Promise<void>((resolve) => { timer = setTimeout(resolve, NOTE_HEARD_WAIT_MS) })])
+    clearTimeout(timer)
   }
 
   /** Ends every reply's sound. */
@@ -699,6 +749,7 @@ export class VoiceSession {
         if (this.reply) this.reply.suppressed = true
         this.turn.apply({ type: 'stop', id })
         this.silence()
+        this.noteUnheard()
         return
       }
       // A new message: the reply it was said over is over, and cues may speak again while it waits.
@@ -706,7 +757,10 @@ export class VoiceSession {
       this.turn.apply({ type: 'words', id })
       this.cuesSilenced = false
       this.silence()
+      this.noteUnheard(true)
       try {
+        await this.noted()
+        this.toldRest = false
         await this.target.send(words, { spoken: true, requestId: id })
         this.turn.apply({ type: 'saved', id })
         // A Quick chat has its thread once its first spoken message was taken.
@@ -740,7 +794,8 @@ export class VoiceSession {
   private receiveReply(update: VoiceReply): void {
     if (this.closed) return
     if (this.reply && this.reply.turnId !== update.turnId) this.finishReply(this.reply.turnId)
-    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: false, stretches: 0, lastProse: '' }
+    if (!this.reply) this.toldRest = false
+    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: false, stretches: [], lastProse: '' }
     if (reply.suppressed) return
     const previous = reply.rows.get(update.rowId)
     if (previous === update.text) return
@@ -786,7 +841,7 @@ export class VoiceSession {
     // The reply's words are ready: a cue stops before they start, and the voice is theirs.
     this.stopCueWarm?.()
     this.cues?.setWaiting(false)
-    const stretchIndex = reply ? reply.stretches++ : 0
+    const stretchIndex = reply?.stretches.length ?? 0
     const speaker = startStreamingSpeaker(stretchIndex ? `voice:${turnId}:${stretchIndex + 1}` : `voice:${turnId}`, threadId, {
       botId,
       highlightKey,
@@ -815,7 +870,11 @@ export class VoiceSession {
       if (reply) reply.suppressed = true
       return null
     }
-    if (reply) reply.speaker = speaker
+    if (reply) {
+      reply.speaker = speaker
+      reply.stretches.push(speaker)
+      if (!this.spoken.includes(reply)) this.spoken.push(reply)
+    }
     this.draining.add(speaker)
     if (this.endAfterReply) {
       this.clearEndGrace()
@@ -828,6 +887,7 @@ export class VoiceSession {
         this.turn.apply({ type: 'quiet', awaiting: this.owed })
       }
       if (this.closed) return
+      this.settleHeard()
       this.settleWait()
       this.syncInput()
       this.publish()
@@ -863,6 +923,7 @@ export class VoiceSession {
       reply.speaker.finish()
     }
     if (reply) this.reply = undefined
+    this.settleHeard()
     this.settleWait()
     this.publish()
     this.maybeFinishRequestedEnd()

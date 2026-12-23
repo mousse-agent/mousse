@@ -1,3 +1,4 @@
+import type { HeardPart } from '../../shared/heardReply'
 import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
 import type {
@@ -96,6 +97,8 @@ export interface PersonalBotsClient {
   markRead(botId: string, seq: number): Promise<void>
   /** The owner is typing to the bot: its messages wait until theirs lands, or a few seconds after they stop. */
   typing(botId: string): Promise<void>
+  /** What was not heard of the bot's replies in voice chat, for its next turn. An older service lacks it and rejects. */
+  noteHeard(botId: string, parts: HeardPart[]): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
   /** Undo on Mousse's line about settings the bot changed. The line as it is now. */
@@ -254,6 +257,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     typing: async (botId) => { await call('bots.chat.typing', { botId }) },
+    noteHeard: async (botId, parts) => { await call('bots.chat.heard', { botId, parts }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
     undoSettings: async (botId, messageId) => (await call('bots.settings.undo', { botId, messageId })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,

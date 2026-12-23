@@ -15,7 +15,8 @@
  *   only, and goes in as it ends;
  * - a review's answer that waits for the person's next message goes with whichever message reaches the agent first: C
  *   steered in takes it (not A, queued earlier); a C that was not read leaves it for the turn that runs next. A steer
- *   that missed its turn takes it only when a person typed it: a notice's or an agent's own turn leaves it.
+ *   that missed its turn takes it only when a person typed it: a notice's or an agent's own turn leaves it;
+ * - what was not heard of a reply read aloud goes with C in the same way, before its words, and never into the transcript.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -252,6 +253,37 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     await w.send('go on')
     await waitFor(() => w.adapter.prompts.length > 1, 'next turn')
     expect(w.adapter.prompts[1]).toBe(`${block}go on`)
+  })
+
+  it('what was not heard of a spoken reply goes with the steered message once, and never into the transcript', async () => {
+    const w = world()
+    const { first, c } = await w.queuedBehindTurn()
+    w.d.orch.heardReplies.note(w.thread.id, [{ heard: 'Heard whole.', cut: 'Cut short.', missed: 'Never voiced.' }])
+    w.d.orch.promoteQueueItem(w.thread.id, c.id)
+    await waitFor(() => w.adapter.read.length > 0, 'steer read')
+    const [read] = w.adapter.read
+    for (const text of ['Heard whole.', 'Cut short.', 'Never voiced.']) expect(read).toContain(text)
+    expect(read!.endsWith('\n\nC')).toBe(true)
+    expect(w.d.orch.heardReplies.claim(w.thread.id, 'another')).toBe('')
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    expect(w.userRows().map((message) => message.content)).toEqual(['first', 'C', 'A', 'B'])
+    expect(JSON.stringify(w.d.orch.getOrCreateSession(w.thread.id).messages)).not.toContain('Never voiced.')
+  })
+
+  it('what was not heard waits for the next words again when the steer it went with was refused or stopped', async () => {
+    const w = world()
+    w.adapter.mode = 'refuse'
+    const { first, c } = await w.queuedBehindTurn()
+    w.d.orch.heardReplies.note(w.thread.id, [{ missed: 'Never voiced.' }])
+    w.d.orch.promoteQueueItem(w.thread.id, c.id)
+    await waitFor(() => w.adapter.offers.length > 0, 'offered')
+    expect(w.adapter.offers[0]!.text).toContain('Never voiced.')
+    await waitFor(() => w.d.engine.queue.ownership(c.id)?.state === 'queued', 'back in the queue')
+    expect(w.d.orch.heardReplies.claim(w.thread.id, 'next')).toContain('Never voiced.')
+    w.adapter.release('first')
+    await first
   })
 
   // `returned`: offered to the turn and refused. `late`: it came as the turn had stopped reading.

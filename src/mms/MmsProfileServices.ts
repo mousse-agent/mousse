@@ -1242,6 +1242,7 @@ export class MmsProfileServices {
       offerAccess: this.botOfferAccess,
       // New bot's Devices step lists the owner's other devices, as About's Devices does.
       devices: async () => this.botReach?.devices(),
+      noteHeard: (threadId, parts) => { this.orchestrator.heardReplies.note(threadId, parts) },
       // The secrets a bot's home thread may use, for its profile: names and labels only, read when it asks.
       secretsHeld: (threadId) => {
         const vault = this.secretVault

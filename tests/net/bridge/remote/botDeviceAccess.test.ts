@@ -89,6 +89,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.work.stop': { botId, workId: WORK },
     'bots.chat.markRead': { botId, seq: 1 },
     'bots.chat.typing': { botId },
+    'bots.chat.heard': { botId, parts: [{ missed: 'Never voiced.' }] },
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },
     'bots.actions.answer': { botId, actionId: 'action-1', digest: 'digest-1', answer: 'not_now' },
     'bots.questions.answer': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },

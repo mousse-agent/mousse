@@ -1,4 +1,5 @@
 import type { SpeechAttachments } from '../readAloud/speechText'
+import { noteHeard } from './noteHeard'
 import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 
 /** What was said, from the moment it is sent until the agent reads it. */
@@ -57,6 +58,8 @@ export function observeVoiceTarget(send: (text: string, options: Parameters<Voic
   /** What was said and not read yet, in order. The answer is the one written after the last of them. */
   let unread: SentWords[] = []
   let sending = 0
+  /** The conversation it talked in last: voice chat may end because that one is no longer shown. */
+  let talkedIn = conversation()
   /** The turn that read the last words and has not ended yet. */
   let answering: string | typeof ANY_TURN | null = null
   let status: VoiceTargetStatus = { card: false, awaiting: false }
@@ -68,6 +71,7 @@ export function observeVoiceTarget(send: (text: string, options: Parameters<Voic
   let idleTimer: ReturnType<typeof setTimeout> | undefined
 
   const setStatus = (next: ReplySnapshot): void => {
+    talkedIn = conversation() ?? talkedIn
     const stalled = next.stalled === 'queued' && !queuedLong ? undefined : next.stalled
     const awaiting = unread.length > 0 || answering !== null || next.activeTurnId !== null
     status = { card: Boolean(next.card), awaiting, ...(stalled && awaiting && !next.card ? { stalled } : {}) }
@@ -233,6 +237,10 @@ export function observeVoiceTarget(send: (text: string, options: Parameters<Voic
   }
 
   return {
+    noteHeard: async (parts) => {
+      const now = conversation() ?? talkedIn
+      if (now) await noteHeard(now, parts)
+    },
     send: async (text, options) => {
       const words: SentWords = { id: options?.requestId ?? crypto.randomUUID(), text }
       unread.push(words)

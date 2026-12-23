@@ -35,6 +35,7 @@ import { openInside, sniffImage } from '../../bridge/remote/botFiles'
 import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
 import { isImageFile, webImageAddress } from '../../../shared/replyImages'
+import type { HeardPart } from '../../../shared/heardReply'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
@@ -1668,6 +1669,12 @@ export class BotChatService {
   /** `bots.chat.typing`: the owner is typing to the bot; its messages wait (`BotEngine.ownerTyping`). */
   typing(botId: string): Record<string, never> {
     this.engine.ownerTyping(botId)
+    return {}
+  }
+
+  /** `bots.chat.heard`: what the owner did not hear of the bot's replies in voice chat; it is told with its next turn. */
+  noteHeard(botId: string, parts: HeardPart[]): Record<string, never> {
+    this.engine.ownerHeard(botId, parts)
     return {}
   }
 

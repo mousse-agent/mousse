@@ -3,6 +3,7 @@ import type { DictationSelection } from '../src/shared/dictation'
 import type { MousseSettings } from '../src/shared/settings'
 import { VoiceSession } from '../src/renderer/voice/VoiceSession'
 import type { SpeechAttachments } from '../src/renderer/readAloud/speechText'
+import type { SpokenSentence } from '../src/renderer/voice/unheard'
 import type { VoiceReply, VoiceTarget, VoiceTargetStatus } from '../src/renderer/voice/voiceTarget'
 import type { StreamingReadOptions } from '../src/renderer/readAloud/readAloudStore'
 import { VAD_FRAME_SAMPLES } from '../src/renderer/voice/vad'
@@ -84,6 +85,7 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
   }
   const target: VoiceTarget = {
     send: vi.fn(async () => { status = { ...status, awaiting: true } }),
+    noteHeard: vi.fn(async () => {}),
     onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
     onTurnEnd: (listener) => { ends.add(listener); return () => { ends.delete(listener) } },
     status: () => status,
@@ -115,6 +117,8 @@ let finishAudio: ReturnType<typeof vi.fn>
 let appendAudio: ReturnType<typeof vi.fn>
 let pauseAudio: ReturnType<typeof vi.fn>
 let setHighlightKeyAudio: ReturnType<typeof vi.fn>
+/** What came out of the speakers of the reply being said (`StreamingSpeaker.heard`). */
+let heardAudio: SpokenSentence[]
 let audio: StreamingReadOptions
 /** Every cue and notice said aloud, in order. */
 let cueLines: Array<{ line: string; finish: () => void }>
@@ -178,6 +182,7 @@ beforeEach(() => {
   })
   mocks.transcribeLocalSamples.mockResolvedValue('  Hello there. ')
   mocks.transcribeRecording.mockResolvedValue('Provider words')
+  heardAudio = []
   cueLines = []
   mocks.playCue.mockImplementation((_route: unknown, line: string, options: StreamingReadOptions) => {
     const { promise: done, resolve } = Promise.withResolvers<void>()
@@ -193,7 +198,7 @@ beforeEach(() => {
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
     setHighlightKeyAudio = vi.fn()
-    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
+    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
   })
 })
 
@@ -371,7 +376,7 @@ it('closes after the closing reply finishes playing when voice.end targets this 
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
     setHighlightKeyAudio = vi.fn()
-    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
+    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
   })
   const snapshots: string[] = []
   session = new VoiceSession({ target: chat.target, onChange: (snap) => snapshots.push(snap.state), endGraceMs: 0 })
@@ -533,6 +538,145 @@ describe('what is said over a reply', () => {
 
     say('Stop.')
     await vi.waitFor(() => expect(sentWords()).toEqual(['Stop.']))
+  })
+})
+
+/** The agent is told what of its reply was not heard, before the words that need it. */
+describe('what was not heard of a reply', () => {
+  const heard = (text: string): SpokenSentence => ({ text, heard: 'whole' })
+  const cut = (text: string): SpokenSentence => ({ text, heard: 'cut' })
+  const missed = (text: string): SpokenSentence => ({ text, heard: 'none' })
+  const told = () => vi.mocked(chat.target.noteHeard).mock.calls.map(([parts]) => parts)
+  /** A turn runs and its reply is heard as far as `sentences` say; `finish` ends its audio. */
+  const reading = async (turnId: string, ...sentences: SpokenSentence[]) => {
+    chat.setStatus({ awaiting: true })
+    chat.reply(sentences.map(({ text }) => text).join(' '), turnId)
+    const finish = finishSpeaker
+    audio.onPlaying?.()
+    await afterFlush()
+    heardAudio = sentences
+    return finish
+  }
+  /** Ends the audio of the speaker opened last. */
+  let finishSpeaker: () => void
+
+  beforeEach(() => {
+    const speaker = mocks.startStreamingSpeaker.getMockImplementation()!
+    mocks.startStreamingSpeaker.mockImplementation((...args) => {
+      const started = speaker(...args)
+      finishSpeaker = started.abort
+      // What it wrote still plays after its turn is over; each reply keeps what was heard of it.
+      return { ...started, finish: vi.fn(), heard: () => heardAudio }
+    })
+  })
+
+  it('goes out before the words said over it, which wait for it', async () => {
+    await start()
+    const noted = Promise.withResolvers<void>()
+    vi.mocked(chat.target.noteHeard).mockReturnValueOnce(noted.promise)
+    await reading('t1', heard('One.'), cut('Two.'), missed('Three.'))
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(told()).toEqual([[{ heard: 'One.', cut: 'Two.', missed: 'Three.', more: true }]]))
+    await turned()
+    expect(sentWords()).toEqual([])
+    noted.resolve()
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And tomorrow?']))
+  })
+
+  it('of a reply written to its end but not heard goes to the turn the words start', async () => {
+    await start()
+    await reading('t1', missed('One.'), missed('Two.'))
+    chat.end('t1')
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And tomorrow?']))
+    // It wrote all of it: nothing more is on its way.
+    expect(told()).toEqual([[{ missed: 'One. Two.' }]])
+  })
+
+  it.each([
+    ['refused, as by a computer on an older version', () => Promise.reject(new Error('Unknown method'))],
+    ['never answered', () => new Promise<void>(() => {})]
+  ])('that is %s costs only itself: the words still go', async (_what, answer) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await start()
+    vi.mocked(chat.target.noteHeard).mockImplementationOnce(answer)
+    await reading('t1', cut('One.'))
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And tomorrow?']), { timeout: 5_000 })
+  })
+
+  it('is told once for each of two interruptions in a row', async () => {
+    await start()
+    await reading('t1', cut('One.'), missed('Two.'))
+    chat.end('t1')
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(1))
+    await turned()
+    await reading('t2', heard('Three.'), cut('Four.'))
+    chat.end('t2')
+    say('And on Friday?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(2))
+    expect(told()).toEqual([[{ cut: 'One.', missed: 'Two.' }], [{ heard: 'Three.', cut: 'Four.' }]])
+  })
+
+  it('is told at a bare "stop", and not again with the next words', async () => {
+    await start()
+    await reading('t1', cut('One.'), missed('Two.'))
+    say('Stop.')
+    await vi.waitFor(() => expect(told()).toEqual([[{ cut: 'One.', missed: 'Two.', more: true }]]))
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And tomorrow?']))
+    expect(told()).toHaveLength(1)
+  })
+
+  it.each([
+    ['a tap', (open: VoiceSession) => open.interrupt()],
+    ['End', (open: VoiceSession) => open.end()]
+  ])('is told when %s stops the reply, with no words after it', async (_how, stop) => {
+    const open = await start()
+    await reading('t1', heard('One.'), cut('Two.'))
+    chat.end('t1')
+    stop(open)
+    await turned()
+    expect(told()).toEqual([[{ heard: 'One.', cut: 'Two.' }]])
+    expect(sentWords()).toEqual([])
+  })
+
+  it('is nothing when the reply plays to its end, muted or not, or goes on after an "okay"', async () => {
+    const open = await start()
+    const finish = await reading('t1', cut('One.'))
+    say('Okay.')
+    await vi.waitFor(() => expect(pauseAudio).toHaveBeenLastCalledWith(false))
+    open.setMuted(true)
+    await turned()
+    expect(abortAudio).not.toHaveBeenCalled()
+    chat.end('t1')
+    heardAudio = [heard('One.')]
+    finish()
+    await turned()
+    open.setMuted(false)
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And tomorrow?']))
+    expect(told()).toEqual([])
+  })
+
+  it('is told of a reply its voice failed to say, once its turn is over', async () => {
+    await start()
+    const finish = await reading('t1', heard('One.'), missed('Two.'))
+    audio.onError?.('The voice stopped')
+    finish()
+    await turned()
+    expect(told()).toEqual([])
+    chat.end('t1')
+    expect(told()).toEqual([[{ heard: 'One.', missed: 'Two.' }]])
+  })
+
+  it('says that whatever the agent wrote before reading the words went unheard, when no reply was read yet', async () => {
+    await start()
+    chat.setStatus({ awaiting: true })
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And tomorrow?']))
+    expect(told()).toEqual([[{ more: true }]])
   })
 })
 

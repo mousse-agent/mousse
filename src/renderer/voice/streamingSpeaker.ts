@@ -13,6 +13,7 @@ import {
   type SpeechPiece
 } from '../readAloud/speechText'
 import { speakPiecesOnRemoteComputer } from '../speech/remoteSpeechClient'
+import type { SpokenSentence } from './unheard'
 
 export interface StreamingSpeaker {
   append: (markdown: string, kind?: 'text' | 'tool' | 'synthetic') => void
@@ -20,8 +21,18 @@ export interface StreamingSpeaker {
   finish: () => void
   abort: () => void
   setPaused: (paused: boolean) => void
+  /**
+   * The sentences given to the voice so far, and what was heard of each, once it stopped or is done. Text the chat only
+   * shows, and the words that point to it, are not among them.
+   */
+  heard: () => SpokenSentence[]
   done: Promise<void>
 }
+
+/** The share of a sentence that counts as all of it: its parts are measured apart, so they may add up to a little less. */
+const WHOLE_SHARE = 0.98
+/** That share once the voice said everything it was given: only a sentence it skipped is then not heard. */
+const WHOLE_SHARE_WHEN_DONE = 0.5
 
 const EARLY_CLAUSE_WORDS = 3
 const EARLY_RUNON_WORDS = 14
@@ -198,14 +209,40 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   const stream = new ReadableStream<SpeechPiece>({
     start(controller) { output = controller }
   })
+  /** Every sentence given to the voice, by id in order. */
+  const spoken = new Map<number, { text: string; weight: number; heard: number }>()
+  let failed = false
+  let ended = false
+  const say = (piece: SpeechPiece): void => {
+    for (const { id, text, weight } of piece.spans ?? []) {
+      if (text === null) continue
+      // An opening clause and the rest of its sentence are one sentence, shown whole by the later one.
+      const known = spoken.get(id)
+      spoken.set(id, { text, weight: (known?.weight ?? 0) + weight, heard: known?.heard ?? 0 })
+    }
+    output.enqueue(piece)
+  }
   const session = useReadAloudStore.getState().startStreaming(key, threadId, (route, options) => {
     const pieces = piecesFrom(stream, options.signal)
     if (route.source === 'remote') return speakPiecesOnRemoteComputer(route.node, pieces, options)
     return route.source === 'local'
       ? speakWithLocalStream(route.modelId, pieces, options)
       : speakWithProviderStream(route.providerId, route.modelId, pieces, options)
-  }, lifecycle)
+  }, {
+    ...lifecycle,
+    ...(lifecycle?.onError ? {
+      onError: (message: string) => {
+        failed = true
+        lifecycle.onError!(message)
+      }
+    } : {}),
+    onHeard: (id, weight) => {
+      const sentence = spoken.get(id)
+      if (sentence) sentence.heard += weight
+    }
+  })
   if (!session) return null
+  void session.done.then(() => { ended = !failed && !session.signal.aborted }, () => undefined)
 
   const capabilities = speechCapabilitiesFor(session.route)
   const isProvider = session.route?.source === 'provider'
@@ -323,7 +360,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         })
       }
       emittedSentenceCount = index + 1
-      output.enqueue({ text: piece, pauseAfter: sentence.pauseAfter, spans })
+      say({ text: piece, pauseAfter: sentence.pauseAfter, spans })
     }
     if (flush && latestHumanProse) lastHumanProse = latestHumanProse
     if (flush && NUMBERED_ITEM_RE.test(raw)) listContinues = true
@@ -337,7 +374,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         const openingDisplay = sentences[0]?.displayText
           ? sentences[0].displayText.split(/\s+/).slice(0, opening.trim().split(/\s+/).length).join(' ')
           : opening
-        output.enqueue({
+        say({
           text: opening,
           continues: true,
           spans: [{
@@ -392,7 +429,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         restart()
         const refText = delta.trim()
         if (!refText) return
-        output.enqueue({
+        say({
           text: refText,
           pauseAfter: 0.75,
           spans: [{
@@ -418,6 +455,10 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
     },
     abort: session.abort,
     setPaused: session.setPaused,
+    heard: () => [...spoken.values()].map(({ text, weight, heard }) => ({
+      text,
+      heard: heard >= weight * (ended ? WHOLE_SHARE_WHEN_DONE : WHOLE_SHARE) ? 'whole' : heard > 0 ? 'cut' : 'none'
+    })),
     done: session.done
   }
 }

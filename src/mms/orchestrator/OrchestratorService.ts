@@ -142,6 +142,7 @@ import { AgentMessageHeld, chainIdOf, chainNudgeNote, holdOutcomeNote, JOINED_SE
 import { postNote } from '../run/mcp/appTools/threadNotes'
 import { modeFactsFor, prepareSkills, sessionInstructions, turnPreamble, turnToolEnabled, type SkillsContext } from '../run/mcp/appTools/assemble'
 import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/threadCatalogue'
+import { HeardReplies } from '../run/heardReply'
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
@@ -3096,6 +3097,8 @@ export class OrchestratorService extends EventEmitter {
   readonly appToolTurns = new AppToolTurns()
   /** The capabilities a subagent's work was already reported lacking (`reportSubagentLacks`), by thread, work and capability. */
   private readonly reportedLacks = new Set<string>()
+  /** What was not heard of the threads' spoken replies, until their agents are told (`threads.noteHeard`, `bots.chat.heard`). */
+  readonly heardReplies = new HeardReplies()
   /** The threads' goals (`/goal`, issue #1207): set, continued, stopped, and decided after each turn. */
   readonly goals = new ThreadGoals({
     thread: (threadId) => this.threadStore?.getThread(threadId),
@@ -3409,27 +3412,31 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A subagent's takeaways go with the person's next message, so one steered into the running turn takes them too: they
    * are claimed under its batch's token as a turn claims them under its attempt, and the transcript says so as it does there.
+   * So does what they did not hear of a spoken reply (`HeardReplies`), a bot's owner's notes included; the transcript never says that.
    */
   private steerExtras(session: ThreadSession, runId: string, marks: { turnId: string; selection: { llmProvider: string; model: string } }): DeliveryExtras {
     const transfers = this.runEngine.transfers
     const claimed = new Map<string, TransferRecord[]>()
     return {
-      claim: (token) => {
-        const takeaways = transfers.claimPending({ targetThreadId: session.threadId, type: 'merge_back', attemptId: token, only: isTakeawayTransfer })
-        if (!takeaways.length) return ''
+      claim: (token, typed) => {
+        const takeaways = typed ? transfers.claimPending({ targetThreadId: session.threadId, type: 'merge_back', attemptId: token, only: isTakeawayTransfer }) : []
+        const unheard = this.heardReplies.claim(session.threadId, token)
+        if (!takeaways.length) return unheard
         claimed.set(token, takeaways)
         const blocks = takeaways.map((takeaway) => takeawayBlock(takeaway, this.titleOf(takeaway.sourceThreadId)))
-        return sliceRecentExchanges({ messages: [], budgetChars: 0, transfers: blocks }).promptBlock
+        return [sliceRecentExchanges({ messages: [], budgetChars: 0, transfers: blocks }).promptBlock, unheard].filter(Boolean).join('\n\n')
       },
       delivered: (token) => {
-        const takeaways = claimed.get(token) ?? []
+        this.heardReplies.delivered(session.threadId, token)
+        const takeaways = claimed.get(token)
+        if (!takeaways) return
         claimed.delete(token)
         transfers.acknowledgeClaimed({ transferIds: takeaways.map((takeaway) => takeaway.transferId), attemptId: token, runId })
         this.sessionAls.run(session, () => this.recordTransferMarkers(session, takeaways.map(takeawayMarker), undefined, marks.turnId, marks.selection))
       },
       release: (token) => {
-        claimed.delete(token)
-        transfers.releaseClaimsForAttempt(token)
+        this.heardReplies.release(session.threadId, token)
+        if (claimed.delete(token)) transfers.releaseClaimsForAttempt(token)
       }
     }
   }
@@ -5888,7 +5895,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string> }
+    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -5980,7 +5987,7 @@ export class OrchestratorService extends EventEmitter {
           ...(mcpAttached ? this.usableToolsLine(turn, input.botToolsHeld, catalogue) : {}),
           running,
           ...(mcpAttached && relayAttached ? { relay: true } : {})
-        }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n')
+        }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined, input.unheard].filter(Boolean).join('\n\n')
       })
     }
   }
@@ -18936,11 +18943,14 @@ export class OrchestratorService extends EventEmitter {
       if (answeredAs && !botPack && !turnInput.continuation)
         this.harness.forgetConversation({ threadId: session.threadId, instanceId: instance.instanceId })
       const botPreamble = opts?.bot?.preamble ?? botPack
+      // The turn a provider started by itself takes no word of the person's, nor what goes with it.
+      const unheard = turnInput.continuation ? '' : this.heardReplies.claim(session.threadId, engineRunId)
       const app = await this.completeAppTurn(appTurn.turn, { onPublishApplet, onReadApplet, onPrepareApplet, onAttachFiles,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
         ...(spokenTurn ? { spoken: true } : {}),
+        ...(unheard ? { unheard } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
@@ -19072,6 +19082,7 @@ export class OrchestratorService extends EventEmitter {
           this.runEngine.transfers.releaseClaimsForAttempt(activeAttemptId)
         }
       }
+      if (!result.aborted && !turn.abort.signal.aborted) this.heardReplies.delivered(session.threadId, engineRunId)
       assistantText = result.text
       aborted = Boolean(result.aborted)
       noReply = Boolean(result.noReply)
@@ -19131,6 +19142,7 @@ export class OrchestratorService extends EventEmitter {
       // The provider's turn is over: a batch it never settled is uncertain, and a steer still queued for the run is an
       // unread one, which the turn's end handles like any other (a follow-up turn, or held after a Stop).
       turnDelivery?.close()
+      this.heardReplies.release(session.threadId, engineRunId)
       if (turn.delivery === turnDelivery) turn.delivery = undefined
       appTurn.drop()
       // A helper whose end the runtime never reported reads unknown, never done.
@@ -20501,6 +20513,7 @@ export class OrchestratorService extends EventEmitter {
     this.sessionAls.run(session, () => {
       this.clearLastTurnUsage()
       session.cacheObservation = { kind: 'unknown' }
+      this.heardReplies.forget(threadId)
       const marker: ChatMessage = { id: uuidv4(), role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() }
       session.messages.push(marker)
       this.emitMessageAdded(marker)

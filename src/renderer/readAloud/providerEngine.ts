@@ -1,13 +1,13 @@
 import { providerTtsMaxChars, type ProviderSpeechResult } from '../../shared/readAloud'
 import { createLevelMeter } from '../speech/audioLevels'
-import { playClipStream, trackAudioElementCues, type SpeakOptions } from './playback'
+import { creditHeard, playClipStream, trackAudioElementCues, type SpeakOptions } from './playback'
 import { splitSpeechChunks, splitSpeechChunksWithSpans, type SpeechChunk, type SpeechHighlightSpan, type SpeechPiece } from './speechText'
 
 type Synthesize = (text: string) => Promise<ProviderSpeechResult>
 
 function playAudio(
   result: ProviderSpeechResult,
-  { signal, speed, pause, onActiveCue }: SpeakOptions,
+  { signal, speed, pause, onActiveCue, onHeard }: SpeakOptions,
   output: { context: AudioContext; node: AudioNode },
   onStart: () => void,
   spans?: readonly SpeechHighlightSpan[]
@@ -24,7 +24,8 @@ function playAudio(
     source.connect(output.node)
     const stopCueTracking = trackAudioElementCues(audio, spans, onActiveCue)
     let unsubscribe = (): void => undefined
-    const finish = (error?: Error): void => {
+    const finish = (error?: Error, ended = false): void => {
+      creditHeard(spans, ended ? 1 : audio.currentTime - (output.context.outputLatency || 0) * rate, ended ? 1 : audio.duration, onHeard)
       stopCueTracking()
       unsubscribe()
       signal.removeEventListener('abort', onAbort)
@@ -43,7 +44,7 @@ function playAudio(
       audio.play().then(onStart, (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))))
     }
     signal.addEventListener('abort', onAbort)
-    audio.onended = () => finish()
+    audio.onended = () => finish(undefined, true)
     audio.onerror = () => finish(new Error('The audio returned by the provider could not be played'))
     unsubscribe = pause.subscribe((paused) => {
       if (paused) audio.pause()

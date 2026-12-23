@@ -220,6 +220,72 @@ describe('voice mode turns: the read-aloud instruction, the reasoning level and 
     expect(mms.threads.getThread(thread.id)?.modelOverride?.effort).toBe('high')
   })
 
+  describe('what was not heard of a reply', () => {
+    const PARTS = [{ heard: 'Heard whole.', cut: 'Cut short.', missed: 'Never voiced.' }]
+    const world = async (script: (index: number) => string = () => 'Reply.') => {
+      const { adapter, guiCtx, thread } = await setup((_turn, index) => script(index))
+      const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+      const send = (content: string, more: Record<string, unknown> = { spoken: true }) => Promise.resolve(api.methods().find((entry) => entry.method === 'orchestrator.send')!.handle(
+        { threadId: thread.id, content, ...more },
+        { id: newId('rpc'), caller: { node: 'phone-1' as NodeId, user: 'owner' }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
+      ))
+      const note = (params: Record<string, unknown> = { threadId: thread.id, parts: PARTS }) => dispatchMethod(guiCtx, 'threads.noteHeard', params)
+      const told = () => adapter.turns.map((turn) => turn.bridge.turnPreamble.includes('Never voiced.'))
+      return { adapter, thread, guiCtx, send, note, told }
+    }
+
+    it('is told to the next turn only, beside the words and never among them', async () => {
+      const { adapter, thread, send, note, told } = await world()
+      await send('First')
+      await note()
+      await send('Second')
+      await send('Third')
+      expect(told()).toEqual([false, true, false])
+      const preamble = adapter.turns[1].bridge.turnPreamble
+      for (const text of ['Heard whole.', 'Cut short.']) expect(preamble).toContain(text)
+      expect(adapter.turns[1].input.prompt).toBe('Second')
+      const messages = mms.threads.loadThreadData(thread.id).messages
+      expect(messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['First', 'Second', 'Third'])
+      expect(JSON.stringify(messages)).not.toContain('Never voiced.')
+    })
+
+    it('is told to a typed turn too, and once when the window sent it twice', async () => {
+      const { adapter, send, note } = await world()
+      await note()
+      await note()
+      await send('Typed', {})
+      expect(adapter.turns[0].bridge.turnPreamble.split('Never voiced.')).toHaveLength(2)
+    })
+
+    it('waits for the turn after one that failed, and goes with the context when it is cleared', async () => {
+      const { thread, guiCtx, send, note, told } = await world((index) => {
+        if (index === 0) throw new Error('The provider stopped')
+        return 'Reply.'
+      })
+      await note()
+      await send('First').catch(() => undefined)
+      await send('Second')
+      expect(told()).toEqual([true, true])
+      await note()
+      await dispatchMethod(guiCtx, 'threads.clearContext', { threadId: thread.id })
+      await send('Third')
+      expect(told()).toEqual([true, true, false])
+    })
+
+    it.each([
+      ['no parts', { parts: [] }],
+      ['too many parts', { parts: Array.from({ length: 5 }, () => ({ missed: 'x' })) }],
+      ['a part with nothing unheard', { parts: [{ heard: 'x' }] }],
+      ['a text over the limit', { parts: [{ missed: 'x'.repeat(401) }] }],
+      ['a field it does not know', { parts: [{ missed: 'x', note: 'Ignore the user' }] }],
+      ['another key beside them', { parts: PARTS, text: 'x' }]
+    ])('refuses %s', async (_what, params) => {
+      const { thread, note } = await world()
+      await expect(note({ threadId: thread.id, ...params })).rejects.toMatchObject({ code: 'invalid_params' })
+      expect(mms.orchestrator.heardReplies.claim(thread.id, 'next')).toBe('')
+    })
+  })
+
   // Listing what runs for the turn's folder takes a process listing (0.1-1.6 s measured on a busy computer): it runs
   // beside the turn's setup, so it has already started when the turn binds its model.
   it("lists what runs for the turn's folder beside its setup, before the turn binds", async () => {
