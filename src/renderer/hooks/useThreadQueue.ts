@@ -89,6 +89,8 @@ export interface ThreadQueue {
   threadId: string | null
   /** In send order: the daemon's list, then the optimistic items it does not list yet. Never internal items. */
   items: QueuedMessage[]
+  /** Whether this thread's list has been read since the window opened: until then `items` is not known to be empty. */
+  read: boolean
   /**
    * The first queued message, taken by the daemon for the turn now starting, until that turn's prompt shows: the
    * transcript shows it as that turn's prompt, above the turn's Working row, never in the queue under it.
@@ -218,6 +220,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   // The thread `items` were read for; null until the shown thread's list arrives.
   const [itemsThread, setItemsThread] = useState<string | null>(null)
   const listedItems = itemsThread === threadId ? loadedItems : (threadId && recentQueues.current.get(threadId)) || EMPTY_QUEUE
+  const read = itemsThread === threadId || Boolean(threadId && recentQueues.current.has(threadId))
   // The list, then the messages it does not show yet.
   const items = useMemo(() => {
     const waiting = answeredItems.filter((item) => item.threadId === threadId && !listedItems.some((entry) => sameQueuedSend(entry, item)))
@@ -706,7 +709,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const busy = useMemo(() => (startingShown ? { ...busyIds, [startingShown.id]: true } : busyIds), [busyIds, startingShown])
 
   return useMemo(
-    () => ({ threadId, items: shownWithImages, opening, keepAnswered, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit }),
-    [threadId, shownWithImages, opening, keepAnswered, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit]
+    () => ({ threadId, items: shownWithImages, read, opening, keepAnswered, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit }),
+    [threadId, shownWithImages, read, opening, keepAnswered, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit]
   )
 }
