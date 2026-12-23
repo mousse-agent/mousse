@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A computer of your own Mousse ID connects again by itself after it signs out and in. Before, another of your computers could keep waiting for an Allow and show it as offline.
 - Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
 - A computer you pair again by address and code connects right away. Before, it could show offline for a minute or more.
 - Phones and computers on other networks connect directly again, instead of always through the relay.

@@ -699,7 +699,8 @@ export class DeviceRegistry {
   }
 
   /** The access saved for `node` gets no more than the default. What its owner gave less stays at that, and a block stays. */
-  private capLevel(node: NodeId): void {
+  capLevel(node: NodeId): void {
+    if (!this.hasAccess(node)) return
     const { fields } = accessPreset('work')
     const { maxPermissionMode, agentReach } = this.savedAccess(node)!
     this.db.database
@@ -1443,8 +1444,8 @@ export class DeviceRegistry {
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
         this.db.afterCommit(() => this.policyMoved?.())
       }
-      // One let in by an Allow keeps none of its own, and what its owner chose there is newer than what was kept before:
-      // that is over with a refusal, and gives no more than the default after a sign-out, which itself raises nothing.
+      // What the owner chose in an Allow is newer than what was kept before: that is over with a refusal, and gives no
+      // more than the default after a sign-out, which itself raises nothing (`dropAccountRow` narrows it by the Allow's).
       if (row && !keepAccess) this.forgetKeptLevel(row.endpoint)
       else if (row && phone) this.capKeptLevel(row.endpoint)
       this.dropRows(localId)
