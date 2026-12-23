@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react'
 import type { LanFirewallStatus } from '../../../shared/netEngine/lanFirewall'
-import type { NetEngineStatus } from '../../../shared/netEngine/local'
+import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, lanInUse, type NetEngineStatus } from '../../../shared/netEngine/local'
 import { SettingsRow } from '../settings/SettingsRow'
 
 /**
  * Platform-aware notice under Same Wi-Fi or network:
  * - Windows: queries Windows Firewall block rules for Mousse / mousse-helper.exe.
- * - macOS: reads structured `status.lanAccess` from the daemon (EHOSTUNREACH on LAN while non-LAN works).
+ * - macOS: reads structured `status.lanAccess` from the daemon (EHOSTUNREACH on LAN while non-LAN works). No warning
+ *   while a device is connected over this network: only looking for new ones is affected then.
  */
 export function LanAccessNotice({ status: engineStatus }: { status: NetEngineStatus }) {
   if (window.mousse?.platform === 'darwin') {
-    return <MacLocalNetworkNotice lanAccess={engineStatus.lanAccess} />
+    return <MacLocalNetworkNotice lanAccess={engineStatus.lanAccess} works={lanInUse(engineStatus)} />
   }
   if (window.mousse?.platform === 'win32') {
     return <WindowsFirewallNotice />
@@ -18,12 +19,19 @@ export function LanAccessNotice({ status: engineStatus }: { status: NetEngineSta
   return null
 }
 
-function MacLocalNetworkNotice({ lanAccess }: { lanAccess: NetEngineStatus['lanAccess'] }) {
+function MacLocalNetworkNotice({ lanAccess, works }: { lanAccess: NetEngineStatus['lanAccess']; works: boolean }) {
   const [openFailed, setOpenFailed] = useState(false)
   const [opening, setOpening] = useState(false)
   const [restarting, setRestarting] = useState(false)
 
   if (lanAccess?.state !== 'blocked' || lanAccess.reason !== 'local_network_denied') return null
+  if (works)
+    return (
+      <SettingsRow
+        title="Connections on this network work"
+        description="macOS stops Mousse from looking for more devices here, so some may not be found by themselves."
+      />
+    )
 
   const openSettings = async () => {
     setOpening(true)
@@ -50,12 +58,12 @@ function MacLocalNetworkNotice({ lanAccess }: { lanAccess: NetEngineStatus['lanA
   }
 
   const guidance = openFailed
-    ? 'Open System Settings › Privacy & Security › Local Network, turn on Mousse (or turn it off and back on), then restart the service.'
-    : 'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart the service. If it is already on, turn it off and back on first.'
+    ? 'Open System Settings › Privacy & Security › Local Network yourself. If Mousse is off there, turn it on and restart the service. If it is on, the block has another cause.'
+    : LOCAL_NETWORK_DENIED_DETAIL
 
   return (
     <SettingsRow
-      title={<span role="status" className="settings-status-warn">Local Network access may be blocked</span>}
+      title={<span role="status" className="settings-status-warn">{LOCAL_NETWORK_DENIED_SUMMARY}</span>}
       description={guidance}
       control={
         <span style={{ display: 'inline-flex', gap: 8 }}>
