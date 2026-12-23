@@ -138,8 +138,10 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   // Old output holds what programs asked the terminal then (its colours, where the cursor is) and what they put on the
   // clipboard. Shown again, it answers and copies nothing: an answer now would be typed into the shell.
   terminal.onData((data) => {
+    // While another screen is used, that one answers programs: a second answer would be taken for typing. What a person
+    // types here comes after `use`.
     // Typing into a terminal that has exited fails on every key; that is expected, not an error.
-    if (!replaying) void shell?.write(data).catch(() => {})
+    if (!replaying && !taken) void shell?.write(data).catch(() => {})
   })
   terminal.attachCustomKeyEventHandler((event) => handleTerminalKey(event, terminal, window.mousse.platform))
   terminal.parser.registerOscHandler(52, (data) => {
@@ -161,11 +163,11 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   // this one changes nothing, so the two never resize it in turn.
   const use = (): void => {
     if (!taken) return
+    taken = false
     told = undefined
     view.fit()
   }
-  wrapper.addEventListener('pointerdown', use, true)
-  wrapper.addEventListener('keydown', use, true)
+  for (const event of ['pointerdown', 'keydown', 'beforeinput', 'paste', 'drop']) wrapper.addEventListener(event, use, true)
 
   const view: TerminalView = {
     wrapper,
@@ -201,6 +203,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       if (disposed) return
       shell = next
       told = next.size
+      taken = false
       /** What arrived before the output so far was read; none once it is shown. */
       let early: PtyChunk[] | undefined = []
       let ended = false

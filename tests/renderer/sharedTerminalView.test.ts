@@ -290,21 +290,26 @@ describe('what a view shows of its shell', () => {
     made.dispose()
   })
 
-  it.each(['pointerdown', 'keydown'])('takes its size back on %s after another screen gave the shell one, and never by itself', async (used) => {
+  it.each(['pointerdown', 'keydown', 'beforeinput', 'paste', 'drop'])('leaves the shell and its programs to another screen in use, and has them back on %s', async (used) => {
     const made = view(), shell = shellFor('p')
     const size = (cols: number, rows: number) => act(() => { for (const cb of sizeListeners) cb({ ptyId: 'p', cols, rows }) })
     const use = () => made.wrapper.dispatchEvent(new Event(used))
     made.connect(shell)
+    await flush()
     expect(shell.resize.mock.calls.splice(0)).toEqual([[80, 24]])
     size(80, 24)
     use()
     size(45, 40)
     // Laid out again, at the size it had.
     made.fit()
+    await emit('p', '\u001b[6n')
     expect(shell.resize).not.toHaveBeenCalled()
+    expect(shell.write).not.toHaveBeenCalled()
     use()
     use()
     expect(shell.resize.mock.calls.splice(0)).toEqual([[80, 24]])
+    await emit('p', '\u001b[6n')
+    expect(shell.write.mock.calls).toEqual([['\u001b[1;1R']])
     // The other screen left, and the shell has this one's size again.
     size(45, 40)
     size(80, 24)
