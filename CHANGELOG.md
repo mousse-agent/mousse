@@ -6,11 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there.
+- The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there. The ones you have now keep the access they had.
 - In Devices you now ask another computer for the access you want. Someone there says yes or no, and you see the answer. You can lower your own access yourself, and only the other computer can raise it again.
 - Allowing another computer to use this one is now enough. It can run threads here right away, with nothing to turn on there. Two computers where this was missing fix it by themselves.
 - Run on now also shows the computers you can't use yet, with the reason. Click one to open its card and ask for access.
 - A request for access stays open while the other computer is away or restarts, and you can take it back. "You can use it" and the switch for automatic computers are gone.
+- A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.

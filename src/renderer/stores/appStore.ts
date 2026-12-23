@@ -33,6 +33,7 @@ import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
+import { withTakenCopy } from '../lib/sentCopies'
 import { sameSentMessage } from '../lib/routedSendContent'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH } from '../lib/resizerKeys'
 import { savedMainAreaWidth } from '../lib/panelSplit'
@@ -736,6 +737,8 @@ export interface AppState {
    * with no thread). For a copy painted at send whose send did not go ahead.
    */
   dropMessage: (threadId: string | null, id: string) => void
+  /** The service took the message shown as copy `id`: it stops looking pending. Nothing when its saved message is in. */
+  markMessageTaken: (threadId: string | null, id: string) => void
   updateMessage: (message: ChatMessage) => void
   /** Several updates of the selected thread in one store write (one frame of a stream). */
   updateMessages: (messages: ChatMessage[]) => void
@@ -1725,6 +1728,17 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((s) => {
       if (s.activeThreadId !== threadId || !s.messages.some((message) => message.id === id)) return s
       const messages = s.messages.filter((message) => message.id !== id)
+      if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
+      return { messages }
+    })
+  },
+  markMessageTaken: (threadId, id) => {
+    const kept = threadId ? messageCache.get(threadId) : undefined
+    if (threadId && kept) messageCache.set(threadId, withTakenCopy(kept, id))
+    set((s) => {
+      if (s.activeThreadId !== threadId) return s
+      const messages = withTakenCopy(s.messages, id)
+      if (messages === s.messages) return s
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
       return { messages }
     })
