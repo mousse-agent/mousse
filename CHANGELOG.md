@@ -455,6 +455,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - A terminal closed right after it opened no longer takes 7.5 seconds to end now and then.
 - On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
+- Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
+- For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

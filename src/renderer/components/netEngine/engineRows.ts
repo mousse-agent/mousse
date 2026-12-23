@@ -24,7 +24,8 @@ export const SHARED_ACCOUNT_DETAIL =
 /**
  * What to do when one direction to a device does not come up, by the route it uses: the one its connection runs
  * over now, else the first address added for it, else the local network. `in`: it can't reach this computer; `out`:
- * this computer can't reach it.
+ * this computer can't reach it. This computer dials the device, so `out` was tried and failed; whether the device ever
+ * tried to dial this one, nothing here knows.
  */
 export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): string {
   const name = device.name
@@ -37,7 +38,7 @@ export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): s
       ? 'Check the address this computer shares, then try again.'
       : `Check the address ${name} shares, then try again.`
   return way === 'in'
-    ? `${name} can't reach this computer. Let Mousse through this computer's firewall, then try again.`
+    ? `Keep Mousse open on ${name}, and check in its Devices that it uses this computer.`
     : `This computer can't reach ${name}. Let Mousse through the firewall on ${name}, then try again.`
 }
 
