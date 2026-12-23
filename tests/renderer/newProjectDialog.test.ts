@@ -49,8 +49,7 @@ const platform = vi.fn(async (method: string, params?: { node?: string; path?: s
 })
 const api = {
   open: vi.fn(async (_target?: unknown): Promise<Project | null> => null),
-  chooseFolder: vi.fn(async (): Promise<string | null> => null),
-  cloneRepository: vi.fn(async (_input: unknown): Promise<{ project: { id: string; name: string; path: string } }> => ({ project: { id: 'web-app', name: 'web-app', path: 'C:\\dev\\web-app' } }))
+  chooseFolder: vi.fn(async (): Promise<string | null> => null)
 }
 
 beforeEach(() => {
@@ -59,7 +58,6 @@ beforeEach(() => {
     mousse: {
       app: { setAttentionCount: vi.fn(async () => undefined) },
       projects: { open: api.open, chooseFolder: api.chooseFolder },
-      github: { cloneRepository: api.cloneRepository },
       platformRequest: { request: platform }
     }
   })
