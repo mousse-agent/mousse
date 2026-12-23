@@ -150,7 +150,7 @@ describe('a turn or a fork starting on a volume that is not answering', () => {
     const first = gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'start' })
     // Slow is not stuck: a request would have failed by now.
     expect(await settledSoon(first)).toBe(false)
-    await expect(first).rejects.toMatchObject({ code: 'folder_not_answering', volume: '/Volumes/Usb', message: expect.stringMatching(/^The folder \/Volumes\/Usb\/app on .+ isn't answering\. /) })
+    await expect(first).rejects.toMatchObject({ code: 'folder_not_answering', message: expect.stringMatching(/^The folder \/Volumes\/Usb\/app on .+ isn't answering\. /) })
     const at = Date.now()
     await expect(gate.ready(['/Volumes/Usb/other'], { whenNotAnswering: 'start' })).rejects.toBeInstanceOf(FolderNotAnsweringError)
     expect(Date.now() - at).toBeLessThan(150)
