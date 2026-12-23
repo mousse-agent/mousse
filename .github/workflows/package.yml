@@ -375,7 +375,7 @@ jobs:
     if: inputs.mac
     # Releases carry the Apple silicon app only; an Intel Mac builds its own from source (docs/releases.md).
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       ARCH: arm64
     steps:
@@ -470,6 +470,8 @@ jobs:
               exit 1
             fi
           done
+      # On this Mac rather than one of its own: Macs are hard to get. After the packaging, so no test touches the app.
+      - uses: ./.github/actions/mac-checks
       # In-app updates download the zip (and only its changed blocks, from the .blockmap). latest-mac.yml goes to
       # the mac-feed job, which writes the feed the release carries; it is not a release file itself, so its
       # artifact is not named mousse-*.

@@ -1127,13 +1127,10 @@ export class GitHubCodeHost implements CodeHost {
     const first = message.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? message
     if (kind === 'not-found') {
       const viewer = identity ? await this.viewerLoginForHost(identity.host, cwd) : null
-      const where = identity ? `${identity.nameWithOwner} on ${identity.host}` : (cwd ?? 'this repository')
-      const account = identity
-        ? viewer
-          ? `signed in to ${identity.host} as ${viewer}, which cannot see it`
-          : `the account signed in to ${identity.host} may not see it`
-        : 'the signed-in account may not see it'
-      return new PullRequestReadError(`${first} — pull request #${number} is not in ${where}, or ${account}.`, 'not-found')
+      const host = identity && hostWithoutPort(identity.host) !== 'github.com' ? ` on ${identity.host}` : ''
+      const where = identity ? `${identity.nameWithOwner}${host}` : (cwd ?? 'this repository')
+      const account = viewer ? `your GitHub account (${viewer})` : 'your GitHub account'
+      return new PullRequestReadError(`Couldn't find pull request #${number} in ${where}. It may not exist, or ${account} may not have access to it.`, 'not-found')
     }
     if (kind === 'unauthenticated') {
       const where = identity ? ` to ${identity.host}` : ''

@@ -1,5 +1,5 @@
 /** A thread that keeps no words (`Thread.unwritten`): what is said on it is in no file, while it runs and after a restart. */
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -58,5 +58,19 @@ it('keeps no preview of its reply, and never takes over a thread that keeps what
   expect(store.setThreadLastReply(thread.id, WORD)).toBe(false)
   store.ensureExecutionThread('other', 'Other')
   expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, { unwritten: true })).toThrow('This thread keeps what is said on it')
+  expect(onDisk()).toEqual([])
+})
+
+it('still keeps no words after a restart that finds its meta.json damaged', async () => {
+  const thread = store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true })
+  const metaPath = join(store.getThreadDir(thread.id), 'meta.json')
+  await store.closeSearchIndex()
+  store.closeThreadStorage()
+  writeFileSync(metaPath, '{broken')
+  store = open()
+  save(thread.id, talk())
+  expect(store.loadThreadData(thread.id).messages).toHaveLength(4)
+  await store.closeSearchIndex()
+  store.closeThreadStorage()
   expect(onDisk()).toEqual([])
 })
