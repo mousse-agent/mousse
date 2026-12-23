@@ -135,7 +135,7 @@ describe('Settings → Storage → Spare worktrees', () => {
     const { gui } = await start()
     const repo = repository('repo')
     await repo.withSpare()
-    await stop()
+    await stop(); await tidySpares(home)
     expect(repo.left()).toEqual(['ready'])
     // Mousse ended after the choice was saved, before the spare was gone.
     const conf = join(home, 'mousse.conf')
@@ -178,7 +178,7 @@ describe('Settings → Storage → Spare worktrees', () => {
     const { gui, cli } = await start()
     await expect(cli.request('storage.setSpareWorktrees', { on: false })).rejects.toThrow()
     await expect(cli.request('storage.removeSpareWorktree', { id: 'x' })).rejects.toThrow()
-    await expect(gui.request('storage.setSpareWorktrees', { on: 'no' })).rejects.toThrow()
+    await expect(gui.request('storage.setSpareWorktrees', { on: 'no' })).rejects.toThrow('on must be true or false')
     expect((await list(cli)).on).toBe(true)
     // An id that is no repository's removes nothing.
     await changeSpareUses(home, (uses) => { uses.kept = { base, commonDir: base, checkout: base, top: base, lastUsedAt: Date.now() } })

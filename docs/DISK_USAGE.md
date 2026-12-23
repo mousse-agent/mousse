@@ -36,7 +36,7 @@ turns them off for this computer, which deletes them all.
   size is worked out before anything is written.
 - All of them on one drive take at most 2 GB. The most recently used repositories come first.
 - One is made only when 20 GB stay free on its drive. With less than 10 GB free they are deleted before
-  anything else, also when "When a worktree drive has less than" is off.
+  anything else, also when that rule in Storage is off.
 
 They count under Worktrees in the disk usage, apart from the worktrees of threads.
 
