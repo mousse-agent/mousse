@@ -317,9 +317,10 @@ function describeProgress({ state, messages, stepSince, awaitingSubagents, spawn
   if (state?.stopping) return { kind: "stopping", label: "Stopping…" };
   if (phase === "awaiting_input") return null;
   if (messages.some(isWaitingPermissionRequest)) return null;
-  const last = messages[messages.length - 1];
-  const compacting = last && isCompactionRow(last) && (last.metadata as { compacting?: boolean } | undefined)?.compacting === true;
+  // Its row says so, also with a steer that waits for it at the end of the turn.
+  const compacting = messages.some((message) => isCompactionRow(message) && (message.metadata as { compacting?: boolean } | undefined)?.compacting === true);
   if (compacting) return standalone ? { kind: "compacting", label: "Compacting context…" } : null;
+  const last = messages[messages.length - 1];
 
   if (step?.kind === "retrying") {
     const until = step.delayMs !== undefined ? (stepSince ?? now) + step.delayMs : NaN;

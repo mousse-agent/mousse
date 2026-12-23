@@ -1140,15 +1140,18 @@ export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
   return Array.isArray(group) ? (group as UIMessage[]) : undefined;
 }
 
+/** True for a steered message the agent does not have yet: still sending, waiting, or its delivery uncertain. */
+function isPendingSteer(message: UIMessage): boolean {
+  const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
+  return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
+}
+
 /** True when a turn segment is a steer group whose messages are still sending or unread. */
 function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
   if (segment.kind !== "message") return false;
   const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
   if (!group || group.length === 0) return false;
-  return group.every((message) => {
-    const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
-    return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
-  });
+  return group.every(isPendingSteer);
 }
 
 /** True for a message the person sent: not an agent's or a bot's, not a notice, and with something to show. */
@@ -1192,7 +1195,8 @@ function steerGroupRow(members: UIMessage[]): UIMessage {
 export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
-  // Messages steered into the reply one after another, with nothing of the reply between them: one block.
+  // Messages steered into the reply one after another, with nothing of the reply between them: one block. Those the
+  // agent has and those that still wait are two: what it does now shows between them.
   let steered: UIMessage[] = [];
   const flushSteered = () => {
     if (!steered.length || !current) return;
@@ -1205,6 +1209,7 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
 
   for (const msg of messages) {
     if (msg.role === "user" && current && isSteeredMessage(msg) && !isResultNotice(msg)) {
+      if (steered.length && !isPendingSteer(steered[steered.length - 1]!) && isPendingSteer(msg)) flushSteered();
       steered.push(msg);
       continue;
     }

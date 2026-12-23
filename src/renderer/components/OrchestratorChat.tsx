@@ -942,7 +942,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Steers sent here show in the reply from the click, until the copy the service writes there arrives.
   // The live turn's steers it has not read yet (and messages whose delivery is uncertain) show at the tail of the reply,
   // until each one's own row arrives.
-  const transcript = useMemo(() => withPendingSteers(messages, queue.steers, queue.uncertain), [messages, queue.steers, queue.uncertain])
+  const steersTaken = useAppStore((state) => (activeThreadId ? state.turnStates[activeThreadId]?.steersTaken : undefined))
+  const transcript = useMemo(() => withPendingSteers(messages, queue.steers, queue.uncertain, steersTaken), [messages, queue.steers, queue.uncertain, steersTaken])
   const uiMessages = useMemo(() => mousseToUIMessages(transcript, turnSenders), [transcript, turnSenders])
   // Placed in a separate pass, so a permission request arriving or being answered does not convert the transcript again.
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
