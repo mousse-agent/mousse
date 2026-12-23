@@ -43,7 +43,6 @@ async function owner(
   options: {
     caps?: NodeCapability[]
     maxMode?: PermissionMode
-    connectionEvent?: ConstructorParameters<typeof OwnerRoutes>[0]['connectionEvent']
   } = {}
 ) {
   const f = await fixture(options.caps ?? COMPUTER)
@@ -55,8 +54,7 @@ async function owner(
     rpc: f.targetRpc,
     policy,
     audit,
-    track: (work) => work,
-    connectionEvent: options.connectionEvent
+    track: (work) => work
   }).register()
   await f.connect()
   const protocolEvents: Array<{ type: string; data: unknown; threadId?: string }> = []

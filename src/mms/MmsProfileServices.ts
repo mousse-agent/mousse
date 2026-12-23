@@ -459,6 +459,8 @@ export class MmsProfileServices {
   readonly groups: GroupService
   /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
   readonly groupBotBindings: BotBindings
+  /** Replies of Group bots that are not posted yet (`GroupBotBridge`). */
+  private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private managedHosted?: ManagedHosted
@@ -1042,7 +1044,7 @@ export class MmsProfileServices {
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
-        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
+        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true, ...(ownership?.unwritten ? { unwritten: true } : {}) }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
         // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
@@ -1194,6 +1196,7 @@ export class MmsProfileServices {
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       // Read at every call of a turn that answers in a chat Group (the bindings are made below, like the book).
       groupTools: (turn) => this.groupBotBindings?.toolsFor(turn) ?? [],
+      groupMayAsk: ({ groupId, groupBotId, mousseBotId }) => this.groupBotBridge?.mayAsk({ groupId, botId: groupBotId, mousseBotId, allowed: [] }) !== false,
       groupNotes: { account: () => this.managedHosted?.groupsOwner(), purge: (botId) => this.groupNotes.purge(botId) },
       instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
@@ -1343,6 +1346,8 @@ export class MmsProfileServices {
       return { journal, context, progress: memory, ownerAskMemory: memory, memory: admin, supervision: botProcesses }
     })
     this.botStore = opened?.store ?? null
+    // Before any turn goes on: what is said there reaches no file, whatever the thread's own files say.
+    for (const threadId of opened?.store.groupsThreads() ?? []) this.threads.keepNoWords(threadId)
     // Whether the chat turn that holds the one ask can still post its name question.
     if (opened) this.ownerAddress.bind(botInvitationLedger(opened.store, (activationId) => opened.engine.replyPending(activationId)))
     let pillBotsEnsured = false
@@ -1972,6 +1977,13 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
+    // Also without a bound bot: what an earlier version wrote must not stay readable.
+    this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
+    try {
+      this.groupBotReplies.convert()
+    } catch (error) {
+      console.warn('[groups] waiting bot replies are not encrypted yet', { code: (error as NodeJS.ErrnoException)?.code })
+    }
     groupMessages.onForgotten = (what) =>
       this.events.emit({
         channel: 'protocol:event',
@@ -4248,7 +4260,7 @@ export class MmsProfileServices {
     const bridge = new GroupBotBridge(
       this.groups,
       engineGroupTurns({ engine, store }),
-      fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge')),
+      this.groupBotReplies,
       // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
       (binding) => {
         try {
@@ -4260,6 +4272,7 @@ export class MmsProfileServices {
       }
     )
     this.groupBotBridge = bridge
+    store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
       void runner.start()

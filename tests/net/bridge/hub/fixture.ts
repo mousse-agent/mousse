@@ -9,22 +9,15 @@ import { FileBlobStore } from '../../../../src/mms/net/store/blobs'
 import { SqliteExecutionLedger } from '../../../../src/mms/net/store/executions'
 import { DurableRpcDispatcher } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NetSyncSession } from '../../../../src/mms/net/sync/session'
-import { NodeStreamAuthority } from '../../../../src/mms/net/sync/nodeAuthority'
 import { openSecureChannel } from '../../../../src/mms/net/link/secureChannel'
 import { fingerprint } from '../../../../src/mms/net/link/selfSignedCert'
 import { systemClock } from '../../../../src/mms/net/clock'
-import {
-  RemoteApi,
-  MmsRemoteBackend,
-  MmsThreadSource,
-  ThreadStreamAdapter
-} from '../../../../src/mms/bridge/remote'
+import { RemoteApi, MmsRemoteBackend } from '../../../../src/mms/bridge/remote'
 import { BridgeArtifacts } from '../../../../src/mms/bridge/artifacts'
 import { BridgeHub, type BridgeHubOptions } from '../../../../src/mms/bridge/hub'
 import { newId, type NodeCapability } from '../../../../src/shared/net'
-import type { StreamStore } from '../../../../src/mms/net/contracts'
 import { memoryPair } from '../../harness/MemoryTransport'
-import { HUB_METHODS, validateHubParams } from '../../../../src/mms/bridge/hub/validation'
+import { HUB_METHODS } from '../../../../src/mms/bridge/hub/validation'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { piAdapter, type Script } from '../../../run/phase6Fixture'
 export const resources: Array<() => void | Promise<void>> = []
@@ -88,8 +81,7 @@ export async function fixture(
     () => targetStore.close(),
     () => targetBlobs.close()
   )
-  let adapter: ThreadStreamAdapter | undefined,
-    targetSession: NetSyncSession | undefined,
+  let targetSession: NetSyncSession | undefined,
     callerSession: NetSyncSession | undefined,
     hub!: BridgeHub,
     callerArtifacts!: BridgeArtifacts,
@@ -104,8 +96,7 @@ export async function fixture(
     store: targetStore,
     blobs: targetBlobs,
     rpc: targetRpc,
-    clock: systemClock,
-    fallback: new NodeStreamAuthority(targetIdentity, targetStore, targetBlobs, systemClock)
+    clock: systemClock
   })
   function openCaller() {
     callerDb = new NetDatabase({ profileDir: callerPath, fault })
@@ -146,7 +137,6 @@ export async function fixture(
       db: callerDb,
       identity: callerIdentity,
       keys: callerKeys,
-      store: callerStore,
       session: () => callerSession!,
       resolveResult: (...args) => callerArtifacts.resolveResult(...args),
       ...hubOptions
@@ -163,40 +153,12 @@ export async function fixture(
       blobs: callerBlobs,
       rpc: callerRpc,
       clock: systemClock,
-      fallback: new NodeStreamAuthority(callerIdentity, callerStore, callerBlobs, systemClock),
       ownsRequest: (...args) => hub.ownsRequest(...args),
       canonicalRequest: (...args) => hub.canonicalRequest(...args)
     })
   }
   openCaller()
-  function makeAdapter() {
-    adapter?.close()
-    adapter = new ThreadStreamAdapter({
-      db: targetDb,
-      store: targetStore,
-      generations: targetStore,
-      identity: targetIdentity,
-      keys: targetKeys,
-      clock: systemClock,
-      source: new MmsThreadSource(mms),
-      onRecord: (stream, record) => {
-        void targetSession?.publishRecord(stream, record)
-      }
-    })
-    resources.push(() => adapter?.close())
-    return adapter
-  }
-  targetRpc.register({
-    method: 'bridge.thread.open',
-    capability: 'read',
-    mutating: false,
-    validate: (value) => validateHubParams('bridge.thread.open', value),
-    handle: async (value) => {
-      const descriptor = await adapter!.open((value as { threadId: string }).threadId)
-      return { descriptor, head: adapter!.store.head(descriptor.id) }
-    }
-  })
-  async function connect(store: StreamStore = targetStore) {
+  async function connect() {
     const transport = memoryPair(),
       [targetChannel, callerChannel] = await Promise.all([
         openSecureChannel(transport.b, {
@@ -216,13 +178,10 @@ export async function fixture(
     targetSession = new NetSyncSession({
       channel: targetChannel,
       identity: targetIdentity,
-      store,
+      store: targetStore,
       blobs: targetBlobs,
       rpc: targetRpc,
-      authority:
-        store === targetStore
-          ? targetArtifacts
-          : new NodeStreamAuthority(targetIdentity, store, targetBlobs, systemClock)
+      authority: targetArtifacts
     })
     callerSession = new NetSyncSession({
       channel: callerChannel,
@@ -230,14 +189,8 @@ export async function fixture(
       store: callerStore,
       blobs: callerBlobs,
       capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1'],
-      canReceive: (descriptor, peer) =>
-        descriptor.kind === 'node.artifact'
-          ? callerArtifacts.canReceive(descriptor, peer)
-          : hub.canReceive(descriptor, peer),
-      verifyRecord: (record, descriptor) =>
-        descriptor.kind === 'node.artifact'
-          ? callerArtifacts.verifyRecord(record, descriptor)
-          : hub.verifyRecord(record, descriptor)
+      canReceive: (descriptor, peer) => callerArtifacts.canReceive(descriptor, peer),
+      verifyRecord: (record, descriptor) => callerArtifacts.verifyRecord(record, descriptor)
     })
     const a = targetSession,
       b = callerSession
@@ -277,7 +230,6 @@ export async function fixture(
     api,
     connect,
     restartCaller,
-    makeAdapter,
     target: () => targetSession!,
     caller: () => callerSession!,
     hub: () => hub,

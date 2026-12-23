@@ -16,6 +16,7 @@ describe('ThreadDataStore atomic metadata', () => {
   })
 
   afterEach(() => {
+    store.closeThreadStorage()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
   })

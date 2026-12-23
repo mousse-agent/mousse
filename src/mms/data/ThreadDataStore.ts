@@ -476,16 +476,31 @@ export class ThreadDataStore extends EventEmitter {
     return this.threadDbStore
   }
 
-  /** By thread folder, as `meta.json` first said it: it never changes. */
+  /** By thread folder, as `keepNoWords` or `meta.json` first said it: it never changes. */
   private readonly unwrittenDirs = new Map<string, boolean>()
+
+  /**
+   * That thread keeps no words on disk, whatever its files say now or later: said for each bot's Groups thread before
+   * any turn goes on after a start, so a damaged file never decides it.
+   */
+  keepNoWords(threadId: string): void {
+    this.unwrittenDirs.set(this.lifecycleStore.get(threadId)?.location ?? this.storageLayout.standaloneThreadDir(threadId), true)
+  }
 
   /** Whether the thread in `threadDir` keeps no words on disk (`Thread.unwritten`). */
   private unwrittenAt(threadDir: string): boolean {
     const known = this.unwrittenDirs.get(threadDir)
     if (known !== undefined) return known
-    const metaPath = join(threadDir, 'meta.json')
-    if (!existsSync(metaPath)) return false
-    const unwritten = readThreadMeta<ThreadMeta>(metaPath).unwritten === true
+    let unwritten: boolean
+    try {
+      const meta = readThreadMeta<ThreadMeta>(join(threadDir, 'meta.json'))
+      if (!meta.id) throw new Error('This thread has no details')
+      unwritten = meta.unwritten === true
+    } catch {
+      // A missing or damaged meta.json must not cost the thread its messages. What the index says counts then, and is
+      // not remembered, as the file may be repaired. A Group's thread is known by then (`keepNoWords`).
+      return this.standaloneIndexEntries().some((thread) => thread.unwritten === true && this.resolveThreadDir(thread) === threadDir)
+    }
     this.unwrittenDirs.set(threadDir, unwritten)
     return unwritten
   }
@@ -1404,6 +1419,7 @@ export class ThreadDataStore extends EventEmitter {
       if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt) throw new Error('Execution thread identity or state changed')
       // Never a thread that keeps what is said on it, for one that must not.
       if (opts?.unwritten === true && meta.unwritten !== true) throw new Error('This thread keeps what is said on it')
+      if (opts?.unwritten === true) this.unwrittenDirs.set(threadDir, true)
       let markedBot = false
       if (opts?.botOwned === true && !meta.botOwned && meta !== initial) {
         markedBot = true
@@ -1485,9 +1501,9 @@ export class ThreadDataStore extends EventEmitter {
    * not listed. What windows are sent when only that thread changed, instead of the whole list.
    */
   listedThreadVersioned(id: string): { thread?: Thread; version: ThreadListVersion } {
-    const { version } = this.listAllThreadsVersioned()
+    this.listAllThreads()
     const thread = this.listedThread(id)
-    return { thread: thread ? this.withOpenSecrets(thread) : undefined, version }
+    return { thread: thread ? this.withOpenSecrets(thread) : undefined, version: { epoch: this.listEpoch, seq: this.listSeq } }
   }
 
   listAllThreads(): Thread[] {
@@ -1676,7 +1692,7 @@ export class ThreadDataStore extends EventEmitter {
    */
   setThreadLastReply(id: string, lastReply: string | undefined): boolean {
     const thread = this.getThread(id)
-    if (!thread || thread.lastReply === lastReply || thread.unwritten) return false
+    if (!thread || thread.lastReply === lastReply || thread.unwritten || this.unwrittenAt(this.resolveThreadDir(thread))) return false
     const updated = this.writeThreadMeta(thread, (base) => {
       const next: Thread = { ...base }
       if (lastReply) next.lastReply = lastReply

@@ -1,6 +1,6 @@
 /**
  * A thread's archive time under its old name, `settledAt`, beside `archivedAt`, for the phone app. Every phone release
- * up to mousse-client v0.5.1-rc.10 reads a thread as archived only from `settledAt` (in its lists stream rows and its
+ * up to mousse-client v0.5.1-rc.10 reads a thread as archived only from `settledAt` (in its list rows and its
  * `threads.list` and `threads.get` replies) and lists every other thread as open. Drop this once the phones people run
  * read `archivedAt`.
  */

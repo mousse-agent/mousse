@@ -5,7 +5,7 @@ import { ChevronDown, Folder, FolderPlus, Laptop, RefreshCw, Server } from '../.
 import { useRunOnDevices } from '../../hooks/useRunOnDevices'
 import { workspaceOnDevice } from '../../lib/remoteComputers'
 import { workspaceStaying } from '../../lib/projectPlace'
-import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputer } from '../../lib/computers'
+import { THIS_COMPUTER_NAME, UNKNOWN_COMPUTER_NAME, computerOfTurns, offlineLabel, threadComputerState, useComputer } from '../../lib/computers'
 import { retryComputerProjects, useComputerProjects } from '../../lib/computerProjects'
 import { draftProjectPlaces } from '../../lib/addToMachine'
 import { Spinner } from '../ui/Spinner'
@@ -36,7 +36,8 @@ const rowIcon = (Icon: typeof Laptop) => <Icon size={14} aria-hidden="true" />
  * while a send is in flight, or when there is nothing to pick; on a new, empty thread it opens a menu to pick where
  * it runs (with offline computers shown, as in the composer toolbar) and whether it starts in a new worktree.
  * A thread that has started cannot move to another computer, so it only names the one it runs on. For a thread of
- * another computer the editor button sits under the row, with what it needs from that computer.
+ * another computer the editor button sits under the row, with what it needs from that computer. A subagent's stand-in
+ * names the computer the subagent runs on (`computerOfTurns`), as the line above its composer does.
  */
 export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   const name = useAppStore((s) => localDeviceName(s.appInfo?.deviceName))
@@ -44,6 +45,7 @@ export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   const node = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.node)
   const offline = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.offline)
   const notShared = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.notShared)
+  const runsOn = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.runsOn)
   const isNew = useAppStore((s) => isNewEmptyThread(
     s.activeThreadId,
     s.threads.find((entry) => entry.id === s.activeThreadId),
@@ -51,18 +53,20 @@ export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   ))
   const locked = useAppStore(isComposerWorkspaceLocked)
   const project = useAppStore((s) => (projectId ? s.projects.find((entry) => entry.id === projectId)?.name ?? null : null))
-  const computer = useComputer(node)
+  const on = computerOfTurns({ node, runsOn, offline, notShared })
+  const computer = useComputer(on.node)
   const remote = Boolean(node) && !isNew
-  const computerName = remote ? computer?.name ?? UNKNOWN_COMPUTER_NAME : name
-  const state = remote ? threadComputerState({ offline, notShared }, computer) : 'online'
-  const Icon = remote ? Server : Laptop
+  const elsewhere = Boolean(on.node) && !isNew
+  const computerName = elsewhere ? computer?.name ?? on.name ?? UNKNOWN_COMPUTER_NAME : runsOn ? THIS_COMPUTER_NAME : name
+  const state = elsewhere ? threadComputerState(on, computer) : 'online'
+  const Icon = elsewhere ? Server : Laptop
   return (
     <section className="side-card-section side-card-header" data-thread-id={threadId ?? undefined} aria-label="Computer">
       <div className="side-card-header-row">
         <Icon className="side-card-header-icon" size={14} aria-hidden="true" />
         {isNew
           ? <DeviceMenuButton threadId={threadId} name={name} locked={locked} />
-          : <HeaderName project={project} computer={computerName} remote={remote} />}
+          : <HeaderName project={project} computer={computerName} remote={elsewhere} />}
         {state !== 'online' && <span className="side-card-header-tag">{state === 'offline' ? 'offline' : 'not sharing'}</span>}
         {!remote && <OpenInEditor compact />}
       </div>

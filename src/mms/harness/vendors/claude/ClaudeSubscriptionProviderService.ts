@@ -348,8 +348,12 @@ export type ClaudeSubscriptionChatInput = {
   delivery?: TurnDeliveryPort
   /** A batch is read: the reply's rows split there. */
   onSteerRead?: () => void
-  /** The turn ended at the aborted result of a Send now's interrupt (`LiveRun.sendNowAbort`): what it wrote is all it says. */
-  onSendNowCut?: () => void
+  /**
+   * The turn has no reply of the model's to show when it wrote none (`TurnResult.noReply`): it ended at the aborted
+   * result of a Send now's interrupt (`LiveRun.sendNowAbort`), or it was opened for a finished background task and
+   * Claude never ran a turn for it.
+   */
+  onNoReply?: () => void
   /** A one-shot turn restarted with a steer ended with no words of the model's after it (`TurnResult.steerUnanswered`). */
   onSteerUnanswered?: () => void
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
@@ -1918,15 +1922,17 @@ export class ClaudeSubscriptionProviderService {
   accountSubject(env = this.environment()): string | undefined {
     return (this.dependencies.accountSubject ?? claudeAccountSubject)(env)
   }
-  /** Where the settings of a turn in `cwd` come from: that folder, and the user's own `--settings` launch argument. */
+  /** Where the settings of a turn in `cwd` come from: that folder, and the user's own launch arguments `--settings` and `--disallowedTools`. */
   private turnSettingsPlaces(cwd?: string): ClaudeSettingsOptions {
-    let launchSettings: string | null | undefined
+    let args: Record<string, string | null> = {}
     try {
-      launchSettings = claudeExtraArgs(storedCliArgs(this.launchSettings())).settings
+      args = claudeExtraArgs(storedCliArgs(this.launchSettings()))
     } catch {
       // Arguments Claude Code cannot be started with: the turn's own start says so (`options`).
     }
-    return { ...(cwd ? { cwd } : {}), ...(launchSettings ? { launchSettings } : {}) }
+    const launchSettings = args.settings
+    const launchDenied = [args.disallowedTools, args['disallowed-tools']].filter(Boolean).join(',')
+    return { ...(cwd ? { cwd } : {}), ...(launchSettings ? { launchSettings } : {}), ...(launchDenied ? { launchDenied } : {}) }
   }
   /**
    * Whether the user's Claude settings forbid `bypassPermissions` (`claudeBypassDisabled`) or turn auto
@@ -3594,9 +3600,10 @@ export class ClaudeSubscriptionProviderService {
           // Reading never asks under Ask or Auto-accept edits: Claude Code reaches here only for what
           // it does not allow itself, and a read-only built-in changes nothing.
           if (action === 'read' && mode !== 'full') return { behavior: 'allow', updatedInput: args }
-          // Full access asks nothing of its own accord: a call Claude Code's own check stops there runs. It still asks
-          // when a rule, a hook or a setting of the user's or their organization's wants it to, or may. `mode` is the one
-          // the turn really has, after every limit, so a turn held below Full access never gets here as full.
+          // Full access asks nothing of its own accord: a call only Claude Code's own check stops there runs, whatever it
+          // checks. It still asks when a rule, a hook or a setting of the user's or their organization's wants it to, or
+          // may. `mode` is the one the turn really has, after every limit, so a turn held below Full access never gets
+          // here as full.
           const asker = mode === 'full'
             ? fullAccessAsker(context, () => claudeAskSources(this.environment(), this.turnSettingsPlaces(input.cwd)))
             : undefined
@@ -4507,7 +4514,7 @@ export class ClaudeSubscriptionProviderService {
           sendNowCut = result === liveRun.sendNowAbort
           const failure = sendNowCut ? usageLimitFromResult(result, liveRun.rateLimits) : claudeResultFailure(result, liveRun.rateLimits, frames.retries)
           if (failure) throw failure
-          if (sendNowCut) input.onSendNowCut?.()
+          if (sendNowCut || (input.continuation && result.num_turns === 0)) input.onNoReply?.()
           const resultText = 'result' in result ? frames.resultText(result.result) : ''
           if (frames.segmentEmpty && resultText) {
             frames.text += resultText
@@ -4524,8 +4531,9 @@ export class ClaudeSubscriptionProviderService {
             errorInfo: { category: 'cancelled', retryable: false }
           })
         } else if (outcome.reason === 'deadline') {
-          frames.text = 'A background task finished, but Claude did not respond to it.'
-          input.onText(frames.text)
+          // Claude never answered. The turn opened with the row that says which task finished; that is all there is to
+          // say, and words of ours would read as the agent's. An answer that comes later still opens its own turn.
+          input.onNoReply?.()
         }
         frames.sessionId ??= live.sessionId
         success = true
