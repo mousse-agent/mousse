@@ -3099,6 +3099,8 @@ export class NetEngineService implements EngineDirectoryPort {
       reset: (identity) => {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)
+        // One paired by hand keeps its level: that pairing is no part of what was refused.
+        if (!row || row.source === 'account') peers.forgetLevel(identity)
         if (row && (row.source === 'account' || row.accountGrant === ACCOUNT_PHONE))
           void pairing.dropAccountRow(row).catch(() => undefined)
       },
