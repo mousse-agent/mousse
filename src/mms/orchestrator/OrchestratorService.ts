@@ -12422,6 +12422,7 @@ export class OrchestratorService extends EventEmitter {
             : restarted ? continuingLine(source.ordinal, outcome?.restartCause)
               : `Continuing run ${source.ordinal}.`
       )
+      this.persist(true)
     } catch (error) {
       console.warn('run engine continuation note failed', { runId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -12440,6 +12441,13 @@ export class OrchestratorService extends EventEmitter {
       // The saved items of the cut-off runs, so the note also names Claude and Codex work the tool ledger never saw.
       const text = formatRestartNote({ ...note, cutOffActivity: cutOffActivityOf(this.messages, note.runIds) })
       this.addSystemMessage(text)
+      // The run engine counts the note as given from here on: a crash now must not lose its line. A save that fails is
+      // made again by the next one, and must not keep the note from the agent.
+      try {
+        this.persist(true)
+      } catch (error) {
+        console.warn('restart note not saved yet', { runId, error: error instanceof Error ? error.message : String(error) })
+      }
       return text
     } catch (error) {
       console.warn('run engine restart note failed', { runId, error: error instanceof Error ? error.message : String(error) })
@@ -14161,6 +14169,13 @@ export class OrchestratorService extends EventEmitter {
   /** Whether `runId` is re-running a user message the transcript already carries (reconciler rule 5). */
   private isRerunOfSavedMessage(session: ThreadSession, runId?: string, queueItemId?: string): boolean {
     return !queueItemId && Boolean(runId) && session.messages.some((message) => message.role === 'user' && message.turnId === runId)
+  }
+
+  /** The model the saved message of a run says it runs on: the run started again must not follow a model picked since. */
+  private savedMessageModel(session: ThreadSession, runId: string | undefined): ModelOverride | undefined {
+    const saved = session.messages.find((message) => message.role === 'user' && message.turnId === runId)?.modelSelection
+    if (!saved?.instanceId) return undefined
+    return { instanceId: saved.instanceId, llmProvider: saved.provider, model: saved.model, ...(saved.effort ? { effort: saved.effort } : {}), ...(saved.name ? { name: saved.name } : {}) }
   }
 
   /**
@@ -15912,7 +15927,9 @@ export class OrchestratorService extends EventEmitter {
     backgroundNotice?: BackgroundTaskNoticeItem[],
     settleNotice?: SettleNoticeItem[],
     /** The dispatch token the queue item was claimed under (`QueuedMessage.claim.ownerToken`). */
-    claimToken?: string
+    claimToken?: string,
+    /** The model the turn runs on, and the line that says it changed: saved with the message, in the same write. */
+    ranOn?: { selection: MessageModelSelection; marker?: ChatMessage }
   ): { claimAccepted: boolean } {
     const messagesBefore = this.messages.length
     // A mid-chat mode switch must reach the model even though the transcript UI
@@ -15978,6 +15995,7 @@ export class OrchestratorService extends EventEmitter {
       ...(agent ? { origin: agentOriginOf(agent) } : {}),
       hidden: displayUserMessage ? undefined : true,
       ...(runId ? { turnId: runId } : {}),
+      ...(ranOn ? { modelSelection: ranOn.selection } : {}),
       ...(displayUserMessage && mode !== undefined
         ? { mode: normalizeChatMode(mode) }
         : {}),
@@ -15990,7 +16008,8 @@ export class OrchestratorService extends EventEmitter {
     } : undefined
     // Hidden internal inputs remain in the durable transcript, while presentation APIs and events omit them from the UI.
     const notices = [modeNotice, permissionNotice, decisionNotice, silentNotice].filter((notice): notice is ChatMessage => notice !== null)
-    const transcript: ChatMessage[] = [...notices, addedMessage, ...(workflowMessage ? [workflowMessage] : [])]
+    const after = [workflowMessage, ranOn?.marker].filter((message): message is ChatMessage => message !== undefined)
+    const transcript: ChatMessage[] = [...notices, addedMessage, ...after]
     // A queued message is consumed in the run database before its transcript is written: a crash in between finishes
     // the write at boot (by the message's id, once), and the message never runs again. Its run is marked starting in
     // the same transaction, so a crash never leaves a consumed message's run queued with nothing left to start it
@@ -16016,7 +16035,7 @@ export class OrchestratorService extends EventEmitter {
       if (queue) {
         // Consumed: the transcript keeps it in memory and the consumed row finishes the write; never undone, never repeated.
         if (!addedMessage.hidden) this.emitMessageAdded(addedMessage)
-        if (workflowMessage) this.emitMessageAdded(workflowMessage)
+        for (const message of after) this.emitMessageAdded(message)
         throw err
       }
       // Roll back speculative mutations.
@@ -16026,7 +16045,7 @@ export class OrchestratorService extends EventEmitter {
     }
 
     if (!addedMessage.hidden) this.emitMessageAdded(addedMessage)
-    if (workflowMessage) this.emitMessageAdded(workflowMessage)
+    for (const message of after) this.emitMessageAdded(message)
     return { claimAccepted: true }
   }
 
@@ -17662,6 +17681,8 @@ export class OrchestratorService extends EventEmitter {
     // A run started again after a restart (reconciler rule 5) whose message the transcript already has, tagged with
     // its run, does not take it in a second time: the turn runs on it.
     const rerunOfSavedMessage = (): boolean => this.isRerunOfSavedMessage(session, opts?.runId, queueItemId)
+    // Its message is saved with the model it runs on before the run records one, so the message says which.
+    const turnModel = opts?.modelOverride ?? (!reuseLastUser && rerunOfSavedMessage() ? this.savedMessageModel(session, opts?.runId) : undefined)
     // A person's message starts its thread, on top of its group, as its turn is admitted: not once the worktree and
     // snapshot are set up, which can take a while. Until then a new chat's empty thread would still be an unstarted
     // draft: its row would not open, and New thread would open it again instead of a fresh one. Internal wakes stay hidden.
@@ -17964,7 +17985,7 @@ export class OrchestratorService extends EventEmitter {
           session.workspace = null
           session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : this.automationManagerCwd(session.threadId)
         }
-        if (threadDir && !opts?.bot && modeMutatesFiles(request.mode)) snapshotFolder = this.snapshotFolderFor(session, request.mode, threadDir, projectPath, opts?.modelOverride)
+        if (threadDir && !opts?.bot && modeMutatesFiles(request.mode)) snapshotFolder = this.snapshotFolderFor(session, request.mode, threadDir, projectPath, turnModel)
         // Only move worktree root when this is the bound session and no concurrent turn
         // is relying on ALS projectCwd alone (GUI tools that still read WorktreeManager).
         if (session.projectCwd && this.boundSession.threadId === session.threadId) {
@@ -18101,6 +18122,31 @@ export class OrchestratorService extends EventEmitter {
     // The approvals this run was started to deliver (a continue turn, or a message that denied them). A run started again
     // after a crash reuses its saved message, and its prompt still carries them.
     const approvalNote = this.approvalDecisionNote(opts?.runId)
+    // A retry or recovery of a run executes the binding its run recorded, never the current
+    // selection. Otherwise migrated to the instance shape (SPEC §13.8): `llmProvider` is
+    // re-derived from a known instance.
+    const runBinding = this.runEngine.bindingForRun(engineRunId)
+    const selectedModel = runBinding ? this.harness.selectionOf(runBinding) : this.turnSelection(session, mode, turnModel)
+    /** The line that says this turn runs on another model or reasoning level than the one before it. */
+    let switchMarker: ChatMessage | undefined
+    let ranOn: { selection: MessageModelSelection; marker?: ChatMessage } | undefined
+    if (displayUserMessage && !reuseLastUser) {
+      const selection: MessageModelSelection = {
+        instanceId: selectedModel.instanceId,
+        provider: selectedModel.llmProvider,
+        model: selectedModel.model,
+        ...(selectedModel.effort ? { effort: selectedModel.effort } : {}),
+        name: this.harness.modelName(selectedModel.instanceId, selectedModel.model)
+      }
+      // One marker where the turn runs differently from the one before: another model, another reasoning level, or both.
+      const handoff = turnMarker(previousModel, selection, previousLevelKnown
+        ? (picked) => picked.instanceId ? this.harness.reasoningLevel(picked.instanceId, picked.model, picked.effort) : picked.effort
+        : undefined)
+      if (handoff) switchMarker = { id: uuidv4(), role: 'assistant', kind: 'context_handoff',
+        content: turnMarkerText(handoff), contextHandoff: handoff,
+        timestamp: new Date().toISOString(), turnId }
+      ranOn = { selection, marker: switchMarker }
+    }
     try {
       if (!reuseLastUser) {
         // Automatic orchestration wakes belong in model context, not the user-facing timeline.
@@ -18122,7 +18168,8 @@ export class OrchestratorService extends EventEmitter {
             opts?.agent ?? this.delegatedOrigin(opts?.source, opts?.runId, userContent),
             opts?.backgroundNotice,
             opts?.settleNotice,
-            claimOwnerToken
+            claimOwnerToken,
+            ranOn
           )
           admission.accepted = true
           this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
@@ -18305,7 +18352,6 @@ export class OrchestratorService extends EventEmitter {
     let scheduledLimitKind: string | undefined
     let failureDiagnostic: Record<string, unknown> | undefined
     let compactionNote: ChatMessage | undefined
-    let switchMarker: ChatMessage | undefined
     /** The row counting the retries of the turn's current provider request (`provider_retry`), while it is open. */
     let retryRow: ChatMessage | undefined
     /** The retries of the turn's current request, until the provider answers it: a failure after them says how many. */
@@ -18347,40 +18393,6 @@ export class OrchestratorService extends EventEmitter {
       row.streaming = false
       this.emitMessageUpdated(row)
       this.persist()
-    }
-    // A retry or recovery of a run executes the binding its run recorded, never the current
-    // selection. Otherwise migrated to the instance shape (SPEC §13.8): `llmProvider` is
-    // re-derived from a known instance.
-    const runBinding = this.runEngine.bindingForRun(engineRunId)
-    const selectedModel = runBinding ? this.harness.selectionOf(runBinding) : this.turnSelection(session, mode, opts?.modelOverride)
-    if (displayUserMessage && !reuseLastUser) {
-      const selection: MessageModelSelection = {
-        instanceId: selectedModel.instanceId,
-        provider: selectedModel.llmProvider,
-        model: selectedModel.model,
-        ...(selectedModel.effort ? { effort: selectedModel.effort } : {}),
-        name: this.harness.modelName(selectedModel.instanceId, selectedModel.model)
-      }
-      const admittedUser = session.messages.slice(turnPresentationStart).find(message => message.role === 'user' && !message.hidden)
-      if (admittedUser) {
-        admittedUser.modelSelection = selection
-        // The run this message opened; handoff transcripts group messages by run (SPEC §16.1).
-        admittedUser.turnId = engineRunId
-        this.emitMessageUpdated(admittedUser)
-        // One marker where the turn runs differently from the one before: another model, another reasoning level, or both.
-        const handoff = turnMarker(previousModel, selection, previousLevelKnown
-          ? (picked) => picked.instanceId ? this.harness.reasoningLevel(picked.instanceId, picked.model, picked.effort) : picked.effort
-          : undefined)
-        if (handoff) {
-          const marker: ChatMessage = { id: uuidv4(), role: 'assistant', kind: 'context_handoff',
-            content: turnMarkerText(handoff), contextHandoff: handoff,
-            timestamp: new Date().toISOString(), turnId }
-          session.messages.push(marker)
-          this.emitMessageAdded(marker)
-          switchMarker = marker
-        }
-        await this.persistDurable()
-      }
     }
     // Context transfers prepared for this turn (provider switch, fork, merge-back).
     let preparedTransfers: Awaited<ReturnType<OrchestratorService['prepareTurnTransfers']>> = null
