@@ -296,6 +296,8 @@ describe('a computer of the Mousse ID that was blocked or removed', () => {
     const grant = (grants += 1)
     fabric.network.accountGrants.add(String(grant))
     fabric.network.computerBindings.set(String(grant), binding.repeat(64))
+    // As the real helper does: what ran under the grant this one takes the place of ends.
+    fabric.network.cut(owner.endpoint, caller.endpoint)
     fabric.network.grant(owner.endpoint, caller.endpoint, grant, 'work')
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ state: 'connected', grant: String(grant) }))
