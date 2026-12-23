@@ -821,10 +821,13 @@ export function profileGroups(profile: string) {
     }
   }
   let hostedKey = ''
+  // The scope last served, kept while no helper serves one.
+  let accountKey = ''
   let hostedState: HostedGroupsState | undefined
   let servers = false
   function attachCreation(hosted: HostedGroupsState | undefined) {
     hostedKey = hosted?.available ? hosted.recoveryScope : ''
+    accountKey = hostedKey || accountKey
     hostedState = hosted
     composeCreation()
   }
@@ -852,18 +855,20 @@ export function profileGroups(profile: string) {
       const next = hosted.available ? hosted.recoveryScope : ''
       if (next === hostedKey) return
       if (state().chat === chat) {
-        const hadHosted = !!hostedKey
+        const changed = !!next && !!accountKey && next !== accountKey
         attachCreation(hosted)
-        // Becoming available adds creation without wiping open Groups; account changes or loss reconnect.
-        if (!hadHosted && next) {
+        // Only another account reads everything again. A helper that comes or goes just adds or removes creation: it
+        // restarts by itself, and that says nothing about the Groups shown.
+        if (!changed) {
           useGroupsStore.setState({
-            creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null
+            creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null,
+            ...(next ? {} : { pendingCreation: null })
           })
         } else {
           chat.forgetAllHistory()
           // Nothing written under the last account goes out before the Groups of this one are listed.
           chat.outbox.interrupt()
-          // MMS clears an account that left. Here the helper may only be restarting.
+          // MMS clears an account that left. Here the helper may only not have read its sign-in yet.
           await state().connect(profile, port)
         }
       } else if (!state().connected && next) void discover()
