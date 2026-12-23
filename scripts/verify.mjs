@@ -29,7 +29,8 @@ Rerunning with the same fingerprint replaces the entry for the same command; any
 
 const TYPECHECKS = { web: 'tsconfig.web.json', node: 'tsconfig.node.json' };
 const KNOWN_FAILURES = 'tests/known-failures.json';
-const UNHANDLED = /unhandled (error|rejection)/i;
+// How vitest itself says it, at the start of a line: a test may well log the words "unhandled rejection" on purpose.
+const UNHANDLED = /^Vitest caught \d+ unhandled errors? during the test run\./m;
 
 // ---------- pure digesting ----------
 
@@ -120,7 +121,19 @@ export function summarizeVitestJson(report, { maxFailures = 3, known = [] } = {}
 export function vitestPassed(summary, exitStatus, output = '') {
   if (!summary.ok) return false;
   if (exitStatus === 0) return true;
-  return summary.knownOnly === true && !UNHANDLED.test(output);
+  return summary.knownOnly === true && unhandledError(output) === null;
+}
+
+/** What was thrown outside a test, as vitest printed it: the first lines after its own words about it, or null when nothing was. */
+export function unhandledError(output) {
+  const text = stripAnsi(output);
+  const found = UNHANDLED.exec(text);
+  if (!found) return null;
+  // The block goes on with a warning, then each error under a ruled heading, up to a rule with nothing in it.
+  const lines = text.slice(found.index).split(/\r?\n/).slice(2);
+  const end = lines.findIndex((line) => /^⎯+$/.test(line.trim()));
+  const thrown = lines.slice(0, end === -1 ? undefined : end).filter((line) => !line.startsWith('⎯') && !/^This error originated|^The latest test|^- /.test(line)).join('\n');
+  return `  x thrown outside a test:\n${indent(trimText(thrown, { maxLines: 6, maxLineChars: 160 }), '      ')}`;
 }
 
 /** Summarises tsc output: error count plus the first errors. */
@@ -169,16 +182,16 @@ function runVitest(root, files, maxFailures, known) {
   const dir = mkdtempSync(join(tmpdir(), 'verify-'));
   const outputFile = join(dir, 'report.json');
   try {
-    // The JSON report leaves out unhandled errors; the dot reporter prints them, which vitestPassed looks for.
+    // The JSON report leaves out unhandled errors; the dot reporter prints them, which unhandledError looks for.
     const { result, ms } = runTool(root, vitest, ['run', ...files, '--reporter=json', '--reporter=dot', `--outputFile.json=${outputFile}`], { timeout: 20 * 60_000 });
     if (existsSync(outputFile)) {
       try {
         const summary = summarizeVitestJson(JSON.parse(readFileSync(outputFile, 'utf8')), { maxFailures, known });
         const output = `${result.stderr ?? ''}\n${result.stdout ?? ''}`;
         const ok = vitestPassed(summary, result.status, output);
-        const failures = summary.knownOnly && !ok
-          ? ['  x vitest reported an unhandled error besides the known failures; run the file directly to see it']
-          : summary.failures;
+        const failures = [...summary.failures];
+        // Every test passed or failed as known, and the run still failed: say why.
+        if (!ok && summary.ok) failures.push(unhandledError(output) ?? `  x every test passed, but vitest exited ${result.status ?? result.signal} without naming an error; run the file directly to see it`);
         return { command, ...summary, failures, ok, ms };
       } catch { /* fall through to the raw tail */ }
     }
