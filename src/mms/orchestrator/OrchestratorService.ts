@@ -12626,7 +12626,7 @@ export class OrchestratorService extends EventEmitter {
       ...(item.sentFrom?.node ? { sentFrom: item.sentFrom.node } : {}),
       // A message an agent queued is still its run: it counts toward the chain of agent messages and is held
       // behind a pause, wherever it was written (the send, or an edit that made it the agent's).
-      ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}) } } : {}),
+      ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}), ...(item.origin.runId ? { runId: item.origin.runId } : {}) } } : {}),
       // A settle notice's turn carries the count of the work it reports on and adds none (SPEC §15.1).
       ...(item.settleNotice?.length ? { noticeHops: item.settleHops ?? 0, ...(item.settleChain ? { noticeChain: item.settleChain } : {}) } : {})
     })
