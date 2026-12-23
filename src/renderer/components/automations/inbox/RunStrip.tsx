@@ -27,7 +27,7 @@ export function RunStrip() {
 }
 
 function Strip({ run, automation, tuning, undoRunId }: { run: InboxRun; automation: AutomationItem | undefined; tuning: readonly TuningNote[]; undoRunId?: string }) {
-  const checks = usePrChecks(run.threadId, run.pr?.number)
+  const checks = usePrChecks(run.threadId, run.pr)
   const resolved = resolvedRun(run)
   const queue = openForPerson(run)
   const ended = run.state === 'done' || run.state === 'failed'
