@@ -47,6 +47,7 @@ import {
   type EngineWaysOff
 } from './store'
 import { LINK_KIND, pairingLink, readTicket, sendLink, type TicketFacts } from './ticket'
+import { cleanName, isStandIn, shortName, shownName } from '../../shared/netEngine/deviceNames'
 import { parseRoute, routeClass } from '../../shared/netEngine/routes'
 
 /** A route to an address on a tailnet (Tailscale's 100.64.0.0/10), or a loopback route a check maps to one. */
@@ -115,7 +116,7 @@ export interface PairingPort {
   /** Gives `to` what every one of `from` allows, blocked when any of `from` or `blocks` is: the narrowest of each setting. */
   mergeAccess?(from: readonly NodeId[], to: NodeId, blocks?: readonly NodeId[]): void
   /** What `node` may do here now, for the role of a grant made for it (`grantRole`). */
-  accessNow?(node: NodeId): Pick<AccessPresetFields, 'work'>
+  accessNow?(node: NodeId): Pick<AccessPresetFields, 'work'> & { blocked?: boolean }
   /** A row took a grant. */
   granted?(node: NodeId): void
   changed(): void
@@ -202,9 +203,6 @@ export const fingerprintOf = (identity: string): string =>
  * show it so a person can compare them (Pair with IP, and a pasted in-person link); the helper derives the same one.
  */
 export const shortDeviceId = (identity: string): string => fingerprintOf(identity).slice('sha256:'.length).slice(0, 16)
-
-/** What a pairing row is called before the other computer said its name. */
-const shortName = (identity: string): string => `Computer ${identity.slice(0, 8)}`
 
 /**
  * Pairing both ways (§5.1) and removal (§5.4) for one run of the engine: the host's invitations and approvals, the
@@ -2069,6 +2067,7 @@ export class EnginePairing {
       }
       return
     }
+    if (binding) this.keepAllowed(identity, binding)
     const reservedFor = binding ? (peers.reserved(computerReservation(binding)) ? computerReservation(binding) : computerReservation(identity)) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     // An automatic computer gets none: nobody chose one for it, so it has what its owner chose before, else the default.
@@ -2173,6 +2172,24 @@ export class EnginePairing {
   }
 
   /**
+   * What its owner saved for a computer under an Allow holds when the account links it by itself: a block, and a level
+   * below the default. Nothing else reads it for a computer linked this way.
+   */
+  private keepAllowed(identity: string, binding: string): void {
+    const { peers } = this.port
+    const allowed = peers.reserved(accountReservation(identity))
+    if (!allowed) return
+    this.narrowOwn(allowed, peers.reserved(computerReservation(binding)) ?? peers.pendingAccess(computerReservation(identity)))
+    peers.dropAccountReservation(accountReservation(identity))
+  }
+
+  /** The access kept in `own` for a computer the account links by itself gets no more than `allowed`, an Allow's, gives. */
+  private narrowOwn(allowed: NodeId, own: NodeId): void {
+    this.port.mergeAccess?.([own, allowed], own)
+    this.port.peers.capLevel(own)
+  }
+
+  /**
    * A device removed here that has not heard so is let in again: the helper's record of it, kept to reach it, goes. Its
    * pairback, if it sends one, makes a new one.
    */
@@ -2239,7 +2256,57 @@ export class EnginePairing {
       .then(() => this.projectGrants(helper, accountsOnly, signedOut, retrying))
       .then(() => this.port.grantsReconciled?.())
     this.projection = next.catch(() => undefined)
+    void next.then(() => this.forgetUnused(helper)).catch(() => undefined)
     return next
+  }
+
+  /** The helper whose recovery here finished: every row it owes is written. */
+  private recovered?: EngineHelper
+
+  /**
+   * The helper never links a computer of the Mousse ID by itself while it holds a record of one: that is a pairing made
+   * by hand to it. A record no pairing here uses (versions up to 23 December 2026 left one when a computer let in by an
+   * Allow signed out) keeps the two apart for good, so it goes. Nobody's Remove leaves one: that forgets the record
+   * first, and until it has, or while the account's grant is refused here, the row says so. Only once every row is
+   * written, and never while a pairing is being made, which may have its record before its row.
+   */
+  private async forgetUnused(helper: EngineHelper): Promise<void> {
+    const { peers } = this.port
+    const current = (): boolean => this.recovered === helper && this.port.helper() === helper && !this.stopped && !this.crashed
+    const on = (): boolean => current() && helper.has('account-computers') && this.port.automaticComputers?.() === true
+    const over = (row: EnginePeerRow): boolean => row.state === 'removed' || (row.state === 'ended' && row.ended?.why === 'signed_out_there')
+    const unused = (identity: string): boolean =>
+      on() && !this.pairingNow() &&
+      !peers.all().some((row) => row.endpoint === identity &&
+        (!over(row) || row.telling !== undefined || row.forgetting || row.keptOut !== undefined))
+    if (!on()) return
+    const listed = await helper.request('peers.list')
+    const records = (Array.isArray(listed.peers) ? listed.peers : []).map((peer: { identity?: unknown } | null) => peer?.identity)
+    const left = records.filter((identity): identity is string => typeof identity === 'string' && unused(identity))
+    if (!left.length || (await helper.request('account.status')).state !== 'active') return
+    const { members } = await helper.request('account.devices')
+    const { grants } = await helper.request('grants.list')
+    // A Pair with IP join the helper finished whose row is still to be written.
+    const { direct: joined } = await helper.request('join.status', {})
+    if (![members, grants, joined].every(Array.isArray)) return
+    const named = (list: unknown, identity: string, also: (item: Record<string, unknown>) => boolean = () => true): boolean =>
+      (list as Array<Record<string, unknown> | null>).some((item) => item?.identity === identity && also(item))
+    for (const identity of left) {
+      if (!named(members, identity, (member) => member.kind === 'computer' && member.blocked !== true)) continue
+      if (named(grants, identity) || named(joined, identity)) continue
+      const forget = async (): Promise<void> => {
+        if (unused(identity)) await helper.request('peer.forget', { identity })
+      }
+      await (this.port.exclusive ? this.port.exclusive(identity, forget) : forget())
+    }
+  }
+
+  /** Whether any pairing is being made here, by hand or over SSH: it may not name its computer yet. */
+  private pairingNow(): boolean {
+    const { peers } = this.port
+    return this.joiningHosts.length > 0 || this.linkJoins.size > 0 || peers.journaledJoins().length > 0 ||
+      peers.inState('ssh_requested').length > 0 || peers.inState('consented').length > 0 ||
+      [...this.directJoinList.values()].some((running) => !running.done && !running.error)
   }
 
   private async projectGrants(
@@ -2279,6 +2346,7 @@ export class EnginePairing {
     const consistentActive = sameActiveStatus(accountStatus, statusAfter)
     const present = consistentActive && members ? new Set(members.map((member) => member.identity)) : undefined
     const phones = new Set(members?.filter((member) => member.kind === 'client').map((member) => member.identity))
+    const labels = new Map(members?.map((member) => [member.identity, typeof member.label === 'string' ? cleanName(member.label) : '']))
     const now = Date.now() / 1000
     // Only the helper can attest a computer binding. The optional device directory is for display.
     const enabled = helper.has('account-computers') && this.port.automaticComputers?.()
@@ -2316,6 +2384,11 @@ export class EnginePairing {
       this.scheduleAccountRetry(helper, retrying)
     } else if (retrying || latestStatus?.state !== 'off' || !stillHasAccountRows) {
       this.clearAccountRetry()
+    }
+    // Rows written under the system text Plus lists read as what the device is, until it says its name.
+    for (const row of this.port.peers.all()) {
+      const name = shownName(row.name, row.deviceKind === 'phone')
+      if (isServingState(row.state) && name !== row.name) this.port.peers.update(row.localId, { name })
     }
     // Nothing is waited for from here to the last grant: the list stays as new as the rows it is laid on.
     for (const grant of grants) {
@@ -2357,7 +2430,8 @@ export class EnginePairing {
       this.owe(
         grant.identity,
         String(grant.grant),
-        typeof grant.name === 'string' && grant.name ? grant.name : shortName(grant.identity),
+        labels.get(grant.identity) ||
+          (typeof grant.name === 'string' && grant.name ? shownName(grant.name, phones.has(grant.identity)) : shortName(grant.identity)),
         typeof grant.receipt === 'string' ? grant.receipt : undefined,
         {
           account: grant.source === 'account',
@@ -2387,6 +2461,10 @@ export class EnginePairing {
       const now = peers.serving(node)
       if (!now || now.forgetting || now.grant !== row.grant) return
     }
+    // A computer an Allow let in may be back by itself: with less than the default, when its owner gave it less. Its
+    // block is kept apart, as the next Allow ends it.
+    if (keepAccess && !row.deviceKind && row.source === 'account' && !row.computerBinding && peers.hasAccess(node) && !this.port.accessNow?.(node).blocked)
+      this.narrowOwn(node, peers.pendingAccess(computerReservation(row.endpoint)))
     peers.prune(node, keepAccess)
     this.port.changed()
   }
@@ -2541,14 +2619,15 @@ export class EnginePairing {
   }
 
   /**
-   * The other computer said its name in `hello` (§5.1): a row still under its placeholder name (a Send link
-   * enrolls with no approval, so no name) takes it. A name the row already has stays.
+   * The other device said its name in `hello` (§5.1), as a caller or answering one: a row under a name nobody gave it
+   * takes it (`Computer 04a1b2c3` from a Send link, "Windows PC" from the account). A real name the row has stays, and
+   * a device that says only what it is ("Phone") names nothing.
    */
   named(node: NodeId, said: string): void {
     const row = this.port.peers.serving(node)
-    // Printable text only, trimmed and bounded as a link's name is.
-    const name = said.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
-    if (!row || !name || row.name !== shortName(row.endpoint)) return
+    const name = cleanName(said)
+    if (!row || !name || name === row.name) return
+    if (row.name !== shortName(row.endpoint) && (!isStandIn(row.name) || isStandIn(name))) return
     this.port.peers.update(node, { name })
     this.port.changed()
   }
@@ -2626,6 +2705,7 @@ export class EnginePairing {
    */
   async recover(): Promise<void> {
     const { peers } = this.port
+    const helper = this.port.helper()
     for (const row of peers.inState('removing')) await this.endAgain(row.localId)
     // A ceremony's replace a stop cut short: the old pairing's grant goes by id and its row is pruned.
     for (const row of peers.inState('replaced')) await this.endAgain(row.localId)
@@ -2658,7 +2738,16 @@ export class EnginePairing {
     // A pairing that starts while the helper is asked runs its own steps: only the rows there now, and those the
     // helper finished meanwhile, are resumed here.
     const resumed = new Set(peers.all().map((row) => row.localId))
-    for (const node of await this.recoverDirect().catch((): NodeId[] => [])) resumed.add(node)
+    let written = reconciled
+    const direct = await this.recoverDirect().catch((): NodeId[] => {
+      written = false
+      return []
+    })
+    for (const node of direct) resumed.add(node)
+    if (written && helper) {
+      this.recovered = helper
+      void this.forgetUnused(helper).catch(() => undefined)
+    }
     for (const row of peers.all()) {
       if (this.crashed || this.stopped) return
       if (!resumed.has(row.localId)) continue

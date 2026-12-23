@@ -29,6 +29,8 @@ const CARD = {
   endpoint: 'bb'.repeat(16),
   since: 1_800_000_000
 }
+/** As the page gets it: named by what it is, since the helper only sends its system. */
+const SHOWN = { ...CARD, name: 'Android phone' }
 const ACTIVE = { state: 'active', account: 'ab', epoch: 1, sequence: 1, notAfter: 1_900_000_000_000 }
 const MEMBER = { identity: ID, kind: 'client', platform: 'android', endpoint: 'bb'.repeat(16) }
 const helperError = (code: string) => new NetError('bad_request', code, { details: { helper: code } })
@@ -93,7 +95,7 @@ describe('the card', () => {
     const { account, h } = await setup()
     expect(account.approvals()).toEqual([])
     h.emit({ ev: 'approval', ...CARD })
-    expect(account.approvals()).toEqual([CARD])
+    expect(account.approvals()).toEqual([SHOWN])
   })
 
   it('opens again when a waiting phone repeats the request', async () => {
@@ -153,14 +155,14 @@ describe('waiting phones and their level', () => {
   it('a waiting phone shows Waiting with its request; Allow… shows its card again', async () => {
     const { account, h } = await setup({}, [CARD])
     // A start shows the card of every phone still waiting.
-    expect(account.approvals()).toEqual([CARD])
+    expect(account.approvals()).toEqual([SHOWN])
     h.emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'not_now' })
     await settle()
     expect(account.approvals()).toEqual([])
     expect(account.view().account?.phones[0]).toMatchObject({ id: ID, waiting: REQUEST })
     account.reopen(REQUEST)
     // Opened again: marked, so a window that closed it shows it again.
-    expect(account.approvals()).toEqual([{ ...CARD, opened: expect.any(Number) }])
+    expect(account.approvals()).toEqual([{ ...SHOWN, opened: expect.any(Number) }])
   })
 
   it('a start does not bring back a card approval.ended closed while the first read ran', async () => {
@@ -235,7 +237,7 @@ describe('waiting phones and their level', () => {
       expect(account.approvals()).toEqual([])
       failing = false
       await vi.advanceTimersByTimeAsync(engineLimits().plusReadRetryMs + 10)
-      expect(account.approvals()).toEqual([CARD])
+      expect(account.approvals()).toEqual([SHOWN])
     } finally {
       vi.useRealTimers()
     }
@@ -294,10 +296,11 @@ describe('the row an allowed phone gets (pairing)', () => {
     reserved: Record<string, string> = {},
     saveFails = false,
     /** Nodes with a saved level (the store's `net_node_policy`); a reservation alone is not one. */
-    saved = new Set<string>()
+    saved = new Set<string>(),
+    members?: Json[]
   ) {
     const { EnginePairing } = await import('../../src/mms/netEngine/pairing')
-    const rows: Array<{ localId: string; endpoint: string; grant: string }> = []
+    const rows: Array<{ localId: string; endpoint: string; grant: string; name?: string }> = []
     const levels: Array<[string, string]> = []
     const order: string[] = []
     const peers = {
@@ -321,7 +324,7 @@ describe('the row an allowed phone gets (pairing)', () => {
       update: () => undefined,
       all: () => rows
     }
-    const helper = { request: async () => ({ grants }), claim: () => undefined, has: () => true }
+    const helper = { request: async () => ({ grants, members }), claim: () => undefined, has: () => true }
     const pairing = new EnginePairing({
       peers,
       helper: () => helper,
@@ -340,6 +343,22 @@ describe('the row an allowed phone gets (pairing)', () => {
     pairing.event({ ev: 'approval', ...CARD })
     return { rows, levels, order, approvals: pairing.pendingApprovals() }
   }
+
+  it('is named by the label the account lists, else by what the device is, never by its system text', async () => {
+    const grant = (id: number, identity: string, name: string) => ({ grant: id, identity, source: 'account', role: 'work', name })
+    const { rows } = await reconcile(
+      [grant(1, 'c1', 'Windows x64'), grant(2, 'c2', 'Windows x64'), grant(3, 'p1', 'Android arm64')],
+      {},
+      false,
+      new Set(),
+      [
+        { identity: 'c1', kind: 'computer', label: ' LAPTOP-7\n' },
+        { identity: 'c2', kind: 'computer' },
+        { identity: 'p1', kind: 'client' }
+      ]
+    )
+    expect(rows.map((row) => row.name)).toEqual(['LAPTOP-7', 'Windows PC', 'Android phone'])
+  })
 
   it('takes the id its Allow saved the level under', async () => {
     const { rows, levels, approvals } = await reconcile(
@@ -415,7 +434,7 @@ describe('Unblock (mousse-net 8b5b93a: members carry blocked, account.unblock)',
     expect(row).toMatchObject({ waiting: REQUEST })
     // The helper's new card shows as any other.
     h.emit({ ev: 'approval', ...CARD })
-    expect(account.approvals()).toEqual([CARD])
+    expect(account.approvals()).toEqual([SHOWN])
   })
 
   it.each([

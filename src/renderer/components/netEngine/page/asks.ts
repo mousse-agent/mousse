@@ -1,6 +1,7 @@
 import { askNode } from '../inviteAsks'
 import type { AccessPresetFields, AccessPresetId } from '../../../../shared/net/accessPresets'
 import { accessPreset } from '../../../../shared/net/accessPresets'
+import { isStandIn } from '../../../../shared/netEngine/deviceNames'
 import { groupedId, isInviteApproval, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { accountPhonesShown, platformLabel } from '../accountPhones'
 import type { PageCall } from './pageApi'
@@ -34,6 +35,12 @@ export interface DeviceAsk {
   letting?: 'now' | 'away'
 }
 
+/** The system a waiting phone runs, unless its name says it already ("Android phone"). */
+function systemOf({ name, platform }: { name: string; platform: string }): { platform?: string } {
+  const system = isStandIn(name) ? '' : platformLabel(platform)
+  return system ? { platform: system } : {}
+}
+
 /** Everything that waits for a yes here, in the order it came. */
 export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
   if (!status?.on) return []
@@ -59,7 +66,7 @@ export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
         request: approval.request,
         name: approval.name || 'A phone',
         phone: true,
-        ...(platformLabel(approval.platform) ? { platform: platformLabel(approval.platform) } : {}),
+        ...systemOf(approval),
         shortId: groupedId(approval.device),
         identity: approval.identity
       }
@@ -75,7 +82,7 @@ export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
         name: phone.name || 'A phone',
         phone: true,
         identity: phone.id,
-        ...(platformLabel(phone.platform) ? { platform: platformLabel(phone.platform) } : {})
+        ...systemOf(phone)
       })
   for (const ask of status.accessAsks ?? [])
     asks.push({ kind: 'access', node: ask.node, request: ask.request, name: ask.name, phone: false, ...(ask.access ? { access: ask.access } : {}) })
