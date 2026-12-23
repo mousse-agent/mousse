@@ -4189,6 +4189,13 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /** The person did a step at its browser tab and handed the tab back: answered, and shown, as Done on its card is. */
+  answerBrowserStep({ requestId, threadId, questions }: OpenQuestionRecord): void {
+    const answers = Object.fromEntries(questions.map((question) => [question.id, question.options[0]!.id]))
+    if (!this.questions.settle(requestId, answers, { kind: 'user' }).ok) return
+    this.recordQuestionResponseMessage(threadId, formatQuestionAnswersMessage(questions, answers), describeQuestionAnswers(questions, answers))
+  }
+
   /**
    * SPEC §17.4: every approval request a dead run left is answered, so the thread continues from where
    * the run was cut off. The click was the user action SPEC §16.4 requires; a repeat of the same run's

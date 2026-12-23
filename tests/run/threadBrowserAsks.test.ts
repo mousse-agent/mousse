@@ -79,7 +79,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     daemons.push(d)
     const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => ({ id }) })
     // Wired as the profile does (`MmsProfileServices.agentBrowser`).
-    const asks = threadBrowserAsks({ questions: d.questions, browser: () => browser, close: (threadId, reason, only) => d.orch.closeOpenQuestions(threadId, reason, only) })
+    const asks = threadBrowserAsks({ questions: d.questions, browser: () => browser, answer: (record) => d.orch.answerBrowserStep(record), close: (threadId, reason, only) => d.orch.closeOpenQuestions(threadId, reason, only) })
     browser = new AgentBrowser({ host: transport, parkHumanAsk: asks.park, onParkedAskEnded: asks.ended })
     d.orch.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
@@ -195,6 +195,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(w.cards()).toEqual([])
     expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'answered', answers: { step: 'done' }, answeredBy: { kind: 'user' } })
     expect(w.control().current.kind).toBe('idle')
+    expect(w.d.orch.getOrCreateSession(w.thread.id).messages.flatMap((message) => message.questionAnswers ?? [])).toEqual([{ prompt: REASON, chosen: ['Done'] }])
     await expect(w.answer(id, 'done')).resolves.toMatchObject({ ok: false, reason: 'already_answered' })
     expect(await w.next()).toContain('tab-1')
   })

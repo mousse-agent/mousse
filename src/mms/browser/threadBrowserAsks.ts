@@ -2,9 +2,6 @@ import type { OpenQuestionCloseReason, OpenQuestionRecord } from '../run/OpenQue
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import type { AgentBrowser, AgentBrowserOptions, AgentBrowserParkedAsk } from './AgentBrowser'
 
-/** The one answer the card offers; anything else a person says there is their own words. */
-export const BROWSER_STEP_DONE = 'done'
-
 /**
  * A step an ordinary thread's agent asks a person to do in its browser (`browser_request_human`), kept as one of the
  * thread's open questions: the turn ends, and the answer starts the next one. The card and the tab end together:
@@ -21,6 +18,8 @@ export const BROWSER_STEP_DONE = 'done'
 export function threadBrowserAsks(deps: {
   questions: UserQuestionService
   browser(): AgentBrowser | undefined
+  /** The person did the step at the tab itself. */
+  answer(record: OpenQuestionRecord): void
   /** Closes requests nothing would act on any more, and says so in the thread. */
   close(threadId: string, reason: OpenQuestionCloseReason, only: readonly OpenQuestionRecord[]): void
 }): { park(ask: AgentBrowserParkedAsk): string; ended: NonNullable<AgentBrowserOptions['onParkedAskEnded']> } {
@@ -35,13 +34,14 @@ export function threadBrowserAsks(deps: {
     park: (ask) => questions.ask([{
       id: 'step',
       prompt: ask.reason,
-      options: [{ id: BROWSER_STEP_DONE, label: 'Done' }],
+      // The one answer the card offers; anything else a person says there is their own words.
+      options: [{ id: 'done', label: 'Done' }],
       browser: { tabId: ask.tabId }
     }], ask.threadId, ask.runId),
     ended: ({ askId, outcome }) => {
       const record = questions.openQuestionStore?.get(askId)
       if (record?.status !== 'open') return
-      if (outcome === 'resumed') questions.settle(askId, { [record.questions[0]!.id]: BROWSER_STEP_DONE }, { kind: 'user' })
+      if (outcome === 'resumed') deps.answer(record)
       else deps.close(record.threadId, 'tab_closed', [record])
     }
   }
