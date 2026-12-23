@@ -167,6 +167,8 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
       expect(policyOf(owner, node)).toMatchObject(VIEW)
       // Served on that connection: Connected, never Offline until something restarts.
       await eventually(() => expect(deviceState(owner, node)).toBe('connected'))
+      // And the device's own calls go through on it.
+      await eventually(() => expect(caller.mms.netEngine.online(rowFor(caller, owner)!.localId)).toBe(true))
     }
   )
 
