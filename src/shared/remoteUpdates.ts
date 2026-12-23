@@ -72,6 +72,8 @@ export interface RemoteUpdateStatus {
   error?: RemoteUpdateError
   /** Why it failed, in plain words, beyond `error` (a checksum mismatch, a missing library). */
   detail?: string
+  /** With `busy`: the version the update under way there installs; `job` is that update's request, for `update.status`. */
+  version?: string
   /** Turns working there now, across every profile of its service. */
   runningTurns: number
   /** When the countdown ends (that computer's clock, ms). */
@@ -229,6 +231,7 @@ export function parseRemoteUpdateStatus(value: unknown): RemoteUpdateStatus | un
     ...(REMOTE_UPDATE_STEPS.includes(row.step as RemoteUpdateStep) ? { step: row.step as RemoteUpdateStep } : {}),
     ...(REMOTE_UPDATE_ERRORS.includes(row.error as RemoteUpdateError) ? { error: row.error as RemoteUpdateError } : {}),
     ...(typeof row.detail === 'string' && cleanDetail(row.detail) ? { detail: cleanDetail(row.detail) } : {}),
+    ...(isReleaseVersion(row.version) ? { version: row.version } : {}),
     ...(Number.isSafeInteger(row.installAt) ? { installAt: row.installAt as number } : {}),
     ...(Number.isSafeInteger(row.countdownRemainingMs) && (row.countdownRemainingMs as number) >= 0
       ? { countdownRemainingMs: row.countdownRemainingMs as number }

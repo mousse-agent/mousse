@@ -54,16 +54,16 @@ describe('the service as its own installer', () => {
     const { job } = hub.prepare(asker, '0.2.0')
     await flush()
     // What the asking computer reads, as an older computer's parser reads it too.
-    expect(parseRemoteUpdateStatus(hub.status('laptop', job))).toMatchObject({ phase: 'preparing', step: 'downloading', percent: 40 })
+    expect(parseRemoteUpdateStatus(hub.status(job))).toMatchObject({ phase: 'preparing', step: 'downloading', percent: 40 })
     finishPrepare()
     await flush()
-    expect(hub.status('laptop', job).phase).toBe('ready')
+    expect(hub.status(job).phase).toBe('ready')
     hub.install('laptop', job, 0)
     await flush()
     // The request and the computer that asked go into the journal, so its failure can be answered after the restart.
     expect(installer.activate).toHaveBeenCalledWith('0.2.0', 'update', { id: job, node: 'laptop' })
     expect(handoffs).toHaveBeenCalledWith({ from: '0.1.0', to: '0.2.0', kind: 'update' })
-    expect(hub.status('laptop', job)).toMatchObject({ phase: 'installing', step: 'restarting' })
+    expect(hub.status(job)).toMatchObject({ phase: 'installing', step: 'restarting' })
     expect(steps).toEqual(['checking', 'downloading', 'installing', 'restarting'])
   })
 
@@ -74,7 +74,7 @@ describe('the service as its own installer', () => {
     await flush()
     finishPrepare()
     await flush()
-    expect(parseRemoteUpdateStatus(hub.status('laptop', job))).toMatchObject({ phase: 'failed', error: 'download_failed', detail: expect.stringContaining('Checksum mismatch') })
+    expect(parseRemoteUpdateStatus(hub.status(job))).toMatchObject({ phase: 'failed', error: 'download_failed', detail: expect.stringContaining('Checksum mismatch') })
   })
 
   it('waits while more turns run than were confirmed, and never installs before', async () => {
@@ -88,7 +88,7 @@ describe('the service as its own installer', () => {
     await flush()
     hub.install('laptop', job, 1)
     await flush()
-    expect(hub.status('laptop', job).phase).toBe('waiting')
+    expect(hub.status(job).phase).toBe('waiting')
     expect(installer.activate).not.toHaveBeenCalled()
     turns = 1
     agent.stop()
@@ -105,12 +105,12 @@ describe('the service as its own installer', () => {
     await flush()
     hub.install('laptop', job, 0)
     await flush()
-    expect(hub.status('laptop', job)).toMatchObject({ phase: 'failed', error: 'install_failed', detail: expect.stringContaining('no user bus') })
+    expect(hub.status(job)).toMatchObject({ phase: 'failed', error: 'install_failed', detail: expect.stringContaining('no user bus') })
   })
 })
 
 describe('a failed restart, answered after the service comes back', () => {
-  it('answers the request that asked with the reason, to that computer only and while the request would live', () => {
+  it('answers the request that asked with the reason, while the request would live, and only to that computer to act on', () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-restore-'))
     try {
       let now = 1_000_000
@@ -121,8 +121,11 @@ describe('a failed restart, answered after the service comes back', () => {
       })
       expect(restoreFailedRequest(installer, hub)).toBe(true)
       // What Update everywhere and the Devices dialog of the asking computer read with `update.status`.
-      expect(parseRemoteUpdateStatus(hub.status('laptop', 'job-1'))).toMatchObject({ phase: 'failed', error: 'install_failed', detail: 'Mousse 0.2.0 did not report ready within 180 s.' })
-      expect(hub.status('desk', 'job-1')).toMatchObject({ error: 'unknown_job' })
+      expect(parseRemoteUpdateStatus(hub.status('job-1'))).toMatchObject({ phase: 'failed', error: 'install_failed', detail: 'Mousse 0.2.0 did not report ready within 180 s.' })
+      // It stays the asking computer's: another one can read it, not act on it.
+      expect(hub.cancel('desk', 'job-1')).toMatchObject({ error: 'unknown_job' })
+      expect(hub.install('desk', 'job-1', 0)).toMatchObject({ error: 'unknown_job' })
+      expect(hub.cancel('laptop', 'job-1')).toMatchObject({ error: 'install_failed' })
       // A new request may start right away.
       hub.attachFallback('self')
       expect(hub.prepare({ node: 'desk', name: 'Desk', stillAllowed: () => true }, '0.3.0').phase).not.toBe('failed')

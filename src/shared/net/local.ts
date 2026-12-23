@@ -226,7 +226,7 @@ export interface BridgeAccessMine {
 export const ACCESS_LOWER_METHOD = 'bridge.access.lower'
 /** How the caller may dial the computer that answers, now. */
 export interface BridgeReach {
-  /** Its own addresses for the ways that need one: Tailscale, a public address, a tunnel. */
+  /** Its own addresses: Tailscale, a public address, a tunnel, and on the same network. */
   addresses: string[]
   /** The ways its owner turned off for the caller. */
   off: DeviceWay[]

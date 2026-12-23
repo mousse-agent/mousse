@@ -2119,6 +2119,7 @@ export class FakeHelper {
                 identity,
                 name: '',
                 role: this.network.peerRole(this.identity, identity),
+                routes: [...this.network.knownFor(this.identity, identity).hints],
                 // With relays (Phase 3): what this helper keeps about the peer's relays.
                 ...(this.relays ? { relay: this.relays.peers.get(identity) ?? null } : {}),
                 ...this.versionRefusal(identity)

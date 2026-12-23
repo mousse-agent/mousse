@@ -28,8 +28,8 @@ export interface EngineAccessPort {
   policy(node: NodeId): AccessPresetFields & { blocked: boolean }
   /** Saves the level the owner picked for `node`, before the helper's grant for it exists. */
   applyAccess(node: NodeId, access: AccessPresetFields): void
-  /** The row took a grant. */
-  granted(node: NodeId): void
+  /** The row took a grant: every way it may come over opens. Settles once they did, or could not. */
+  granted(node: NodeId): Promise<void>
   /** This computer may use `node` now: its call back on the other computer's connection is attached. */
   dial(node: NodeId): Promise<void>
   /**
@@ -626,7 +626,8 @@ export class EngineAccess {
     this.port.checkpoint('let-in')
     const grant = String(answer.grant)
     peers.advance(node, ['connected'], { grant, ways: null })
-    this.port.granted(node)
+    // Before it is told: opening its ways may end what the helper serves it just then, and that is its first call here.
+    await this.port.granted(node)
     this.port.changed()
   }
 }
