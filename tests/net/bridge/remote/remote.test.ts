@@ -436,7 +436,7 @@ describe('P3 real MMS remote Bridge', () => {
     })
     p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
     p.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
-    p.mms.orchestrator.enqueueAndDrain(thread.id, { content: 'Desktop prompt', mode: 'agent' }, 'gui')
+    await p.mms.orchestrator.enqueueAndDrain(thread.id, { content: 'Desktop prompt', mode: 'agent' }, { source: 'gui' })
     await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000 })
     expect(p.mms.runEngine.listRuns(thread.id)[0]).toMatchObject({ source: 'gui' })
     const { b } = await p.connect()

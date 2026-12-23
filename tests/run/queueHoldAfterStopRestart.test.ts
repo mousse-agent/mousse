@@ -188,7 +188,7 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
       await new Promise<void>((resolve) => { answer = resolve })
       return 'aborted'
     })
-    w.d.orch.enqueueAndDrain(w.thread.id, 'new', 'remote')
+    await w.d.orch.enqueueAndDrain(w.thread.id, 'new', { source: 'remote' })
     await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
     await w.d.orch.stopThread(w.thread.id, 'user')
 

@@ -133,8 +133,8 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
   it('queues a message with its sender, which survives a restart\'s read of the queue and drains as the agent\'s', async () => {
     standInForTurns()
     const id = await launched()
-    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(((threadId: string, input: never, source: string, opts: never) =>
-      t.owner.orchestrator.enqueueForThread(threadId, input, source as never, opts)) as never)
+    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(async (threadId, input, opts) =>
+      t.owner.orchestrator.enqueueForThread(threadId, input, opts))
     await call('queue.enqueue', { threadId: id, content: 'later, please', mode: 'agent', requestId: 'q-1', agent: mark() })
     const [item] = t.owner.orchestrator.listQueue(id)
     expect(item).toMatchObject({ source: 'mcp', sentFrom: { node: t.callerNode }, origin: { kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread', run: 'sender-run', title: 'Planner' } } })
