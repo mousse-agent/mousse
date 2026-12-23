@@ -1,21 +1,25 @@
 import { attachLinuxWindowShape } from './linuxWindowShape'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, screen, session, shell, webContents, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, protocol, screen, session, shell } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
 
+import { forgetForeignAppImage } from '../cli/appImageMounts'
 import { detectCliMode, stripCliModeArgs } from '../cli/cliLaunch'
 import { configureElectronContext, configureWindowlessElectron, finishElectronCli } from '../cli/electronContext'
+import { guardCliProcess } from '../cli/cliProcessGuard'
 import { isChatgptTokenArgv } from '../cli/fastpath/chatgptToken'
 import { isSshProxyArgv } from '../cli/fastpath/sshProxy'
 import { resolveMousseHome } from '../cli/paths'
-import { stopRunningDaemon } from '../cli/daemonShutdown'
-import { canonicalizeHome, SERVICE_STOP_TIMEOUT_MS } from '../cli/mmsRuntime'
+import { currentDaemonIdentity, stopRunningDaemon } from '../cli/daemonShutdown'
+import { SERVICE_STOP_TIMEOUT_MS } from '../cli/mmsRuntime'
+import { canonicalizeHome } from '../mms/ownership/MmsOwnerLease'
 import { MousseConfigStore } from '../mms/config/MousseConfigStore'
 import { SettingsStore } from '../mms/settings/SettingsStore'
 import { GuiMmsController } from './mms/GuiMmsController'
 import { stopServiceForQuit } from './mms/stopServiceForQuit'
 import { createTrayQuit } from './trayQuit'
+import { attachServiceHandover, createAppRestart } from './appRestart'
 import { GuiConnectionLog, logErrorReferences } from './mms/guiConnectionLog'
 import { registerRendererErrorIpc, RendererErrorLog } from './diagnostics/rendererErrorLog'
 import { PresentationState } from './mms/PresentationState'
@@ -28,6 +32,7 @@ import { isAppletWebviewSource } from './applets/AppletRuntimeManager'
 import { adoptAppletWebview, attachAppletWebview } from './applets/registerAppletIpc'
 import { runAppletPreviewHost } from './applets/preview/host'
 import { APPLET_PREVIEW_HOST_SWITCH } from '../shared/appletPreview'
+import { drainBrowserPartitionPurges, eraseBrowserPartition, keepBrowserPartition } from './browser/partitionPurge'
 import { MOUSSE_MEDIA_SCHEME_PRIVILEGES } from './ipc/mediaStream'
 import { EXTENSION_SCHEME_PRIVILEGES, isExtensionPanelWebviewSource, type ExtensionPanelMediaLease } from './extensions/ExtensionPanelRuntimeManager'
 import { ExtensionMediaProxy } from './extensions/ExtensionMediaProxy'
@@ -48,24 +53,19 @@ import { REMOTE_UPDATE_APP_METHODS } from '../shared/remoteUpdates'
 import { readStartupAppearance } from './startupAppearance'
 import { refreshWindowChrome } from './windowsChrome'
 import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
-import { BrowserViewManager } from './browser/BrowserViewManager'
-import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
-import { startBrowserWindowPresence } from './browser/windowPresence'
-import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
-import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
-import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
-import { MOUSSE_BROWSER_PARTITION } from './browser/browserPolicy'
-import { routeWindowOpens } from './browser/windowOpen'
-import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
-import { guestPartition } from '../shared/browser/remoteTabs'
 import { applyAppIcon, getAppIconPath } from './appIcon'
+import { BrowserHostConnections } from './browser/BrowserHostClient'
+import type { BrowserHostControlResult } from '../shared/browserHostTransport'
+import { NativeBrowserHost, threadLookupRefusal } from './browser/NativeBrowserHost'
+import { NativeTabs } from './browser/NativeTabs'
+import type { BrowserThreadFacts } from '../shared/nativeBrowser'
 import {
   attachWindowResumeRecovery,
   attachWindowWebContentsRecovery,
   mainWindowLoadTarget,
   registerWindowForResumeRecovery
 } from './windowResume'
-import { attachContextMenu } from './contextMenu'
+import { attachContextMenu, copyText, writePngToClipboard } from './contextMenu'
 import { startDesktopUpdates, startRemoteUpdateAgent } from './updates'
 import { startWhatsNew, type WhatsNew } from './changelog/whatsNew'
 import type { RemoteUpdateAgent } from './updates/remoteUpdateAgent'
@@ -77,7 +77,7 @@ import { setupApplicationMenu } from './applicationMenu'
 import { attachZoomShortcuts } from './zoomShortcuts'
 import { attachFileFullScreen } from './fileFullScreen'
 import { attachMenuShortcutGate } from './menu/menuShortcutGate'
-import { attachGuestShortcuts, clearGuestShortcuts } from './menu/guestShortcutForward'
+import { clearGuestShortcuts } from './menu/guestShortcutForward'
 import { openExternalSafely } from './safeExternalUrl'
 import { attachDevGuiConsoleCapture, isDevGuiMainEnabled } from './devgui/devGuiMain'
 import { startDevGuiPoller } from './devgui/devGuiPoller'
@@ -104,12 +104,16 @@ function electronCliArgv(): string[] {
   return stripCliModeArgs(raw)
 }
 
+// Before anything reads them: the AppImage variables of another app that started this one are not its own.
+forgetForeignAppImage()
 // `$MOUSSE_HOME/bin/mousse-helper` on a Linux AppImage install runs the AppImage file with `--net-helper`: this process
 // becomes the network helper before anything else runs. It goes on only when that failed, to exit.
 const helperStartFailed = startNetHelperInstead(app)
 // The daemon starts the app's binary as an applet preview host (`preview_applet`): one render, no app, no CLI.
 const isAppletPreviewHost = !helperStartFailed && process.argv.includes(APPLET_PREVIEW_HOST_SWITCH)
 const isCliMode = !helperStartFailed && !isAppletPreviewHost && detectCliMode(process.argv)
+// A CLI command ends quietly when its output closes, and an uncaught error never opens Electron's error dialog.
+if (isCliMode) guardCliProcess((code) => app.exit(code))
 // Linux with no display: a CLI command starts again headless before Chromium sets up X11 or Wayland and aborts. Runs
 // first, so nothing below sees a process that is about to be replaced.
 const cliStartFailed = isCliMode && startCliWithoutDisplay(app, process.platform, process.env)
@@ -157,7 +161,7 @@ if (helperStartFailed || cliStartFailed) {
 
 /**
  * Phase 3 GUI: connect to standalone MMS daemon via local protocol.
- * Electron never acquires the MMS owner lease and never stops the daemon on quit.
+ * Electron never takes the home's lock and never stops the daemon on quit.
  */
 /** The longest a quit waits for the warm start file to be written. */
 const WARM_START_QUIT_WAIT_MS = 500
@@ -174,10 +178,6 @@ function startGuiApp(): void {
   // extension panel schemes (`mousse-ext://` package files, `mousse-ext-media://` leased media), served only in panel
   // slot partitions.
   protocol.registerSchemesAsPrivileged([MOUSSE_MEDIA_SCHEME_PRIVILEGES, ...EXTENSION_SCHEME_PRIVILEGES])
-  // Every session reports Chrome's reduced User-Agent unless it sets its own: no `Electron/...` or app product, which
-  // sign-in pages reject. The in-app browser's sessions also set it themselves (prepareBrowserGuestSession).
-  const chromeUserAgent = reducedChromeUserAgent(process.versions.chrome, process.platform)
-  if (chromeUserAgent) app.userAgentFallback = chromeUserAgent
   const windows = new WindowRoles()
   let mainWindow: BrowserWindow | null = null
   let mainWindowLoad: Promise<void> | null = null
@@ -186,19 +186,6 @@ function startGuiApp(): void {
   let pillSettingsRevision = 0
   let guiMms: GuiMmsController | null = null
   let connectionLog: GuiConnectionLog | undefined
-  let attachedBrowserHost: AttachedBrowserHost | undefined
-  // Tabs of a thread on another computer: their loopback goes to that computer, through the daemon's proxy for it.
-  const remoteBrowsers = new RemoteBrowserSessions(
-    {
-      sessionFor: (partition) => session.fromPartition(partition),
-      contentsById: (id) => webContents.fromId(id) ?? undefined
-    },
-    (event, details) => console.warn(`[browser] ${event}`, details)
-  )
-  // A remote tab's proxy sign-in is answered for that tab's own computer only, asked again of the daemon each time.
-  app.on('login', (event, contents, _details, authInfo, callback) =>
-    answerProxyLogin(remoteBrowsers, event, contents, authInfo, callback)
-  )
   let settings: SettingsStore | null = null
   let isQuitting = false
   let bootstrapComplete = false
@@ -219,8 +206,49 @@ function startGuiApp(): void {
   /** Set by the tray's Quit: this quit also stops the background service. */
   let stopServiceOnQuit = false
 
-  const browserView = new BrowserViewManager()
   const presentation = new PresentationState()
+  // The main window's browser: tabs of this computer's threads, each scoped to the profile main bound the window to.
+  const nativeBrowser: NativeBrowserHost = new NativeBrowserHost({
+    window: () => windows.getMain(),
+    profileOf: (senderId) => guiMms?.getWindowBindingForSender(senderId)?.profileId ?? null,
+    thread: async (sender, threadId) => {
+      const controller = guiMms
+      // No service is no answer: never taken for a thread that is gone.
+      if (!controller) throw new Error('The service is not connected')
+      try {
+        const answer = await controller.runWithSender(sender, () =>
+          controller.request<{ thread?: BrowserThreadFacts; ownerBot?: { botId?: unknown } }>('threads.get', { threadId }))
+        const thread = answer.thread
+        if (!thread) return null
+        const botId = answer.ownerBot?.botId
+        // Only the facts that decide, read one by one: nothing else of the row can stand in for the bot owner.
+        return {
+          id: thread.id,
+          ...(thread.node ? { node: thread.node } : {}),
+          ...(thread.runsOn ? { runsOn: thread.runsOn } : {}),
+          ...(thread.botOwned ? { botOwned: true as const } : {}),
+          ...(thread.archivedAt ? { archivedAt: thread.archivedAt } : {}),
+          ...(typeof botId === 'string' && botId ? { ownerBot: { botId } } : {})
+        }
+      } catch (error) {
+        const refusal = threadLookupRefusal(error)
+        if (refusal !== undefined) return refusal
+        throw error
+      }
+    },
+    createTabs: (events) => new NativeTabs(events),
+    erasePartition: (partition) => eraseBrowserPartition({ userDataPath: app.getPath('userData'), fromPartition: (name) => session.fromPartition(name) }, partition),
+    keepPartition: (partition) => { void keepBrowserPartition(app.getPath('userData'), partition).catch(() => false) },
+    desktop: {
+      showMenu: (template, window) => Menu.buildFromTemplate(template).popup({ window }),
+      openExternal: (url) => { void openExternalSafely((target) => shell.openExternal(target), url, 'browserPageMenu') },
+      copyText,
+      copyPicture: (png) => writePngToClipboard(png)
+    },
+    // Read at call time: the connections are made just below, around this host's background handler.
+    control: (profileId, request): Promise<BrowserHostControlResult> => browserHosts.control(profileId, request)
+  })
+  const browserHosts: BrowserHostConnections = new BrowserHostConnections(nativeBrowser.background)
 
   const gotSingleInstanceLock = app.requestSingleInstanceLock()
 
@@ -247,7 +275,7 @@ function startGuiApp(): void {
     argv: process.argv,
     env: process.env,
     notify: () => {
-      if (isQuitting || quitAndStopService.closing) return
+      if (isQuitting || closingForQuit()) return
       windows.getMain()?.webContents.send(PAIR_LINK_IPC.arrived)
       if (app.isReady()) openWindowFromBackground()
     }
@@ -255,7 +283,7 @@ function startGuiApp(): void {
 
   app.on('second-instance', (_event, argv) => {
     // Quitting: nothing comes back on screen.
-    if (isQuitting || quitAndStopService.closing) return
+    if (isQuitting || closingForQuit()) return
     if (pairLinks.fromArgv(argv)) return
     const action = pillActionFromArgv(argv)
     if (action) {
@@ -267,12 +295,12 @@ function startGuiApp(): void {
   })
 
   async function openMousse(): Promise<BrowserWindow | null> {
-    if (isQuitting || quitAndStopService.closing) return null
+    if (isQuitting || closingForQuit()) return null
     openMainOnStartup = true
     if (!bootstrapComplete) {
       await bootstrap()
       const existing = windows.getMain()
-      if (existing || isQuitting || quitAndStopService.closing) return existing
+      if (existing || isQuitting || closingForQuit()) return existing
     }
     return createWindow()
   }
@@ -295,6 +323,27 @@ function startGuiApp(): void {
     }
   })
 
+  /** Restarting the app (and with it, when asked, the background service): see `createAppRestart`. */
+  const appRestart = createAppRestart({
+    windows: () => BrowserWindow.getAllWindows(),
+    argv: () => process.argv.slice(1),
+    serviceIdentity: () => (mousseHome ? currentDaemonIdentity(canonicalizeHome(mousseHome)) : null),
+    relaunch: (args) => app.relaunch({ args }),
+    shutdown: () => coordinatedShutdown(),
+    quit: () => app.quit()
+  })
+
+  /**
+   * Restarting the background service (`RESTART_SERVICE_ARG`), whatever happens to the window: asked for by this
+   * launch's arguments or a second launch's; the connection runs it once it exists (`bootstrap`).
+   */
+  const serviceHandover = attachServiceHandover({ app, argv: process.argv, accepting: () => !isQuitting && !closingForQuit() })
+
+  /** Windows are closing for the tray's Quit or for a restart: nothing opens again meanwhile. */
+  function closingForQuit(): boolean {
+    return quitAndStopService.closing || appRestart.closing
+  }
+
   function quitFromPillOrTray(): void {
     if (trayQuitRequested) return
     trayQuitRequested = true
@@ -306,7 +355,7 @@ function startGuiApp(): void {
   }
 
   function syncPillWindow(): void {
-    if (isQuitting || quitAndStopService.closing) return
+    if (isQuitting || closingForQuit()) return
     const controller = guiMms
     if (!controller) return
     if (pillSettings.enabled && !pillWindow) {
@@ -345,12 +394,12 @@ function startGuiApp(): void {
   }
 
   function dispatchPillAction(action: PillAction): void {
-    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    if (isQuitting || closingForQuit() || !pillSettings.enabled) return
     pillWindow?.dispatchAction(action)
   }
 
   function dispatchPillShortcut(action: PillAction, binding: string): void {
-    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    if (isQuitting || closingForQuit() || !pillSettings.enabled) return
     const main = windows.getMain()
     if (main?.isFocused() && resolveBindings(getWindowShortcuts(main.webContents.id) ?? {}, process.platform).has(binding)) {
       main.webContents.send('commands:run', { binding, source: 'key' } satisfies CommandRun)
@@ -360,7 +409,7 @@ function startGuiApp(): void {
   }
 
   async function setPillEnabled(enabled: boolean): Promise<void> {
-    if (isQuitting || quitAndStopService.closing || !guiMms) return
+    if (isQuitting || closingForQuit() || !guiMms) return
     await guiMms.request('settings.set', { partial: { pill: { enabled } } })
   }
 
@@ -373,7 +422,7 @@ function startGuiApp(): void {
     return {
       visible: pillWindow?.window.isVisible() ?? false,
       toggle: () => {
-        if (isQuitting || quitAndStopService.closing) return
+        if (isQuitting || closingForQuit()) return
         if (pillWindow) {
           pillWindow.toggleVisibility()
           return
@@ -483,24 +532,22 @@ function startGuiApp(): void {
     })
 
     windows.register(mainWindow, 'main')
-    const browserOwner = mainWindow
-    attachWindowListeners(() => browserOwner, settings)
-    // Bots use this window's tabs for as long as it is alive, shown or not (`browser.windowPresence`).
-    startBrowserWindowPresence(browserOwner, () => guiMms)
+    const createdWindow = mainWindow
+    attachWindowListeners(() => createdWindow, settings)
     mainWindow.on('close', () => console.info('[window] Main window close event'))
     mainWindow.on('closed', () => {
-      if (mainWindow !== browserOwner) return
+      if (mainWindow !== createdWindow) return
       mainWindow = null
       mainWindowLoad = null
     })
     attachLinuxWindowShape(mainWindow)
 
     // Once only: Electron emits `ready-to-show` on this window again for every <webview> guest that draws its first
-    // frame (an applet mounting, a browser tab loading), and `show()` activates the window. On Windows that took focus
+    // frame (an applet mounting), and `show()` activates the window. On Windows that took focus
     // from the app the person was working in whenever agent work brought a new webview on screen.
     mainWindow.once('ready-to-show', () => {
-      browserOwner.show()
-      if (settings) refreshWindowChrome(browserOwner, settings)
+      createdWindow.show()
+      if (settings) refreshWindowChrome(createdWindow, settings)
     })
 
     mainWindow.webContents.setWindowOpenHandler((details) => {
@@ -509,84 +556,29 @@ function startGuiApp(): void {
     })
 
     mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-      // An extension panel goes to its lease's slot partition with the guest preload, or nowhere: a missing or used
-      // lease never falls through to the browser's path.
+      // An extension panel goes to its lease's slot partition with the guest preload, or nowhere.
       if (isExtensionPanelWebviewSource(params.src)) {
         if (!mainWindow || !attachExtensionPanelWebview(mainWindow.webContents, webPreferences, params)) event.preventDefault()
         return
       }
-      // An applet page goes to its applet's own session, or nowhere; never the browser's path.
+      // An applet page goes to its applet's own session, or nowhere.
       if (isAppletWebviewSource(params.src)) {
         if (!mainWindow || !attachAppletWebview(mainWindow.webContents, webPreferences, params)) event.preventDefault()
         return
       }
-      // Enforce browser isolation regardless of attributes supplied by the renderer.
-      delete webPreferences.preload
-      const boundProfile = mainWindow
-        ? guiMms?.getWindowBindingForSender(mainWindow.webContents.id)?.profileId
-        : undefined
-      if (!boundProfile) {
-        event.preventDefault()
-        return
-      }
-      // A tab of a thread on another computer asks for that computer's session (the renderer names it); the node in
-      // it is checked here, and the daemon checks it is a paired computer before it gives a proxy. A remote session
-      // that is not this window's profile's is refused: put in the profile's own session, its localhost would be this
-      // computer's.
-      const chosen = guestPartition(boundProfile, webPreferences.partition)
-      if (!chosen) {
-        event.preventDefault()
-        return
-      }
-      const remoteNode = chosen.node
-      webPreferences.partition = chosen.partition
-      if (remoteNode && mainWindow) {
-        const owner = mainWindow.webContents
-        const controller = guiMms
-        remoteBrowsers.attach(webPreferences.partition, async () => {
-          if (!controller) throw new Error('The service is not connected')
-          return controller.runWithSender(owner, () =>
-            controller.request<BrowserProxyAccess>('netEngine.browserProxy', { node: remoteNode })
-          )
-        })
-      }
-      delete webPreferences.enableBlinkFeatures
-      webPreferences.nodeIntegration = false
-      webPreferences.contextIsolation = true
-      webPreferences.sandbox = true
-      Object.assign(webPreferences, BROWSER_GUEST_FRAMES)
-      const guestSession = session.fromPartition(webPreferences.partition)
-      // Every browser session (a profile's, another computer's) gets the Chrome-like User-Agent and the app's preload
-      // for browser pages, which tells pages which passkey sign-ins can work here.
-      prepareBrowserGuestSession(guestSession)
-      // A bot's own session: its tabs are bound to the bot's home thread from this, never from the page.
-      if (chosen.botHomeThreadId) markBotSession(guestSession, chosen.botHomeThreadId)
-      params.useragent = guestSession.getUserAgent()
+      event.preventDefault()
     })
-    browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
-      if (adoptExtensionPanelWebview(browserOwner.webContents, guest)) return
-      if (adoptAppletWebview(browserOwner.webContents, guest)) return
-      routeWindowOpens(guest, {
-        parent: () => (browserOwner.isDestroyed() ? null : browserOwner),
-        openTab: (opener, url, activate) => attachedBrowserHost?.openPageTab(opener, { url, activate }) ?? false
-      })
-      // A remote tab whose proxy stopped answering asks for it again, and loads the page once it has it.
-      const guestPartition = remoteBrowsers.partitionOf(guest.session)
-      if (guestPartition)
-        guest.on('did-fail-load', (_event, errorCode, _description, url, isMainFrame) =>
-          remoteBrowsers.loadFailed(guestPartition, guest.id, errorCode, url, isMainFrame)
-        )
-      attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
-      // An agent's own keys in an in-app tab are the page's: they run no Mousse command.
-      attachGuestShortcuts(guest, browserOwner.webContents, { agentKeys: () => attachedBrowserHost?.agentSendsKeys(guest) ?? false })
+    createdWindow.webContents.on('did-attach-webview', (_event, guest) => {
+      if (adoptExtensionPanelWebview(createdWindow.webContents, guest)) return
+      if (adoptAppletWebview(createdWindow.webContents, guest)) return
     })
-    const browserOwnerId = browserOwner.webContents.id
-    browserOwner.webContents.once('destroyed', () => clearGuestShortcuts(browserOwnerId))
+    const createdWindowId = createdWindow.webContents.id
+    createdWindow.webContents.once('destroyed', () => clearGuestShortcuts(createdWindowId))
 
     attachContextMenu(mainWindow.webContents, () => mainWindow)
     attachZoomShortcuts(mainWindow.webContents)
     attachFileFullScreen(mainWindow, { displayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds })
-    attachMenuShortcutGate(mainWindow.webContents, () => getWindowShortcuts(browserOwnerId))
+    attachMenuShortcutGate(mainWindow.webContents, () => getWindowShortcuts(createdWindowId))
     // Dev-only: buffer the renderer console so Mousse tools can read it.
     if (isDevGuiMainEnabled()) attachDevGuiConsoleCapture(mainWindow.webContents)
 
@@ -594,20 +586,20 @@ function startGuiApp(): void {
     // trusted IPC wrapper opens this window's session on its initial profile
     // requests; profileReady keeps domain panels and guest creation gated.
     mainWindowLoad = process.env.ELECTRON_RENDERER_URL
-      ? browserOwner.loadURL(process.env.ELECTRON_RENDERER_URL)
-      : browserOwner.loadFile(join(__dirname, '../renderer/index.html'))
+      ? createdWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+      : createdWindow.loadFile(join(__dirname, '../renderer/index.html'))
     try {
       await mainWindowLoad
     } catch (error) {
-      if (!browserOwner.isDestroyed()) browserOwner.destroy()
+      if (!createdWindow.isDestroyed()) createdWindow.destroy()
       throw error
     }
-    if (browserOwner.isDestroyed()) return null
+    if (createdWindow.isDestroyed()) return null
 
     const mainTarget = mainWindowLoadTarget()
-    registerWindowForResumeRecovery(browserOwner, mainTarget)
-    attachWindowWebContentsRecovery(browserOwner, mainTarget)
-    return browserOwner
+    registerWindowForResumeRecovery(createdWindow, mainTarget)
+    attachWindowWebContentsRecovery(createdWindow, mainTarget)
+    return createdWindow
   }
 
   /**
@@ -640,7 +632,7 @@ function startGuiApp(): void {
       }
 
       connectionLog ??= new GuiConnectionLog(homeDir)
-      if (!guiMms || !attachedBrowserHost) {
+      if (!guiMms) {
         const controller = new GuiMmsController({ homeDir })
         controller.setConnectionLog(connectionLog)
         // A start after an update shows as a new version here; the restart itself has no other trace in main.
@@ -652,11 +644,8 @@ function startGuiApp(): void {
         controller.on('error', (error: Error) => {
           console.error('MMS connection failed:', error.message)
         })
-        attachedBrowserHost = new AttachedBrowserHost({
-          binding: (senderId) => controller.getWindowBindingForSender(senderId),
-          request: (sender, method, params) => controller.requestAttachedBrowser(sender, method, params)
-        })
-        controller.setAttachedBrowserHost(attachedBrowserHost)
+        controller.on('window-subscribed', ({ profileId }: { profileId: string }) => browserHosts.serve(homeDir, profileId))
+        controller.on('window-profile-changing', ({ senderId }: { senderId: number }) => nativeBrowser.profileChanging(senderId))
         // Panel commands and live panel events reach the window's mounted guests from main, not through its page.
         controller.setExtensionPanelSink((senderId, event) => deliverExtensionConnectionEvent(senderId, event, () => [mainWindow]))
         controller.on('event', (event: import('../mms/protocol/types').ProtocolEvent) => {
@@ -678,6 +667,8 @@ function startGuiApp(): void {
         guiMms = controller
       }
       const browserMms = guiMms
+      // A service restart asked for by this launch or a second one runs now, before any window loads.
+      serviceHandover.connect(browserMms)
 
       if (!warmStart) {
         warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'))
@@ -693,10 +684,9 @@ function startGuiApp(): void {
             guiMms,
             presentation,
             settings,
-            browserView,
-            attachedBrowserHost,
+            nativeBrowser,
             repoRoot,
-            requestAppRestart: () => coordinatedRestart(),
+            restartApp: appRestart,
             systemAudio: {
               session: session.defaultSession,
               isPillFrame: frame => pillWindow?.ownsRendererFrame(frame) === true
@@ -810,6 +800,8 @@ function startGuiApp(): void {
       const chromeSettings = settings
       void browserMms.start().then(async () => {
         if (isQuitting) return
+        const binding = browserMms.getBaseBinding()
+        if (binding) browserHosts.serve(homeDir, binding.profileId)
         if (isDevGuiMainEnabled() && !devGuiPollerStop) {
           devGuiPollerStop = startDevGuiPoller(browserMms, () => mainWindow)
         }
@@ -853,20 +845,17 @@ function startGuiApp(): void {
           devGuiPollerStop = null
         }
         desktopUpdater?.dispose()
+        await browserHosts.stop()
         if (stopServiceOnQuit) await stopServiceForQuit(guiMms, mousseHome)
         else if (guiMms) await guiMms.stop()
       } catch (err) {
         console.error('guiMms.stop failed during shutdown:', err)
       }
       guiMms = null
+      nativeBrowser.dispose()
       await warmStartWritten
       serviceTray?.destroy()
       serviceTray = null
-      try {
-        browserView.destroy()
-      } catch {
-        /* ignore */
-      }
       shutdownComplete = true
     })()
     await shutdownPromise
@@ -877,21 +866,13 @@ function startGuiApp(): void {
     app.quit()
   }
 
-  async function coordinatedRestart(): Promise<void> {
-    // App restart disconnects UI client only; daemon is not stopped.
-    await coordinatedShutdown()
-    app.relaunch({ args: process.argv.slice(1).filter((arg) => !arg.startsWith('--pill=')) })
-    app.quit()
-  }
-
   app
     .whenReady()
     .then(async () => {
       setupApplicationMenu()
       applyAppIcon()
-      prepareBrowserGuestSession(session.fromPartition(MOUSSE_BROWSER_PARTITION))
-      // Folders of deleted bots' browser sessions go before any page can open in them.
-      await drainBotPartitionPurges(app.getPath('userData')).catch(() => [])
+      // Folders of deleted bots' and threads' browser sessions go before any page can open in them.
+      await drainBrowserPartitionPurges(app.getPath('userData')).catch(() => [])
       return bootstrap()
     })
     .catch((error) => {
@@ -904,9 +885,18 @@ function startGuiApp(): void {
       dialog.showErrorBox('Mousse could not finish starting', message)
     })
 
+  // A hidden tab host is a BaseWindow. Without a tray it must not keep an otherwise
+  // unreachable app alive or prevent Electron from emitting window-all-closed.
+  app.on('browser-window-created', (_event, window) => {
+    window.once('closed', () => {
+      if (process.platform === 'darwin' || serviceTray || isQuitting || trayQuitRequested || appRestart.closing) return
+      if (!BrowserWindow.getAllWindows().some(other => !other.isDestroyed())) nativeBrowser.dispose()
+    })
+  })
+
   app.on('window-all-closed', () => {
     if (process.platform === 'darwin') return
-    if (trayQuitRequested) return
+    if (trayQuitRequested || appRestart.closing) return
     // The tray icon keeps the app reachable while the background service runs.
     if (serviceTray && !isQuitting) return
     // No embedded MMS work to retain — quit disconnects client only.

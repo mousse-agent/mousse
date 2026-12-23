@@ -76,6 +76,8 @@ describe('bots.db v13 → v14', () => {
     expect(store.db.userVersion()).toBe(BOTS_DB_VERSION)
     expect(BOTS_DB_VERSION).toBeGreaterThanOrEqual(14)
     expect(store.all('SELECT provenance FROM bot_activations').every((row) => row.provenance === null)).toBe(true)
+    // What an older build's turn had read is unknown, so it counts as having read something from outside.
+    expect(STARTS.map((_start, i) => store.activation(`old-${i}`)!.readOutside)).toEqual(STARTS.map(() => true))
     STARTS.forEach(([key, lane, trigger, provenance], i) => {
       const row = store.activation(`old-${i}`)!
       expect({ key: row.idempotencyKey, provenance: row.provenance }).toEqual({ key, provenance })

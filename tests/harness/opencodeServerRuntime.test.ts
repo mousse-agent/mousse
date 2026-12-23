@@ -2,8 +2,8 @@
  * OpenCode turns on its server API, through the driver's runtime (the adapter the gateway calls), against
  * a hand-authored server (`fakeOpencodeServer.ts`): which rules each session gets in each mode, how an OpenCode ask
  * becomes a Mousse approval and how it is answered, what refuses an asking turn, resuming a thread's session (one saved
- * over ACP included) and Stop. What the real OpenCode 2.0.20 does with these
- * calls is checked in `tests/live/opencodeServer.test.ts`.
+ * over ACP included) and Stop, and a read-only subagent's session, held in every mode. What the real OpenCode (2.0.20,
+ * and 2.6.6 for a read-only subagent) does with these calls is checked in `tests/live/opencodeServer.test.ts`.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,10 +13,14 @@ import type { ClassifiedOption, PermissionPrompter } from '../../src/mms/harness
 import type { DriverRuntime } from '../../src/mms/harness/driver'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { OpencodeServer } from '../../src/mms/harness/opencode/server'
+import { savedGrantReachesMousseTools } from '../../src/mms/harness/opencode/readOnlyChild'
+import { mcpNamespace, mousseServerName } from '../../src/mms/harness/opencode/rules'
+import type { McpAttachment } from '../../src/mms/run/mcp/MousseMcpServer'
 import { instanceEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { type PermissionMode } from '../../src/shared/permissionMode'
 import { fakeOpencodeServer, type FakeOpencode } from './fakeOpencodeServer'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 const cleanups: Array<() => Promise<void> | void> = []
@@ -79,6 +83,10 @@ interface TurnOptions {
   history?: string
   threadId?: string
   signal?: AbortSignal
+  /** A read-only subagent's turn (`TurnInput.child.readOnly`). */
+  readOnly?: boolean
+  /** The thread's Mousse MCP server. */
+  mcp?: McpAttachment
 }
 
 /** One turn through the adapter, as the gateway runs it. */
@@ -89,13 +97,14 @@ async function turn(runtime: DriverRuntime, project: string, options: TurnOption
     {
       runId: 'r', attemptId: 'a', threadId: options.threadId ?? 't1', instanceId: 'opencode:opencode', llmProvider: '',
       model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: options.mode ?? 'ask',
+      ...(options.readOnly ? { child: { readOnly: true } } : {}),
       prompt: 'fix it', messages: [], cwd: project, headEntryId: options.history || null, priorHistory: options.history ?? '', signal: options.signal ?? new AbortController().signal
     } as never,
-    { text: () => {}, thinking: () => {}, tool: (event: { phase: string; callId?: string; title: string }) => tools.push(event), progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    { text: () => {}, thinking: () => {}, tool: (event: { phase: string; callId?: string; title: string }) => tools.push(event), progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
     {
       tools: {},
-      ...(options.prompter ? { bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: options.prompter } } : {}),
+      ...(options.prompter || options.mcp ? { bridge: { mcp: options.mcp ?? null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', ...(options.prompter ? { permission: options.prompter } : {}) } } : {}),
       context: { headEntryIdAfterTurn: (text: string) => { committed = `${options.history ?? ''}|${text}`; return committed } }
     } as never
   )
@@ -257,6 +266,118 @@ describe('OpenCode on its server API', () => {
     const { fake, runtime, project } = await setup()
     fake.onPrompt = (session) => fake.emit('session.execution.failed', { sessionID: session.id, error: { type: 'provider.rate-limit', message: 'Too many requests', status: 429 } })
     await expect(turn(runtime, project, { mode: 'full' })).rejects.toMatchObject({ code: 'rate_limited' })
+  })
+})
+
+/**
+ * A read-only subagent on OpenCode (`opencode/readOnlyChild.ts`). What decides: the thread's permission mode (every one,
+ * Full access the widest), the tool a call is for (OpenCode's read-only ones, its file tools and shell, a Mousse tool
+ * that reads, one that writes, the MCP relay's), and what could undo the session's rules before its prompt (OpenCode
+ * not keeping them, a plugin of the user's, a saved "always" grant that could match this thread's Mousse tools, one that
+ * could not).
+ */
+describe('a read-only subagent on OpenCode', () => {
+  const threadId = 'thread:review'
+  const mousse = `${mcpNamespace(mousseServerName(threadId))}_`
+  const mcp: McpAttachment = { url: 'http://127.0.0.1:9/mcp', token: 'tok' }
+
+  /** The effect OpenCode gives `action` under `rules`: the last rule whose action matches (`*` any text), else ask. */
+  const effectOf = (rules: Array<{ action: string; effect: string }>, action: string) =>
+    rules.findLast((rule) => new RegExp(`^${rule.action.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`).test(action))?.effect ?? 'ask'
+
+  it.each(['ask', 'full'] as const)('in %s, its session denies every tool but the read-only ones and asks about this thread’s Mousse tools', async (mode) => {
+    const { fake, runtime, project } = await setup()
+    await turn(runtime, project, { mode, readOnly: true, threadId, mcp, prompter: prompter('once').value })
+    const [session] = fake.sessions.values()
+    const rules = session!.permissions as Array<{ action: string; effect: string }>
+    for (const action of ['read', 'glob', 'grep', 'webfetch', 'websearch', 'external_directory']) expect(effectOf(rules, action)).toBe('allow')
+    // OpenCode's file tools (worktree removal asks as edit), shell, subagents, Code Mode, skills, todos, questions.
+    for (const action of ['edit', 'write', 'patch', 'shell', 'bash', 'subagent', 'execute', 'skill', 'todowrite', 'question', 'opencode_worktree_create', 'my_server_write_file'])
+      expect(effectOf(rules, action)).toBe('deny')
+    expect(effectOf(rules, `${mousse}thread_read`)).toBe('ask')
+    expect(effectOf(rules, `${mousse}relay_github_create_issue`)).toBe('deny')
+    expect(effectOf(rules, 'mousse_0123456789ab_thread_read')).toBe('deny')
+    // A plugin of the user's could act on its calls: checked in Full access too.
+    expect(fake.calls.some((call) => call.path === '/api/plugin')).toBe(true)
+  })
+
+  it('in Full access, each ask is answered by the read-only rule and nobody is asked: a read and a Mousse tool that reads run; a write and a Mousse tool that writes are refused', async () => {
+    const { fake, runtime, project } = await setup()
+    const asks = [
+      { tool: 'write', action: 'edit', input: { path: 'marker.txt' }, expected: 'reject' },
+      { tool: 'read', action: 'read', input: { path: 'notes.txt' }, expected: 'once' },
+      { tool: `${mousse}thread_read`, action: `${mousse}thread_read`, input: {}, expected: 'once' },
+      { tool: `${mousse}thread_send`, action: `${mousse}thread_send`, input: { threadId: 'thread:other', message: 'hi' }, expected: 'reject' },
+      { tool: 'write', action: `${mousse}thread_read`, input: {}, expected: 'reject' }
+    ]
+    const replies = new Map<string, string>()
+    fake.onPrompt = (session) => {
+      fake.emit('session.execution.started', { sessionID: session.id })
+      asks.forEach((ask, index) => {
+        fake.emit('session.tool.input.started', { sessionID: session.id, assistantMessageID: 'm', id: `call_${index}`, name: ask.tool })
+        fake.emit('session.tool.called', { sessionID: session.id, assistantMessageID: 'm', id: `call_${index}`, input: ask.input, executed: false })
+        fake.emit('permission.asked', { id: `per_${index}`, sessionID: session.id, action: ask.action, resources: ['*'], source: { type: 'tool', messageID: 'm', id: `call_${index}` } })
+      })
+    }
+    fake.onReply = (session, requestId, body) => {
+      replies.set(requestId, String(body.decision))
+      if (replies.size === asks.length) fake.reply(session.id, 'done')
+    }
+    const person = prompter('once')
+    const { result } = await turn(runtime, project, { mode: 'full', readOnly: true, threadId, mcp, prompter: person.value })
+    expect(result.text).toBe('done')
+    expect(Object.fromEntries(replies)).toEqual(Object.fromEntries(asks.map((ask, index) => [`per_${index}`, ask.expected])))
+    expect(person.asked).toEqual([])
+  })
+
+  it.each([
+    ['dropped', () => undefined],
+    ['changed', (rules: unknown) => [...(rules as unknown[]), { action: 'edit', resource: '*', effect: 'allow' }]]
+  ])('an OpenCode that %s the rules Mousse set refuses the turn before its prompt, and the new session goes', async (_, report) => {
+    const { fake, runtime, project } = await setup()
+    fake.reportedPermissions = report
+    await expect(turn(runtime, project, { mode: 'full', readOnly: true, threadId, mcp })).rejects.toMatchObject({ code: 'permission_mode_unenforceable', message: expect.stringMatching(/did not keep the read-only rules/) })
+    expect(fake.calls.some((call) => call.path.endsWith('/prompt'))).toBe(false)
+    expect([...fake.sessions.values()].every((session) => session.deleted)).toBe(true)
+  })
+
+  it('a resumed session whose rules OpenCode does not keep is refused too', async () => {
+    const { fake, runtime, project } = await setup()
+    const first = await turn(runtime, project, { mode: 'full', readOnly: true, threadId, mcp })
+    fake.reportedPermissions = () => [{ action: '*', resource: '*', effect: 'allow' }]
+    await expect(turn(runtime, project, { mode: 'full', readOnly: true, threadId, mcp, history: first.committed })).rejects.toMatchObject({ code: 'permission_mode_unenforceable' })
+    expect(fake.sessions.size).toBe(1)
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt')).length).toBe(1)
+  })
+
+  it('a plugin of the user’s refuses it in Full access, before any session', async () => {
+    const { fake, runtime, project } = await setup()
+    fake.plugins = [...fake.plugins, { id: 'my-plugin', source: { type: 'package', target: 'my-plugin' } }]
+    await expect(turn(runtime, project, { mode: 'full', readOnly: true, threadId, mcp })).rejects.toMatchObject({ code: 'permission_mode_unenforceable', message: expect.stringMatching(/loads plugins \(my-plugin\).*read-only/) })
+    expect(fake.calls.filter((call) => call.method === 'POST')).toEqual([])
+  })
+
+  it('a saved "always" grant that could match this thread’s Mousse tools refuses it; one for edits or another thread’s server does not', async () => {
+    const { fake, runtime, project } = await setup()
+    fake.saved = [{ id: 'psv_1', projectID: 'prj_fake', action: 'edit', resource: '*' }, { id: 'psv_2', projectID: 'prj_fake', action: 'mousse_0123456789ab_thread_send', resource: '*' }]
+    const { result } = await turn(runtime, project, { mode: 'full', readOnly: true, threadId, mcp })
+    expect(result.text).toBe('ok')
+    fake.saved = [...fake.saved, { id: 'psv_3', projectID: 'prj_fake', action: `${mousse}thread_send`, resource: '*' }]
+    await expect(turn(runtime, project, { mode: 'full', readOnly: true, threadId: 'thread:review', mcp })).rejects.toMatchObject({ code: 'permission_mode_unenforceable', message: expect.stringMatching(/saved "always" permissions.*read-only/) })
+  })
+
+  it.each([
+    ['edit', false],
+    ['mousse_0123456789ab_*', false],
+    ['*', true],
+    ['mousse_*', true],
+    ['MOUSSE_*', true],
+    ['?ousse_*', true],
+    [`${mousse}thread_send`, true],
+    [mousse.slice(0, -1), false],
+    ['', false]
+  ])('a saved grant for "%s" could match this thread’s Mousse tools: %s', (action, reaches) => {
+    expect(savedGrantReachesMousseTools(action, mousseServerName(threadId))).toBe(reaches)
   })
 })
 

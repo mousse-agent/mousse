@@ -13,9 +13,9 @@ import {
 import { PathContainmentError, outside, protectedPath, realPathOrAncestor } from './realPath'
 import { sensitiveFolderContaining } from './sensitiveFolders'
 
-export { PathContainmentError, realPathOrAncestor, type PathRefusal } from './realPath'
+export { PathContainmentError, realPathOrAncestor } from './realPath'
 
-export const OTHER_NAMES = 'This file has other names (a hard link), so another computer cannot change it.'
+const OTHER_NAMES = 'This file has other names (a hard link), so another computer cannot change it.'
 
 /** Whether `path` is a file that is also known under another name, which could be a hook or another protected file. */
 function hasOtherNames(path: string): boolean {

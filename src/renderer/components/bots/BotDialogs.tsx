@@ -149,7 +149,7 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
     </div>
     <p className="bot-dialog-text">
       {noneReady
-        ? 'No other computer is online with Full bot access right now. Turn on Full bot access in Settings → Devices on the destination computer when it is online.'
+        ? 'No other computer that gives this one Full control is online. Set it in Settings → Devices on the computer the bot should move to.'
         : `Its chat, memory, open items, files, permissions, schedules and reminders move to ${destinationLabel}. Active work stops and the copy on ${sourceLabel} is removed once the move finishes.`}
     </p>
     {error && <p role="alert" className="chat-error">{error}</p>}

@@ -9,6 +9,9 @@ import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { backgroundLines } from '../../src/renderer/components/BackgroundWorkRow'
 import { backgroundCounts, type BackgroundWorkItem, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import type { SubagentSummary } from '../../src/shared/subagents'
+import type { SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
+import { monitorNoticeLine } from '../../src/renderer/chat/adapters/subagentNotice'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 
 vi.mock('../../src/renderer/lib/sideThreadActions', () => ({ openSubagentThread: vi.fn(async () => undefined) }))
@@ -29,6 +32,34 @@ describe('the background work line', () => {
     const newer = work([item('mon-1', 'command'), { ...item('x-1', 'command'), kind: 'later_kind' as BackgroundWorkItem['kind'] }])
     expect(backgroundCounts(newer, 0)).toMatchObject({ monitors: 1 })
     expect(backgroundLines([], newer, { stopSubagent: vi.fn(), stopItem: vi.fn() }).map((line) => line.key)).toEqual(['mon-1'])
+  })
+})
+
+describe('the row of a notice', () => {
+  it('a warning that its time is nearly up keeps the count of the lines that came with it', () => {
+    const line = (lines: string[]) => monitorNoticeLine({ title: 'CI', monitor: { kind: 'command', lines, minutesLeft: 5 } }).detail
+    expect(line([])).toBe('has about 5 min left')
+    expect(line(['lint ok', 'tests ok'])).toBe('2 new lines · has about 5 min left')
+  })
+})
+
+describe('the provider icon of a subagent line', () => {
+  // The parent runs on Claude now; each subagent below was started while it ran on Neon (antigravity).
+  const running = (id: string, provider: string | null): SubagentSummary => ({
+    childThreadId: id, title: id, activity: 'working', state: 'working', latestDelegationId: `d-${id}`, unread: false,
+    provider, model: null, workspace: 'shared', role: null, createdAt: '2026-12-19T17:25:25.000Z', updatedAt: '2026-12-19T17:25:25.000Z',
+    waitingOn: [], tasks: [{ delegationId: `d-${id}`, childRunId: `r-${id}`, outcome: 'running', unread: false, continued: false, createdAt: '2026-12-19T17:25:25.000Z', completedAt: null }]
+  })
+  const native = { toolCallId: 'native-1', pending: false, childThreadId: null, delegationId: null, title: 'Explore', state: 'working', provider: null, model: null, continued: false, latest: true, waitingOn: [], exact: true, createdAt: 1, completedAt: null, native: { agentType: 'Explore', model: null, taskId: null, result: null } } as unknown as SubagentCardModel
+  const icons = () => Object.fromEntries(backgroundLines([running('inherited', 'antigravity'), running('unknown', null)], undefined, { stopSubagent: vi.fn(), stopItem: vi.fn() }, { native: [native], inheritedProvider: 'claude' })
+    .map((line) => [line.key, line.mark?.kind === 'avatar' ? line.mark.providerId : undefined]))
+
+  it.each([
+    ['a subagent shows what it recorded at launch, not what its parent switched to', 'subagent:inherited', 'antigravity'],
+    ['a subagent with nothing recorded shows the generic mark, not its parent\'s model', 'subagent:unknown', ''],
+    ['a provider\'s own subagent runs inside its parent\'s turn, so it shows the parent\'s', 'native:native-1', 'claude']
+  ])('%s', (_name, key, providerId) => {
+    expect(icons()[key]).toBe(providerId)
   })
 })
 

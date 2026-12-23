@@ -1,8 +1,9 @@
 import type { BotChatMessage, BotDetail, BotSummary, BotWorkItem, BotLaunchedThread } from '../../../shared/bots/personal/chat'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import type { LlmProviderOption } from '../../../shared/settings'
-import { botsClient, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
+import { botsClient, EMPTY_BOT_CHAT, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
 import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
 import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
@@ -79,6 +80,11 @@ export async function runBotCommand(botId: string, command: BotCommand): Promise
       case 'model-list': return note(botId, modelListText(await modelInfo(botId, true)))
       case 'model-set': return note(botId, await setSlot(botId, command))
       case 'model-off': {
+        if (command.slot === 'work') {
+          await botsClient().setSlots(botId, { work: null })
+          void store().loadModelInfo(botId)
+          return note(botId, 'work now runs on the same model as talk.')
+        }
         const info = await modelInfo(botId)
         if (info.custom && !info.custom.some((slot) => slot.name === command.slot)) return fail(botId, `No slot named ${command.slot}.`)
         await botsClient().setCustomSlot(botId, command.slot, null)
@@ -123,7 +129,7 @@ function emptyChat(botId: string) {
   useBotsStore.setState((state) => {
     const replyingTo = { ...state.replyingTo }
     delete replyingTo[botId]
-    return { chats: { ...state.chats, [botId]: { messages: [], hasMore: false, loadingOlder: false } }, pending: { ...state.pending, [botId]: [] }, replyingTo }
+    return { chats: { ...state.chats, [botId]: EMPTY_BOT_CHAT }, pending: { ...state.pending, [botId]: [] }, replyingTo }
   })
   void store().loadChat(botId)
 }
@@ -157,7 +163,8 @@ const THREAD_STATE: Record<BotLaunchedThread['status'], string> = { running: 'ru
 export function statusText(bot: BotSummary | undefined, detail: BotDetail, now = Date.now()): string {
   const summary = detail.summary ?? bot
   const lines: string[] = []
-  if (summary?.state === 'paused') lines.push(summary.stateText.startsWith('Paused') ? `${summary.stateText}.` : 'Paused.')
+  const presence = summary ? summaryPresence(summary) : undefined
+  if (presence?.state === 'paused') lines.push(`${(presence.line || 'Paused').replace(/\.$/, '')}.`)
   if (summary?.chat) lines.push('Chat: replying')
   const work = summary?.work ?? []
   lines.push(work.length
@@ -198,27 +205,22 @@ export function pickLabel(pick: BotModelPick | null | undefined, providers: read
   return provider && model ? `${model.label} · ${provider.label}` : pick.model
 }
 
-const sameModel = (a: BotModelPick | null | undefined, b: BotModelPick | null | undefined) => (a?.instanceId ?? '') === (b?.instanceId ?? '') && (a?.model ?? '') === (b?.model ?? '') && (a?.effort ?? '') === (b?.effort ?? '')
-
 /** By slot name, the model it runs on now, as `/model`'s list and its suggestions show it. */
 export function slotModels(info: ModelInfo | undefined): Record<string, string> {
   if (!info) return {}
   const shown: Record<string, string> = {}
   const rows = info.slots
-  const label = (key: 'talk' | 'light' | 'medium' | 'hard') => pickLabel(rows[key], info.providers) ?? info.named?.[key] ?? 'Same as another row'
-  for (const key of ['talk', 'light', 'medium', 'hard'] as const) shown[key] = label(key)
-  if (sameModel(rows.light, rows.medium) && sameModel(rows.medium, rows.hard)) shown.work = shown.medium!
-  if (info.image !== undefined) shown.images = pickLabel(info.image, info.imageProviders) ?? 'None'
+  shown.talk = pickLabel(rows.talk, info.providers) ?? info.named?.talk ?? 'Chosen by Mousse'
+  shown.work = pickLabel(rows.work, info.providers) ?? info.named?.work ?? 'Same as talk'
+  if (info.image !== undefined) shown.images = pickLabel(info.image, info.imageProviders) ?? 'Automatic'
   for (const slot of info.custom ?? []) shown[slot.name] = pickLabel(slot.pick, info.providers) ?? slot.pick.model
   return shown
 }
 
-/** `/model`: every slot and its model, one line each; Work once while its three levels share a model. */
+/** `/model`: every slot and its model, one line each. */
 export function modelListText(info: ModelInfo): string {
   const shown = slotModels(info)
-  const lines = [`talk: ${shown.talk}`]
-  if (shown.work) lines.push(`work: ${shown.work}`)
-  else for (const key of ['light', 'medium', 'hard']) lines.push(`${key}: ${shown[key]}`)
+  const lines = [`talk: ${shown.talk}`, `work: ${shown.work}`]
   if (shown.images) lines.push(`images: ${shown.images}`)
   for (const slot of info.custom ?? []) lines.push(`${slot.name}: ${shown[slot.name]}${slot.description ? ` (${slot.description})` : ''}`)
   return lines.join('\n')
@@ -232,8 +234,7 @@ async function setSlot(botId: string, command: Extract<BotCommand, { kind: 'mode
   if ('error' in found) throw new Error(found.error)
   const client = botsClient()
   if (base === 'images') await client.setImage(botId, found.pick)
-  else if (base === 'work') await client.setSlots(botId, { slots: { light: found.pick, medium: found.pick, hard: found.pick } })
-  else if (base) await client.setSlots(botId, { slots: { [base]: found.pick } })
+  else if (base) await client.setSlots(botId, { [base]: found.pick })
   else await client.setCustomSlot(botId, command.slot, found.pick, command.description)
   void store().loadModelInfo(botId)
   void store().refresh()

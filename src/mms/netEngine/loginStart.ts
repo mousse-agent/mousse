@@ -17,7 +17,9 @@ export function startupEntry(home: string): StartupEntry {
   return {
     installed: async () => (await startupStatus()).installed,
     // `mousse-cli service install`'s own path; the entry names the CLI this daemon runs from.
-    install: () => installServiceEntry({ homeDir: home })
+    install: async () => {
+      await installServiceEntry({ homeDir: home })
+    }
   }
 }
 

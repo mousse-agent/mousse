@@ -16,7 +16,7 @@ import {
   MMS_PROTOCOL_MAX_FRAME_BYTES,
   MMS_PROTOCOL_VERSION
 } from '../src/mms/protocol/types'
-import { scriptTurns } from './net/bridge/hub/fixture'
+import { scriptTurns } from './run/scriptTurns'
 import { pngData } from './support/imageData'
 
 /**

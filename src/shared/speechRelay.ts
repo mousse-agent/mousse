@@ -1,8 +1,8 @@
 import type { LocalModelState } from './localModels'
 import { PROVIDER_STT_MAX_BYTES } from './dictation'
 
-/** Supported read aloud playback speeds, shared by desktop settings and remote configuration. */
-export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
+/** Supported read aloud playback speeds (25% steps up to 300%), shared by desktop settings and remote configuration. */
+export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] as const
 
 /**
  * Remote speech: a paired phone or another of the user's computers manages speech models and
@@ -30,11 +30,16 @@ export const PHONE_SPEECH_METHODS = {
   configure: 'speech.configure',
   upload: 'speech.upload',
   transcribe: 'speech.transcribe',
-  speak: 'speech.speak'
+  speak: 'speech.speak',
+  warm: 'speech.warm'
 } as const
 export type PhoneSpeechMethod = (typeof PHONE_SPEECH_METHODS)[keyof typeof PHONE_SPEECH_METHODS]
 
-/** Work the daemon hands to a window. */
+/**
+ * Work the daemon hands to a window. `listen` transcribes a recording while the phone sends it: it starts with the
+ * recording's first piece, reads the pieces with `speech.host.audio` as they come, and answers with the text once the
+ * phone asked for it (`speech.transcribe`) and the last piece is in.
+ */
 export type SpeechJobOp =
   | 'options'
   | 'choose'
@@ -43,10 +48,18 @@ export type SpeechJobOp =
   | 'delete'
   | 'configure'
   | 'transcribe'
+  | 'listen'
   | 'speak'
+  | 'warm'
 
 /** Methods the window uses to serve remote speech requests (local GUI connection only). */
-export const SPEECH_HOST_METHODS = ['speech.host.wait', 'speech.host.take', 'speech.host.progress', 'speech.host.finish'] as const
+export const SPEECH_HOST_METHODS = [
+  'speech.host.wait',
+  'speech.host.take',
+  'speech.host.audio',
+  'speech.host.progress',
+  'speech.host.finish'
+] as const
 export type SpeechHostMethod = (typeof SPEECH_HOST_METHODS)[number]
 
 /** Methods a desktop window uses to call another computer's speech API (local GUI connection only). */
@@ -84,6 +97,12 @@ export const PHONE_SPEECH_MAX_RECORDING_BYTES = PROVIDER_STT_MAX_BYTES
 export const PHONE_SPEECH_MAX_UPLOADS = 4
 /** An upload nobody finished or transcribed is dropped after this long. */
 export const PHONE_SPEECH_UPLOAD_TTL_MS = 10 * 60_000
+/**
+ * A window stops transcribing a recording while it arrives when no piece came for this long and the phone did not
+ * ask for the text (a recording thrown away on the phone sends nothing more). A phone that still asks then gets the
+ * whole recording transcribed.
+ */
+export const PHONE_SPEECH_STREAM_IDLE_MS = 60_000
 /** Longest message read aloud for a phone, in UTF-8 bytes of markdown; one request fits one Net frame. */
 export const PHONE_SPEECH_MAX_TEXT_BYTES = 40 * 1024
 /** Requests the computer works on for phones at once, per profile. */
@@ -216,6 +235,12 @@ export interface SpeechJobCaller {
   node: string
   /** False only for a device this computer knows is a phone; true for another computer and for a device it cannot place. */
   computer: boolean
+}
+
+/** `speech.host.audio`: base64 pieces of a `listen` job's recording; `end` once the window has them all. */
+export interface SpeechAudioAnswer {
+  pieces: string[]
+  end: boolean
 }
 
 /** A job as `speech.host.take` hands it over. */

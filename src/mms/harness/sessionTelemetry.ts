@@ -33,11 +33,3 @@ export function recordSessionReplaced(event: SessionReplacedEvent): void {
     ...(event.detail ? { detail: event.detail } : {})
   })
 }
-
-export function getSessionReplacedCounts(): Record<string, number> {
-  return Object.fromEntries(counts)
-}
-
-export function resetSessionReplacedCounts(): void {
-  counts.clear()
-}

@@ -14,6 +14,7 @@ import {
   TERMINAL_INPUT_BURST_BYTES,
   TERMINAL_INPUT_BURST_CALLS
 } from '../../../../src/mms/bridge/routed/terminals'
+import type { PtyUse } from '../../../../src/mms/terminals/PtyManager'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { cleanup, resources } from '../hub/fixture'
 import { fakeShells } from './terminalFixture'
@@ -94,6 +95,22 @@ describe('where a routed terminal starts', () => {
   }, 180_000)
 })
 
+describe('a terminal another device follows', () => {
+  it('may still be opened once it ended while its output is kept, and only through its own thread', async () => {
+    const o = await routedOwner()
+    const { spawned, t, ptyId } = await opened(o)
+    const other = o.thread('Another thread')
+    const may = (threadId: string, id = ptyId) =>
+      o.routes.admitTerminalView(o.f.callerNode, { kind: 'terminal', threadId, ptyId: id })
+    await may(t.id)
+    spawned[0]!.pty.say('bye')
+    spawned[0]!.pty.exit(0)
+    await may(t.id)
+    await expect(may(other.id)).rejects.toMatchObject({ code: 'stream_unknown' })
+    await expect(may(t.id, 'pty-never')).rejects.toMatchObject({ code: 'stream_unknown' })
+  })
+})
+
 describe('input and resizes', () => {
   it('reach every terminal of the thread, one a window of the owner opened included, and none of another thread', async () => {
     const o = await routedOwner()
@@ -127,12 +144,13 @@ describe('input and resizes', () => {
     for (const [method, params] of [
       ['pty.isAlive', {}],
       ['pty.lookup', {}],
-      ['pty.scrollback', {}],
       ['pty.outputSince', { afterSequence: 0 }]
     ] as const)
       expect(await o.call(method, { threadId: second.t.id, ptyId: ownId, ...params }), method).toMatchObject({ ok: true })
-    expect((await o.ok('pty.list', { threadId: second.t.id })).ptys.map((entry: { ptyId: string }) => entry.ptyId)).toEqual([ownId])
-    expect(Object.keys((await o.ok('pty.scrollback', { threadId: second.t.id })).scrollbacks)).toEqual([ownId])
+    // It is told what each terminal is: its shell here, and the folder.
+    spawned.at(-1)!.pty.say('\u001b]0;website\u0007$ ')
+    expect((await o.ok('pty.list', { threadId: second.t.id })).ptys)
+      .toMatchObject([{ ptyId: ownId, program: expect.any(String), title: 'website', cwd: spawned.at(-1)!.options.cwd }])
     // The device numbers its own input into it, from 1.
     expect(await type(o, second.t.id, ownId, 1, 'pwd\r')).toMatchObject({ ok: true })
     expect(spawned.at(-1)!.pty.written).toEqual(['pwd\r'])
@@ -144,6 +162,52 @@ describe('input and resizes', () => {
       ok: false,
       error: { code: 'pty_not_found' }
     })
+  }, 180_000)
+
+  it('give a terminal the size of the screen in use, and that of the one before once a device leaves it', async () => {
+    const o = await routedOwner()
+    const { spawned, t, ptyId } = await opened(o)
+    const { ptyManager } = o.f.mms
+    const sizes = () => spawned[0].pty.resizes.splice(0)
+    const { callerNode } = o.f
+    const used: unknown[] = []
+    // Told also when only the size changes: the screen not in use draws what comes at that size.
+    ptyManager.on('used', ({ size }: PtyUse) => {
+      const [here, there] = [ptyManager.usedOn(ptyId), ptyManager.usedOn(ptyId, callerNode)]
+      expect([here.size, there.size]).toEqual([size, size])
+      used.push([here.here, there.here, size.cols, size.rows])
+    })
+    let seq = 0
+    const phone = (cols: number, rows: number, use = false) => o.call('pty.resize', { threadId: t.id, ptyId, seq: ++seq, cols, rows, use })
+    // No other screen has shown it: a size is enough, and it stays as it is without one.
+    await phone(45, 40)
+    ptyManager.left(ptyId, callerNode)
+    expect(sizes()).toEqual([[45, 40]])
+    expect(used.splice(0)).toEqual([[false, true, 45, 40], [undefined, undefined, 45, 40]])
+    ptyManager.resize(ptyId, 120, 30)
+    // Laid out there, also anew, it is still used here.
+    await phone(45, 40)
+    await phone(45, 41)
+    ptyManager.resize(ptyId, 110, 30)
+    expect(sizes()).toEqual([[120, 30], [110, 30]])
+    await phone(45, 40, true)
+    await phone(45, 20)
+    ptyManager.resize(ptyId, 100, 30)
+    expect(sizes()).toEqual([[45, 40], [45, 20]])
+    ptyManager.left(ptyId, callerNode)
+    expect(sizes()).toEqual([[100, 30]])
+    expect(used.splice(0)).toEqual([[true, false, 120, 30], [true, false, 110, 30], [false, true, 45, 40], [false, true, 45, 20], [true, false, 100, 30]])
+    // Used here again while the device still shows it: its leaving changes nothing then.
+    await phone(45, 40, true)
+    ptyManager.resize(ptyId, 100, 30, undefined, true)
+    ptyManager.left(ptyId, callerNode)
+    expect(sizes()).toEqual([[45, 40], [100, 30]])
+    // Two screens of one size: which is used is told all the same.
+    used.length = 0
+    await phone(100, 30, true)
+    expect(sizes()).toEqual([])
+    expect(used).toEqual([[false, true, 100, 30]])
+    expect(await o.call('pty.outputSince', { threadId: t.id, ptyId, afterSequence: 0 })).toMatchObject({ result: { here: true, size: { cols: 100, rows: 30 } } })
   }, 180_000)
 
   it('applies each number once: a resend is answered and not typed again, and an older one is a resend', async () => {

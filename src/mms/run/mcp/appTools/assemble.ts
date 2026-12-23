@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import type { MousseIntegrationsSettings, SkillDescriptor, SkillsRegistrySnapshot } from '../../../../shared/integrations'
 import type { IntegrationActor } from '../../../../shared/integrations/actor'
 import type { EffectiveAgentGrants } from '../../../../shared/agents/types'
@@ -19,6 +19,15 @@ import { truncateForModel, type ModeFacts } from './types'
  * mode allows, the Settings gate, the in-process tool selection, and the two instruction texts a
  * runtime with its own loop is given.
  */
+
+/**
+ * Whether a turn may use a Mousse tool by the profile's settings: a bot its owner allowed the browser uses the browser
+ * tools whatever the profile's tool list says (the owner allowing the bot the browser is its setting); everything else
+ * follows Settings → Skills & MCP.
+ */
+export function turnToolEnabled(tools: MousseIntegrationsSettings['tools'] | undefined, toolName: string, bot?: { appTools: ReadonlySet<string> }): boolean {
+  return (BOT_BROWSER_TOOLS.includes(toolName) && bot?.appTools.has(toolName) === true) || settingsToolEnabled(tools, toolName)
+}
 
 /** Settings → Skills & MCP: whether a Mousse tool is turned on (missing settings: all on). */
 export function settingsToolEnabled(tools: MousseIntegrationsSettings['tools'] | undefined, toolName: string): boolean {
@@ -178,13 +187,14 @@ async function loadExplicitSkills(
 }
 
 /** The session sentence of a turn that attaches the MCP relay. */
-export const RELAY_SESSION_INSTRUCTION = 'The user\'s MCP servers set up in Mousse are also available through the "mousse-relay" server as <server>__<tool>.'
+export const RELAY_SESSION_INSTRUCTION = 'The user\'s MCP servers set up in Mousse are also available through the Mousse relay MCP server listed in this session (named "mousse-relay" or a suffixed name such as "mousse-relay_<id>") as <server>__<tool>.'
 
 /**
  * The session sentence every thread agent gets, with or without Mousse's tools. A finished turn shows only its last
- * reply; the earlier ones fold behind its "Worked for" line, so an answer given before more work is easily missed.
+ * reply; the earlier ones fold behind its "Worked for" line, so an answer given before more work or a trailing tool
+ * call is easily missed.
  */
-export const LAST_REPLY_SESSION_INSTRUCTION = 'Your last reply of a turn is the only one the person sees. Put every answer they asked for in it, including ones you gave earlier in the turn.'
+export const LAST_REPLY_SESSION_INSTRUCTION = 'Your last reply of a turn is the only one the person sees; earlier replies fold away. Do not write your answer before a trailing tool call (such as thread_send, wake, or task_update) and then close with only a status note. Either run those tool calls first and write the full answer last, or repeat the full answer in your final reply.'
 
 /**
  * Stable session text for a thread agent's runtime with its own loop, delivered where the runtime applies session
@@ -202,10 +212,6 @@ export function sessionInstructions(input: { mcp: boolean; appletGuidance?: stri
     ...(input.mcp ? [mousseOrchestrationInstructions(role)] : []),
     ...(!input.subagent && input.appletGuidance?.trim() ? [input.appletGuidance.trim()] : [])
   ].join('\n\n')
-}
-
-export function instructionsHash(text: string): string {
-  return createHash('sha256').update(text).digest('hex').slice(0, 32)
 }
 
 /**

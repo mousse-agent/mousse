@@ -90,15 +90,15 @@ Object.assign(window, { mousse: { threads: {
   configureTrash: async (policy: { graceDays: number; automaticPurge: boolean }) => { if (probes.actionFailure) throw probes.actionFailure; probes.savedGraceDays = policy.graceDays; probes.savedAutomaticPurge = policy.automaticPurge }
 } } })
 const unsubscribe = () => () => {}
-const fixturePolicy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }
+const fixturePolicy = { schemaVersion: 1, worktrees: { removeDays: 14, trimDays: 3, subagentDays: 1, lowDiskFreeGb: 10 } }
 Object.assign(window.mousse, {
   // Settings > Storage: policies, a saved usage measurement and cleanup, with nothing on disk behind them.
   storage: {
-    policy: async () => ({ trash: { schemaVersion: 1, graceDays: probes.savedGraceDays, automaticPurge: probes.savedAutomaticPurge }, trashSweepStatus: { suspended: false }, policy: fixturePolicy, clockSuspended: false }),
+    policy: async () => ({ policy: fixturePolicy }),
     configure: async (policy: unknown) => ({ policy }),
     usage: async () => ({ measuredAt: new Date().toISOString(), durationMs: 5, partial: false, entries: [{ kind: 'worktrees', projectId: 'p1', threadId: 'fixture-task', bytes: 1024 * 1024, files: 10 }], names: { projects: { p1: 'Fixture project' }, threads: { 'fixture-task': 'Fixture task' } } }),
-    cleanupLastReport: async () => ({ report: null }),
-    cleanupPlan: async () => ({ plan: [] }),
+    worktrees: async () => ({ list: { rows: [], totalBytes: 0, running: false } }),
+    worktreeAction: async () => { throw new Error('The fixture does not clean up') },
     cleanupRun: async () => { throw new Error('The fixture does not clean up') }
   },
   platformRequest: { request: async () => { throw new Error('The fixture has no network') } },
@@ -108,7 +108,7 @@ Object.assign(window.mousse, {
   queue: { list: async () => [], onUpdated: unsubscribe },
   actions: { list: async () => ({ actions: [], receipts: [], journalGeneration: 0 }) },
   orchestrator: {
-    onQuestionsPending: unsubscribe, onQuestionsCleared: unsubscribe, onConnectionFailed: unsubscribe, onTurnSteered: unsubscribe,
+    onQuestionsPending: unsubscribe, onQuestionsCleared: unsubscribe, onConnectionFailed: unsubscribe,
     isTurnActive: async () => false,
     getContextUsage: async () => ({ percent: 0, used: 0, limit: 100, modelName: null, source: 'estimated', categories: [] }),
     sendToThread: async () => {

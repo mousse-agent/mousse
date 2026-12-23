@@ -30,7 +30,7 @@ const rect = (element: Element | null) => { const r = element!.getBoundingClient
   appearance: (theme: ThemeId, acrylic: boolean) => applyAppearance({ ...getDefaultSettings().appearance, theme, acrylic }),
   /** New bot on What it does, with a name typed and the sentence still empty (its placeholder showing), over the chat. */
   show: () => {
-    useBotsStore.setState((state) => ({ newBotOpen: true, newBotDraft: { ...state.newBotDraft, name: 'Funbo', step: 'about', touched: true } }))
+    useBotsStore.setState((state) => ({ newBotOpen: true, newBotDraft: { ...state.newBotDraft, name: 'Funbo', step: 'about' } }))
     flushSync(() => root.render(<><Transcript /><NewBotDialog /></>))
   },
   ready: () => Boolean(document.querySelector('#bot-new-text')),

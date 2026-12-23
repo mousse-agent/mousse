@@ -27,7 +27,6 @@ import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon'
 import ArrowUpDoubleIcon from '@hugeicons/core-free-icons/ArrowUpDoubleIcon'
 import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon'
 import CircleArrowUp02Icon from '@hugeicons/core-free-icons/CircleArrowUp02Icon'
-import AtIcon from '@hugeicons/core-free-icons/AtIcon'
 import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import Attachment01Icon from '@hugeicons/core-free-icons/Attachment01Icon'
 import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
@@ -118,6 +117,7 @@ import LaptopIcon from '@hugeicons/core-free-icons/LaptopIcon'
 import Layers01Icon from '@hugeicons/core-free-icons/Layers01Icon'
 import Link01Icon from '@hugeicons/core-free-icons/Link01Icon'
 import Unlink01Icon from '@hugeicons/core-free-icons/Unlink01Icon'
+import WifiOff01Icon from '@hugeicons/core-free-icons/WifiOff01Icon'
 import LinkSquare02Icon from '@hugeicons/core-free-icons/LinkSquare02Icon'
 import Loading03Icon from '@hugeicons/core-free-icons/Loading03Icon'
 import Logout01Icon from '@hugeicons/core-free-icons/Logout01Icon'
@@ -156,6 +156,7 @@ import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon'
 import Robot01Icon from '@hugeicons/core-free-icons/Robot01Icon'
 import RotateCcwIcon from '@hugeicons/core-free-icons/RotateCcwIcon'
 import SaveIcon from '@hugeicons/core-free-icons/SaveIcon'
+import Scissor01Icon from '@hugeicons/core-free-icons/Scissor01Icon'
 import Search01Icon from '@hugeicons/core-free-icons/Search01Icon'
 import SentIcon from '@hugeicons/core-free-icons/SentIcon'
 import ServerStack01Icon from '@hugeicons/core-free-icons/ServerStack01Icon'
@@ -164,6 +165,7 @@ import Shield01Icon from '@hugeicons/core-free-icons/Shield01Icon'
 import ShieldCheckIcon from '@hugeicons/core-free-icons/ShieldCheckIcon'
 import ShieldOffIcon from '@hugeicons/core-free-icons/ShieldOffIcon'
 import SidebarRight01Icon from '@hugeicons/core-free-icons/SidebarRight01Icon'
+import SlidersHorizontalIcon from '@hugeicons/core-free-icons/SlidersHorizontalIcon'
 import SmartPhone01Icon from '@hugeicons/core-free-icons/SmartPhone01Icon'
 import SourceCodeIcon from '@hugeicons/core-free-icons/SourceCodeIcon'
 import SparklesIcon from '@hugeicons/core-free-icons/SparklesIcon'
@@ -185,6 +187,7 @@ import UndoIcon from '@hugeicons/core-free-icons/UndoIcon'
 import Upload04Icon from '@hugeicons/core-free-icons/Upload04Icon'
 import UserCircleIcon from '@hugeicons/core-free-icons/UserCircleIcon'
 import UserGroupIcon from '@hugeicons/core-free-icons/UserGroupIcon'
+import UserAdd01Icon from '@hugeicons/core-free-icons/UserAdd01Icon'
 import UserIcon from '@hugeicons/core-free-icons/UserIcon'
 import ViewIcon from '@hugeicons/core-free-icons/ViewIcon'
 import ViewOffSlashIcon from '@hugeicons/core-free-icons/ViewOffSlashIcon'
@@ -197,6 +200,7 @@ import FullScreenIcon from '@hugeicons/core-free-icons/FullScreenIcon'
 import MinimizeScreenIcon from '@hugeicons/core-free-icons/MinimizeScreenIcon'
 import FitToScreenIcon from '@hugeicons/core-free-icons/FitToScreenIcon'
 import ArrowHorizontalIcon from '@hugeicons/core-free-icons/ArrowHorizontalIcon'
+import Wifi01Icon from '@hugeicons/core-free-icons/Wifi01Icon'
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'stroke'> {
   size?: number | string
@@ -240,7 +244,6 @@ export const ArrowTurnForward = /* @__PURE__ */ createIcon('ArrowTurnForward', A
 export const ArrowUp = /* @__PURE__ */ createIcon('ArrowUp', ArrowUp02Icon)
 export const ArrowUpRight = /* @__PURE__ */ createIcon('ArrowUpRight', ArrowUpRight01Icon)
 export const CircleArrowUp = /* @__PURE__ */ createIcon('CircleArrowUp', CircleArrowUp02Icon)
-export const AtSign = /* @__PURE__ */ createIcon('AtSign', AtIcon)
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
 export const BellOff = /* @__PURE__ */ createIcon('BellOff', NotificationOff02Icon)
 export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
@@ -370,6 +373,7 @@ export const RotateCcw = /* @__PURE__ */ createIcon('RotateCcw', RotateCcwIcon)
 /** A plain counter-clockwise arrow (↺), without RotateCcw's dotted arc. */
 export const RotateCcwArrow = /* @__PURE__ */ createIcon('RotateCcwArrow', UndoIcon)
 export const Save = /* @__PURE__ */ createIcon('Save', SaveIcon)
+export const Scissors = /* @__PURE__ */ createIcon('Scissors', Scissor01Icon)
 export const Search = /* @__PURE__ */ createIcon('Search', Search01Icon)
 /** Stacked layers with a lens: the search that finds everything (threads, archived, bots, chats, messages). */
 export const SearchEverything = /* @__PURE__ */ createIcon('SearchEverything', [
@@ -393,6 +397,7 @@ export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const FlaskConical = /* @__PURE__ */ createIcon('FlaskConical', FlaskConicalIcon)
 export const Square = /* @__PURE__ */ createIcon('Square', SquareIcon)
+export const Sliders = /* @__PURE__ */ createIcon('Sliders', SlidersHorizontalIcon)
 export const Smartphone = /* @__PURE__ */ createIcon('Smartphone', SmartPhone01Icon)
 export const SquarePlus =/* @__PURE__ */ createIcon('SquarePlus', AddSquareIcon)
 export const SquareX = /* @__PURE__ */ createIcon('SquareX', CancelSquareIcon)
@@ -405,6 +410,7 @@ export const Undo2 = /* @__PURE__ */ createIcon('Undo2', Undo02Icon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)
 export const Upload = /* @__PURE__ */ createIcon('Upload', Upload04Icon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)
+export const UserPlus = /* @__PURE__ */ createIcon('UserPlus', UserAdd01Icon)
 export const UserCircle = /* @__PURE__ */ createIcon('UserCircle', UserCircleIcon)
 export const Users = /* @__PURE__ */ createIcon('Users', UserGroupIcon)
 export const Wand2 = /* @__PURE__ */ createIcon('Wand2', MagicWand01Icon)
@@ -443,6 +449,8 @@ export const RowWeb = /* @__PURE__ */ createIcon('RowWeb', GlobalSearchIcon)
 export const RowSubagent = /* @__PURE__ */ createIcon('RowSubagent', BotIcon)
 export const RowTools = /* @__PURE__ */ createIcon('RowTools', ToolsIcon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)
+export const Wifi = /* @__PURE__ */ createIcon('Wifi', Wifi01Icon)
+export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiOff01Icon)
 
 export interface ThinkingIconProps extends IconProps {
   /** While the model thinks: the icon pulses gently (thinking-icon.css). */

@@ -21,6 +21,7 @@ import {
 } from '../types'
 import { formatWakeNotice, type PlannedNotice } from './notice'
 import { withoutBotParentRows } from './botPort'
+import { isRemoteStandIn } from './remoteSubagents'
 import { isQuestionAnswerRow } from '../OpenQuestions'
 
 /** Provider capabilities of the adapter that serves a thread's selected model; null when unknown. */
@@ -194,6 +195,29 @@ export function restoreUndeliveredRows(store: RunStore, outbox: EffectOutbox, no
   return restored
 }
 
+/** The wake `runId` ended before its agent ran, as the thread's folder could not be set up: its rows say so, for {@link redeliverAfterSetup}. */
+export function markSetupFailed(store: RunStore, outbox: EffectOutbox, runId: string): void {
+  const inbox = new Inbox(store)
+  for (const row of inbox.listDeliveredWithEffect())
+    if (outbox.get(row.deliveredBy!)?.runId === runId) inbox.patchPayload(row.inboxId, { setupFailed: row.deliveredBy })
+}
+
+/** Whether the row's last delivery failed because the thread's folder could not be set up; an earlier one does not count. */
+export function setupFailedLast(row: InboxRecord): boolean {
+  return row.deliveredBy !== null && (row.payload as { setupFailed?: unknown } | null)?.setupFailed === row.deliveredBy
+}
+
+/** The thread's folder can be set up again: the rows that did not arrive because it could not, given up on or not, are delivered again. */
+export function redeliverAfterSetup(store: RunStore, threadId: string): void {
+  const inbox = new Inbox(store)
+  const rows = inbox.listDeliveredWithEffect().filter((row) => row.threadId === threadId && setupFailedLast(row))
+  if (rows.length === 0) return
+  store.db.transaction(() => {
+    for (const row of rows) inbox.patchPayload(row.inboxId, { deliveryFailed: null, setupFailed: null })
+    inbox.markPendingAgain(rows.map((row) => row.inboxId))
+  })
+}
+
 /** Why and when the delivery an effect carried did not happen, or null when it did (or may still). */
 function deliveryFailure(store: RunStore, effect: EffectRecord, row: InboxRecord): { at: string; error: string } | null {
   const run = store.getRun(effect.runId ?? '')
@@ -217,11 +241,14 @@ function deliveryFailure(store: RunStore, effect: EffectRecord, row: InboxRecord
   return { at: run.completedAt ?? effect.updatedAt, error: run.outcome?.error ?? `the delivering run ${run.status}` }
 }
 
-/** The chain of the first row a run on this computer sent: an agent's note (its sender's run) or a subagent's result. */
+/**
+ * The chain of the first row a run on this computer is behind: an agent's note (its sender's run), what a run left to
+ * wake the thread (`setByRun`), or a subagent's result.
+ */
 function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): string | undefined {
   for (const row of rows) {
-    const payload = row.payload as { senderRunId?: unknown; childRunId?: unknown } | null
-    const runId = typeof payload?.senderRunId === 'string' ? payload.senderRunId : typeof payload?.childRunId === 'string' ? payload.childRunId : undefined
+    const payload = row.payload as { senderRunId?: unknown; setByRun?: unknown; childRunId?: unknown } | null
+    const runId = [payload?.senderRunId, payload?.setByRun, payload?.childRunId].find((id): id is string => typeof id === 'string')
     if (runId && store.getRun(runId)) return chainIdOf(store, runId)
   }
   return undefined
@@ -243,7 +270,8 @@ function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): 
  *   active run whose provider steers by `interrupt_restart`: a notice is never worth cancelling
  *   the parent's in-flight tool call, so even `wake: 'always'` rows wait for the run to end and
  *   arrive as a wake run.
- * Pending wakes whose rows were all acknowledged first are cancelled.
+ * Pending wakes whose rows were all acknowledged first are cancelled. A remote subagent's stand-in gets neither a wake
+ * nor a steer (`isRemoteStandIn`): a row left there reaches nobody, so it is put away and holds no task.
  */
 /** Read-only check so an idle reconciler pass skips opening a write transaction when nothing failed. */
 function hasRestorableDeliveredRows(store: RunStore, outbox: EffectOutbox, now?: string): boolean {
@@ -301,6 +329,10 @@ export function wakeThreads(
   const report: WakeReport = { wakes: [], steers: [], cancelled: cancelAcknowledgedWakes(store, outbox, now), restored }
   for (const threadId of inbox.listThreadsWithPending()) {
     if (onlyThreadId !== undefined && threadId !== onlyThreadId) continue
+    if (isRemoteStandIn(store, threadId)) {
+      inbox.markAcknowledged(inbox.listPending(threadId).map((row) => row.inboxId))
+      continue
+    }
     if (!hasWakeWork(store, inbox, delegations, threadId, capabilitiesFor, awaitsAnswer)) continue
     try {
       store.db.transaction(() => {

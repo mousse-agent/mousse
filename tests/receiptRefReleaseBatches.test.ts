@@ -1,39 +1,31 @@
 /**
- * Receipt release discovers ownership before it takes the repository lease, then holds the lease only for short
- * batches: each re-reads what it must under the lease, checks every claim from the records with nothing awaited until
- * its one Git transaction starts, and lets go when a turn wants the repository. These cases pin what that must keep:
+ * Receipt release holds the repository lease only for short batches: a receipt's refs are its thread's alone, so each
+ * batch reads only that thread's records and the refs, records its intent with nothing awaited until its one Git
+ * transaction starts, and lets go when a turn wants the repository. These cases pin what that must keep:
  * - a turn that asks for the repository during a long release gets it between batches;
- * - a claim written by another thread after discovery (a fork copying the receipt) still keeps the ref;
- * - a thread registered after discovery makes the release discover again, not decide on a stand-in;
- * - a peer checkout changed after discovery so Git no longer opens it as laid out (`core.worktree`) is read again at
- *   the final check, from scratch, and keeps the refs;
+ * - a fork's checkpoint pin of a receipt waits for a release under way, and the release finishes after its releaser dies;
  * - a stop between the recorded intent and the delete leaves the refs, and the next run finishes the release.
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { spawnGit } from '../src/mms/git/gitSpawn'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import { pinForkCheckpoint } from '../src/mms/workspace/forkCheckpointPin'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
 import { UndoRetentionService } from '../src/mms/actions/UndoRetentionService'
 import { RELEASE_BATCH_SIZE, ReceiptRefReleaseService } from '../src/mms/actions/ReceiptRefReleaseService'
-import { acquireRepositoryLease, getRepositoryLeasePath, repositoryLeaseWanted } from '../src/mms/git/RepositoryLease'
+import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
-import { discoverOwnershipFacts } from '../src/mms/lifecycle/ownershipDiscovery'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { actionOptions, CRASH_CHILD_REQUIRE, git, gitFoundationFixture } from './fixtures/gitFoundation'
-import { unverifiableThread } from './support/unverifiableThread'
-import { ProfileManager } from '../src/mms/profiles/ProfileManager'
-import { createInstallationPaths } from '../src/mms/profiles/paths'
 import * as reservations from '../src/mms/actions/undoRefClaims'
-import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 
 // Git starts are counted where Mousse starts them (`gitSpawn`), on the spawn helper or on this thread.
 vi.mock('../src/mms/git/gitSpawn', async (importOriginal) => {
@@ -102,57 +94,6 @@ it('a turn that asks for the repository during a long release gets it between ba
   expect(order).toEqual(['batch', 'turn', 'batch'])
 })
 
-it('a legacy thread copied into a known project after discovery prevents release', async () => {
-  const { store, workspace, receipts, release } = await fixture()
-  writeFileSync(join(f.home, 'projects.json'), JSON.stringify([{ path: f.repo }]))
-  const discovery = await discoverOwnershipFacts(store)
-  const identity = resolveRepositoryIdentity(f.repo)
-  const held = await acquireRepositoryLease(identity)
-  const running = release.release(workspace.worktreePath, { discovery })
-  const copy = join(f.repo, '.mousse', '.data', 'legacy-copy')
-  try {
-    while (!repositoryLeaseWanted(identity.key)) await new Promise((done) => setImmediate(done))
-    mkdirSync(copy, { recursive: true })
-    writeFileSync(join(copy, 'meta.json'), '{"id":"legacy-copy"}')
-    new ThreadJournal(copy).append({ operationId: 'copied', operationType: 'change-checkpoint', state: 'completed', details: { receipt: receipts[0] } })
-  } finally { held.release() }
-  await expect(running).rejects.toThrow('thread data it does not keep track of')
-  expect(receipts[0]!.retainedRefs.every(refExists)).toBe(true)
-})
-
-it('a restore keeps its Undo claims at the trash location until it can take the repository lease', async () => {
-  const { store, workspace, receipts } = await fixture()
-  const location = join(f.home, 'thread-data', 'standalone', 'restored')
-  mkdirSync(location, { recursive: true })
-  writeFileSync(join(location, 'meta.json'), '{"id":"restored"}')
-  writeFileSync(join(location, 'workspace.json'), JSON.stringify({ ...workspace, threadId: 'restored' }))
-  registerThreadLifecycleGate(f.home, store)
-  store.registerTask({ taskId: 'restored', location })
-  new ThreadJournal(location).append({ operationId: 'copied', operationType: 'change-checkpoint', state: 'completed', details: { receipt: receipts[0] } })
-  let reachedMove!: () => void
-  const moves = new Promise<void>((done) => { reachedMove = done })
-  const coordinator = new ResourceLifecycleCoordinator(store, {
-    drain: async () => undefined,
-    settleMutationOwnership: async () => undefined,
-    projectIndex: () => undefined,
-    onPhase: (record, phase) => { if (record.state === 'restore-moving' && phase === 'move-prepared') reachedMove() }
-  })
-  const trashed = await coordinator.trash({ taskId: 'restored', operationId: 'trash', keepWork: true })
-  const identity = resolveRepositoryIdentity(f.repo)
-  const held = await acquireRepositoryLease(identity)
-  const restoring = coordinator.restore({ taskId: 'restored', operationId: 'restore' })
-  try {
-    await Promise.race([moves, restoring])
-    let finished = false
-    void restoring.then(() => { finished = true }, () => { finished = true })
-    while (!finished && !repositoryLeaseWanted(identity.key)) await new Promise((done) => setImmediate(done))
-    expect(store.require('restored').location).toBe(trashed.location)
-    expect(repositoryLeaseWanted(identity.key)).toBe(true)
-  } finally { held.release() }
-  await expect(restoring).resolves.toMatchObject({ location, state: 'active' })
-  expect(receipts[0]!.retainedRefs.every(refExists)).toBe(true)
-})
-
 it('a stuck ref leaves its receipt pending while other receipts finish in separate lease holds', async () => {
   const { workspace, receipts, release, advance } = await fixture(2)
   const [stuck, other] = receipts
@@ -160,11 +101,15 @@ it('a stuck ref leaves its receipt pending while other receipts finish in separa
   const lock = join(identity.commonDir, `${stuck!.retainedRefs[0]}.lock`)
   mkdirSync(dirname(lock), { recursive: true })
   writeFileSync(lock, '')
-  const leases: string[] = []
+  const order: string[] = []
+  const others: Promise<void>[] = []
   const result = await release.release(workspace.worktreePath, { afterCheck: () => {
-    leases.push(JSON.parse(readFileSync(getRepositoryLeasePath(identity), 'utf8')).token)
+    order.push('batch')
+    others.push(acquireRepositoryLease(identity).then((lease) => { order.push('other'); lease.release() }))
   } })
-  expect(new Set(leases).size).toBe(3)
+  await Promise.all(others)
+  // Someone else waiting for the repository gets it between any two holds.
+  expect(order).toEqual(['batch', 'other', 'batch', 'other', 'batch', 'other'])
   expect(result.releasedRefs).toEqual(other!.retainedRefs)
   expect(result.retained).toEqual([{ receiptId: stuck!.id, reason: expect.stringContaining('.lock') }])
   expect(stuck!.retainedRefs.every(refExists)).toBe(true)
@@ -182,21 +127,9 @@ it('a stuck ref leaves its receipt pending while other receipts finish in separa
   expect(recovered.oldestPendingReleaseAgeMs).toBeNull()
 })
 
-it('a copied thread in another profile cannot publish the same-OID claim during release or after the releaser dies', async () => {
+it('a fork cannot pin a receipt a release is under way for, and the release finishes after its releaser dies', async () => {
   const { workspace, receipts, release, advance } = await fixture()
   const receipt = receipts[0]!
-  const profiles = ProfileManager.open(createInstallationPaths(f.home))
-  const profile = profiles.initializeFresh({ displayName: 'Peer', slug: 'peer' })
-  const profileHome = profiles.getPaths(profile.id).root
-  const peer = new ResourceLifecycleStore({ profileId: profile.id, profileHome })
-  // Stage the imported bytes outside the scanned thread roots. The new owner becomes visible at registration.
-  const incoming = join(profileHome, 'incoming')
-  const copy = join(incoming, 'copy')
-  const copyStore = new ResourceLifecycleStore({ profileId: profile.id, profileHome, allowedTaskRoots: [incoming] })
-  mkdirSync(copy, { recursive: true })
-  writeFileSync(join(copy, 'meta.json'), '{"id":"copy"}')
-  writeFileSync(join(copy, 'workspace.json'), JSON.stringify(workspace))
-  new ThreadJournal(copy).append({ operationId: 'copied', operationType: 'change-checkpoint', state: 'completed', details: { receipt } })
 
   const bundle = join(f.root, 'release-child.mjs')
   buildSync({ stdin: { resolveDir: resolve('.'), loader: 'ts', contents: `
@@ -216,38 +149,17 @@ it('a copied thread in another profile cannot publish the same-OID claim during 
   try {
     const prepared = once(child.stdout, 'data').then(([chunk]) => String(chunk).trim())
     expect(await Promise.race([prepared, exited.then(([code]) => `child exited with ${code}`)])).toBe('prepared')
-    expect(() => copyStore.registerTask({ taskId: 'copy', location: copy })).toThrow(/lease is busy/i)
     expect(receipt.retainedRefs.every(refExists)).toBe(true)
   } finally { child.kill('SIGKILL'); await exited }
 
-  expect(() => copyStore.registerTask({ taskId: 'copy', location: copy })).toThrow('pending release')
-  expect(peer.get('copy')).toBeUndefined()
   const fork = join(f.root, 'fork-workspace')
   mkdirSync(fork)
-  await expect(new ThreadWorkspaceManager(fork).provision('fork', 'main', f.repo, undefined, undefined, undefined, {
-    snapshot: receipt.afterSha, snapshotReceiptId: receipt.id
+  await expect(pinForkCheckpoint('fork', fork, f.repo, resolveRepositoryIdentity(f.repo).key, {
+    id: 'fork-action', endSha: receipt.afterSha, receiptId: receipt.id
   })).rejects.toThrow('pending release')
   const recovered = await release.release(workspace.worktreePath)
   expect(recovered.releasedRefs).toEqual(receipt.retainedRefs)
   expect(receipt.retainedRefs.some(refExists)).toBe(false)
-  expect(() => copyStore.registerTask({ taskId: 'copy', location: copy })).toThrow('unavailable Undo reference')
-})
-
-it('a thread registered while the release waits for the lease makes it discover again before deciding', async () => {
-  const { store, workspace, receipts, release } = await fixture()
-  const receipt = receipts[0]!
-  // The release discovers, then waits for the lease while a new thread with a worktree in this repository appears.
-  const identity = resolveRepositoryIdentity(f.repo)
-  const held = await acquireRepositoryLease(identity)
-  const running = release.release(workspace.worktreePath)
-  while (!repositoryLeaseWanted(identity.key)) await new Promise((resolve) => setImmediate(resolve))
-  const broken = unverifiableThread(store, { id: 'late', name: 'Fix prices', repo: f.repo, how: 'unlinked' })
-  held.release()
-  const result = await running
-  // Discovered again, the new thread's worktree is read: it can't be verified, so it holds this repository's refs.
-  expect(result.releasedRefs).toEqual([])
-  expect(result.retained).toEqual([{ receiptId: receipt.id, reason: expect.stringContaining(broken.worktree) }])
-  for (const ref of receipt.retainedRefs) expect(refExists(ref)).toBe(true)
 })
 
 it('a stop between the recorded intent and the delete keeps the refs, and the next run finishes the release', async () => {
@@ -269,7 +181,6 @@ it('lets Git unwind the first lock when the second ref is busy, then releases bo
   const { store, workspace, receipts, advance } = await fixture()
   const receipt = receipts[0]!
   const repository = resolveRepositoryIdentity(f.repo)
-  const discovery = await discoverOwnershipFacts(store)
   git(f.repo, 'config', 'core.filesRefLockTimeout', '60000')
   const [firstLock, secondLock] = receipt.retainedRefs.map((ref) => join(repository.commonDir, `${ref}.lock`))
   writeFileSync(secondLock!, '')
@@ -277,7 +188,7 @@ it('lets Git unwind the first lock when the second ref is busy, then releases bo
   try {
     let preparedAt = 0
     const result = await new ReceiptRefReleaseService(store, 'task', () => advance(0)).release(workspace.worktreePath, {
-      discovery, afterPrepared: () => { preparedAt = performance.now() }
+      afterPrepared: () => { preparedAt = performance.now() }
     })
     const writers = vi.mocked(spawnGit).mock.calls.flatMap(([, argv], i) => argv.includes('update-ref') && argv.includes('--stdin')
       ? [vi.mocked(spawnGit).mock.results[i]!.value as ReturnType<typeof spawnGit>] : [])
@@ -293,7 +204,7 @@ it('lets Git unwind the first lock when the second ref is busy, then releases bo
 
   const retryAfter = reservations.pendingUndoRefRelease(repository, receipt.id)?.retryAfter
   if (retryAfter !== undefined) advance(retryAfter - advance(0) + 1)
-  const retry = await new ReceiptRefReleaseService(store, 'task', () => advance(0)).release(workspace.worktreePath, { discovery })
+  const retry = await new ReceiptRefReleaseService(store, 'task', () => advance(0)).release(workspace.worktreePath)
   expect(retry.releasedRefs).toEqual(receipt.retainedRefs)
   expect(receipt.retainedRefs.some(refExists)).toBe(false)
   expect(existsSync(firstLock!)).toBe(false)

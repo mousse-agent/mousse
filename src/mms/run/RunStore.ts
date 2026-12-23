@@ -1,9 +1,10 @@
+import { join } from 'node:path'
 import type { SQLInputValue } from 'node:sqlite'
 import type { ExecutionBinding } from '../../shared/harness/types'
-import type { ProfileDatabase } from './db/ProfileDatabase'
+import { ProfileDatabase } from './db/ProfileDatabase'
 import { RUN_MIGRATIONS } from './db/migrations'
 import { json, str, type Row } from './db/rows'
-import { fail } from './db/RunStoreError'
+import { RunStoreError, fail, isProfileRefused } from './db/RunStoreError'
 import { settleWaitingDelegations } from './delegation/hold'
 import { isAgentAccessLevel, narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
 import { stableStringify } from './json'
@@ -31,6 +32,24 @@ export type RunPatch = Partial<
 const TERMINAL_LIST = [...TERMINAL_RUN_STATUSES]
 // SQL literals (not `?` parameters) so SQLite matches the partial index `runs_non_terminal` at prepare time.
 const TERMINAL_SQL = TERMINAL_LIST.map((status) => `'${status}'`).join(',')
+
+/**
+ * Opens a profile's run.db. Whatever stops it (locked, damaged, no permission, from a newer version) refuses the profile
+ * with that reason (`isProfileRefused`), with nothing left open, so a later try works once the cause is gone.
+ */
+export function openRunStore(profileHome: string): RunStore {
+  let db: ProfileDatabase | undefined
+  try {
+    db = new ProfileDatabase({ profileHome })
+    return new RunStore(db)
+  } catch (error) {
+    db?.close()
+    if (isProfileRefused(error)) throw error
+    const path = join(profileHome, 'run', 'run.db')
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new RunStoreError('storage_unreadable', `Mousse did not open this profile because it could not open ${path}: ${reason}`, { cause: error })
+  }
+}
 
 /**
  * Typed, synchronous data access for runs, attempts, receipts and thread events.
@@ -405,6 +424,24 @@ export class RunStore {
       .map(toRun)
   }
 
+  /**
+   * The thread's newest run, leaving out one made for a message that joined another run (`RunOutcome.joinedRunId`): it
+   * never started, and says nothing about how the thread's last work ended.
+   */
+  latestRun(threadId: string): RunRecord | undefined {
+    const row = this.db
+      .statement(`SELECT * FROM runs WHERE thread_id = ? AND (outcome IS NULL OR json_extract(outcome, '$.joinedRunId') IS NULL) ORDER BY ordinal DESC LIMIT 1`)
+      .get(threadId)
+    return row ? toRun(row) : undefined
+  }
+
+  /** Whether a message another thread's agent sent joined run `runId`, which read it (`RunOutcome.joinedRunId`). */
+  agentMessageJoined(threadId: string, runId: string): boolean {
+    return this.db
+      .statement(`SELECT 1 FROM runs WHERE thread_id = ? AND json_extract(outcome, '$.joinedRunId') = ? AND json_extract(outcome, '$.sentByAgent') = 1 LIMIT 1`)
+      .get(threadId, runId) !== undefined
+  }
+
   /** Whether the thread has a run that has not ended (queued, active, waiting or paused). */
   hasNonTerminalRun(threadId: string): boolean {
     return this.db
@@ -438,21 +475,6 @@ export class RunStore {
       .map(toRun)
   }
 
-  /**
-   * Runs a daemon shutdown interrupted (`interrupted`, `interruptedBy: 'daemon_restart'`) that
-   * completed at or after `since`, oldest first (SPEC §12.5: the next boot notes them).
-   */
-  listInterruptedByRestartSince(since: string): RunRecord[] {
-    return this.db
-      .statement(
-        `SELECT * FROM runs WHERE status = 'interrupted' AND completed_at >= ?
-           AND json_extract(outcome, '$.interruptedBy') = 'daemon_restart'
-         ORDER BY thread_id, ordinal`
-      )
-      .all(since)
-      .map(toRun)
-  }
-
   getAttempt(attemptId: string): AttemptRecord | null {
 
     const row = this.db.statement('SELECT * FROM run_attempts WHERE attempt_id = ?').get(attemptId)
@@ -467,9 +489,9 @@ export class RunStore {
       .statement(
         `SELECT DISTINCT json_extract(a.provider_ref, '$.sessionId') AS session_id, r.thread_id AS thread_id
            FROM run_attempts a JOIN runs r ON r.run_id = a.run_id
-          WHERE json_extract(a.provider_ref, '$.sessionId') IN (${sessionIds.map(() => '?').join(', ')})`
+          WHERE json_extract(a.provider_ref, '$.sessionId') IN (SELECT value FROM json_each(?))`
       )
-      .all(...sessionIds)
+      .all(JSON.stringify(sessionIds))
     for (const row of rows) found.set(String(row.session_id), String(row.thread_id))
     return found
   }
@@ -549,13 +571,22 @@ export class RunStore {
     })
   }
 
+  /** Keeps why an agent's message did not join the running reply, decided after its send was stored: a repeat says the same. */
+  recordNotJoined(threadId: string, requestId: string, reason: string): void {
+    this.db.statement(
+      `UPDATE receipts SET result = json_set(result, '$.notJoined', ?)
+       WHERE client_request_id = ? AND thread_id = ? AND command_kind = 'send' AND status = 'accepted'
+         AND json_extract(result, '$.notJoined') IS NULL`
+    ).run(reason, requestId, threadId)
+  }
+
   /** Records provider acceptance before dropping the queue row that identifies this send. */
   recordSteerDelivery(threadId: string, requestId: string, itemId: string, runId: string): void {
     this.db.statement(
       `UPDATE receipts SET result = json_set(result, '$.steerDeliveredRunId', ?)
        WHERE client_request_id = ? AND thread_id = ? AND command_kind = 'send' AND status = 'accepted'
          AND json_extract(result, '$.steerRunId') = ?
-         AND (json_extract(result, '$.steerItemId') = ? OR json_extract(result, '$.steerItemId') IS NULL)
+         AND (json_extract(result, '$.steerMessageId') = ? OR json_extract(result, '$.steerMessageId') IS NULL)
          AND json_extract(result, '$.steerDeliveredRunId') IS NULL`
     ).run(runId, requestId, threadId, runId, itemId)
   }

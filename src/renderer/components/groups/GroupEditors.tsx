@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Bot, Search, X } from '../../lib/icons'
+import type { BotLook } from '../../../shared/bots/personal/look'
+import { Search, X } from '../../lib/icons'
 import {
   canRemove,
   canRemoveBot,
@@ -10,10 +11,15 @@ import {
   validName,
   type GroupView
 } from '../../stores/groupsStore'
+import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
+import { parseWireBotLook } from './groupBotLooks'
 
-export function RosterAvatar({ name, bot = false }: { name: string; bot?: boolean }) {
+export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
+  if (bot && look) {
+    return <BotFace look={look} state="idle" size={28} view="head" still />
+  }
   const hue = [...name].reduce((value, letter) => (value * 31 + letter.codePointAt(0)!) % 360, 0)
   return (
     <span
@@ -22,12 +28,16 @@ export function RosterAvatar({ name, bot = false }: { name: string; bot?: boolea
         backgroundColor: 'color-mix(in srgb, hsl(' + hue + ' 72% 60%) 35%, var(--surface-base))'
       }}
     >
-      {bot ? <Bot size={17} /> : [...name][0]}
+      {[...name][0]}
     </span>
   )
 }
 
-type Choice = { id: string; name: string; detail: string }
+export function groupBotStatus(bot: { online: boolean; inactive?: true }): 'Inactive' | 'Online' | 'Offline' {
+  return bot.inactive ? 'Inactive' : bot.online ? 'Online' : 'Offline'
+}
+
+type Choice = { id: string; name: string; detail: string; look?: BotLook; inactive?: boolean }
 
 function Picker({
   title,
@@ -77,11 +87,12 @@ function Picker({
           )}
         </div>
       )}
-      {filtered.map(({ id, name, detail }) => (
+      {filtered.map(({ id, name, detail, look, inactive }) => (
         <SettingsRow
           key={id}
+          className={inactive ? 'is-inactive' : undefined}
           title={name + (id === locked ? ' (you)' : '')}
-          leading={<RosterAvatar name={name} bot={title === 'Bots'} />}
+          leading={<RosterAvatar name={name} bot={title === 'Bots'} look={look} />}
           description={detail}
           control={
             <Switch
@@ -100,7 +111,15 @@ function Picker({
   )
 }
 
-export function ChannelEditor({ view, creating }: { view: GroupView; creating: boolean }) {
+export function ChannelEditor({
+  view,
+  creating,
+  botLooks
+}: {
+  view: GroupView
+  creating: boolean
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
   const { group, channel } = view
   const { save, show, busy, online, error } = useGroupsStore()
   const [name, setName] = useState(creating ? '' : channel.name)
@@ -108,11 +127,15 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
   const [bots, setBots] = useState(creating ? [] : channel.botIds)
   const [confirm, setConfirm] = useState(false)
   const members = group.members.map((m) => ({ id: m.memberId, name: m.name, detail: m.role }))
-  const agents = group.bots.map((b) => ({
-    id: b.botId,
-    name: b.name,
-    detail: b.online ? 'Online' : 'Offline'
-  }))
+  const agents = group.bots
+    .filter((b) => !b.inactive || (!creating && channel.botIds.includes(b.botId)))
+    .map((b) => ({
+      id: b.botId,
+      name: b.name,
+      detail: groupBotStatus(b),
+      look: botLooks?.get(b.botId) ?? parseWireBotLook(b.look),
+      inactive: !!b.inactive
+    }))
   const removed = creating
     ? []
     : [
@@ -139,7 +162,6 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
       className="group-dialog"
       onClose={close}
       closeDisabled={busy}
-      keepOnBackdrop
       footer={
         <>
           <span role="status">
@@ -213,7 +235,13 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
   )
 }
 
-export function ManageGroup({ view }: { view: GroupView }) {
+export function ManageGroup({
+  view,
+  botLooks
+}: {
+  view: GroupView
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
   const { group } = view
   const state = useGroupsStore()
   const { busy, online, show, save, error } = state
@@ -234,7 +262,10 @@ export function ManageGroup({ view }: { view: GroupView }) {
     removal?.kind === 'bot.remove' ? group.bots.find((b) => b.botId === removal.botId) : undefined
   const affected = group.bots.filter((b) => b.ownerMemberId === person?.memberId)
   const rename = normalizeName(name) !== group.name
-  const policy = Number(days) !== group.retentionDays
+  const trimmedDays = days.trim()
+  const parsedDays = /^\d+$/.test(trimmedDays) ? Number(trimmedDays) : NaN
+  const retentionValid = Number.isSafeInteger(parsedDays) && parsedDays >= 0 && parsedDays <= 36500
+  const policy = !retentionValid || parsedDays !== group.retentionDays
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const changesPending = rename || policy || disabled
@@ -245,7 +276,6 @@ export function ManageGroup({ view }: { view: GroupView }) {
         title="Remove from Group"
         className="group-dialog"
         closeDisabled={busy}
-        keepOnBackdrop
         onClose={() => {
           if (!busy) setRemoval(null)
         }}
@@ -269,7 +299,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
   const submit = () => {
     if (rename) void save(view, { kind: 'rename', name })
     else if (!confirm) setConfirm(true)
-    else void save(view, { kind: 'retention', retentionDays: Number(days) })
+    else void save(view, { kind: 'retention', retentionDays: parsedDays })
   }
   return (
     <Modal
@@ -280,17 +310,11 @@ export function ManageGroup({ view }: { view: GroupView }) {
         if (!busy) show('group')
       }}
       closeDisabled={busy}
-      keepOnBackdrop
       footer={
         (rename || policy) && (
           <button
             className="settings-btn"
-            disabled={
-              disabled ||
-              (!rename && !policy) ||
-              !validName(name, false) ||
-              (policy && (!Number.isSafeInteger(Number(days)) || Number(days) < 1))
-            }
+            disabled={disabled || (!rename && !policy) || !validName(name, false) || (policy && !retentionValid)}
             onClick={submit}
           >
             {rename ? 'Rename Group' : confirm ? 'Confirm retention' : 'Change retention'}
@@ -310,20 +334,24 @@ export function ManageGroup({ view }: { view: GroupView }) {
         </label>
       )}
       {admin && canRetain && (
-        <label>
-          Keep messages for (days)
-          <input
-            aria-label="Retention days"
-            type="number"
-            min="1"
-            disabled={disabled || rename}
-            value={days}
-            onChange={(e) => {
-              setDays(e.target.value)
-              setConfirm(false)
-            }}
-          />
-        </label>
+        <>
+          <label>
+            Keep messages for (days)
+            <input
+              aria-label="Retention days"
+              type="number"
+              min="0"
+              max="36500"
+              disabled={disabled || rename}
+              value={days}
+              onChange={(e) => {
+                setDays(e.target.value)
+                setConfirm(false)
+              }}
+            />
+          </label>
+          <p>0 keeps messages forever.</p>
+        </>
       )}
       {!rename && !policy && (
         <>
@@ -354,9 +382,10 @@ export function ManageGroup({ view }: { view: GroupView }) {
               {group.bots.map((b) => (
                 <SettingsRow
                   key={b.botId}
+                  className={b.inactive ? 'is-inactive' : undefined}
                   title={b.name}
-                  leading={<RosterAvatar name={b.name} bot />}
-                  description={b.online ? 'Online' : 'Offline'}
+                  leading={<RosterAvatar name={b.name} bot look={botLooks?.get(b.botId) ?? parseWireBotLook(b.look)} />}
+                  description={groupBotStatus(b)}
                   control={
                     <Switch
                       label={b.name}
@@ -373,8 +402,9 @@ export function ManageGroup({ view }: { view: GroupView }) {
       )}
       {confirm && (
         <p role="alert">
-          This changes every channel in {group.name}. Messages older than {days} days may be
-          deleted.
+          {parsedDays === 0
+            ? `This changes every channel in ${group.name}. Messages will be kept forever.`
+            : `This changes every channel in ${group.name}. Messages older than ${parsedDays} ${parsedDays === 1 ? 'day' : 'days'} may be deleted.`}
         </p>
       )}
       {error && <p role="alert">{error}</p>}

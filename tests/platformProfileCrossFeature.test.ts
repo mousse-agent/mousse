@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,13 +7,9 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
-import { BROWSER_ATTACHED_V1_CAPABILITY } from '../src/shared/browser/connectionCommands'
-import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
-import { BROWSER_VIEWER_CAPABILITY } from '../src/shared/browser/host'
 import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
 import type { WorkflowBundle } from '../src/shared/workflows'
 import { WORKFLOW_RUN_CAPABILITY } from '../src/shared/workflowRunPlatform'
-import { FakeAttachedExecutor } from './fixtures/agent-platform/browser-daemon-composition/fakeAttachedExecutor'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { piAdapter } from './run/phase6Fixture'
 
@@ -32,18 +28,6 @@ function tempRoot(label: string): string {
   const root = mkdtempSync(join(tmpdir(), `mousse-${label}-`))
   roots.push(root)
   return root
-}
-
-function browserContext(profileId: string, threadId: string): BrowserToolContext {
-  const policy = {
-    version: 1 as const, id: `policy-${profileId}`, profileId,
-    allowedTools: [...BROWSER_AUTOMATION_TOOLS],
-    allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action', 'browser.extract', 'browser.task'],
-    allowedEffects: ['read', 'write', 'external'] as const, approvalEffects: [] as const,
-    maxToolCalls: 40, maxElapsedMs: 60_000, maxArtifactBytes: 1024 * 1024
-  }
-  return { execution: { profileId, threadId, turnId: 'cross-feature-turn', actor: { kind: 'main' },
-    policySnapshotId: policy.id, source: 'gui', cancellationId: 'cross-feature-cancel' }, policy }
 }
 
 function approvalWorkflow(): WorkflowBundle {
@@ -66,10 +50,10 @@ function approvalWorkflow(): WorkflowBundle {
 }
 
 describe('profile cross-feature production composition', () => {
-  it('switches A to B while chat, workflow, and attached browser are active without publishing late A state into B', async () => {
+  it('switches A to B while chat and workflow are active without publishing late A state into B', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
     const root = tempRoot('profile-cross-switch'), home = join(root, 'home')
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false, headless: true })
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, headless: true })
     const host = main.getInstallationHost()!
     const a = host.manager.create({ displayName: 'Profile A', slug: 'profile-a' })
     const b = host.manager.create({ displayName: 'Profile B', slug: 'profile-b' })
@@ -86,12 +70,10 @@ describe('profile cross-feature production composition', () => {
       definitionId: bundle.manifest.id, revisionId: published.head!.revisionId, requestId: randomUUID(), input: {} }, { source: 'gui' })
     await vi.waitFor(async () => expect((await aServices.platform.workflowRuns.runtime.get(run.manifest.runId, { profileId: a.id })).manifest.state).toBe('waiting-approval'))
 
-    const server = new MmsProtocolServer({ mms: main, ownerToken: OWNER_TOKEN, commandRouter: main.browserCommandRouter })
+    const server = new MmsProtocolServer({ mms: main, ownerToken: OWNER_TOKEN })
     const endpoint = await server.start()
     const client = new LocalMmsClient({ homeDir: home, endpoint, ownerToken: OWNER_TOKEN, clientType: 'gui',
-      requestedCapabilities: [PROFILES_V1_CAPABILITY, WORKFLOW_RUN_CAPABILITY, BROWSER_ATTACHED_V1_CAPABILITY, BROWSER_VIEWER_CAPABILITY] })
-    const executor = new FakeAttachedExecutor(aServices.platform.workerArtifactRoot)
-    client.setAttachedBrowserCommandHandler(executor.handle)
+      requestedCapabilities: [PROFILES_V1_CAPABILITY, WORKFLOW_RUN_CAPABILITY] })
     let releaseChat!: () => void
     let chatEntered!: () => void
     const entered = new Promise<void>((resolve) => { chatEntered = resolve })
@@ -99,14 +81,6 @@ describe('profile cross-feature production composition', () => {
     try {
       await client.connect()
       await client.request('profiles.bind', { profile: a.id })
-      const registrationId = randomUUID()
-      const closureToken = randomBytes(32).toString('base64url')
-      await client.request('browser.attachments.register', { registrationId, registrationEpoch: 1,
-        closureToken, uiTabId: 'cross-window:tab-a' })
-      await client.request('browser.attachments.select', { uiTabId: 'cross-window:tab-a', threadId: aThread.id })
-      const opened = await aServices.platform.browser.dispatch(browserContext(a.id, aThread.id), 'browser_open', {})
-      expect(opened.ok).toBe(true)
-
       aServices.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
       aServices.orchestrator.setHarness(testHarness({ profileHome: aServices.getProfileHomeDir(), adapters: [piAdapter(async () => {
         chatEntered()
@@ -117,10 +91,6 @@ describe('profile cross-feature production composition', () => {
       await client.subscribe(0)
       const pendingChat = client.request<{ message: string }>('orchestrator.send', { threadId: aThread.id, content: 'hold A active' })
       await Promise.race([entered, pendingChat.then(() => { throw new Error('Chat completed before reaching the held provider') })])
-      // A real profile switch drains the window-owned raw browser session before
-      // rebinding its connection; unregister is the host's explicit close proof.
-      await aServices.platform.browser.sessions.close(browserContext(a.id, aThread.id), opened.ok ? opened.value.session!.id : '')
-      await client.request('browser.attachments.unregister', { registrationId, registrationEpoch: 1 })
       await client.request('profiles.bind', { profile: b.id })
       releaseChat()
       await expect(pendingChat).resolves.toMatchObject({ message: 'late answer owned by A' })
@@ -129,25 +99,18 @@ describe('profile cross-feature production composition', () => {
       expect(aServices.orchestrator.getMessages(aThread.id).some((message) => message.content === 'late answer owned by A')).toBe(true)
       expect(bServices.orchestrator.getMessages(bThread.id).some((message) => message.content.includes('late answer owned by A'))).toBe(false)
       expect(JSON.stringify(events)).not.toContain('late answer owned by A')
-      await expect(client.request('browser.view.get', { threadId: aThread.id })).rejects.toMatchObject({ code: 'invalid_action' })
       await expect(client.request('workflowRuns.get', { profileId: b.id, runId: run.manifest.runId })).rejects.toMatchObject({ code: 'run_not_found' })
-      expect(aServices.platform.browser.managedDispatchAttempted).toBe(false)
     } finally {
       releaseChat?.()
       await aServices.platform.workflowRuns.runtime.cancel(run.manifest.runId, { profileId: a.id }, 'cross-feature fixture complete').catch(() => undefined)
       try {
-        await vi.waitFor(() => expect({ platform: aServices.platform.getActiveCount(), browser: aServices.platform.browser.getActiveCount(),
-          native: aServices.platform.agentRuns.getActiveCount(), pendingGuest: aServices.platform.browser.pendingAttachedGuestAcks() }).toEqual({
-          platform: 0, browser: 0, native: 0, pendingGuest: []
-        }))
+        await vi.waitFor(() => {
+          expect(aServices.platform.getActiveCount()).toBe(0)
+          expect(aServices.platform.agentRuns.getActiveCount()).toBe(0)
+        })
       } finally {
-        try {
-          client.beginCommandShutdown()
-          await client.awaitCommandShutdown(5_000)
-        } finally {
-          await client.close()
-          try { await server.stop() } finally { await main.stop() }
-        }
+        await client.close()
+        try { await server.stop() } finally { await main.stop() }
       }
     }
   }, 30_000)

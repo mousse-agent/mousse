@@ -1,8 +1,7 @@
 import { isProtocolVersionMismatch, type LocalMmsClient } from '../../mms/protocol/client'
-import { FILE_WORKSPACE_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolHelloOk } from '../../mms/protocol/types'
+import { MMS_PROTOCOL_VERSION, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { BOTS_PERSONAL_V2_METHODS } from '../../shared/bots/personal/methods'
 import { AUTOMATIONS_METHODS } from '../../shared/automations'
-import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 
 /** APIs used by the current task shell. Add required APIs when the shell adopts them. */
 export const GUI_REQUIRED_METHODS = [
@@ -17,7 +16,7 @@ export const GUI_REQUIRED_METHODS = [
   'threads.focus',
   // Archive and Unarchive; a service from before archived threads were called archived lacks it.
   'threads.archive',
-  'storage.policy', 'storage.configure', 'storage.reviewDismiss', 'storage.cleanup.plan', 'storage.cleanup.run', 'storage.cleanup.lastReport',
+  'storage.policy', 'storage.configure', 'storage.cleanup.run', 'storage.worktrees', 'storage.worktrees.restore', 'storage.worktrees.trim', 'storage.worktrees.keepReady', 'storage.worktrees.forget', 'storage.worktrees.remove',
   'storage.usage',
   'subagents.list',
   // The composer's status row of a thread's background work; an older service lacks it.
@@ -32,10 +31,10 @@ export const GUI_REQUIRED_METHODS = [
   'providers.registry.search',
   'providers.local.detect', 'providers.local.connect', 'providers.local.setModel', 'providers.local.checkTools',
   // The Files panel and composer search through the daemon; an older service lacks it.
-  'files.search',
+  'files.search', 'files.follow',
   'files.grep',
   // The Files and Git panels look a thread's or project's folder up in the daemon; main reads no folder itself.
-  'files.drives', 'files.root', 'files.list', 'files.read', 'files.readAsset', 'files.writeDirect',
+  'files.drives', 'files.root', 'files.list', 'files.read', 'files.readAsset', 'files.save',
   'git.heads', 'git.status', 'git.log', 'git.branches', 'git.diffStats', 'git.lastCommitMessage',
   // The Changes tab reads hunks, includes or leaves them out, reverts and restores, and undoes the last commit.
   'git.changes', 'git.include', 'git.undoLastCommit', 'git.revert', 'git.restoreReverted', 'git.revertedList',
@@ -77,61 +76,4 @@ export async function assertGuiDaemonCompatible(client: LocalMmsClient, hello: P
   const methods = new Set(result.methods)
   const missing = GUI_REQUIRED_METHODS.filter(method => !methods.has(method))
   if (missing.length) throw new Error(`${recovery} Missing APIs: ${missing.join(', ')}.`)
-}
-
-function supportsFileWorkspaceBinding(hello: ProtocolHelloOk | null): boolean {
-  return hello?.capabilities.includes(FILE_WORKSPACE_BINDING_CAPABILITY) === true
-}
-
-type EditorClient = Pick<LocalMmsClient, 'hello' | 'request'>
-
-/**
- * A thread of another computer (a qualified id): that computer keeps its editor's reads and saves inside the thread's
- * folder itself, so the call names the thread and the file only. The binding to a folder of this computer
- * (`bindRoot`, `expectedRoot`, `files.writeDirect`) is for this computer's threads.
- */
-function remoteThreadOf(params: Record<string, unknown>): string | undefined {
-  return typeof params.threadId === 'string' && isQualifiedId(params.threadId) ? params.threadId : undefined
-}
-
-export async function readThreadEditorFile(client: EditorClient, params: Record<string, unknown>, expectedRoot?: string): Promise<{ content: string; canonicalPath?: string; workspaceRoot?: string }> {
-  const remote = remoteThreadOf(params)
-  if (remote) return { content: (await client.request<{ content: string }>('files.read', { threadId: remote, path: params.path })).content }
-  if (!supportsFileWorkspaceBinding(client.hello)) throw new Error('The workspace for this file could not be verified.')
-  const file = await client.request<{ content: string; canonicalPath?: string; workspaceRoot?: string }>('files.read', {
-    ...params, bindRoot: true, expectedRoot
-  })
-  if (!file.workspaceRoot) throw new Error('The workspace for this file could not be verified.')
-  return file
-}
-
-/** The save to each other computer that runs or waits last: the next one to that computer starts after it. */
-const savesByComputer = new Map<string, Promise<unknown>>()
-
-/**
- * Runs `save` after every save to `node` asked before it. That computer writes one large save from this computer at a
- * time and refuses the next meanwhile (this computer's service sends a large file ahead of the call), so tabs saved
- * together, or closed together, take turns instead of one failing.
- */
-function afterEarlierSaves<T>(node: string, save: () => Promise<T>): Promise<T> {
-  const earlier = savesByComputer.get(node) ?? Promise.resolve()
-  const run = earlier.then(save, save)
-  const settled = run.catch(() => undefined)
-  savesByComputer.set(node, settled)
-  void settled.then(() => { if (savesByComputer.get(node) === settled) savesByComputer.delete(node) })
-  return run
-}
-
-export async function writeThreadEditorFile(client: EditorClient, params: Record<string, unknown>, expectedRoot?: string): Promise<void> {
-  const remote = remoteThreadOf(params)
-  if (remote) {
-    // The editor's save there, as `files.writeDirect` is here: the file as typed, inside the thread's folder.
-    const save = { threadId: remote, path: params.path, content: params.content }
-    await afterEarlierSaves(parseQualifiedId(remote)!.node, () => client.request('files.save', save))
-    return
-  }
-  if (!expectedRoot || !supportsFileWorkspaceBinding(client.hello)) {
-    throw new Error('This service cannot verify the workspace for this file. Reopen it after updating Mousse.')
-  }
-  await client.request('files.writeDirect', { ...params, expectedRoot })
 }

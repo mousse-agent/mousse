@@ -4,10 +4,12 @@
  * in exactly one group's entry, and the base text keeps the safety and message rules. Also which turns get it.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { CLIENT_REQUEST_ID_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { CLIENT_REQUEST_ID_BULLET, FILES_ATTACH_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 import { listsTool, SUBAGENT_OMITTED_UI_TOOLS } from '../../src/mms/run/mcp/appTools/authority'
 import { RELAY_SESSION_INSTRUCTION, sessionInstructions, turnPreamble } from '../../src/mms/run/mcp/appTools/assemble'
 import { THREAD_CATALOGUE, THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS, threadCatalogueGroups, threadCatalogueInstructions } from '../../src/mms/run/mcp/appTools/threadCatalogue'
+import { FILES_ATTACH_TOOL } from '../../src/mms/run/mcp/appTools/handedFiles'
+import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
 import { appToolRegistry, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -17,9 +19,10 @@ import { delegationFixture, type DelegationFixture } from './delegationFixture'
  */
 const NOT_FOR_THREADS = new Set([
   'secret_fetch', 'run_report', 'permission_ask', 'consult', 'bot_schedule_add', 'schedule_done', 'bot_schedule_remove', 'bot_schedule_list',
-  'mcp_servers', 'set_profile', 'save_owner_name', 'view_chat_attachment', 'get_profile', 'set_depth', 'remind', 'work_wait', 'watch_start',
+  'mcp_servers', 'set_profile', 'save_owner_name', 'view_chat_attachment', 'get_profile', 'remind', 'work_wait', 'watch_start',
   'watch_list', 'watch_stop', 'make_image', 'show_card', 'bot_list', 'bot_offer', 'use_model', 'files_read', 'files_list', 'files_write',
-  'memory_search', 'memory_read', 'memory_list', 'memory_save', 'memory_forget', 'item_save', 'item_list', 'asks_save'
+  'memory_search', 'memory_read', 'memory_list', 'memory_save', 'memory_forget', 'item_save', 'item_list', 'asks_save',
+  'settings_read', 'settings_set'
 ])
 
 /** The orchestration text's sentences a catalogue turn has none of: the ToolSearch rule (the catalogue's replaces it) and the retry-key rules (Pi's call id is the key). */
@@ -78,7 +81,7 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(subCatalogue).not.toContain('applets under your reply')
     const showing = threadCatalogueGroups({ subagent: true }).find((g) => g.id === 'showing')
     expect(showing?.tools).toEqual(['files_attach'])
-    expect(showing?.guidance).toBe('')
+    expect(showing?.guidance).toBe(FILES_ATTACH_BULLET.replace(/^- /, ''))
 
     const subSession = sessionInstructions({ mcp: true, appletGuidance: 'APPLET GUIDE', subagent: true })
     expect(subSession).not.toContain('APPLET GUIDE')
@@ -94,5 +97,28 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     const withoutRelay = turnPreamble({ loadedSkills: [], relay: false })
     expect(withRelay).toContain(RELAY_SESSION_INSTRUCTION)
     expect(withoutRelay).not.toContain(RELAY_SESSION_INSTRUCTION)
+  })
+
+  it('sessionInstructions warns against answering before a trailing tool call across all thread modes', () => {
+    for (const instructions of [
+      sessionInstructions({ mcp: true }),
+      sessionInstructions({ mcp: false }),
+      sessionInstructions({ mcp: true, threadCatalogue: true }),
+    ]) {
+      expect(instructions).toContain('thread_send')
+      expect(instructions).toContain('wake')
+      expect(instructions).toContain('task_update')
+      expect(instructions).toMatch(/run.*first/i)
+      expect(instructions).toMatch(/repeat.*full answer/i)
+    }
+  })
+
+  it('keeps file delivery selective on each surface where agents choose whether to attach', () => {
+    const pi = THREAD_CATALOGUE.find((group) => group.id === 'showing')!.guidance
+    const bot = botCatalogueGroup('showing')!.guidance
+    for (const surface of [mousseOrchestrationInstructions(), pi, bot, FILES_ATTACH_TOOL.description]) {
+      expect(surface).toMatch(/requested.*primary deliverable/i)
+      expect(surface).toMatch(/once.*final form/i)
+    }
   })
 })

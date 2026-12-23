@@ -179,7 +179,7 @@ describe('remote composer methods', () => {
     // A v1 caller reaches the handler only after the dispatcher verified it as the owner in the signed roster.
     await call(api, 'orchestrator.send', { threadId: 't', content: 'from my phone' })
     // An engine pairing is not on this method's allowlist; if it ever reached it, it would not be the person.
-    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, role: 'owner', grant: 'g', endpoint: 'e' }
+    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, grant: 'g', endpoint: 'e' }
     await call(api, 'orchestrator.send', { threadId: 't2', content: 'from a pairing' }, engine as unknown as typeof phone)
     expect(verified).toEqual([true, false])
   })
@@ -526,5 +526,86 @@ describe('remote composer methods on a real profile', () => {
     await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBe(true)
     expect(goal).toHaveBeenCalledWith(thread.id)
+  })
+
+  it('says a Stop held a message in the list a phone reads after its change, as in the snapshot and the updates', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Held')
+    const session = mms.orchestrator.getOrCreateSession(thread.id)
+    session.turnAdmitted = true
+    const item = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
+    const list = () => backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })
+    expect(await list()).toEqual({ items: [expect.not.objectContaining({ heldAfterStop: true })] })
+    ;(mms.orchestrator as unknown as { holdQueueAfterStop: (session: unknown) => void }).holdQueueAfterStop(session)
+    const held = [{ id: item.id, heldAfterStop: true }]
+    expect((backend.snapshot(thread.id) as { queue: unknown[] }).queue).toMatchObject(held)
+    expect(await list()).toMatchObject({ items: held })
+    session.turnAdmitted = false
+  })
+
+  it('hides internal system notice steers, late notices, and settle notices from snapshot, queue.list, and queue-updated events', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Hidden notices')
+    const events: Array<{ threadId: string; items: Array<{ content: string; internal?: boolean }> }> = []
+    mms.orchestrator.on('queue-updated', (event: { threadId: string; items: Array<{ content: string; internal?: boolean }> }) => {
+      if (event.threadId === thread.id) events.push(event)
+    })
+
+    const session = mms.orchestrator.getOrCreateSession(thread.id)
+    session.turnAdmitted = true
+    const run = await mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'live-notice', source: 'gui' })
+    if (run.status !== 'accepted') throw new Error('send rejected')
+    mms.runEngine.markStarting(run.runId)
+    mms.runEngine.markRunning(run.runId)
+
+    const inboxRow = mms.runEngine.inbox.append({ threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'monitor finished' } })
+    const effect = mms.runEngine.outbox.enqueue({ threadId: thread.id, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId: thread.id, text: '<mousse_notice>live</mousse_notice>', inboxIds: [inboxRow.inboxId] } })
+    mms.runEngine.inbox.markDelivered([inboxRow.inboxId], effect.effectId)
+
+    // 1. Live notice steer (carried + subagentNotice)
+    session.activeTurn = { runId: run.runId, abort: new AbortController(), inputClosed: false } as unknown as typeof session.activeTurn
+    expect(mms.orchestrator.steerThread(thread.id, '<mousse_notice>live steer</mousse_notice>', undefined, { inboxIds: [inboxRow.inboxId], effectId: effect.effectId })).toBe(true)
+    session.activeTurn = null
+
+    // 2. Late notice steer
+    const lateRow = mms.runEngine.inbox.append({ threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'late finished' } })
+    const lateEffect = mms.runEngine.outbox.enqueue({ threadId: thread.id, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId: thread.id, text: '<mousse_notice>late</mousse_notice>', inboxIds: [lateRow.inboxId] } })
+    mms.runEngine.inbox.markDelivered([lateRow.inboxId], lateEffect.effectId)
+    ;(mms.orchestrator as unknown as { enqueueLateSteer: (...args: unknown[]) => void }).enqueueLateSteer(
+      thread.id,
+      '<mousse_notice>late notice</mousse_notice>',
+      { inboxIds: [lateRow.inboxId], effectId: lateEffect.effectId }
+    )
+
+    // 3. Settle notice
+    ;(mms.orchestrator as unknown as { queueSettleNotice: (...args: unknown[]) => void }).queueSettleNotice(
+      thread.id,
+      { item: { watchId: 'w1', threadId: 'other', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false }, text: '<mousse_notice kind="thread_watch">done</mousse_notice>', hops: 1 },
+      false
+    )
+
+    // All three exist durably on disk marked internal: true
+    const stored = mms.runEngine.queue.list(thread.id)
+    expect(stored).toHaveLength(3)
+    expect(stored.every((item) => item.internal === true)).toBe(true)
+
+    // None appear in snapshot.queue, queue.list, or queue-updated events
+    expect((backend.snapshot(thread.id) as { queue: unknown[] }).queue).toEqual([])
+    expect(await backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })).toEqual({ items: [] })
+    expect(events.flatMap((event) => event.items)).toEqual([])
+
+    // A person's queued messages DO appear, and reorderQueue returns only visible items (no internal notices)
+    const first = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
+    const second = mms.orchestrator.enqueueForThread(thread.id, { content: 'second from me' }, { source: 'remote' })
+    expect((backend.snapshot(thread.id) as { queue: Array<{ content: string }> }).queue.map((item) => item.content)).toEqual(['from me', 'second from me'])
+    expect(await backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })).toMatchObject({
+      items: [{ content: 'from me' }, { content: 'second from me' }]
+    })
+    expect(events.at(-1)?.items.map((item) => item.content)).toEqual(['from me', 'second from me'])
+    const reordered = mms.orchestrator.reorderQueue(thread.id, [second.id, first.id])
+    expect(reordered.map((item) => item.content)).toEqual(['second from me', 'from me'])
+    session.turnAdmitted = false
   })
 })

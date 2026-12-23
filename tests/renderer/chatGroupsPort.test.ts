@@ -123,6 +123,52 @@ describe('chat Group join adapter', () => {
     await expect(join['groups.cancel']({ operationId: 'op' })).rejects.toBeTruthy()
   })
 
+  it('signs in to Mousse Plus before applying to a hosted Group, and treats a lost hosted application as Apply again', async () => {
+    const call = vi.fn(async (method: string, input: Record<string, unknown>): Promise<unknown> => {
+      if (method === 'groups.join.preview') return { kind: 'managed', expires: 99 }
+      if (method === 'groups.join.status') return { operationId: input.operationId, state: 'replay' }
+      return { operationId: input.operationId, state: 'pending', comparison: 'c'.repeat(12), expires: 50 }
+    })
+    let signedIn = false
+    const codes: string[] = []
+    const plus = {
+      protectInput: (value: string) => (codes.push(value), 'h' + codes.length),
+      'groups.prepare': vi.fn(async () => (signedIn ? { state: 'ready' } : { state: 'sign_in' })),
+      'groups.confirm': vi.fn(async (input: { codeHandle?: string }) => {
+        signedIn = !!input.codeHandle
+        return signedIn ? { state: 'ready' } : { state: 'sign_in' }
+      })
+    }
+    const join = chatGroupJoin('chat:p', call as never, () => plus as never)
+    const preview = await join['groups.connect']({ intent: 'join', locator: 'invitation', operationId: 'op', codeHandle: join.protectInput(locator) })
+    expect(preview).toEqual({ candidateId: preview.candidateId, kind: 'managed', expires: 99 })
+    const { candidateId } = preview
+    await expect(join['groups.confirm']({ operationId: 'op', candidateId, decision: 'connect' })).resolves.toEqual({
+      operationId: 'op', candidateId, state: 'sign_in'
+    })
+    // Not bound yet: nothing can apply before Plus is ready.
+    await expect(join['groups.join']({ opId: 'op', candidateId, displayName: 'Jo' })).rejects.toBeTruthy()
+    // The pasted sign-in code moves to the Plus adapter's own one-use handle, never into a request.
+    const codeHandle = join.protectInput('PLUS-CODE')
+    await expect(join['groups.confirm']({ operationId: 'op', candidateId, decision: 'sign_in', codeHandle })).resolves.toEqual({
+      operationId: 'op', candidateId, state: 'ready'
+    })
+    expect(codes).toEqual(['PLUS-CODE'])
+    expect(plus['groups.confirm']).toHaveBeenCalledWith({ operationId: 'op', decision: 'sign_in', codeHandle: 'h1' })
+    await expect(join['groups.join']({ opId: 'op', candidateId, displayName: 'Jo' })).resolves.toMatchObject({ state: 'pending' })
+    expect(call).toHaveBeenCalledWith('groups.join', { operationId: 'op', locator, displayName: 'Jo' })
+    await expect(join['groups.status']({ operationId: 'op', candidateId })).resolves.toEqual({ operationId: 'op', candidateId, state: 'retry' })
+  })
+
+  it('refuses a hosted invitation when this profile does not offer Mousse Plus Groups', async () => {
+    const call = vi.fn(async () => ({ kind: 'managed', expires: 99 }))
+    const join = chatGroupJoin('chat:p', call as never)
+    const { candidateId } = await join['groups.connect']({ intent: 'join', locator: 'invitation', operationId: 'op', codeHandle: join.protectInput(locator) })
+    await expect(join['groups.confirm']({ operationId: 'op', candidateId, decision: 'connect' })).resolves.toMatchObject({
+      state: 'failed', errorCode: 'unsupported'
+    })
+  })
+
   it('does not join a candidate it never previewed', async () => {
     const { call, join } = setup()
     await expect(join['groups.join']({ opId: 'op', candidateId: 'nope', displayName: 'Jo' })).rejects.toBeTruthy()
@@ -149,11 +195,12 @@ describe('profile port capabilities', () => {
     useProfileGroups(id, true)
     return null
   }
-  async function mount(capabilities: readonly string[] | 'older') {
+  async function mount(capabilities: readonly string[] | 'older', down = () => false) {
     const request = vi.fn(async (method: string) => {
       if (method === 'groups.list') return { groups: [] }
       if (method === 'groups.capabilities') {
         if (capabilities === 'older') throw coded('method_not_found')
+        if (down()) throw coded('unavailable')
         return { capabilities }
       }
       throw coded('unsupported')
@@ -177,6 +224,23 @@ describe('profile port capabilities', () => {
     expect(state.join?.port.recoveryScope).toMatch(/^chat:/)
     expect(state.invitations).not.toBeNull()
     expect([...(state.edits ?? [])].sort()).toEqual(['groups.channels.create', 'groups.channels.mute', 'groups.channels.posting', 'groups.channels.update', 'groups.delete', 'groups.leave', 'groups.permissions', 'groups.policy.set'])
+  })
+
+  it('asks again what the client can do when that could not be read, so a tag never goes out as plain text', async () => {
+    vi.useFakeTimers()
+    try {
+      let down = true
+      const request = await mount([...GROUP_CHAT_METHODS, 'groups.send.mentions'], () => down)
+      expect(useGroupsStore.getState().connected).toBe(false)
+      down = false
+      await act(async () => vi.advanceTimersByTimeAsync(2_000))
+      expect(useGroupsStore.getState()).toMatchObject({ connected: true, sendMentions: true })
+      const asked = request.mock.calls.length
+      await act(async () => vi.advanceTimersByTimeAsync(60_000))
+      expect(request.mock.calls.length).toBe(asked)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('offers only what was advertised', async () => {

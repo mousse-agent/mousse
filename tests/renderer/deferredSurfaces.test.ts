@@ -31,10 +31,6 @@ vi.mock('shiki/core', async (importOriginal) => {
 
 vi.mock('../../src/renderer/components/downloads/DownloadsIndicator', () => ({ DownloadsIndicator: () => null }))
 vi.mock('../../src/renderer/components/profiles/ProfileSwitcher', () => ({ ProfileSwitcher: () => null }))
-vi.mock('../../src/renderer/lib/storageReview', () => ({
-  refreshStorageReview: vi.fn(async () => {}),
-  useStorageReviewPending: () => false
-}))
 
 const surfaces = await import('../../src/renderer/lib/lazySurfaces')
 const { NavigationRail } = await import('../../src/renderer/components/NavigationRail')

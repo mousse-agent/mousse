@@ -4,13 +4,11 @@ import type { LocalModelStatus } from '../../shared/localModels'
 import {
   LOCAL_TTS_MODELS,
   RECOMMENDED_TTS_MODEL_ID,
-  findLocalTtsModel,
-  providerTtsVoices,
   type LocalTtsModelId,
   type ReadAloudSelection
 } from '../../shared/readAloud'
 import type { PhoneSpeechChoice, PhoneSpeechKind, PhoneSpeechOptions, PhoneSpeechSelection } from '../../shared/speechRelay'
-import { Segmented, SettingsGroup, SettingsRow } from '../components/settings/SettingsRow'
+import { SettingsGroup, SettingsRow } from '../components/settings/SettingsRow'
 import { DelayedLoader } from '../components/ui/DelayedLoader'
 import { Select } from '../components/ui/Select'
 import {
@@ -26,6 +24,7 @@ import {
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { LocalModelApi } from '../speechModels/SpeechModelPicker'
 import { SpeechModelSetting } from '../speechModels/SpeechModelSetting'
+import { voiceAbility } from '../speechModels/voiceAbility'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import {
@@ -51,7 +50,7 @@ const DICTATION_COMPARISON = dictationComparison(RECOMMENDED_STT_MODEL_ID)
 const PREVIEW_TEXT =
   'This is how messages sound when they are read aloud. You can change the voice and the speed at any time.'
 
-const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: speed, label: `${speed}×` }))
+const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: String(speed), label: `${speed}×` }))
 
 export interface SpeechComputer {
   node: string
@@ -82,16 +81,6 @@ function toChoice(selection: ReadAloudSelection | DictationSelection): PhoneSpee
   return selection.source === 'local'
     ? { source: 'local', modelId: selection.modelId }
     : { source: 'provider', providerId: selection.providerId, modelId: selection.modelId }
-}
-
-function voiceOptions(selection: ReadAloudSelection): Array<{ id: string; label: string }> {
-  if (selection.source === 'local') {
-    return (findLocalTtsModel(selection.modelId)?.voices ?? []).map((voice) => ({ id: voice.id, label: voice.label }))
-  }
-  return providerTtsVoices(selection.providerId, selection.modelId).map((voice) => {
-    const name = voice.replace(/-PlayAI$/, '')
-    return { id: voice, label: name.charAt(0).toUpperCase() + name.slice(1) }
-  })
 }
 
 function remoteLoadErrorText(error: unknown, computerName: string): string {
@@ -318,11 +307,11 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
     serveRemoteSpeech: remoteServe
   }
 
-  const voices = readAloudSelection ? voiceOptions(readAloudSelection) : []
+  const voices = (readAloudSelection && voiceAbility(readAloudSelection).speak?.voices) ?? []
   const voice = readAloudSelection ? (voiceFor(remotePreferences, readAloudSelection) ?? snapshot.readAloud.voice) : undefined
   const dictationModelDescription = `Turns speech into text using ${computer.name}.`
 
-  const playSample = (): void => togglePreview(previewKey, PREVIEW_TEXT, { inThread: false, node: computer.node })
+  const playSample = (): void => togglePreview(previewKey, PREVIEW_TEXT, { inThread: false, node: computer.node, speed: remoteSpeed })
 
   const selectReadAloud = (next: ReadAloudSelection): void => {
     setActionError(null)
@@ -506,14 +495,14 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
         {readAloudSelection && (
           <SettingsRow
             title="Speed"
-            titleId={speedLabelId}
+            htmlFor={speedLabelId}
             description="A change applies from the next sentence."
             control={
-              <Segmented
-                value={remoteSpeed}
+              <Select
+                id={speedLabelId}
+                value={String(remoteSpeed)}
                 options={SPEED_OPTIONS}
-                onChange={chooseSpeed}
-                ariaLabelledBy={speedLabelId}
+                onChange={(next) => chooseSpeed(Number(next))}
               />
             }
           />

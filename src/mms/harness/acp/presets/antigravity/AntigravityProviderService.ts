@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
 import { methods, type NewSessionResponse } from '@agentclientprotocol/sdk'
@@ -31,6 +31,9 @@ import { addLeftover, releasePlace, reservePlace, spawnInPlace, type Place, type
 import type { OneShotTransport } from '../../../oneShot/route'
 import { AgyUsageTurnError, agyUsageRefusal, parseAgyUsage, runAgy, type AgyRunner } from './usage'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../../threadWorkspace'
+
+/** How long a single shared `agy -p /usage` read may run under the service's own AbortController. */
+const AGY_USAGE_DEADLINE_MS = 20_000
 
 /** Google's update feed is read at most this often. */
 const FEED_TTL_MS = 6 * 60 * 60_000
@@ -141,6 +144,49 @@ export function antigravityProviderDir(profileHome: string): string {
   return join(profileHome, 'providers', 'antigravity')
 }
 
+/** One `[sessionId, threadId]` per line: the sessions a thread had before its latest, which is all the settings keep. */
+const SESSION_THREADS_FILE = 'session-threads.jsonl'
+
+/**
+ * The Mousse thread of each of these Antigravity session ids, where one had it: read from the files of every entry of
+ * the profile (the first one's folder, and each added entry's `harness/antigravity_<slug>`).
+ */
+export function antigravityThreadsForSessions(profileHome: string, sessionIds: readonly string[]): Map<string, string> {
+  const found = new Map<string, string>()
+  if (!sessionIds.length) return found
+  const wanted = new Set(sessionIds)
+  const note = (sessionId: unknown, threadId: unknown): void => {
+    if (typeof sessionId === 'string' && typeof threadId === 'string' && wanted.has(sessionId)) found.set(sessionId, threadId)
+  }
+  const dirs = [antigravityProviderDir(profileHome)]
+  try {
+    for (const name of readdirSync(join(profileHome, 'harness'))) if (name.startsWith('antigravity_')) dirs.push(join(profileHome, 'harness', name))
+  } catch {
+    // No added entries.
+  }
+  for (const dir of dirs) {
+    try {
+      for (const line of readFileSync(join(dir, SESSION_THREADS_FILE), 'utf8').split('\n')) {
+        try {
+          const [sessionId, threadId] = JSON.parse(line) as unknown[]
+          note(sessionId, threadId)
+        } catch {
+          // An empty or half-written line.
+        }
+      }
+    } catch {
+      // No past sessions recorded.
+    }
+    try {
+      const { sessions } = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) as ProfileSettings
+      for (const [threadId, saved] of Object.entries(sessions ?? {})) note(saved?.sessionId, threadId)
+    } catch {
+      // No settings yet, or unreadable ones: the entry itself says so.
+    }
+  }
+  return found
+}
+
 export class AntigravityProviderService {
   private readonly settingsPath: string
   private readonly profileDir: string
@@ -169,14 +215,17 @@ export class AntigravityProviderService {
   private userAgyFound?: { path: string | undefined; at: number }
   /** The user's `agy` kept while its own update replaces the file (`holdExecutable`). */
   private heldAgy?: { path: string | undefined }
-  /** Versions of the user's `agy`, by executable fingerprint: one too old is passed over. */
-  private readonly userAgyVersions = new Map<string, string | null>()
+  /** Resolved versions of the user's `agy`, by executable fingerprint: one too old is passed over. */
+  private readonly userAgyVersions = new Map<string, string>()
+  /** Fingerprints with an in-flight background version lookup (failed ones are cleared so `CliVersionCache` retries). */
+  private readonly userAgyChecks = new Set<string>()
   /** The gateway's lookup of the user's `agy` (its login-shell PATH too), set by the driver. */
   private agyFinder?: () => string | undefined
   /** A running check of whether `agy` is already signed in. */
   private signInCheck?: Promise<boolean>
-  /** A running limits read: page reads that arrive meanwhile share it. */
+  /** A running limits read: callers share it under a service-owned deadline so one caller's abort never kills it. */
   private usageReading?: Promise<RuntimeUsage>
+  private usageController?: AbortController
   /** Clients are told through these hooks, set by the profile services. */
   readonly hooks: { changed?: () => void; installProgress?: (message: string) => void } = {}
 
@@ -216,6 +265,8 @@ export class AntigravityProviderService {
       store: {
         saved: (threadId) => this.settings.sessions?.[threadId],
         setSaved: (threadId, saved) => {
+          const prior = this.settings.sessions?.[threadId]?.sessionId
+          if (prior !== saved?.sessionId) this.rememberSessions([[prior, threadId], [saved?.sessionId, threadId]])
           if (saved) this.settings.sessions = { ...this.settings.sessions, [threadId]: saved }
           else if (this.settings.sessions) {
             const { [threadId]: _dropped, ...rest } = this.settings.sessions
@@ -296,6 +347,18 @@ export class AntigravityProviderService {
     atomicWriteJsonSync(this.settingsPath, this.settings)
   }
 
+  /** Keeps which thread each session was, for Usage History. A name only: a failed write never fails the turn. */
+  private rememberSessions(pairs: Array<[sessionId: string | undefined, threadId: string]>): void {
+    const lines = pairs.filter(([sessionId]) => sessionId).map((pair) => `${JSON.stringify(pair)}\n`).join('')
+    if (!lines || this.settingsError) return
+    try {
+      mkdirSync(this.profileDir, { recursive: true })
+      appendFileSync(join(this.profileDir, SESSION_THREADS_FILE), lines)
+    } catch {
+      // The session then shows without its thread's name.
+    }
+  }
+
   /** The stored agent path, args and variables: the instance config's, never `settings.json`. */
   private launchSettings(): StoredCliConfig {
     return this.options.launch?.() ?? {}
@@ -341,12 +404,14 @@ export class AntigravityProviderService {
       const info = statSync(path)
       key = `${path}|${info.size}|${info.mtimeMs}`
     } catch { /* looked up again on the next read */ }
-    if (!this.userAgyVersions.has(key)) {
-      this.userAgyVersions.set(key, null)
+    if (!this.userAgyVersions.has(key) && !this.userAgyChecks.has(key)) {
+      this.userAgyChecks.add(key)
       void this.versions.version(directLaunch(path), process.env).then((version) => {
         if (!version) return
         this.userAgyVersions.set(key, version)
         if (compareVersions(version, NATIVE_MIN_VERSION) < 0) this.runtimeChanged()
+      }, () => undefined).finally(() => {
+        this.userAgyChecks.delete(key)
       })
     }
     const version = this.userAgyVersions.get(key)
@@ -735,11 +800,6 @@ export class AntigravityProviderService {
     return ensureThreadWorkspace(threadWorkspaceFolder(this.profileDir, threadId))
   }
 
-  /** The native agy CLI can run with only the bot's ACP tool servers and approvals. */
-  supportsBotTurns(): boolean {
-    return this.binary() !== undefined
-  }
-
   /** A turn on the thread's agent session (see `AcpSessions.chat`). */
   async chat(input: AcpChatInput): Promise<string> {
     input.signal?.throwIfAborted()
@@ -856,17 +916,6 @@ export class AntigravityProviderService {
     return this.acp.stopThread(threadId)
   }
 
-  /** The Mousse thread that owns each of these Antigravity session ids, where one does. */
-  threadsForSessions(sessionIds: readonly string[]): Map<string, string> {
-    const found = new Map<string, string>()
-    if (!sessionIds.length || !this.settings.sessions) return found
-    const wanted = new Set(sessionIds)
-    for (const [threadId, saved] of Object.entries(this.settings.sessions)) {
-      if (saved?.sessionId && wanted.has(saved.sessionId)) found.set(saved.sessionId, threadId)
-    }
-    return found
-  }
-
   /** The installation's install, whichever profile started it: running, and its latest progress line. */
   installState(): { installing: boolean; progress?: string } {
     return antigravityInstallState(this.installationHome)
@@ -935,6 +984,7 @@ export class AntigravityProviderService {
       this.isolationError = undefined
       this.settings.models = []
       delete this.settings.modelsRefreshedAt
+      this.rememberSessions(Object.entries(this.settings.sessions ?? {}).map(([threadId, saved]) => [saved.sessionId, threadId]))
       this.settings.sessions = {}
       this.save()
       this.notifyChanged()
@@ -969,8 +1019,29 @@ export class AntigravityProviderService {
    * run a turn, and never again for an `agy` whose reply reported one.
    */
   usage(signal: AbortSignal): Promise<RuntimeUsage> {
-    this.usageReading ??= this.readUsage(signal).finally(() => { this.usageReading = undefined })
-    return this.usageReading
+    if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    if (!this.usageReading) {
+      const controller = new AbortController()
+      this.usageController = controller
+      const timer = setTimeout(() => controller.abort(new Error('The usage did not arrive in time.')), AGY_USAGE_DEADLINE_MS)
+      timer.unref?.()
+      this.usageReading = this.readUsage(controller.signal).finally(() => {
+        clearTimeout(timer)
+        if (this.usageController === controller) {
+          this.usageController = undefined
+          this.usageReading = undefined
+        }
+      })
+    }
+    const shared = this.usageReading
+    return new Promise<RuntimeUsage>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      shared.then(
+        (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+        (error) => { signal.removeEventListener('abort', onAbort); reject(error) }
+      )
+    })
   }
 
   private async readUsage(signal: AbortSignal): Promise<RuntimeUsage> {
@@ -1222,6 +1293,7 @@ export class AntigravityProviderService {
   stop(): void {
     this.stopped = true
     this.installing?.abort()
+    this.usageController?.abort()
     this.unsubscribeInstall()
     for (const session of this.loginSessions) session.abort.abort()
     this.acp.stop()

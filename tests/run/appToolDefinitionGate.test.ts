@@ -3,7 +3,7 @@
  * `tools/call`), the same trusted-dispatch checks the in-process loop applies.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { recordAuthorizedCall, type DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
+import { authorizeDefinitionCall, definitionRefusal, recordAuthorizedCall, type DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
 import type { AgentRuntimePolicy, AgentRuntimeToolApprovalRequest } from '../../src/shared/agents/execution'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
@@ -39,6 +39,16 @@ async function setup(definition: DefinitionAuthority) {
 const grants = (...ids: string[]) => ({ skills: [], mcpTools: [], builtinTools: ids.map((id) => ({ id, source: 'definition' as never })), denied: [] })
 
 describe('app tools under a definition’s authority (MCP)', () => {
+  it('checks explicit delegation targets against the definition policy thread at both gates', async () => {
+    const definition = { policy: policy(), grants: grants('list_delegations') }
+    for (const threadId of [undefined, 'thread-a', 'thread-b']) {
+      const call = { toolName: 'thread_read', args: { view: 'delegations', threadId } }
+      const self = threadId !== 'thread-b'
+      expect(definitionRefusal(definition, call) === undefined).toBe(self)
+      expect((await authorizeDefinitionCall(definition, call)).allowed).toBe(self)
+    }
+  })
+
   it('a tool outside the grants never reaches its handler', async () => {
     const s = await setup({ policy: policy(), grants: grants('task_create') })
     expect(await s.registry.call('question_ask', { questions: [] }, s.ctx())).toEqual(refused('not_granted', 'Tool "question_ask" is not granted to this agent definition.'))

@@ -328,7 +328,7 @@ async function withClient(ctx, fn) {
   const { homeDir, protocol } = ctx
   const {
     LocalMmsClient, readOwnerRecord, PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
-    BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+    WORKFLOW_RUN_CAPABILITY
   } = protocol
   const owner = await waitUntil('owner endpoint', 10_000, 100, () => {
     const record = readOwnerRecord(homeDir)
@@ -341,7 +341,7 @@ async function withClient(ctx, fn) {
     clientBuild: 'windows-qualification',
     requestedCapabilities: [
       PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
-      BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+      WORKFLOW_RUN_CAPABILITY
     ],
     requestTimeoutMs: 15_000
   })
@@ -361,9 +361,8 @@ async function withClient(ctx, fn) {
 async function waitForOwnedReady({ homeDir, protocol }, timeoutMs = 20_000) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
-    const runtime = protocol.readRuntimeRecord(homeDir)
     const owner = protocol.readOwnerRecord(homeDir)
-    if (runtime && owner?.endpoint && runtime.pid === owner.pid && runtime.token === owner.token) {
+    if (owner?.endpoint) {
       return { pid: owner.pid, waitedMs: Date.now() - started }
     }
     await sleep(150)
@@ -376,8 +375,8 @@ async function waitPtyOutput(client, ptyId, needle, timeoutMs) {
   let scrollback = ''
   while (Date.now() - started < timeoutMs) {
     const alive = await client.request('pty.isAlive', { ptyId })
-    const out = await client.request('pty.scrollback', { ptyId })
-    scrollback = typeof out?.scrollback === 'string' ? out.scrollback : ''
+    const out = await client.request('pty.outputSince', { ptyId, afterSequence: 0 })
+    scrollback = out.scrollback ?? out.chunks.map((chunk) => chunk.data).join('')
     if (scrollback.includes(needle)) return { scrollback, alive: Boolean(alive?.alive) }
     await sleep(150)
   }
@@ -669,35 +668,6 @@ export async function runWindowsPackageQualification(input) {
       stderr: workflowList.stderr.slice(0, 4000)
     }))
 
-    const browserBefore = listRelativeFiles(join(cleanHome, 'browser-binaries'))
-    const browserStatus = await spawnPackagedCli({
-      ...cleanCtx,
-      args: ['--mode', 'json', 'browser', 'status'],
-      timeoutMs: 45_000,
-      stdioLogs: { stdout: join(logsDir, 'browser-status.stdout.txt'), stderr: join(logsDir, 'browser-status.stderr.txt') }
-    })
-    const browserAfter = listRelativeFiles(join(cleanHome, 'browser-binaries'))
-    const statusJson = browserStatus.json
-    const missingOk =
-      browserStatus.exitCode === 0 &&
-      statusJson &&
-      statusJson.availability &&
-      statusJson.availability !== 'ready' &&
-      !statusJson.operation &&
-      browserAfter.length === browserBefore.length
-    push(caseRecord('browser-status-missing-no-autoinstall', missingOk ? 'passed' : 'failed', {
-      exitCode: browserStatus.exitCode,
-      availability: statusJson?.availability,
-      canInstall: statusJson?.canInstall,
-      operation: statusJson?.operation ?? null,
-      message: statusJson?.message,
-      browserBinariesBefore: browserBefore,
-      browserBinariesAfter: browserAfter,
-      durationMs: browserStatus.durationMs,
-      error: browserStatus.error,
-      stderr: browserStatus.stderr.slice(0, 4000)
-    }))
-
     try {
       const pty = await withClient(cleanCtx, async (session) => {
         const createdThread = await session.client.request('threads.create', {
@@ -709,11 +679,11 @@ export async function runWindowsPackageQualification(input) {
         const created = await session.client.request('pty.create', {
           threadId,
           agentId: 'q04-fixture',
-          cwd: workRoot,
-          command
+          cwd: workRoot
         })
         const ptyId = created.ptyId
         if (!ptyId) throw new Error('pty.create did not return ptyId')
+        await session.client.request('pty.write', { ptyId, data: `${command}\r` })
         await waitPtyOutput(session.client, ptyId, 'Q04-PTY-READY', 20_000)
         await session.client.request('pty.write', { ptyId, data: 'hello-q04\r' })
         const echoed = await waitPtyOutput(session.client, ptyId, 'Q04-PTY-ECHO:hello-q04', 15_000)

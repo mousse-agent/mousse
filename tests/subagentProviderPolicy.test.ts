@@ -20,6 +20,7 @@ import type { CodexLaunch, CodexProcess } from '../src/mms/harness/vendors/codex
 import { CODEX_BOT_PROFILE, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexTurnPolicy } from '../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MODEL_PROVIDER, CodexProviderService, type CodexChatInput } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import { CodexAdapter } from '../src/mms/harness/drivers/codex/adapter'
+import { fakeDelivery } from './support/deliveryControl'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
 import type { ChildTurnPolicy } from '../src/mms/harness/adapter'
 import type { BotSandboxPolicy } from '../src/shared/bots/personal/sandbox'
@@ -231,7 +232,7 @@ describe('Claude Subscription children', () => {
     const { service, options, input } = fixture()
     await service.chat(input({ child: SHARED }))
     service.commitConversation('child', 'history')
-    await service.chat(input({ child: SHARED, history: 'history' }))
+    await service.chat(input({ child: SHARED, headEntryId: 'history' }))
     expect(options[1].resume).toBe('vendor-session')
     for (const turn of options) {
       expect(turn.permissionMode).toBe('default')
@@ -248,7 +249,7 @@ describe('Claude Subscription children', () => {
     const { service, options, input } = fixture()
     await service.chat(input({ child: ISOLATED }))
     service.commitConversation('child', 'history')
-    await service.chat(input({ child: ISOLATED, history: 'history' }))
+    await service.chat(input({ child: ISOLATED, headEntryId: 'history' }))
     for (const turn of options) {
       expect(turn).toMatchObject({ permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true })
       untouched(turn)
@@ -791,14 +792,15 @@ describe('Codex children', () => {
             } else setImmediate(() => send(completed(PARENT, 'turn-1')))
           }
         })
-        let pending: string | undefined
-        const steered: string[] = []
-        const running = chat(create(s), { child: SHARED, drainSteer: () => { const text = pending; pending = undefined; return text }, onSteer: (text) => steered.push(text) })
+        const d = fakeDelivery()
+        let read = 0
+        const running = chat(create(s), { child: SHARED, delivery: d.port, onSteerRead: () => void (read += 1) })
         expect(await state(running)).toBe('pending')
-        pending = 'also check the tests'
+        const token = d.offer('also check the tests', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
         expect(s.requests('turn/start')[1].params!.input).toEqual([{ type: 'text', text: 'also check the tests', text_elements: [] }])
-        expect(steered).toEqual(['also check the tests'])
+        await vi.waitFor(() => expect(d.reports).toEqual([['providerOwned', token], ['consumed', token]]))
+        expect(read).toBe(1)
         // The helper still holds the run open after the steer's turn.
         expect(await state(running)).toBe('pending')
         finishHelper()
@@ -917,10 +919,18 @@ describe('Codex children', () => {
       // eslint-disable-next-line prefer-const
       let s: Server
       s = server({
-        answer: (message, send) =>
-          options.answer?.(message, send, w) ??
-          w.answer(message) ??
-          (message.method === 'turn/start' ? { result: { turn: { id: turnOf(asString(message.params!.threadId)), status: 'inProgress', error: null } } } : undefined),
+        answer: (message, send) => {
+          const answer =
+            options.answer?.(message, send, w) ??
+            w.answer(message) ??
+            (message.method === 'turn/start' ? { result: { turn: { id: turnOf(asString(message.params!.threadId)), status: 'inProgress', error: null } } } : undefined)
+          // A steer the turn took: the turn reads it, as the `userMessage` item that echoes its `clientUserMessageId`.
+          if (message.method === 'turn/steer' && !(answer && 'error' in answer)) {
+            const params = message.params!
+            setImmediate(() => s.emit({ method: 'item/started', params: { threadId: params.threadId, turnId: params.expectedTurnId, item: { type: 'userMessage', id: `user-${String(params.clientUserMessageId)}`, content: [], clientId: params.clientUserMessageId } } }))
+          }
+          return answer
+        },
         threads: options.threads,
         onTurnStart: (send, params) => {
           const index = starts++
@@ -1176,9 +1186,9 @@ describe('Codex children', () => {
 
       it('a server turn on the thread while the run waits is adopted: its text joins the reply, a steer goes to it by id, and the run ends after the thread is idle', async () => {
         const { w, s } = tree({ script: (w, send, s) => { send(messageDone('First.')); begin(w, s, 'h1', PARENT) } })
-        let steer: string | undefined
+        const d = fakeDelivery()
         const texts: string[] = []
-        const running = chat(createFast(s), { child: SHARED, onText: (text) => texts.push(text), drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const running = chat(createFast(s), { child: SHARED, onText: (text) => texts.push(text), delivery: d.port })
         await vi.waitFor(() => expect(listsOf(s).length).toBeGreaterThan(0))
         // A helper's message wakes the parent: the server starts a turn of its own.
         w.set(PARENT, 'active')
@@ -1186,7 +1196,7 @@ describe('Codex children', () => {
         s.emit(startedNote(PARENT, 'srv-turn'))
         s.emit({ method: 'item/agentMessage/delta', params: { threadId: PARENT, turnId: 'srv-turn', itemId: 'srv-msg', delta: 'Helper reported.' } })
         await settle(60)
-        steer = 'and also this'
+        d.offer('and also this', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/steer')).toHaveLength(1))
         expect(s.requests('turn/steer')[0].params).toMatchObject({ threadId: PARENT, expectedTurnId: 'srv-turn' })
         expect(await state(running)).toBe('pending')
@@ -1215,7 +1225,7 @@ describe('Codex children', () => {
             return undefined
           }
         })
-        let steer: string | undefined
+        const d = fakeDelivery()
         const serverTurn = async () => {
           await vi.waitFor(() => expect(t.w.status('h1')).toBe('active'))
           await vi.waitFor(() => expect(listsOf(t.s).length).toBeGreaterThan(0))
@@ -1224,18 +1234,13 @@ describe('Codex children', () => {
           t.s.emit(startedNote(PARENT, 'srv-turn'))
           await settle(40)
         }
-        const send = (text: string) => void (steer = text)
-        const drain = () => {
-          const text = steer
-          steer = undefined
-          return text
-        }
-        return { ...t, serverTurn, send, drain }
+        const send = (text: string) => void d.offer(text, 'mid_turn')
+        return { ...t, serverTurn, send, delivery: d.port }
       }
 
       it("Mousse's turn/start that the server steers into an adopted turn makes that turn the run's own: its completion ends the run", async () => {
-        const { w, s, serverTurn, send, drain } = adoptedScenario({ turnStartAnswers: ['srv-turn'] })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: drain })
+        const { w, s, serverTurn, send, delivery } = adoptedScenario({ turnStartAnswers: ['srv-turn'] })
+        const running = chat(createFast(s), { child: SHARED, delivery })
         await serverTurn()
         // The steer into the adopted turn is refused, so it is held and starts a turn; the server steers that into the running one.
         send('and this')
@@ -1248,8 +1253,8 @@ describe('Codex children', () => {
       })
 
       it("a late completion of an adopted turn does not close the turn Mousse started after it: a steer still goes to that turn", async () => {
-        const { w, s, serverTurn, send, drain } = adoptedScenario({ turnStartAnswers: ['mine'] })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: drain })
+        const { w, s, serverTurn, send, delivery } = adoptedScenario({ turnStartAnswers: ['mine'] })
+        const running = chat(createFast(s), { child: SHARED, delivery })
         await serverTurn()
         send('first')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
@@ -1268,8 +1273,8 @@ describe('Codex children', () => {
       })
 
       it('an adopted turn that reports its failure after Mousse started its own turn does not fail that turn', async () => {
-        const { w, s, serverTurn, send, drain } = adoptedScenario({ turnStartAnswers: ['mine'] })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: drain })
+        const { w, s, serverTurn, send, delivery } = adoptedScenario({ turnStartAnswers: ['mine'] })
+        const running = chat(createFast(s), { child: SHARED, delivery })
         await serverTurn()
         send('go on')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
@@ -1282,9 +1287,9 @@ describe('Codex children', () => {
       })
 
       it('the wait for an adopted turn to fail is dropped when the hold ends another way', async () => {
-        const { w, s, send, drain } = adoptedScenario({ turnStartAnswers: ['mine'] })
+        const { w, s, send, delivery } = adoptedScenario({ turnStartAnswers: ['mine'] })
         const service = createFast(s)
-        const running = chat(service, { child: SHARED, drainSteer: drain })
+        const running = chat(service, { child: SHARED, delivery })
         const waiters = () => ((internals(service).turns.get(PARENT) as unknown as { adoptedFailureWaiters: unknown[] } | undefined)?.adoptedFailureWaiters.length)
         await vi.waitFor(() => expect(waiters()).toBe(1))
         // A steer with no turn open ends the hold; the run starts a turn.
@@ -1329,7 +1334,7 @@ describe('Codex children', () => {
       })
 
       it('when a server turn starts while turn/start is on its way, the server steers the input into it: one turn is tracked and the steer targets it', async () => {
-        let steer: string | undefined
+        const d = fakeDelivery()
         const { w, s } = tree({
           open: () => true,
           answer: (message, send, w) => {
@@ -1340,10 +1345,10 @@ describe('Codex children', () => {
             return { result: { turn: { id: 'srv-turn', status: 'inProgress', error: null } } }
           }
         })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const running = chat(createFast(s), { child: SHARED, delivery: d.port })
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(1))
         await settle(60)
-        steer = 'one more'
+        d.offer('one more', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/steer')).toHaveLength(1))
         expect(s.requests('turn/steer')[0].params).toMatchObject({ expectedTurnId: 'srv-turn' })
         w.set(PARENT, 'idle')
@@ -1353,7 +1358,7 @@ describe('Codex children', () => {
       })
 
       it("a server turn that completed before turn/start answered does not settle the run: Mousse's own turn does, and a steer targets it", async () => {
-        let steer: string | undefined
+        const d = fakeDelivery()
         const { w, s } = tree({
           open: () => true,
           answer: (message, send) => {
@@ -1363,11 +1368,11 @@ describe('Codex children', () => {
             return { result: { turn: { id: 'mine', status: 'inProgress', error: null } } }
           }
         })
-        const running = chat(createFast(s), { child: SHARED, drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const running = chat(createFast(s), { child: SHARED, delivery: d.port })
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(1))
         await settle(120)
         expect(await state(running, 50)).toBe('pending')
-        steer = 'go on'
+        d.offer('go on', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/steer')).toHaveLength(1))
         expect(s.requests('turn/steer')[0].params).toMatchObject({ expectedTurnId: 'mine' })
         w.set(PARENT, 'idle')
@@ -1394,11 +1399,11 @@ describe('Codex children', () => {
 
       it('a steer that arrives with no turn open starts a turn; the wait resumes after it and no helper is interrupted', async () => {
         const { w, s } = tree({ script: [(w, _send, s) => begin(w, s, 'h1', PARENT), undefined] })
-        let steer: string | undefined
-        const running = chat(createFast(s), { child: SHARED, drainSteer: () => { const text = steer; steer = undefined; return text } })
+        const d = fakeDelivery()
+        const running = chat(createFast(s), { child: SHARED, delivery: d.port })
         await vi.waitFor(() => expect(w.status('h1')).toBe('active'))
         expect(await state(running)).toBe('pending')
-        steer = 'also check the tests'
+        d.offer('also check the tests', 'mid_turn')
         await vi.waitFor(() => expect(s.requests('turn/start')).toHaveLength(2))
         expect(s.requests('turn/start')[1].params!.input).toEqual([{ type: 'text', text: 'also check the tests', text_elements: [] }])
         expect(await state(running)).toBe('pending')

@@ -5,7 +5,8 @@
  * default (issue #2823): schemas only on request or for one extension.
  */
 import Ajv, { type ValidateFunction } from 'ajv'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { EXTENSION_PANEL_SUMMON_PAYLOAD_MAX_BYTES } from '../../../../shared/extensions/types'
 import type { ExtensionSummonablePanel, ExtensionToolHost } from './host'
 import type { ToolRegistry } from './registry'

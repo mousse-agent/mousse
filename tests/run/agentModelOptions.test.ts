@@ -17,7 +17,6 @@ const snapshot = (instanceId: string, patch: Record<string, unknown> = {}): Inst
   install: { state: 'installed', canInstall: false },
   runs: { state: 'yes' },
   auth: { state: 'signed_in' },
-  compatibility: { state: 'tested' },
   caps: { toolControl: 'exact' },
   checkedAt: '2026-11-13T00:00:00.000Z',
   models: {

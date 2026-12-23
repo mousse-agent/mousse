@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { preparePocketText } from '../src/renderer/readAloud/pocketText'
 import { parsePocketBundle, parseVoicesBin, type StateEntry } from '../src/renderer/readAloud/pocketTts'
 
 const FLOW_STATE: StateEntry[] = [
@@ -71,6 +72,15 @@ describe('parsePocketBundle', () => {
     expect(() => parsePocketBundle(bundleJson({ schema_version: 2 }))).toThrow('schema 2')
     expect(() => parsePocketBundle(bundleJson({ latent_dim: undefined }))).toThrow('latent_dim')
     expect(() => parsePocketBundle(bundleJson({ mimi_state_manifest: undefined }))).toThrow('mimi_state_manifest')
+  })
+
+  it('turns an em dash into a comma only for the packages whose tokenizer has no em dash', () => {
+    // From each package's tokenizer.json at the pinned revision: en, es, it and pt have `—`; de, fr and nl do not.
+    const rows: Array<[string, string]> = [['en', 'Gut — ja.'], ['es', 'Gut — ja.'], ['de', 'Gut, ja.'], ['fr', 'Gut, ja.'], ['nl', 'Gut, ja.']]
+    for (const [language, expected] of rows) {
+      const text = parsePocketBundle(bundleJson({ language, replace_characters: { '"': '' } })).text
+      expect(preparePocketText('Gut — "ja".', text).text, language).toBe(expected)
+    }
   })
 })
 

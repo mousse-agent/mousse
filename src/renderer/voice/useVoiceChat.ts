@@ -67,6 +67,7 @@ export function useVoiceChat(source: VoiceChatSource | undefined): VoiceChat {
         const session: VoiceSession = new VoiceSession({
           target,
           ...(settings?.pill?.voice ? { settings: settings.pill.voice } : {}),
+          onUnsentAfterEnd: (reason) => { if (!sessionRef.current) setError(reason) },
           onChange: (next) => {
             if (sessionRef.current !== session) return
             if (next.error !== shownErrorRef.current) {

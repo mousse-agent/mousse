@@ -33,7 +33,8 @@ export interface AcpChild {
   readonly pid?: number
   readonly exitCode: number | null
   readonly signalCode: NodeJS.Signals | null
-  kill(signal?: NodeJS.Signals | number): boolean
+  /** Ends the process. A kill that takes a while (a tree kill reads the process list first) returns a promise that settles once it has landed. */
+  kill(signal?: NodeJS.Signals | number): boolean | Promise<void>
 }
 
 export interface AcpConnection {
@@ -223,21 +224,20 @@ export function treeKilledChild(child: ChildProcess): AcpChild {
     get pid() { return child.pid },
     get exitCode() { return child.exitCode },
     get signalCode() { return child.signalCode },
-    kill: () => {
-      killTree(child)
-      return true
-    }
+    kill: () => killTree(child)
   }
 }
 
-/** Closes the connection and ends the process: a polite signal, then a kill after 3 s. */
+/** Closes the connection and ends the process: a polite signal, then a kill 3 s after that one has landed. */
 export function closeAcpConnection(active: Pick<AcpConnection, 'child' | 'connection'>): void {
   active.connection.close()
-  if (active.child.exitCode === null && active.child.signalCode === null) {
-    active.child.kill()
+  const running = (): boolean => active.child.exitCode === null && active.child.signalCode === null
+  if (!running()) return
+  void Promise.resolve(active.child.kill()).then(() => {
+    if (!running()) return
     const timer = setTimeout(() => {
-      if (active.child.exitCode === null && active.child.signalCode === null) active.child.kill('SIGKILL')
+      if (running()) void active.child.kill('SIGKILL')
     }, 3_000)
     timer.unref?.()
-  }
+  })
 }

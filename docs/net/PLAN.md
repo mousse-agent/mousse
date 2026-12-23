@@ -1,4 +1,4 @@
-> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it. Spaces were removed too.
 
 # Mousse Net: Bridge and Spaces — implementation plan (draft 4)
 
@@ -111,7 +111,6 @@ A stream is the unit of ordering and access. It has exactly one authority node, 
 
 | Stream kind | Authority | Readers | Writers |
 |---|---|---|---|
-| `node.thread` | node running the thread | the user's nodes with `read` | that node |
 | `space.meta` | space host | all members | per the meta state machine (§4.8.2) |
 | `space.channel` | host | all members | members |
 | `space.thread` (work thread under a message) | host | all members, or `private` | the bot, and members allowed to steer it |
@@ -318,10 +317,10 @@ Roles: `owner`, `admin`, `member`. Members may add their own bots if `membersMay
 Each node is the authority for its own threads; there is no shared log.
 
 - **Remote API**: `rpc.*` messages between two nodes of the same user. A deny-by-default table maps every exposed MMS method to a capability in the caller's delegation (`read`, `chat`, `write`, `terminal`, `settings`). Defaults for a new node: `read, chat, write`. A test asserts every exposed method appears in the table. Mutations carry an idempotency key recorded durably before execution; `rpc.cancel` aborts the handler; results over 64 KiB go through blobs; every request has a deadline; a reconnect can fetch the result of an already-finished request by ID.
-- **Stream adapter**: existing thread events are exposed as a `node.thread` stream via an adapter over the event bus and the snapshot API. The adapter keeps a bounded in-memory ring per subscribed thread; a gap yields `snapshotRequired`, served from the existing thread snapshot. The thread store stays the source of truth, so there is nothing to reconcile after a crash: subscribers resnapshot. Token deltas use the ephemeral `delta` message.
+- **Live views**: another device follows a thread, the lists, a terminal and bots as views kept in memory, never signed or stored: the state once, then only what changed (`docs/plans/live-views.md`). Signed, stored streams are for Spaces and for requests and answers too large for a message.
 - **Hub**: the local daemon keeps sessions to the user's other nodes, merges project and thread lists, and exposes them to GUI and CLI through domain methods (`bridge.nodes.list`, `bridge.threads.list`, `bridge.thread.subscribe`, `bridge.send`, `bridge.steer`, `bridge.abort`).
 - **Starting a thread on another computer** (composer):
-  - The new-chat composer can run a chat on a connected computer. The GUI calls `bridge.hub.projects`, `bridge.hub.openProject`, `bridge.hub.create` (with `options.worktreeEnabled`), `bridge.hub.setModel`, then the remote thread view attaches (`bridge.hub.attach`) and sends (`bridge.hub.send`). Attaching before or after the send both deliver the first turn: a late attach starts from a snapshot that already holds it. Phones are never offered: `bridge.nodes` rows carry `kind` (`computer` or `phone`), recorded on the authority when a Mousse ID phone request is approved; a device with no recorded kind is a computer.
+  - The new-chat composer can run a chat on a connected computer. The GUI calls `bridge.hub.projects`, `bridge.hub.openProject`, `bridge.hub.create` (with `options.worktreeEnabled`), `bridge.hub.setModel`, then the window follows the thread's live view and sends (`bridge.hub.send`). Following it before or after the send both bring the first turn: a view starts with the whole state. Phones are never offered: `bridge.nodes` rows carry `kind` (`computer` or `phone`), recorded on the authority when a Mousse ID phone request is approved; a device with no recorded kind is a computer.
   - Project ids and paths differ per computer, so a project carries over only between Git repositories with the same history. `projects.match {roots, remotes}` (read capability, `bridge.hub.matchProject` on the hub) takes the source's root commits and normalized remotes and answers `{ projectId }` or `{}`: the target project whose root commits overlap, preferring one that shares a remote, and nothing when it is still ambiguous or the folder is not a repository. It sends no path; the target caches each project's identity by path for a few minutes.
   - `projects.open {path}` registers an existing folder on the receiving computer. It needs the `write` capability, accepts only an absolute path to an existing directory outside the Mousse home (symlinks resolved), never creates a folder, and answers `{ ok: true, project }` or `{ ok: false, error }`. Like every mutating remote call it is recorded in the receiving node's execution ledger.
   - A thread created through `threads.create` records `startedFrom: { node, projectId? }`: the caller's node, taken from the session and never from the params, and the caller's own project id (`options.startedFromProjectId` on `bridge.hub.create`). Every computer reads its connected computers' threads with `bridge.hub.threads` (on start, every 30 seconds and on window focus) and lists the ones with `startedFrom` beside its own threads. The computer that started a thread lists it under that project. A phone sees the thread in the list of the computer it runs on, as before.

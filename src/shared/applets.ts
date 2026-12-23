@@ -1,7 +1,7 @@
 /** Explicit, offline applet submissions. Ownership and permissions are never model supplied. */
 export const APPLET_SOURCE_LIMIT = 512 * 1024
 export const APPLET_STATE_LIMIT = 64 * 1024
-export const APPLETS_PER_MESSAGE = 3
+export const APPLETS_PER_MESSAGE = 10
 export interface AppletSubmission {
   schemaVersion: 1
   title: string
@@ -75,11 +75,8 @@ function viewportSizing(css: string): string | null {
 }
 /** A quoted piece of source in a message, kept short: the message goes back to the model, which has the source. */
 const shown = (text: string): string => (text.length > 60 ? text.slice(0, 59) + '…' : text)
-/**
- * New applets may not size themselves to the frame. Published applets that already do still load and render; the
- * page's height report ignores changes that only follow the frame. JavaScript that sets such sizes is not checked.
- */
-function rejectViewportSizing(source: { html: string; css: string }): void {
+/** What in `source` is sized to its frame, each with where it is. */
+export function viewportSized(source: { html: string; css: string }): string[] {
   const found: string[] = []
   const inCss = viewportSizing(source.css)
   if (inCss) found.push(`"${shown(inCss)}" in css`)
@@ -94,6 +91,14 @@ function rejectViewportSizing(source: { html: string; css: string }): void {
     if (unit) found.push(`"${shown(unit[0].trim())}" in a style attribute`)
     else if (full) found.push(`"${shown(full[1])}" on <${shown(tag[1].toLowerCase())}>`)
   }
+  return found
+}
+/**
+ * New applets may not size themselves to the frame. Published applets that already do still load and render; the
+ * page's height report ignores changes that only follow the frame. JavaScript that sets such sizes is not checked.
+ */
+function rejectViewportSizing(source: { html: string; css: string }): void {
+  const found = viewportSized(source)
   if (found.length)
     throw new AppletValidationError(
       `Applet sizes itself to the viewport (${found.slice(0, 3).join(', ')}). The applet frame grows to fit its content, so vh, svh, lvh, dvh, vmin and vmax units, and height or min-height 100% on html or body, would make it grow without end. Use content-driven heights or pixel heights instead.`
@@ -130,12 +135,12 @@ export function validateAppletSubmission(
     if (typeof input[field] !== 'string')
       throw new AppletValidationError(`Applet ${field} must be text.`)
   }
-  if (
-    !(input.title as string).trim() ||
-    (input.title as string).length > 120 ||
-    (input.description as string).length > 1000
-  )
-    throw new AppletValidationError('Applet title or description is too long or empty.')
+  if (!(input.title as string).trim())
+    throw new AppletValidationError('Applet title cannot be empty.')
+  if ((input.title as string).length > 120)
+    throw new AppletValidationError(`Applet title is ${(input.title as string).length} characters; the maximum is 120.`)
+  if ((input.description as string).length > 1000)
+    throw new AppletValidationError(`Applet description is ${(input.description as string).length} characters; the maximum is 1000.`)
   const stateVersion = input.stateVersion ?? 1
   if (!Number.isSafeInteger(stateVersion) || (stateVersion as number) < 1)
     throw new AppletValidationError('Invalid applet state version.')
@@ -147,9 +152,10 @@ export function validateAppletSubmission(
     )
       throw new AppletValidationError(`Invalid applet ${field}.`)
   if (Boolean(input.appletId) !== Boolean(input.expectedRevision))
-    throw new AppletValidationError('Applet updates need both appletId and expectedRevision.')
-  if (appletJsonBytes(input) > APPLET_SOURCE_LIMIT)
-    throw new AppletValidationError('Applet exceeds the 512 KiB source limit.')
+    throw new AppletValidationError('To revise a published applet, pass both appletId and expectedRevision. To create a new applet, omit both.')
+  const bytes = appletJsonBytes(input)
+  if (bytes > APPLET_SOURCE_LIMIT)
+    throw new AppletValidationError(`Applet is ${Math.ceil(bytes / 1024)} KiB (${bytes} bytes), over the ${APPLET_SOURCE_LIMIT / 1024} KiB (${APPLET_SOURCE_LIMIT} bytes) source limit.`)
   if (publishing) rejectViewportSizing(input as { html: string; css: string })
   // Clone to reject circular data and detach caller-owned objects from durable publication.
   return JSON.parse(JSON.stringify({ ...input, stateVersion })) as AppletSubmission
@@ -183,7 +189,7 @@ export function extractAppletParts(
     if (start > cursor) parts.push({ type: 'text', text: content.slice(cursor, start) })
     try {
       if (++count > APPLETS_PER_MESSAGE)
-        throw new AppletValidationError('Only three applets are allowed per message.')
+        throw new AppletValidationError(`A message holds at most ${APPLETS_PER_MESSAGE} applets.`)
       parts.push({
         type: 'submission',
         submission: validateAppletSubmission(JSON.parse(content.slice(bodyStart, end.index)), options),

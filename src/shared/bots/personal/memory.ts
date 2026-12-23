@@ -8,6 +8,10 @@
 export const BOT_MEMORY_TOOLS = ['memory_search', 'memory_read', 'memory_list', 'memory_save', 'memory_forget'] as const
 export type BotMemoryTool = (typeof BOT_MEMORY_TOOLS)[number]
 
+/** A bot's memory while it answers in a chat Group, where its owner switched it on (`groupMemory.ts`). */
+export const GROUP_MEMORY_TOOLS = ['group_memory_read', 'group_memory_save', 'group_memory_forget'] as const
+export type GroupMemoryTool = (typeof GROUP_MEMORY_TOOLS)[number]
+
 /** The memory tool a call names, bare or as Mousse's MCP tool (`mcp__mousse__memory_save`); undefined for any other. */
 export function memoryToolOf(tool: string): BotMemoryTool | undefined {
   const name = /(?:^|__)(memory_[a-z]+)$/.exec(tool)?.[1]
@@ -36,6 +40,8 @@ export const BOT_MEMORY_CAPS: Readonly<Record<BotMemoryKind, number>> = { owner:
 export const BOT_CORE_MEMORY_TOKENS = 2_000
 /** Longest text of one `memory_save`. */
 export const MAX_BOT_MEMORY_TEXT_CHARS = 400
+/** Longest password, key or code kept with an entry (a private key fits). */
+export const MAX_BOT_MEMORY_SECRET_CHARS = 8_000
 /** A tool row keeps at most this much text, head and tail. Owner and bot messages are never cut. */
 export const MAX_BOT_JOURNAL_TOOL_TEXT_BYTES = 16 * 1024
 
@@ -120,6 +126,8 @@ export interface BotMemoryEntry {
   kind: BotMemoryKind
   /** Null once forgotten. */
   text: string | null
+  /** A password, key or code is kept with it. Only `memory_read` of its ref gives the value. */
+  secret?: true
   /** When it became true (`valid_from`, else when it was learned), and when it stops being true. */
   since: string
   until?: string
@@ -130,10 +138,26 @@ export interface BotMemoryEntry {
   status: BotMemoryStatus
 }
 
-/** `memory_list` / `bots.memory.list`: the entries and the fill gauge ("core 1,240/2,000 (owner 590/600) · run notes 0/500"). */
+/** Numeric token capacity for one memory bucket (estimated tokens, ~4 characters each). */
+export interface BotMemoryKindCapacity {
+  used: number
+  cap: number
+  remaining: number
+}
+
+/** Numeric token capacity across memory buckets, computed from the same accounting as the gauges. */
+export interface BotMemoryCapacity {
+  owner: BotMemoryKindCapacity
+  note: BotMemoryKindCapacity
+  run_note: BotMemoryKindCapacity
+  core: BotMemoryKindCapacity
+}
+
+/** `memory_list` / `bots.memory.list`: the entries, fill gauge, and numeric remaining capacity per kind. */
 export interface BotMemoryListing {
   entries: BotMemoryEntry[]
   gauge: string
+  capacity?: BotMemoryCapacity
 }
 
 /** One `memory_search` hit. `ref` is `j<seq>` for a journal row, `m<id>` for a memory entry. */
@@ -144,6 +168,8 @@ export interface BotMemoryHit {
   kind: string
   who: string
   snippet: string
+  /** Text from outside: what a tool answered (`BotAuthority.readsOutside`). Never shown to the bot. */
+  outside?: true
 }
 
 export type BotMemorySearchKind = 'chat' | 'run' | 'tool' | 'memory'
@@ -164,6 +190,10 @@ export interface BotMemoryRow {
   kind: string
   who: string
   text: string
+  /** The password, key or code kept with a memory entry. */
+  secret?: string
+  /** Text from outside, as `BotMemoryHit.outside`. */
+  outside?: true
 }
 
 export type BotMemoryReadInput = { ref: string; before?: number; after?: number } | { activationId: string; cursor?: string }
@@ -171,6 +201,8 @@ export type BotMemoryReadInput = { ref: string; before?: number; after?: number 
 export interface BotMemorySaveInput {
   /** At most `MAX_BOT_MEMORY_TEXT_CHARS`, absolute dates only. */
   text: string
+  /** A password, key or code to keep with it. */
+  secret?: string
   kind: 'owner' | 'note'
   /** The current id of the entry this replaces; an older version gets `stale`. */
   replaces?: string
@@ -182,12 +214,17 @@ export interface BotMemorySaveInput {
 
 /** `ref` is how the bot names that version next (`memoryRef`). */
 export type BotMemorySaveResult =
-  | { id: string; version: number; ref: string; gauge: string; absorbed?: Array<{ ref: string; text: string }> }
+  | { id: string; version: number; ref: string; gauge: string; remaining: number; absorbed?: Array<{ ref: string; text: string }> }
   | {
     error: 'over_cap'
     /** What the bot can do about it: how many tokens to free, and how. */
     reason: string
     gauge: string
+    /** Current used tokens, kind cap, remaining tokens before this save, and this entry's estimated token size. */
+    used: number
+    cap: number
+    remaining: number
+    size: number
     /** Estimated tokens to free before this save fits. */
     needed: number
     /** The entries of this kind, each with its size in estimated tokens. */

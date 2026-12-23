@@ -14,6 +14,7 @@ import { atomicWriteJsonSync, quarantineUnreadableFileSync } from './AtomicFs'
 import { getMousseHomeDir } from './paths'
 import { trustRepositoryPrograms } from '../git/repoPrograms'
 import { retireProjectSnapshots } from '../workspace/SnapshotWorkspace'
+import { folderAccess } from '../files/folderAccess'
 import type { ProjectIconChoice } from '../../shared/projectIcon'
 import { PROJECT_ICON_DETECTOR_VERSION, toStoredIconPath } from './projectIcon'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -34,7 +35,8 @@ const PROJECT_FOLDER_STAT_TIMEOUT_MS = 5_000
  * could not be read (no permission, say): the last answer then stands.
  */
 function folderGone(folder: string): Promise<boolean | undefined> {
-  return stat(folder).then((entry) => !entry.isDirectory(), (error: NodeJS.ErrnoException) =>
+  // As the volume's own call: with many projects on a drive that does not answer, one look waits for it, not each.
+  return folderAccess.read(folder, () => stat(folder)).then((entry) => !entry.isDirectory(), (error: NodeJS.ErrnoException) =>
     error.code === 'ENOENT' || error.code === 'ENOTDIR' ? true : undefined)
 }
 
@@ -338,12 +340,16 @@ export class ProjectManager {
     return project
   }
 
-  setSettings(id: string, { repositories, ...defaults }: ProjectSettingsChange): Project {
+  setSettings(id: string, { repositories, trimFolders, ...defaults }: ProjectSettingsChange): Project {
     const project = this.getProject(id)
     if (!project) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
     this.saveProjectChanges(this.localCheckouts(project), (entry) => {
       if (Object.keys(defaults).length) entry.threadDefaults = { ...entry.threadDefaults, ...defaults }
       if (repositories !== undefined) entry.repositories = repositories
+      if (trimFolders !== undefined) {
+        if (trimFolders.length) entry.trimFolders = trimFolders
+        else delete entry.trimFolders
+      }
     })
     return project
   }

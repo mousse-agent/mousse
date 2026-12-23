@@ -1,4 +1,5 @@
 import { RefreshCw } from '../lib/icons'
+import { RECONNECTING_LINE, RECONNECTING_TOOLTIP } from '../lib/reconnectingSend'
 import { useComposerNotice } from './ComposerNotice'
 
 export const SERVICE_LOST_TITLE = "Can't reach Mousse's background service"
@@ -24,6 +25,21 @@ export function ServiceLostNotice({ lost, onReconnect, onDismiss }: {
     tooltip: SERVICE_LOST_TOOLTIP,
     actions: [{ label: SERVICE_LOST_RECONNECT, icon: <RefreshCw size={14} strokeWidth={1.8} />, onClick: onReconnect }],
     onDismiss
+  } : null)
+  return null
+}
+
+/**
+ * The notice while a message this window sent waits for its connection to the service to open again: the message stays
+ * shown and goes by itself once the window reconnects. Cancel puts it back in the composer instead.
+ */
+export function ReconnectingSendNotice({ waiting, onCancel }: { waiting: boolean; onCancel: () => void }) {
+  useComposerNotice(waiting ? {
+    tone: 'info',
+    priority: 'service',
+    title: RECONNECTING_LINE,
+    tooltip: RECONNECTING_TOOLTIP,
+    actions: [{ label: 'Cancel', onClick: onCancel }]
   } : null)
   return null
 }

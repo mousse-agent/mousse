@@ -27,14 +27,12 @@ files:
 asarUnpack:
   - out/net-native/**
   - node_modules/@koromix/**
-  - out/browser-worker/**
   - out/pi-runtime/**
   - node_modules/node-pty/build/Release/**
   - node_modules/node-pty/prebuilds/darwin-*/**
   - node_modules/node-pty/prebuilds/win32-x64/**
   - node_modules/node-pty/prebuilds/linux-x64/**
   - node_modules/node-pty/third_party/**
-  - node_modules/@node-datachannel/**
   - node_modules/@koromix/koffi-win32-*/**
   - node_modules/@cursor/sdk-*/**
   - node_modules/sharp/**

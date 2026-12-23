@@ -109,18 +109,6 @@ describe('thread pages from thread.db', () => {
     }
   })
 
-  it('reports a message hidden since as removed, and one removed and written again as present', async () => {
-    const seq = store.info(dir).seq
-    const loaded = store.load(dir).messages
-    loaded[98] = { ...loaded[98]!, hidden: true }
-    store.save(dir, { messages: loaded.filter((m) => m.id !== 'm97') })
-    const again = store.load(dir).messages
-    store.save(dir, { messages: [...again.slice(0, 96), message('m97', 'written again'), ...again.slice(96)] })
-    const changes = await client.call('messageChanges', dir, seq)
-    expect(changes.removed).toEqual(['m98'])
-    expect(changes.messages.map((row) => (JSON.parse(row.payload) as ChatMessage).content)).toEqual(['written again'])
-  })
-
   it('pages a reopened database with all visible messages still in order', async () => {
     client.quiesce(dir)
     const page = await client.call('page', dir, { limit: 1000, maxBytes: 10_000_000 })
@@ -133,14 +121,14 @@ describe('thread pages from thread.db', () => {
     const path = join(dir, 'thread.db')
     const db = new DatabaseSync(path)
     try {
-      db.exec('PRAGMA journal_mode=DELETE; ALTER TABLE items DROP COLUMN hidden; ALTER TABLE removed DROP COLUMN msg_id; PRAGMA user_version=1;')
+      db.exec('PRAGMA journal_mode=DELETE; DROP INDEX IF EXISTS items_visible_order; ALTER TABLE items DROP COLUMN hidden; ALTER TABLE removed DROP COLUMN msg_id; PRAGMA user_version=1;')
     } finally {
       db.close()
     }
     const before = readFileSync(path)
     await expect(client.call('page', dir, { limit: 20, maxBytes: 1_000_000 })).rejects.toMatchObject({ code: 'format' })
     expect(readFileSync(path)).toEqual(before)
-    expect(() => client.callSync('readLifecycleRecords', dir)).toThrow(/Unsupported thread database format/)
+    expect(() => client.callSync('readRecord', dir, 'agents.json')).toThrow(/Unsupported thread database format/)
     expect(readFileSync(path)).toEqual(before)
   })
 })

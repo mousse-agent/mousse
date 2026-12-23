@@ -24,8 +24,3 @@ export function ReportButton({ error, className = '' }: { error: ErrorReportInpu
     </button>
   )
 }
-
-/** The reference id, small and in mono: the only mono text an error shows. */
-export function ErrorReference({ reference }: { reference: string }) {
-  return <span className="bug-report-ref" title={`Reference ${reference}`}>Ref <code>{reference.slice(0, 8)}</code></span>
-}

@@ -2,10 +2,10 @@ import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { BotMemoryAdmin } from '../seams'
 import { memoryRef, parseMemoryRef } from '../../../shared/bots/personal/memory'
-import { entryOf, type BotMemoryStore } from './BotMemoryStore'
+import { currentVersion, entryOf, type BotMemoryStore } from './BotMemoryStore'
 import { renderMemoryBlocks } from './render'
 import { shortChipText } from '../../../shared/bots/personal/chips'
-import { guardPackText, MEMORY_SECRET_MARKER } from './guard'
+import { guardPackText, MEMORY_SECRET_DOTS, MEMORY_SECRET_MARKER } from './guard'
 
 /**
  * The owner's side of bot memory (bot-context.md §8, §10): what `bots.memory.*` and the engine's
@@ -44,6 +44,10 @@ export function createBotMemoryAdmin(options: BotMemoryAdminOptions): BotMemoryA
   return {
     tidyDuplicates: (botId, canTidy) => store.tidyDuplicates(botId, canTidy),
     list: (botId, history) => store.list(botId, history),
+    passwordFor: (botId, id) => {
+      const now = currentVersion(store.versions(botId, id))
+      return now?.secret ? store.hiding(botId, MEMORY_SECRET_DOTS)(now.text ?? '').trim() : undefined
+    },
     forget: (botId, id) => {
       const result = store.forget(botId, { id, by: 'owner_ui' })
       if ('error' in result) {
@@ -63,13 +67,12 @@ export function createBotMemoryAdmin(options: BotMemoryAdminOptions): BotMemoryA
       const current = parsed ? store.versions(botId, parsed.id).at(-1) : undefined
       if (!parsed || !current || current.status === 'forgotten' || current.status === 'superseded')
         throw Object.assign(new Error('This memory is gone.'), { code: 'not_found' })
-      const text = words.trim().replace(/\s+/g, ' ')
       // The same words again change nothing: no new version.
-      if (text === current.text && (parsed.version ?? 1) === current.version) return entryOf(current)
+      if (words.trim().replace(/\s+/g, ' ') === store.hiding(botId, MEMORY_SECRET_DOTS)(current.text ?? '') && (parsed.version ?? 1) === current.version) return entryOf(current)
       const result = store.save(botId, {
         lane: 'owner_ui',
         kind: current.kind === 'owner' ? 'owner' : 'note',
-        text,
+        text: words,
         replaces: ref,
         ...(current.validFrom ? { validFrom: current.validFrom } : {}),
         ...(current.expiresAt && current.status === 'active' ? { expiresAt: current.expiresAt } : {})
@@ -118,6 +121,7 @@ export function createBotMemoryAdmin(options: BotMemoryAdminOptions): BotMemoryA
     },
     // Each entry goes through the owner's Forget, in one transaction: its words leave the journal, the chat and the
     // packs as they do for one, and its hash is kept so it is not learned again.
+    hiding: (botId) => store.hiding(botId, MEMORY_SECRET_DOTS),
     forgetAll: (botId) => store.write(() => {
       const entries = store.list(botId).entries
       if (!entries.length) return 0

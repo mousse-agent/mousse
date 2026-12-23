@@ -50,6 +50,7 @@ import type { ChatMessage } from '../../src/shared/types'
 import { FakeCursorHost } from '../harness/fakeCursorHost'
 import { fakeOpencodeServer } from '../harness/fakeOpencodeServer'
 import { transcriptSink } from '../support/transcriptSink'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -86,7 +87,7 @@ const host = (): AdapterHost => ({
   bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
   context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text: string) => text }
 } as unknown as AdapterHost)
-const control = (): TurnControl => ({ drainSteer: () => undefined, heartbeat: () => {} })
+const control = (): TurnControl => ({ delivery: noDelivery(), heartbeat: () => {} })
 
 async function claudeRows() {
   const transcript = watchedTranscript()
@@ -214,7 +215,7 @@ async function cursorRows() {
     binding,
     input: { threadId: 'thread', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'Fill the note', cwd: home, nativeHistory: '', signal: new AbortController().signal } as unknown as TurnInput,
     sink: { ...transcript.sink, text: () => {}, thinking: () => {} } as unknown as TurnSpec['sink'],
-    control: { drainSteer: () => undefined, heartbeat: () => {} } as unknown as TurnSpec['control'],
+    control: { delivery: noDelivery(), heartbeat: () => {} } as unknown as TurnSpec['control'],
     host: { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
   }
   await (await harness.startTurn(spec)).result

@@ -180,6 +180,17 @@ describe('prepare (B, §3.4 step 4)', () => {
     expect(await prepare(s.port, request())).toMatchObject({ existing: true, already: true })
   })
 
+  it('lets A in on a row that had no grant of it, or one that is gone, and makes no second row', async () => {
+    for (const grant of [undefined, '7']) {
+      const s = b()
+      s.rows.set('old', { key: 'old', state: 'connected', ...(grant ? { grant } : {}), joiner: A, profile: 'prof1' })
+      const reply = await prepare(s.port, request())
+      expect(reply).toMatchObject({ existing: false, grant_id: '1' })
+      expect([...s.rows.values()]).toMatchObject([{ key: 'old', state: 'connected', grant: '1' }])
+      expect(await prepare(s.port, request())).toMatchObject({ grant_id: '1', already: true })
+    }
+  })
+
   it('refuses while the row is being removed, a request too old by its clock, and a reused id', async () => {
     const s = b()
     s.rows.set('old', { key: 'old', state: 'removing', joiner: A, profile: 'prof1' })

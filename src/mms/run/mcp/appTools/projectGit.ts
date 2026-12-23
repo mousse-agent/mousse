@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { runProjectGitTool } from '../../../git/scopedRead'
 import type { AgentRuntimePolicy } from '../../../../shared/agents/execution'
 import { parseQualifiedId } from '../../../../shared/threadRef'
@@ -28,7 +29,7 @@ export function projectGitToolDefinitions(): Tool[] {
   ]
 }
 
-export { runProjectGitTool, type ProjectGitScope } from '../../../git/scopedRead'
+export { runProjectGitTool } from '../../../git/scopedRead'
 
 /**
  * A personal bot's `git_status` or `git_diff`: on the thread or project it names (the registry already held a thread to

@@ -56,6 +56,15 @@ export interface UsageProjectRow {
   sessions: number
 }
 
+/** Per-session and per-folder totals used only by this computer to join usage to Mousse projects. */
+export interface UsageProjectSessionRow {
+  agent: UsageAgentId
+  session: string
+  cwd: string
+  tokens: number
+  costUsd: number
+}
+
 /** One agent session, for the priciest ones; `threadId` is the Mousse thread that ran it, where there is one. */
 export interface UsageSessionRow {
   agent: UsageAgentId
@@ -120,6 +129,8 @@ export interface UsageHistoryResponse {
   projects: UsageProjectRow[]
   /** The five priciest sessions. Only for this computer, like the projects. */
   topSessions: UsageSessionRow[]
+  /** Local-only input for joining every session to its Mousse project; stripped before crossing device or UI boundaries. */
+  localProjectSessions?: UsageProjectSessionRow[]
   /** Every agent with usage in the range, also when the response is for one agent only. */
   agentIds: UsageAgentId[]
   /** What cache reads saved against paying the full input price. */

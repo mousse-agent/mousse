@@ -32,7 +32,6 @@ export function GroupDeparture() {
       title={title}
       className="group-dialog"
       closeDisabled={busy || unsure}
-      keepOnBackdrop
       onClose={closeDeparture}
       footer={
         unsure ? (

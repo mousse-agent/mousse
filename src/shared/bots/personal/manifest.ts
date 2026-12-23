@@ -1,11 +1,10 @@
-import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool } from '../../browser/automation'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
 import { PROFILER_TOOL_NAMES, type ProfilerToolName } from '../../diagnostics/profiler'
 import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/tools'
 import { foldersOf, workspaceOf, type BotBudget, type BotManifest, type BotPermissionLine } from './definition'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
 import { BOT_OFFER_TOOL } from './offers'
-import { BOT_MEMORY_TOOLS } from './memory'
+import { BOT_MEMORY_TOOLS, GROUP_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
 import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant } from '../../toolAliases'
@@ -19,12 +18,12 @@ import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant 
 const BUDGET_KEYS = ['maxTurns', 'maxToolCalls', 'maxInputTokens', 'maxOutputTokens', 'maxUsd'] as const
 
 /**
- * The bot's own app tools (Bot Phase 1 §5.10): its schedules, its name and description, how much
- * time it takes, asking the owner, and its memory. They act only on the bot itself (in `bots.db`),
+ * The bot's own app tools (Bot Phase 1 §5.10): its schedules, its name and description, its
+ * model, asking the owner, and its memory. They act only on the bot itself (in `bots.db`),
  * so they are not permissions: every bot has them, they never raise an ask, and About never lists them.
  */
 export const BOT_OWN_APP_TOOLS: readonly string[] = [
-  'bot_schedule_add', 'bot_schedule_remove', 'bot_schedule_list', 'set_profile', 'set_depth', 'use_model', 'permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS,
+  'bot_schedule_add', 'bot_schedule_remove', 'bot_schedule_list', 'set_profile', 'use_model', 'permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS,
   // An automation run's report on its own run (the Automations inbox); only a scheduled run has one to give.
   'run_report'
 ]
@@ -55,7 +54,7 @@ export const BOT_SUBAGENT_TOOLS: readonly string[] = ['subagent_start', 'subagen
  * The grant's Mousse app tools a bot's subagent may have, when the grant holds them: what a thread's subagent may use.
  * The web, the bot's own browser, the computer and the owner's threads (as the work holds them: reading, and acting when
  * the work may); Mousse's profiler comes without a grant (`compileBotThread`). The rest are the bot's and its work's
- * alone, as they are a thread's own agent's: its own tools (schedules, its name and depth, its model, memory, asks) and
+ * alone, as they are a thread's own agent's: its own tools (schedules, its name, its model, memory, asks) and
  * the automation tools, which a thread's subagent is refused too. The built-ins, the files folder, MCP tools and skills
  * are the work's, unchanged.
  */
@@ -106,17 +105,16 @@ export const BOT_RUNNING_TOOL = 'running_list'
 export const BOT_FILE_TOOLS: readonly string[] = ['files_read', 'files_list', 'files_write']
 
 /**
- * Making a picture (#1088): offered only to a bot whose owner picked a model in Runs on's Images row, in chat and in
- * work. The pick is the consent, so it is no permission: it is never in a grant, never asked for, and About never lists
- * it. It runs no command, reads no file and opens no page: Mousse calls the picked model and saves the picture in the
- * bot's files folder.
+ * Making a picture (#1088): every bot has it, in chat and in work, and it is no permission: it is never in a grant,
+ * never asked for, and About never lists it. It runs no command, reads no file and opens no page: Mousse asks one of the
+ * owner's accounts for the picture (`BotImageMaker`) and saves it in the bot's files folder.
  */
 export const BOT_IMAGE_TOOL = 'make_image'
 
 /**
- * Publishing an applet (`publish_applet`): an offline HTML/CSS/JS illustration or small dashboard under the bot's
+ * Publishing an applet (`publish_applet`): an HTML/CSS/JS illustration or small dashboard under the bot's
  * message, exactly as a thread's agent publishes one. It reaches nothing (no network, files, the app or other applets:
- * it runs in the same sandbox as a thread's applet) and needs no permission, so like memory it is always on and never
+ * it runs in the same sandbox as a thread's applet, and Mousse hands it its pictures from the web) and needs no permission, so like memory it is always on and never
  * grantable. A bot's main turns get it in both lanes; never a consult.
  */
 export const BOT_APPLET_TOOL = 'publish_applet'
@@ -153,8 +151,8 @@ export const BOT_QUESTION_WITHDRAW_TOOL = 'question_withdraw'
 
 /**
  * Attaching a small card to the turn's next message (`show_card`, issue #1123): facts, a checklist, progress or a
- * gallery of pictures from the bot's files folder, drawn by the app from fixed components. It grants nothing, so it is
- * always on and never grantable. A bot's main turns get it in both lanes; never a consult or a subagent.
+ * gallery of pictures, drawn by the app from fixed components, or a still layout of its own in HTML. It grants nothing,
+ * so it is always on and never grantable. A bot's main turns get it in both lanes; never a consult or a subagent.
  */
 export const BOT_CARD_TOOL = 'show_card'
 
@@ -177,18 +175,13 @@ export const BOT_DEFAULT_APP_TOOLS: readonly string[] = ['web_search', 'web_fetc
 
 /**
  * "Use the browser": one permission for every browser tool, asked for once and remembered. The
- * grant names it alone; `compileBotThread` turns it into the browser tools, which drive the bot's
- * own browser (`src/mms/bots/browser/`), never the owner's tabs or another thread's.
+ * grant names it alone; `compileBotThread` turns it into the browser tools, which drive the tabs of
+ * the bot's own threads in the bot's session (`src/mms/browser/AgentBrowser.ts`), never the owner's tabs or another thread's.
  */
 export const BOT_BROWSER_PERMISSION = 'browser'
 
-/**
- * The browser tools a bot with the browser gets: all of them. `browser_request_human` hands only a session of the
- * bot's own run to its owner (`BotTabs`), never the owner's tabs or a thread's; the bot also says so in its reply. Only
- * a main turn that may ask its owner gets it (`compileBotThread`, `turnRefusals`): never a subagent, a consult or a run
- * started by hand.
- */
-export const BOT_BROWSER_TOOLS: readonly BrowserAutomationTool[] = [...BROWSER_AUTOMATION_TOOLS]
+/** The browser tools a bot with the browser gets: all of them (`src/mms/run/mcp/appTools/browser.ts`). */
+export const BOT_BROWSER_TOOLS: readonly string[] = ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human']
 
 /**
  * "Use the computer": see and operate apps on this computer through Cua Driver (`src/shared/computerUse.ts`), one
@@ -282,10 +275,18 @@ export const BOT_THEMES_PERMISSION = 'themes'
 /** The theme tools every bot's main turn gets. */
 export const BOT_THEME_TOOLS: readonly string[] = ['theme_read', 'theme_set']
 
-/** The voice settings tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
-export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set']
+/** The voice chat tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
+export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set', 'voice_chat_end']
 
-const THEME_TOOL_SET: ReadonlySet<string> = new Set([...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS])
+/**
+ * Mousse's settings: reading them, and changing one its owner asks for (`mousseSettings.ts` says which). Every bot's main
+ * turn has both with the theme tools (their group), with no ask unless the turn has read something from outside.
+ */
+export const BOT_SETTINGS_READ_TOOL = 'settings_read'
+export const BOT_SETTINGS_SET_TOOL = 'settings_set'
+export const BOT_SETTINGS_TOOLS: readonly string[] = [BOT_SETTINGS_READ_TOOL, BOT_SETTINGS_SET_TOOL]
+
+const THEME_TOOL_SET: ReadonlySet<string> = new Set([...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS, ...BOT_SETTINGS_TOOLS])
 
 /**
  * Scheduled work in the owner's threads: the scheduled-job tools a thread's agent has (`schedule_*`), jobs that run a
@@ -359,11 +360,12 @@ export const BOT_DROPPED_PERMISSIONS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Names bots are no longer granted: `telling_set` (the Tells you setting, gone) and the permissions every bot now has
- * (`BOT_DROPPED_PERMISSIONS`). A grant an older build approved may still list one: it reads as well formed and gives
- * nothing beyond what every bot has, and its digest stays the same, so no bot is asked to approve again.
+ * Names bots are no longer granted: `telling_set` (the Tells you setting) and `set_depth` (how long it thinks), both
+ * gone, and the permissions every bot now has (`BOT_DROPPED_PERMISSIONS`). A grant an older build approved may still
+ * list one: it reads as well formed and gives nothing beyond what every bot has, and its digest stays the same, so no
+ * bot is asked to approve again.
  */
-export const BOT_RETIRED_APP_TOOLS: ReadonlySet<string> = new Set(['telling_set', ...BOT_DROPPED_PERMISSIONS])
+export const BOT_RETIRED_APP_TOOLS: ReadonlySet<string> = new Set(['telling_set', 'set_depth', ...BOT_DROPPED_PERMISSIONS])
 
 /**
  * What every bot has by default and its owner can switch off for it in About, as the ids of those switches: all of the
@@ -387,7 +389,7 @@ export function isBotDefaultSwitch(id: string): boolean {
 /**
  * Every Mousse app tool a bot's turn can ever be offered (what `compileBotThread` may add to a turn): the grantable
  * tools, each group permission's tools in place of the permission, the skill tools, consult, the front desk's work and reminder
- * tools, and `make_image` with an Images row. A bot's thread lists only these, so its runtime never shows the model a tool no bot can hold.
+ * tools, and `make_image`. A bot's thread lists only these, so its runtime never shows the model a tool no bot can hold.
  */
 const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   'schedule_done',
@@ -397,6 +399,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_COMPUTER_REQUEST_TOOL,
   ...BOT_THEME_TOOLS,
   ...BOT_VOICE_TOOLS,
+  ...BOT_SETTINGS_TOOLS,
   ...BOT_THREAD_TOOLS,
   ...BOT_PROFILER_TOOLS,
   ...BOT_SCHEDULE_READ_TOOLS,
@@ -409,6 +412,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   'work_wait',
   ...BOT_SUBAGENT_TOOLS,
   ...BOT_MEMORY_TOOLS,
+  ...GROUP_MEMORY_TOOLS,
   ...BOT_ITEM_TOOLS,
   BOT_MCP_LIST_TOOL,
   BOT_PROFILE_TOOL,
@@ -436,8 +440,54 @@ export function botMayBeOffered(name: string): boolean {
   return BOT_OFFERABLE_APP_TOOLS.has(name)
 }
 
+/**
+ * The app tools whose answer is the bot's own: what it keeps, sets, hands out, sends or shows, and Mousse's settings and
+ * lists. A memory search or read is one too, but for the rows of a tool's answer it finds (`BotAuthority.readsOutside`).
+ * A consult is not: its thread may say again what it read long ago.
+ */
+const BOT_INSIDE_TOOLS: ReadonlySet<string> = new Set([
+  ...BOT_OWN_APP_TOOLS.filter((tool) => tool !== 'bot_schedule_list'),
+  'schedule_done', 'work_start', 'model_list', 'work_stop', 'work_note', 'work_wait', 'remind', 'reminder_list', 'reminder_cancel', 'wake',
+  BOT_OWNER_NAME_TOOL,
+  ...BOT_SUBAGENT_TOOLS,
+  BOT_MCP_LIST_TOOL,
+  BOT_PROFILE_TOOL,
+  BOT_IMAGE_TOOL,
+  BOT_APPLET_TOOL,
+  BOT_READ_APPLET_TOOL,
+  BOT_PREVIEW_APPLET_TOOL,
+  BOT_ATTACH_TOOL,
+  'files_write',
+  BOT_QUESTION_TOOL,
+  BOT_QUESTION_ANSWER_TOOL,
+  BOT_QUESTION_WITHDRAW_TOOL,
+  BOT_CARD_TOOL,
+  BOT_REPORT_BUG_TOOL,
+  ...BOT_MESSAGE_TOOLS,
+  BOT_OFFER_TOOL,
+  'automation_draft_save', 'automation_ask', 'automation_update', 'automation_pause', BOT_AUTOMATION_ENABLE_TOOL,
+  'thread_create', 'thread_send',
+  ...BOT_PROFILER_TOOLS,
+  ...BOT_THEME_TOOLS,
+  ...BOT_VOICE_TOOLS,
+  ...BOT_SETTINGS_TOOLS,
+  ...BOT_SCHEDULE_ACT_TOOLS,
+  'secret_request',
+  ...BOT_QUICK_ACTION_TOOLS,
+  'skill_list', 'skill_load',
+  BOT_CATALOGUE_TOOL, BOT_USE_TOOL
+])
+
+/**
+ * Whether the answer of Mousse app tool `name` brings text from outside into the turn that calls it: a page, a file, a
+ * thread, a command's output, a run's report, and any tool not known to be the bot's own.
+ */
+export function bringsOutside(name: string): boolean {
+  return !BOT_INSIDE_TOOLS.has(name)
+}
+
 const OWN_APP_TOOLS: ReadonlySet<string> = new Set(BOT_OWN_APP_TOOLS)
-const BROWSER_TOOLS: ReadonlySet<string> = new Set(BROWSER_AUTOMATION_TOOLS)
+const BROWSER_TOOLS: ReadonlySet<string> = new Set(BOT_BROWSER_TOOLS)
 
 /** Each tool of a group other than the browser, threads, the profiler and themes, by its group's name. */
 const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
@@ -449,18 +499,18 @@ const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
 
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions) and `automation_enable`. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions), a Group's memory and `automation_enable`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || (GROUP_MEMORY_TOOLS as readonly string[]).includes(name) || name === BOT_AUTOMATION_ENABLE_TOOL
 }
 
 /**
  * The permission or group an app tool falls under: every browser tool is "use the browser" (`browser`), so
  * an ask for `browser_act` is the same one ask; every thread tool is "use your threads" (`threads`); the computer tools
  * are `computer`. The groups every bot has without asking keep their names (`BOT_DROPPED_PERMISSIONS`): every profiler
- * tool a bot can hold is `profiler`, both theme tools `themes`, the scheduled-job tools `schedules`, the secret tools
+ * tool a bot can hold is `profiler`, the theme, voice and settings tools `themes`, the scheduled-job tools `schedules`, the secret tools
  * `secrets` and `create_quick_action` is `quick_actions`. Any other tool is its own (the heap summary too, which no bot
  * holds).
  */

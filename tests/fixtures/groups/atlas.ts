@@ -244,15 +244,5 @@ export function atlas() {
   })
 }
 
-export const creationChoices = {
-  devices: [{ id: 'studio', name: 'Studio PC', isLocal: true, online: true }],
-  agents: ['Pip', 'Scout', 'Olive'].map((name) => ({
-    id: name,
-    name,
-    slug: name.toLowerCase(),
-    purpose: '',
-    definitionRevision: '1',
-    deviceId: 'studio',
-    available: true
-  }))
-}
+/** Saved agents, as `agentDefinitions.list` answers them: each draft was renamed after it was published. */
+export const savedAgents = ['Pip', 'Scout', 'Olive'].map((name) => ({ id: name, name: `${name} draft`, publishedName: name, enabled: true, publishedRevision: '1' }))

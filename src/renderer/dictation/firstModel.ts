@@ -1,4 +1,5 @@
-import { RECOMMENDED_STT_MODEL_ID, findLocalSttModel, sttModelsFromProviders, type DictationSelection } from '../../shared/dictation'
+import { RECOMMENDED_STT_MODEL_ID, findLocalSttModel, type DictationSelection } from '../../shared/dictation'
+import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { localSelection, providerSelection } from './selection'
 
 /**
@@ -8,7 +9,7 @@ import { localSelection, providerSelection } from './selection'
  * The model dialog opens then.
  */
 export async function firstDictationModel(onDownloading: (label: string) => void): Promise<DictationSelection | null> {
-  const listed = await window.mousse.settings.getOptions().then((options) => sttModelsFromProviders(options.llmProviders), () => [])
+  const listed = await onlineVoiceModels('listen').catch(() => [])
   if (listed[0]) return providerSelection(listed[0])
   const local = findLocalSttModel(RECOMMENDED_STT_MODEL_ID)
   if (!local) return null

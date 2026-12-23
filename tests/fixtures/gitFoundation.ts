@@ -20,7 +20,7 @@ const copyBaseRepo = committedGitTemplate((repo) => {
 })
 
 export function gitFoundationFixture() {
-  const root = mkdtempSync(join(tmpdir(), 'mousse-foundation-test-'))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-foundation-test-')))
   const repo = join(root, 'primary')
   const home = join(root, 'home')
   const thread = join(root, 'thread')
@@ -48,7 +48,7 @@ export function gitFoundationFixture() {
     },
     /**
      * `dispose` for `afterEach`, which waits on it; give the hook `SETTLE_MS`. After a timeout Vitest stops waiting for
-     * the test, not its work, which goes on holding the repository's lease file and running Git in the folder. `rmSync`'s
+     * the test, not its work, which goes on holding the repository's lock and running Git in the folder. `rmSync`'s
      * retries sleep on the event loop that work needs to finish, so they failed with EPERM, and the work ran on into the
      * next test. Here the waits let it run: the folder goes once the work has let go of it, and this test's home stays
      * set until then. A test that passed has nothing left running, and its folder goes at once.

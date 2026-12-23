@@ -8,7 +8,6 @@ import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
-import { readDurableQueue } from '../src/mms/queue/durableQueue'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import type { HarnessDriver } from '../src/mms/harness/driver'
 import { adapterDriver } from '../src/mms/run/testkit/harness'
@@ -17,6 +16,7 @@ import { jobPermissionRequest } from '../src/mms/scheduled/jobPermission'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import type { ScheduledJob, ScheduledJobRunRecord } from '../src/shared/types'
 import { gitFoundationFixture } from './fixtures/gitFoundation'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../src/mms/harness/drivers/claudeCode/adapter'
@@ -298,7 +298,7 @@ describe('scheduled jobs run as turns', () => {
 
       await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-      const queue = readDurableQueue(w.store, thread.id)
+      const queue = w.engine.queue.list(thread.id)
       expect(queue).toHaveLength(1)
       expect(queue[0]).toMatchObject({
         source: 'schedule',
@@ -310,7 +310,7 @@ describe('scheduled jobs run as turns', () => {
       expect(held).toMatchObject({ state: 'scheduled', nextRunAt: PAST })
 
       for (let index = 0; index < 3; index += 1) await w.tick()
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(1)
+      expect(w.engine.queue.list(thread.id)).toHaveLength(1)
       expect(w.engine.listRuns(thread.id)).toHaveLength(2)
 
       release.resolve()
@@ -326,10 +326,41 @@ describe('scheduled jobs run as turns', () => {
       expect(users.map((message) => message.scheduled?.jobName)).toEqual([undefined, 'Report'])
       // The repeat is spent and the next run is a full interval away.
       expect(new Date(w.jobs.getJob(job.id)!.nextRunAt!).getTime()).toBeGreaterThan(Date.now())
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(0)
+      expect(w.engine.queue.list(thread.id)).toHaveLength(0)
     })
 
-    it('keeps an occurrence queued when a peer wins the thread\'s execution lease, and completes it once when it is finally run', async () => {
+    it.each([['a missing project folder', false], ['a worktree that cannot be made', true]])('a run that waited and then cannot start because of %s ends as failed and is not run later (#2849)', async (_name, worktree) => {
+      const release = gate()
+      const pi = piAdapter(async (input) => {
+        if (input.prompt.includes('hold')) await release.promise
+        return 'pi'
+      })
+      const w = boot([pi])
+      const { thread, job } = await busyThread(w, pi)
+      await w.tick()
+      await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
+      const away = `${fx.repo}-away`
+      const resolve = vi.spyOn(WorkspaceResolver.prototype, 'resolve')
+      if (worktree) resolve.mockRejectedValue(new Error('the worktree could not be made'))
+      else renameSync(fx.repo, away)
+      release.resolve()
+      try {
+        const record = await finished(w, job.id)
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining(worktree ? 'the worktree could not be made' : "This project's folder can't be found") })
+        expect(w.engine.getRun(record.runId!)?.status).toBe('failed')
+        expect(w.engine.queue.list(thread.id)).toHaveLength(0)
+        // The job's next run is its retry.
+        expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: false })
+      } finally {
+        resolve.mockRestore()
+        if (!worktree) renameSync(away, fx.repo)
+      }
+      ;(w.orch as any).scheduleQueueDrain((w.orch as any).getOrCreateSession(thread.id))
+      await new Promise((done) => { setTimeout(done, 200) })
+      expect(pi.turns).toHaveLength(1)
+    })
+
+    it('keeps an occurrence queued when other work holds the thread, and completes it once when it is finally run', async () => {
       const pi = piAdapter((input) => `pi: ${input.prompt}`)
       const claude = claudeAdapter((input) => `claude: ${input.prompt}`)
       const w = boot([pi, claude])
@@ -338,14 +369,12 @@ describe('scheduled jobs run as turns', () => {
       w.orch.setThreadModelOverride(thread.id, PI)
       const job = addJob(w, { threadId: thread.id, projectId: project.id, selection: CLAUDE_SELECTION, schedule: { kind: 'interval', minutes: 10 } })
       makeDue(w, job)
-      // The peer takes the lease after this daemon decided the thread was idle.
-      const peer = tryAcquireExecutionLease(w.store.getThreadDir(thread.id), { source: 'peer-daemon' })
+      const peer = tryAcquireExecutionLease(w.store.getThreadDir(thread.id), { source: 'undo' })
       expect(peer).not.toBeNull()
-      const idle = vi.spyOn(w.orch, 'isThreadLeaseHeldExternally').mockReturnValue(false)
 
       await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the occurrence to wait in the queue')
-      const [item] = readDurableQueue(w.store, thread.id)
+      const [item] = w.engine.queue.list(thread.id)
       const runId = w.jobs.getJob(job.id)!.pendingOccurrence!.runId
 
       expect(item).toMatchObject({ source: 'schedule', runId, origin: { kind: 'schedule', jobId: job.id, occurrenceKey: PAST, jobName: 'Report', selection: CLAUDE_SELECTION } })
@@ -354,13 +383,12 @@ describe('scheduled jobs run as turns', () => {
       for (let index = 0; index < 2; index += 1) await w.tick()
       w.jobs.triggerJob(job.id)
       await w.tick()
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(1)
+      expect(w.engine.queue.list(thread.id)).toHaveLength(1)
       expect(w.engine.listRuns(thread.id)).toHaveLength(1)
       expect(claude.turns).toHaveLength(0)
 
-      // The peer's execution ends; the item is drained and its run is the occurrence's single run.
+      // The other work ends; the item is drained and its run is the occurrence's single run.
       releaseExecutionLeaseHandle(peer!)
-      idle.mockRestore()
       ;(w.orch as any).scheduleQueueDrain(w.orch.getOrCreateSession(thread.id))
       const record = await finished(w, job.id)
 
@@ -420,7 +448,7 @@ describe('scheduled jobs run as turns', () => {
       expect(thrown.error).toBe('dispatch failed')
 
       expect(pi.turns).toHaveLength(turnsBefore)
-      expect(readDurableQueue(w.store, busy.id)).toHaveLength(0)
+      expect(w.engine.queue.list(busy.id)).toHaveLength(0)
       expect(w.engine.listRuns(idle.id)).toHaveLength(0)
     })
   })
@@ -677,7 +705,7 @@ describe('scheduled jobs run as turns', () => {
       const [run] = w.engine.listRuns(thread.id)
       expect(run.status).toBe('cancelled')
       expect(pi.turns).toHaveLength(0)
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(0)
+      expect(w.engine.queue.list(thread.id)).toHaveLength(0)
     })
   })
 
@@ -762,7 +790,7 @@ describe('scheduled jobs run as turns', () => {
       makeDue(w, job)
       await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-      expect(readDurableQueue(w.store, thread.id)[0]).toMatchObject({ permissionMode: admittedWith })
+      expect(w.engine.queue.list(thread.id)[0]).toMatchObject({ permissionMode: admittedWith })
 
       // The job is edited while its occurrence waits. The run has not started, so it takes the narrower of the two.
       w.jobs.updateJob(job.id, { permissionMode: editedTo })
@@ -793,7 +821,7 @@ describe('scheduled jobs run as turns', () => {
         permissionMode: 'ask',
         origin: { kind: 'schedule', jobId: job.id, occurrenceKey, jobName: job.name }
       })
-      expect(readDurableQueue(first.store, thread.id)[0]).toMatchObject({ permissionMode: 'ask', runId: sent.runId })
+      expect(first.engine.queue.list(thread.id)[0]).toMatchObject({ permissionMode: 'ask', runId: sent.runId })
       killOwner(first, job.id)
       await first.crash()
 

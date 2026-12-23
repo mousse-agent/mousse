@@ -44,11 +44,11 @@ const rereading = new Set<string>()
 /** Bumped by `resetRemotePictures`: a read begun before keeps nothing. */
 let generation = 0
 
-/** What a picture's file was when read: its size and, from a newer computer, its write time. */
-export interface PictureStamp { size: number; mtimeMs?: number }
+/** What a picture's file was when read. */
+export type PictureStamp = Pick<FileAsset, 'size' | 'mtimeMs'>
 /** What each shown picture's file was when read, for a picture whose file is checked again (`checkPicture`). */
 const stamps = new Map<string, PictureStamp>()
-const stampOf = (asset: FileAsset): PictureStamp => ({ size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}) })
+const stampOf = ({ size, mtimeMs }: FileAsset): PictureStamp => ({ size, mtimeMs })
 /**
  * Addresses an open preview shows (`holdPictureUrls`), with how many previews hold each: a preview keeps the set it
  * opened with, so an address a newer read replaces is freed only once no preview holds it (`replacedHeld`).
@@ -205,9 +205,10 @@ async function readAgain(key: string, reader: (() => Promise<FileAsset | null>) 
  * it still matches, else the file as it is now. As a read again (`readAgain`): the picture shown stays while asked,
  * one at a time per picture, and one not answered is read again when its computer is back.
  */
-export function checkPicture(key: string, check: (known?: PictureStamp) => Promise<FileAsset | null>): void {
-  if (isWebPictureKey(key) || states.get(key)?.step !== 'ready') return
-  void readAgain(key, () => check(stamps.get(key)))
+export function checkPicture(key: string, check: (known: PictureStamp) => Promise<FileAsset | null>): void {
+  const known = stamps.get(key)
+  if (!known || isWebPictureKey(key) || states.get(key)?.step !== 'ready') return
+  void readAgain(key, () => check(known))
 }
 
 /**
@@ -241,6 +242,27 @@ export function usePicture(key: string, reader: () => Promise<FileAsset>, near =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, near])
   return state
+}
+
+/**
+ * The addresses of several pictures by their keys, each read as `usePicture` reads one. One not shown (yet) is left out.
+ * The same map until one of them changes.
+ */
+export function usePictures(readers: ReadonlyMap<string, () => Promise<FileAsset>>, near = true): ReadonlyMap<string, string> {
+  const shown = () => new Map([...readers.keys()].flatMap((key) => { const url = pictureUrl(key); return url ? [[key, url] as const] : [] }))
+  const [urls, setUrls] = useState<ReadonlyMap<string, string>>(shown)
+  useEffect(() => {
+    const update = () => setUrls((was) => {
+      const now = shown()
+      return now.size === was.size && [...now].every(([key, url]) => was.get(key) === url) ? was : now
+    })
+    listeners.add(update)
+    update()
+    if (near) for (const [key, reader] of readers) loadPicture(key, reader)
+    return () => { listeners.delete(update) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readers, near])
+  return urls
 }
 
 /** The originals read for the preview (`originalUrl`), the newest few kept. */

@@ -8,6 +8,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openBotMessage, takeBotMessage } from '../../src/renderer/lib/botMessageLink'
+import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useChatsStore } from '../../src/renderer/stores/chatsStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -37,14 +38,27 @@ describe('a relayed owner answer in the thread', () => {
     useChatsStore.setState({ activeBotId: 'b9', openBot: vi.fn(async () => undefined) })
     await act(async () => { await openBotMessage('b1', 'bm_3') })
     expect(takeBotMessage('b1')).toBeUndefined()
+    const prevSidebarMode = useAppStore.getState().sidebarMode
     let accept!: () => void
-    useChatsStore.setState({ openBot: vi.fn((botId: string) => new Promise<void>((done) => { accept = () => { useChatsStore.setState({ activeBotId: botId }); done() } })) })
-    const first = openBotMessage('b1', 'bm_4')
-    const earlier = accept
-    const second = openBotMessage('b2', 'bm_5')
-    await act(async () => { earlier(); await first })
-    expect(takeBotMessage('b1')).toBeUndefined()
-    await act(async () => { accept(); await second })
-    expect(takeBotMessage('b2')).toBe('bm_5')
+    useChatsStore.setState({
+      openBot: vi.fn((botId: string) => new Promise<void>((done) => {
+        accept = () => {
+          useAppStore.setState({ sidebarMode: 'chats' })
+          useChatsStore.setState({ activeBotId: botId })
+          done()
+        }
+      }))
+    })
+    try {
+      const first = openBotMessage('b1', 'bm_4')
+      const earlier = accept
+      const second = openBotMessage('b2', 'bm_5')
+      await act(async () => { earlier(); await first })
+      expect(takeBotMessage('b1')).toBeUndefined()
+      await act(async () => { accept(); await second })
+      expect(takeBotMessage('b2')).toBe('bm_5')
+    } finally {
+      useAppStore.setState({ sidebarMode: prevSidebarMode })
+    }
   })
 })

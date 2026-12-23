@@ -9,14 +9,15 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { closeSync, existsSync, fsyncSync, linkSync, openSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { sqliteFilePath } from '../sqliteFilePath'
+import { existingSqliteFileUri, sqliteFilePath } from '../sqliteFilePath'
 import { compose, rowFields, type StoredThreadData } from './collections'
 import { formatCursor, parseCursor } from '../../../shared/pageCursor'
 import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
 import { latestModelHeadEntryId } from '../../orchestrator/sliceRecentExchanges'
 import type { ChatMessage } from '../../../shared/types'
-import { collectBlobs, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { skeletonOf } from './jsonSkeleton'
 
 export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
@@ -70,7 +71,6 @@ export interface MessagePage {
   later?: { after: string; count: number }
   missing?: true
 }
-export interface MessageChanges { info: DbInfo; reset: boolean; messages: Array<{ ord: number; payload: string }>; removed: string[] }
 
 
 const SCHEMA = `
@@ -98,7 +98,7 @@ CREATE TABLE removed(rid INTEGER NOT NULL, coll TEXT NOT NULL, changed_seq INTEG
 CREATE INDEX removed_changed ON removed(changed_seq);
 `
 
-/** Removal records kept for `changesSince`; older ones are dropped and a reader that far behind starts over. */
+/** Removal records kept for `changes`; older ones are dropped and a reader that far behind loads the thread again. */
 const REMOVED_KEEP = 20_000
 
 export class ThreadDbError extends Error {
@@ -107,6 +107,9 @@ export class ThreadDbError extends Error {
     this.name = 'ThreadDbError'
   }
 }
+
+/** How long a statement waits for a lock another connection holds. */
+const LOCK_WAIT_MS = 5_000
 
 interface Connection { db: DatabaseSync; ino: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
 
@@ -203,11 +206,34 @@ export function dataFromLoad(load: DbLoad): StoredThreadData {
   return compose(collections, state)
 }
 
+/** The most thread databases the write worker keeps open; past it, the least recently used closes. */
+export const WRITE_WORKER_MAX_OPEN = 32
+
+/**
+ * How long the write worker keeps an idle thread database open. Its WAL is checkpointed on the maintenance worker well
+ * before (`CHECKPOINT_AFTER_SAVE_MS`), so the checkpoint SQLite runs as the connection closes has (almost) nothing left.
+ */
+export const THREAD_DB_WRITE_IDLE_CLOSE_MS = 60_000
+
 export class ThreadDbEngine {
+  /** Open connections, least recently used first: each use moves its connection to the end. */
   private readonly connections = new Map<string, Connection>()
+  /**
+   * Databases written through this engine whose WAL was left behind when their connection closed (another connection
+   * was open, so SQLite did not checkpoint it): `closeAll(true)` and `quiesce` checkpoint them too.
+   */
+  private readonly unflushed = new Set<string>()
+  /** Databases written through this engine since their connection opened (`save`, `appendConsumed`). */
+  private readonly written = new Set<string>()
 
   /** `onOpenCount` hears the number of open connections each time it changes (the memory monitor's shared counter). */
-  constructor(private readonly options: { idleCloseMs: number; checkpointOnClose?: boolean; onOpenCount?: (count: number) => void }) {}
+  constructor(private readonly options: {
+    idleCloseMs: number
+    checkpointOnClose?: boolean
+    onOpenCount?: (count: number) => void
+    /** The most connections kept open; opening one more closes the least recently used (it checkpoints as it closes). */
+    maxOpen?: number
+  }) {}
 
   /** Open SQLite connections held by this engine (the memory monitor's count). */
   openCount(): number {
@@ -235,7 +261,7 @@ export class ThreadDbEngine {
     if (!connection) {
       const db = new DatabaseSync(sqliteFilePath(path))
       try {
-        db.exec('PRAGMA busy_timeout=5000')
+        db.exec(`PRAGMA busy_timeout=${LOCK_WAIT_MS}`)
         assertThreadDbFormat(db, path)
         db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
         ensureVisibleOrderIndex(db)
@@ -246,6 +272,14 @@ export class ThreadDbEngine {
       connection = { db, ino: stat.ino, statements: new Map() }
       this.connections.set(dir, connection)
       this.options.onOpenCount?.(this.connections.size)
+      const max = this.options.maxOpen
+      if (max !== undefined) for (const oldest of this.connections.keys()) {
+        if (this.connections.size <= max) break
+        if (oldest !== dir) this.close(oldest)
+      }
+    } else {
+      this.connections.delete(dir)
+      this.connections.set(dir, connection)
     }
     if (connection.timer) clearTimeout(connection.timer)
     if (this.options.idleCloseMs > 0) {
@@ -266,14 +300,18 @@ export class ThreadDbEngine {
     return existsSync(this.path(dir))
   }
 
-  /** Closes the connection; the last close checkpoints the WAL and SQLite removes it. */
-  close(dir: string): void {
+  /**
+   * Closes the connection; checkpoints the WAL when requested (default matches `checkpointOnClose`), waiting up to
+   * `readerWaitMs` for readers of older snapshots. Past that, what they still need stays in the WAL.
+   */
+  close(dir: string, checkpoint = this.options.checkpointOnClose !== false, readerWaitMs = LOCK_WAIT_MS): void {
     const connection = this.connections.get(dir)
     if (!connection) return
     this.connections.delete(dir)
     this.options.onOpenCount?.(this.connections.size)
     if (connection.timer) clearTimeout(connection.timer)
-    if (this.options.checkpointOnClose !== false) try {
+    if (checkpoint) try {
+      connection.db.exec(`PRAGMA busy_timeout=${readerWaitMs}`)
       connection.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
       const free = Number((connection.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
       if (free > 256) connection.db.exec('PRAGMA incremental_vacuum')
@@ -281,10 +319,71 @@ export class ThreadDbEngine {
       // A checkpoint that cannot run now runs at the next open.
     }
     connection.db.close()
+    if (!this.written.delete(dir) && !this.unflushed.has(dir)) return
+    let walBytes = 0
+    try { walBytes = statSync(`${this.path(dir)}-wal`).size } catch { /* gone: SQLite checkpointed it at the last close */ }
+    if (walBytes > 0) this.unflushed.add(dir)
+    else this.unflushed.delete(dir)
   }
 
-  closeAll(): void {
-    for (const dir of [...this.connections.keys()]) this.close(dir)
+  /**
+   * Copies what no reader still needs from the WAL into the database (`PASSIVE`: it waits for nobody and blocks no
+   * writer), then gives free pages back. For the maintenance worker, on a connection of its own that does nothing else:
+   * no schema change, no format or journal setup, and no new file.
+   *
+   * It runs only on the database file it was asked for (`ino`): a folder moved or replaced since has another file
+   * there, or none. The file is checked once it is open and before the first statement, so SQLite has not looked at a
+   * WAL yet and closing a wrong one leaves it as it was.
+   */
+  checkpoint(dir: string, ino: number, abandoned?: () => boolean): { busy: number; log: number; checkpointed: number; vacuumed: boolean } | { skipped: true } {
+    const path = this.path(dir)
+    let db: DatabaseSync
+    try {
+      db = new DatabaseSync(existingSqliteFileUri(path))
+    } catch (error) {
+      if (!existsSync(path)) return { skipped: true }
+      throw error
+    }
+    this.options.onOpenCount?.(this.connections.size + 1)
+    try {
+      if (abandoned?.() || statSync(path, { throwIfNoEntry: false })?.ino !== ino) return { skipped: true }
+      db.exec(`PRAGMA busy_timeout=${LOCK_WAIT_MS}; PRAGMA synchronous=FULL;`)
+      const { busy, log, checkpointed } = db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() as { busy: number; log: number; checkpointed: number }
+      let vacuumed = false
+      if (busy === 0 && log === checkpointed) {
+        const free = Number((db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
+        if (free > 256) {
+          db.exec('PRAGMA incremental_vacuum')
+          vacuumed = true
+        }
+      }
+      return { busy, log, checkpointed, vacuumed }
+    } finally {
+      db.close()
+      this.options.onOpenCount?.(this.connections.size)
+    }
+  }
+
+  /**
+   * Closes every connection. With `checkpoint`, also empties the WALs left behind earlier, without waiting for readers:
+   * with many databases those waits add up, and a WAL a reader still needs is complete on disk and stays with its database.
+   */
+  closeAll(checkpoint = this.options.checkpointOnClose !== false): void {
+    const leftBehind = checkpoint ? [...this.unflushed].filter((dir) => !this.connections.has(dir)) : []
+    for (const dir of [...this.connections.keys()]) this.close(dir, checkpoint, 0)
+    for (const dir of leftBehind) this.flushClosed(dir, 0)
+  }
+
+  /** Checkpoints a database closed with its WAL left behind, opening it again for that. */
+  private flushClosed(dir: string, readerWaitMs?: number): void {
+    if (!this.unflushed.has(dir)) return
+    try {
+      this.open(dir)
+    } catch {
+      this.unflushed.delete(dir)
+      return
+    }
+    this.close(dir, true, readerWaitMs)
   }
 
   /** Closes the search index too (at shutdown; the read worker keeps it open between requests). */
@@ -378,6 +477,7 @@ export class ThreadDbEngine {
 
   save(dir: string, request: SaveRequest): SaveResult {
     const connection = this.open(dir)
+    this.written.add(dir)
     const { db } = connection
     // Blobs first: a row is never committed before what it refers to is on disk.
     for (const blob of request.blobs ?? []) writeBlob(dir, blob)
@@ -437,7 +537,14 @@ export class ThreadDbEngine {
         setInfo.run('horizon', String(horizon))
       }
       db.exec('COMMIT')
-      if (request.collectBlobs) this.collectBlobs(dir)
+      if (request.collectBlobs) {
+        try {
+          this.collectBlobs(dir)
+        } catch (error) {
+          // The rows are on disk: a failed clean-up must not tell the caller its save failed. It is tried again when next due.
+          console.warn('unused blobs of a thread could not be removed', { dir, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
       return { ok: true, info: { ...info, seq, epoch, horizon }, rids }
     } catch (error) {
       if (db.isTransaction) db.exec('ROLLBACK')
@@ -509,30 +616,38 @@ export class ThreadDbEngine {
   }
 
   /**
-   * The visible transcript messages that changed since `since`, the ids that have no visible message any more
-   * (removed or hidden since), and the new sequence. A reader applies `removed` first, then `messages`.
+   * Appends a consumed queued message's transcript rows (`m`), once. When a transcript row with `msgId` is already
+   * there (the save that wrote it committed before a crash), nothing is written: `items_msg` lets an id repeat, so the
+   * check is made here, in the same transaction as the insert.
    */
-  messageChanges(dir: string, since: number, epoch?: number): MessageChanges {
-    const changes = this.changes(dir, since, epoch)
-    if (changes.reset) return { info: changes.info, reset: true, messages: [], removed: [] }
+  appendConsumed(dir: string, request: { msgId: string; transcript: unknown[] }): { written: boolean; info: DbInfo } {
     const connection = this.open(dir)
-    const transcript = changes.rows.filter((row) => row.coll === 'm')
-    const messages: Array<{ ord: number; payload: string }> = []
-    const gone = new Set<string>()
-    for (const row of transcript) {
-      const value = JSON.parse(row.payload) as { id?: unknown; hidden?: unknown }
-      if (value.hidden === true) {
-        if (typeof value.id === 'string') gone.add(value.id)
-      } else {
-        messages.push({ ord: row.ord, payload: row.payload })
+    this.written.add(dir)
+    const { db } = connection
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const info = readInfo(db)
+      if (this.statement(connection, "SELECT 1 AS found FROM items WHERE coll = 'm' AND msg_id = ? LIMIT 1").get(request.msgId)) {
+        db.exec('ROLLBACK')
+        return { written: false, info }
       }
+      const seq = info.seq + 1
+      const insert = this.statement(connection, 'INSERT INTO items(coll, ord, msg_id, role, kind, ts, hidden, changed_seq, payload, blob_paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      let ord = Number((this.statement(connection, "SELECT max(ord) AS o FROM items WHERE coll = 'm'").get() as { o: number | null }).o ?? 0)
+      for (const value of request.transcript) {
+        ord += ORD_STEP
+        const fields = rowFields('m', value)
+        const encoded = encodeRow(skeletonOf(value) ?? null)
+        for (const blob of encoded.blobs) writeBlob(dir, blob)
+        insert.run('m', ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
+      }
+      this.statement(connection, 'INSERT INTO info(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('seq', String(seq))
+      db.exec('COMMIT')
+      return { written: true, info: { ...info, seq } }
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      throw error
     }
-    const removedIds = this.statement(connection, "SELECT DISTINCT msg_id FROM removed WHERE coll = 'm' AND changed_seq > ? AND msg_id IS NOT NULL").all(since) as Array<{ msg_id: string }>
-    for (const row of removedIds) gone.add(row.msg_id)
-    // Net of what is there now: an id removed and written again, or hidden in one row and shown in another, stays.
-    const visible = this.statement(connection, "SELECT 1 FROM items WHERE coll = 'm' AND hidden = 0 AND msg_id = ? LIMIT 1")
-    const removed = [...gone].filter((id) => !visible.get(id))
-    return { info: changes.info, reset: false, messages, removed }
   }
 
   /** One transcript message, whole (images included), by id; its last occurrence when an id repeats. */
@@ -544,21 +659,42 @@ export class ThreadDbEngine {
   }
 
   /**
-   * Transcript messages whose text contains `needle` with JavaScript's case-insensitive comparison
-   * (`toLowerCase().includes`), oldest first, as the JSON search read them. Every row is checked: SQLite's own case
-   * folding only knows ASCII, so it cannot narrow the scan without losing matches.
+   * Transcript messages whose text contains every whitespace-separated word of `needle` with JavaScript's
+   * case-insensitive comparison (`toLowerCase().includes`), oldest first. When `crossMessage` is true and no
+   * single message holds every word, falls back to the earliest message containing the first word once all words
+   * have appeared across the thread's transcript.
    */
-  searchTranscript(dir: string, needle: string, limit: number): Array<{ id: string; content: string }> {
+  searchTranscript(dir: string, needle: string, limit: number, crossMessage = false): Array<{ id: string; content: string }> {
     const connection = this.open(dir)
-    const lowered = needle.toLowerCase()
+    const words = [...new Set(needle.trim().toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 12)
+    if (!words.length) return []
     const out: Array<{ id: string; content: string }> = []
+    const seenWords = crossMessage && words.length > 1 ? new Set<string>() : null
+    let fallback: { id: string; content: string } | undefined
     for (const row of this.statement(connection, "SELECT payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord, rid").iterate() as Iterable<{ payload: string; blob_paths: string | null }>) {
       // Long text lives in blobs; it is put back (image data is not) before the text is compared.
       const payload = row.blob_paths ? hydratePayload(dir, row.payload, row.blob_paths, { images: false }).payload : row.payload
       const message = JSON.parse(payload) as { id?: unknown; content?: unknown }
       const content = typeof message.content === 'string' ? message.content : ''
-      if (typeof message.id === 'string' && content.toLowerCase().includes(lowered)) out.push({ id: message.id, content })
-      if (out.length >= limit) break
+      if (typeof message.id !== 'string' || !content) continue
+      const lower = content.toLowerCase()
+      let allMatch = true
+      for (const word of words) {
+        if (lower.includes(word)) {
+          if (seenWords) seenWords.add(word)
+        } else {
+          allMatch = false
+        }
+      }
+      if (allMatch) {
+        out.push({ id: message.id, content })
+        if (out.length >= limit) break
+      } else if (seenWords && !fallback && lower.includes(words[0]!)) {
+        fallback = { id: message.id, content }
+      }
+    }
+    if (!out.length && seenWords && seenWords.size === words.length && fallback) {
+      out.push(fallback)
     }
     return out
   }
@@ -613,30 +749,6 @@ export class ThreadDbEngine {
         const { $history: _history, $context: _context, ...rest } = header as Record<string, unknown>
         return rest
       })
-    })
-  }
-
-  /**
-   * All three lifecycle records (`agents`, `sessions`, and artifact-bearing `messages`) in a single database open,
-   * avoiding three open/close cycles per thread during inventory scans.
-   */
-  readLifecycleRecords(dir: string, needles: string[] = []): { agents?: unknown; sessions?: unknown; messages: unknown[] } {
-    return this.withRecordDb(dir, (db) => {
-      const stateRows = db.prepare("SELECT key, payload FROM state WHERE key IN ('agents', 'sessions')").all() as Array<{ key: string; payload: string }>
-      let agents: unknown
-      let sessions: unknown
-      for (const row of stateRows) {
-        const value = JSON.parse(row.payload) as unknown
-        if (row.key === 'agents') agents = value
-        else if (row.key === 'sessions') {
-          sessions = Array.isArray(value)
-            ? value.map((header) => { const { $history: _history, $context: _context, ...rest } = header as Record<string, unknown>; return rest })
-            : value
-        }
-      }
-      const where = needles.map(() => 'instr(payload, ?) > 0').join(' OR ') || '1'
-      const rows = db.prepare(`SELECT payload FROM items WHERE coll = 'm' AND (${where}) ORDER BY ord, rid`).all(...needles) as Array<{ payload: string }>
-      return { agents, sessions, messages: rows.map((row) => JSON.parse(row.payload)) }
     })
   }
 
@@ -715,6 +827,7 @@ export class ThreadDbEngine {
 
   /** Checkpoints and closes the thread's database before its folder is moved or purged. */
   quiesce(dir: string): void {
-    this.close(dir)
+    if (this.connections.has(dir)) this.close(dir, true)
+    else this.flushClosed(dir)
   }
 }

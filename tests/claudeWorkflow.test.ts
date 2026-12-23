@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { claudeWorkflowLaunch, claudeWorkflowMeta } from '../src/mms/harness/vendors/claude/claudeWorkflow'
 import { claudeActivityComplete, claudeActivityStart, claudeCallContext } from '../src/mms/harness/vendors/claude/claudeActivity'
-import { readWorkflowAgentLogFile, WORKFLOW_AGENT_LOG_BYTES, workflowAgentLog, workflowAgentTask } from '../src/mms/harness/vendors/claude/workflowAgentLog'
+import { readNativeAgentLogFile, readWorkflowAgentLogFile, WORKFLOW_AGENT_LOG_BYTES, workflowAgentLog, workflowAgentTask } from '../src/mms/harness/vendors/claude/workflowAgentLog'
 
 const SCRIPT = `export const meta = {
   name: 'test-purge-audit',
@@ -117,6 +117,20 @@ describe('a workflow agent\'s log', () => {
     expect(workflowAgentLog(interrupted.join('\n'), 'wfagent-a1').rows[1]?.activity?.status).toBe('interrupted')
   })
 
+  it('keeps what it wrote between its calls, each after the call it followed', () => {
+    const said = (seconds: number, text: string) => logLine({ type: 'assistant', timestamp: at(seconds), message: { role: 'assistant', content: [{ type: 'text', text }] } })
+    const log = workflowAgentLog([lines[0], said(0, 'Starting with the store.'), lines[2], lines[3], said(2, 'The store is fine; the feed next.'), lines[4]].join('\n'), 'wfagent-a1')
+    expect(log.notes?.map((note) => [note.after, note.text])).toEqual([
+      [null, 'Starting with the store.'],
+      ['wfagent-a1-toolu_r1', 'The store is fine; the feed next.']
+    ])
+    expect(log.notes?.some((note) => note.last)).toBe(false)
+    // What it writes after its last call, once that call is answered, is its report: marked so it shows once.
+    const ended = workflowAgentLog([lines[0], said(0, 'Starting with the store.'), lines[2], lines[3], said(3, 'Done: keep it.')].join('\n'), 'wfagent-a1')
+    expect(ended.notes?.map((note) => [note.text, note.last ?? false])).toEqual([['Starting with the store.', false], ['Done: keep it.', true]])
+    expect(ended.report).toBe('Done: keep it.')
+  })
+
   it('reports its structured output once it ends', () => {
     const ended = [
       ...lines.slice(0, 4),
@@ -168,5 +182,61 @@ describe('reading an agent\'s log file', () => {
     const linked = join(dir, '..', 'wf_linked')
     symlinkSync(other, linked)
     expect(await readWorkflowAgentLogFile(join(linked, 'agent-a1.jsonl'), 'wfagent-a1')).toBeNull()
+  })
+})
+
+describe('reading a background native agent\'s transcript through its task output file', () => {
+  let root: string | undefined
+  afterEach(() => {
+    if (root) rmSync(root, { recursive: true, force: true })
+    root = undefined
+  })
+  // As Claude Code 2.1.353 lays them out: `<tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output`, a link to
+  // `<config>/projects/<project>/<session>/subagents/agent-<id>.jsonl`.
+  const session = (id = 'a966c48dd26cf017c') => {
+    root = mkdtempSync(join(tmpdir(), 'mousse-native-log-'))
+    const subagents = join(root, 'config', 'projects', '-p', 's1', 'subagents')
+    const tasks = join(root, 'tmp', 'claude-1000', '-p', 's1', 'tasks')
+    mkdirSync(subagents, { recursive: true })
+    mkdirSync(tasks, { recursive: true })
+    const transcript = join(subagents, `agent-${id}.jsonl`)
+    writeFileSync(transcript, lines.join('\n'))
+    const output = join(tasks, `${id}.output`)
+    symlinkSync(transcript, output)
+    return { output, tasks, subagents }
+  }
+
+  it('reads its calls under the call that started it', async () => {
+    const { output } = session()
+    const log = await readNativeAgentLogFile(output, 'a966c48dd26cf017c', 'toolu_agent1')
+    expect(log?.rows.map((row) => [row.id, row.activity?.parentId])).toEqual([
+      ['toolu_agent1', undefined],
+      ['toolu_agent1-toolu_r1', 'toolu_agent1'],
+      ['toolu_agent1-toolu_g1', 'toolu_agent1']
+    ])
+    expect(log?.updatedAt).toEqual(expect.any(String))
+  })
+
+  it('reads nothing through a path or id that cannot name it', async () => {
+    const { output, tasks, subagents } = session()
+    const plain = join(tasks, 'a1.output')
+    writeFileSync(plain, lines.join('\n'))
+    const secrets = join(root!, 'secrets')
+    mkdirSync(secrets)
+    writeFileSync(join(secrets, 'agent-a2.jsonl'), lines.join('\n'))
+    symlinkSync(join(secrets, 'agent-a2.jsonl'), join(tasks, 'a2.output'))
+    symlinkSync(join(subagents, 'agent-a966c48dd26cf017c.jsonl'), join(tasks, 'a3.output'))
+    const refused: Array<[string, unknown, unknown]> = [
+      ['another agent\'s id', output, 'a1'],
+      ['an id that is a path', output, '../a966c48dd26cf017c'],
+      ['a plain file, not a link to a transcript', plain, 'a1'],
+      ['a link to a file outside a session\'s subagents', join(tasks, 'a2.output'), 'a2'],
+      ['a link to another agent\'s transcript', join(tasks, 'a3.output'), 'a3'],
+      ['a path through ..', `${tasks}/../tasks/a966c48dd26cf017c.output`, 'a966c48dd26cf017c'],
+      ['a file not in a tasks folder', join(subagents, 'agent-a966c48dd26cf017c.jsonl'), 'a966c48dd26cf017c'],
+      ['a link not written yet', join(tasks, 'a4.output'), 'a4'],
+      ['no path', undefined, 'a1']
+    ]
+    for (const [why, path, id] of refused) expect(await readNativeAgentLogFile(path, id, 'toolu_agent1'), why).toBeNull()
   })
 })

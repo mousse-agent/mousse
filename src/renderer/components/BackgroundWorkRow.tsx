@@ -24,8 +24,7 @@ import { lineageModelLabel, lineageStatusLabel, lineageSubagentName, nativeSubag
 import { subagentBadgeTone, subagentIconId, type SubagentBadgeTone } from './subagentStatus'
 import { SubagentAvatar, useThreadProviderId } from './SubagentAvatar'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
-import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
-import { openSubagentThread } from '../lib/sideThreadActions'
+import { openNativeSubagent, openSubagentThread } from '../lib/sideThreadActions'
 import { useSubagents } from '../hooks/useSubagents'
 import { useNewDay } from '../hooks/useNewDay'
 import { samePlainData, useAppStore } from '../stores/appStore'
@@ -160,7 +159,7 @@ export function backgroundLines(
         title: lineageSubagentName(subagent),
         kind: 'Subagent',
         tooltip: `Open ${lineageSubagentName(subagent)}`,
-        mark: { kind: 'avatar', providerId: subagentIconId(subagent.provider, inherited), tone: subagentBadgeTone(subagent) },
+        mark: { kind: 'avatar', providerId: subagentIconId(subagent, inherited), tone: subagentBadgeTone(subagent) },
         note: lineageStatusLabel(subagent, Date.now()),
         ...(detail ? { detail } : {}),
         ...(since !== undefined ? { since } : {}),
@@ -178,7 +177,7 @@ export function backgroundLines(
         title: lineageSubagentName(card),
         kind: 'Native subagent',
         tooltip: `Watch ${lineageSubagentName(card)}`,
-        mark: { kind: 'avatar', providerId: subagentIconId(card.provider, inherited), tone: subagentBadgeTone(card) },
+        mark: { kind: 'avatar', providerId: subagentIconId(card, inherited), tone: subagentBadgeTone(card) },
         ...(task?.ended ? { note: 'Finished, not read yet', finished: true as const } : { note: task?.stopping ? 'Stopping' : 'Working' }),
         ...(detail ? { detail } : {}),
         ...(card.createdAt !== null ? { since: card.createdAt } : {}),
@@ -568,7 +567,6 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
   })
   const native = useNativeSubagents(threadId)
   const inheritedProvider = useThreadProviderId(threadId)
-  const showNative = useNativeSubagentViewStore((state) => state.show)
   const notice = useIslandNotice(threadId)
   const workflows = useAgentWorkflows(threadId)
   const runningCards = native.filter(isCardRunning)
@@ -580,7 +578,7 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
         stopSubagent: (childThreadId) => void window.mousse.orchestrator.abort(childThreadId),
         stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
         openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
-        openNative: (toolCallId) => showNative({ threadId, toolCallId }),
+        openNative: (toolCallId) => void openNativeSubagent({ threadId, toolCallId }),
         openWorkflow: (runId) => revealAgentWorkflow(threadId, runId),
         ...(openJob ? { openJob } : {})
       }, { native, inheritedProvider, workflows }), asking, (id) => void openSubagentThread(id)), notice)

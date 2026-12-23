@@ -92,12 +92,13 @@ function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
       run: String(value.run ?? ''),
       title: String(value.title ?? ''),
       hops: Number.isSafeInteger(value.hops) ? value.hops! : 1,
-      // A mark that cannot be read narrows to the strictest mode.
+      // A mark that cannot be read narrows to the strictest mode, and its work counts as a webhook's.
       mode: isPermissionMode(value.mode) ? value.mode : 'ask',
+      webhookRooted: value.webhookRooted !== false,
       ...(value.inheritDefault === true ? { inheritDefault: true as const } : {})
     }
   } catch {
-    return { thread: '', run: '', title: '', hops: 1, mode: 'ask' }
+    return { thread: '', run: '', title: '', hops: 1, mode: 'ask', webhookRooted: true }
   }
 }
 
@@ -180,6 +181,20 @@ const COLUMNS: Record<keyof RemoteLaunchPatch, string> = {
 }
 
 export type NewRemoteLaunch = Omit<RemoteLaunchRecord, 'remoteThreadId' | 'remoteRunId' | 'remoteMode' | 'state' | 'firstMessageState' | 'lastError' | 'stop' | 'createdAt' | 'updatedAt'>
+
+/**
+ * The bot that launched a thread, from its launch record: the bot its first message was sent as (`senderBot`), else the
+ * bot whose turn ran the launch (`botOfRun` with `launcherRunId`), since a launch to a computer that takes no bot in the
+ * message, or one with no first message, keeps no `senderBot`. Undefined for no record, or an agent's launch.
+ */
+export function launchRecordBot(
+  record: Pick<RemoteLaunchRecord, 'senderBot' | 'launcherRunId'> | null | undefined,
+  botOfRun: (runId: string) => { botId: string; name: string } | undefined
+): { botId: string; name: string } | undefined {
+  if (!record) return undefined
+  if (record.senderBot) return { botId: record.senderBot.id, name: record.senderBot.name }
+  return botOfRun(record.launcherRunId)
+}
 
 /** The rows of `remote_launches`. Synchronous; every write joins the caller's transaction. */
 export class RemoteLaunchRecords {
@@ -274,6 +289,21 @@ export class RemoteLaunchRecords {
       .statement(`UPDATE remote_launches SET stop_state = ?, stop_result = ?, updated_at = ? WHERE creation_key = ? AND stop_key = ? AND stop_state = 'pending'`)
       .run(state, result, this.now(), creationKey, key)
     return this.get(creationKey)
+  }
+
+  /** Expires the pending Stop, with why, and returns it as it was, for `resumeStop`. Undefined when none is pending. */
+  setStopAside(creationKey: string, why: string): RemoteLaunchStop | undefined {
+    const stop = this.get(creationKey)?.stop
+    if (stop?.state !== 'pending') return undefined
+    this.settleStop(creationKey, stop.key, 'expired', why)
+    return stop
+  }
+
+  /** A Stop set aside is pending again, unless a newer one took its place. */
+  resumeStop(creationKey: string, stop: RemoteLaunchStop): void {
+    this.store.db
+      .statement(`UPDATE remote_launches SET stop_state = 'pending', stop_result = ?, updated_at = ? WHERE creation_key = ? AND stop_key = ? AND stop_state = 'expired'`)
+      .run(stop.result, this.now(), creationKey, stop.key)
   }
 
   /** Notes why a kept Stop is still pending (it stays pending). */

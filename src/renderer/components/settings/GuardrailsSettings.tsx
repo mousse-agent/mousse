@@ -5,9 +5,6 @@ import { Select } from '../ui/Select'
 import { AgentAutomationsSettings } from './AgentAutomationsSettings'
 import { SettingsGroup, SettingsRow } from './SettingsRow'
 
-/** The value each select shows for 0 (off, or no limit). */
-const OFF = '0'
-
 /** The choices each guardrail offers; a value saved outside them stays listed. 0 is the "off" choice where it has one. */
 export const GUARDRAIL_CHOICES: { readonly [K in keyof GuardrailSettings]: readonly number[] } = {
   chainNudgeAt: [0, 25, 50, 100, 200],

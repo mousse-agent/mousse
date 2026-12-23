@@ -50,8 +50,6 @@ export interface ProjectListFacts {
   matched: boolean
   /** What is held is its answer in this run, on a link that is up now. */
   live: boolean
-  /** Its lists stream is open and its answer is on the way: an earlier failure no longer says anything. */
-  reading: boolean
   /** Why its lists cannot be read now, while they cannot. */
   error?: string
 }
@@ -59,13 +57,13 @@ export interface ProjectListFacts {
 /**
  * The one rule from facts to state. A refusal or a version cut-off wins over everything; a list that is held and
  * matched is shown even while the computer cannot be read (it says `live: false`); a failure counts only while
- * nothing can be shown and no answer is on the way.
+ * nothing can be shown.
  */
 export function projectListOf(facts: ProjectListFacts): ProjectListState {
   if (facts.hidden || facts.error === 'computer_outdated') return { kind: 'failed', failure: 'update' }
   if (facts.refused) return { kind: 'failed', failure: 'denied', ...(facts.error ? { code: facts.error } : {}) }
   if (facts.listed && facts.matched) return { kind: 'ready', live: facts.live }
-  if (facts.error && !facts.reading) return { kind: 'failed', failure: 'error', code: facts.error }
+  if (facts.error) return { kind: 'failed', failure: 'error', code: facts.error }
   return { kind: 'loading' }
 }
 

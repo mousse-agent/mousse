@@ -1,12 +1,14 @@
 import { create } from 'zustand'
 import { COHERE_LANGUAGES, findLocalSttModel } from '../../shared/dictation'
 import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
-import { findLocalTtsModel, resolveProviderTtsVoice, type ReadAloudSelection } from '../../shared/readAloud'
+import type { ReadAloudSelection } from '../../shared/readAloud'
+import { voiceOf } from '../../shared/voiceModels'
 import { isSpeechSpeed } from '../../shared/settings'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
 import { setLocalDictationOptions, setLocalDictationVocabulary } from '../dictation/localEngine'
 import type { PostProcessOptions } from '../dictation/postProcess'
 import { profilePreferenceKey } from '../lib/profilePreferences'
+import { voiceAbility } from '../speechModels/voiceAbility'
 import { useAppStore } from '../stores/appStore'
 
 export { SPEECH_SPEEDS }
@@ -141,11 +143,8 @@ export function readAloudVoiceKey(selection: ReadAloudSelection): string {
 
 /** The voice read aloud uses with `selection`: the saved choice when the model still has it, else the default. */
 export function voiceFor(preferences: SpeechPreferences, selection: ReadAloudSelection): string | undefined {
-  const saved = preferences.voices[readAloudVoiceKey(selection)]
-  if (selection.source === 'provider') return resolveProviderTtsVoice(selection.providerId, selection.modelId, saved)
-  const model = findLocalTtsModel(selection.modelId)
-  if (!model) return undefined
-  return saved && model.voices.some((voice) => voice.id === saved) ? saved : model.defaultVoice
+  const { speak } = voiceAbility(selection)
+  return speak && voiceOf(speak, preferences.voices[readAloudVoiceKey(selection)])
 }
 
 function load(profileId: string): SpeechPreferences {
@@ -201,9 +200,10 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
       const preferences = load(profileId)
       set({ profileId, preferences })
       syncLocalEngine(preferences)
-      // The speed saved in the profile's settings wins over this window's copy.
+      const revision = speedRevision
+      // The speed saved in the profile's settings wins over this window's copy, unless a newer change already arrived.
       void window.mousse?.settings?.get?.()?.then((settings) => {
-        if (get().profileId !== profileId) return
+        if (get().profileId !== profileId || speedRevision !== revision) return
         if (isSpeechSpeed(settings?.speech?.speed)) return takeSettingsSpeed(settings)
         // A speed chosen before it was saved in settings is seeded there once, so the voice settings tools step from it.
         const current = get().preferences.speed
@@ -213,6 +213,8 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     },
     setSpeed: (speed) => {
       update({ speed })
+      // Bumped after update so any syncProfile settings.get() kicked off inside update cannot overwrite this speed.
+      speedRevision += 1
       // Saved in the profile's settings too: every window follows it, and the voice settings tools read it.
       if (isSpeechSpeed(speed)) void window.mousse?.settings?.set({ speech: { speed } })?.catch(() => {})
     },
@@ -235,6 +237,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     const { profileId } = useSpeechPreferences.getState()
     if (!profileId || event.key !== profilePreferenceKey(profileId, PREFERENCE_NAME)) return
+    speedRevision += 1
     const preferences = load(profileId)
     useSpeechPreferences.setState({ preferences })
     syncLocalEngine(preferences)
@@ -242,6 +245,7 @@ if (typeof window !== 'undefined') {
 }
 
 let followingSettings = false
+let speedRevision = 0
 
 /**
  * Takes the read aloud speed from the profile's settings (`speech.speed`) into this window's preferences, so a change
@@ -250,6 +254,7 @@ let followingSettings = false
 export function takeSettingsSpeed(settings: { speech?: { speed?: unknown } } | null | undefined): void {
   const speed = settings?.speech?.speed
   if (!isSpeechSpeed(speed)) return
+  speedRevision += 1
   const state = useSpeechPreferences.getState()
   if (state.preferences.speed === speed) return
   const preferences = { ...state.preferences, speed }

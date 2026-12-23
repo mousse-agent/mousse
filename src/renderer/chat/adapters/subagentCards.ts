@@ -1,5 +1,5 @@
 import type { UIMessage } from 'ai'
-import type { SubagentState, SubagentSummary, SubagentTaskSummary, SubagentWaitingOn } from '../../../shared/subagents'
+import type { SubagentForkOrigin, SubagentState, SubagentSummary, SubagentTaskSummary, SubagentWaitingOn } from '../../../shared/subagents'
 import { readSubagentNotice } from './subagentNotice'
 import { isRefusedSubagentResult, isSubagentStartTool, readSubagentResult, toolResultText, type SubagentStartTool } from '../../../shared/subagentTools'
 
@@ -113,6 +113,8 @@ export interface SubagentCardModel {
   summary?: string
   /** Set on a subagent the runtime started with its own tool (Claude Code's `Agent`): it has no thread to open. */
   native?: import('./nativeSubagents').NativeSubagentInfo
+  /** Set on a forked subagent (a review): its card opens on the review's reply instead of opening the thread. */
+  forkedFrom?: SubagentForkOrigin
 }
 
 type Part = { type?: unknown; toolCallId?: unknown; state?: unknown; input?: unknown; output?: unknown; subagentTool?: unknown }
@@ -227,7 +229,7 @@ function modelOf(call: SubagentCall, entry: TaskEntry, exact: boolean): Subagent
     provider: subagent.provider,
     model: subagent.model,
     ...(subagent.effort ? { effort: subagent.effort } : {}),
-    ...(subagent.computer ? { computer: subagent.computer.name } : {}),
+    ...(subagent.computer && !subagent.computer.local ? { computer: subagent.computer.name } : {}),
     continued: task.continued,
     latest,
     waitingOn: latest ? subagent.waitingOn : [],
@@ -235,8 +237,40 @@ function modelOf(call: SubagentCall, entry: TaskEntry, exact: boolean): Subagent
     exact,
     createdAt: timeOf(task.createdAt),
     completedAt: timeOf(task.completedAt),
-    ...(task.error ? { error: task.error } : {})
+    ...(task.error ? { error: task.error } : {}),
+    ...(subagent.forkedFrom ? { forkedFrom: subagent.forkedFrom } : {})
   }
+}
+
+/**
+ * The card of a review a person started (`forkedFrom.origin` `direct`): it has no call in the transcript, so its card is
+ * made from the subagent alone, for its latest task.
+ */
+export function forkedReviewCard(subagent: SubagentSummary): SubagentCardModel {
+  const index = Math.max(0, subagent.tasks.length - 1)
+  const task: SubagentTaskSummary = subagent.tasks[index] ?? {
+    delegationId: subagent.latestDelegationId,
+    childRunId: '',
+    outcome: 'running',
+    unread: false,
+    continued: false,
+    createdAt: subagent.createdAt,
+    completedAt: null
+  }
+  const call: SubagentCall = {
+    toolCallId: `direct-review:${subagent.childThreadId}`,
+    tool: 'delegate_task',
+    startedAt: timeOf(task.createdAt),
+    pending: false,
+    inLastTurn: false,
+    recorded: true,
+    failed: false,
+    input: { title: 'Review' },
+    output: undefined
+  }
+  // A subagent with no task listed yet reads as that one task, its latest: its state is the subagent's own.
+  const source = subagent.tasks.length ? subagent : { ...subagent, tasks: [task] }
+  return modelOf(call, { subagent: source, task, index, at: timeOf(task.createdAt) ?? 0 }, true)
 }
 
 /** The subagent's name as the call gives it: the title its result names, the title it asked for, or the subagent it addressed. */

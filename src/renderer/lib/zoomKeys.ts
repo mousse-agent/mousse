@@ -21,6 +21,3 @@ export function holdZoomKeys(holder: unknown, on: boolean): void {
   const after = holders.size > 0
   if (before !== after) tellApp(after)
 }
-
-/** Whether anything holds the zoom keys. */
-export const zoomKeysHeld = (): boolean => holders.size > 0

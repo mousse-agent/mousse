@@ -19,6 +19,19 @@ export function isSilent(samples: Float32Array): boolean {
   return true
 }
 
+/** Loudness of the loudest 20 ms window, as root mean square; for diagnostics. */
+export function peakRms(samples: Float32Array, sampleRate: number): number {
+  const window = Math.max(1, Math.round(0.02 * sampleRate))
+  let peak = 0
+  for (let start = 0; start < samples.length; start += window) {
+    const end = Math.min(samples.length, start + window)
+    let sum = 0
+    for (let index = start; index < end; index += 1) sum += samples[index] * samples[index]
+    peak = Math.max(peak, Math.sqrt(sum / (end - start)))
+  }
+  return peak
+}
+
 /** Averages all channels into one. A single channel is returned as is. */
 export function downmixToMono(channels: readonly Float32Array[]): Float32Array {
   if (channels.length === 0) return new Float32Array(0)

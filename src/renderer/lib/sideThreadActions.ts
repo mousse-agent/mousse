@@ -11,6 +11,7 @@ import { documentTabsForThread, useAppStore } from '../stores/appStore'
 import { useChatsStore } from '../stores/chatsStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import { useSideThreadStore } from '../stores/sideThreadStore'
+import { useNativeSubagentViewStore, type NativeSubagentView } from '../stores/nativeSubagentViewStore'
 
 /** Opens a bot-started thread beside the visible bot chat, when that layout is available. */
 export function showBotSideThread(botId: string, linkedThreadId: string, event?: ClickModifiers): boolean {
@@ -51,13 +52,15 @@ export function isSubagentOfActiveThread(threadId: string): boolean {
  * By default (when the setting is on, the window fits two panes, the thread workspace panel is available,
  * and no modifier/middle-click is used), it opens in the right-hand side panel beside the parent thread,
  * swapping any subagent already open there. Otherwise it falls back to opening the subagent in the main view.
+ * A subagent on another computer opens there, where its turns run and its questions are answered, not its stand-in.
  */
 export async function openSubagentThread(
-  childThreadId: string,
+  subagentThreadId: string,
   event?: ClickModifiers,
   fallback: (id: string) => void | Promise<void> = openThread
 ): Promise<void> {
   const app = useAppStore.getState()
+  const childThreadId = Object.values(app.subagentsByParent).flat().find((row) => row.childThreadId === subagentThreadId)?.computer?.ref ?? subagentThreadId
   const parentId = app.activeThreadId
   const panelAvailable = app.sidebarMode !== 'chats' || botThreadShownNow()
   if (parentId && parentId !== childThreadId && panelAvailable && shouldOpenSubagentInSidePanel(event)) {
@@ -65,16 +68,62 @@ export async function openSubagentThread(
     const current = useAppStore.getState()
     if (current.activeThreadId !== parentId || current.profileId !== app.profileId ||
         (current.sidebarMode === 'chats' && !botThreadShownNow())) return
-    useSideThreadStore.getState().openSubagent(parentId, childThreadId)
-    useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
+    showSubagentBeside(parentId, childThreadId)
     return
   }
   await fallback(childThreadId)
 }
 
+/** Shows a subagent's thread in the side panel beside its parent, whatever the panel setting and the window's width. */
+export function showSubagentBeside(parentThreadId: string, childThreadId: string): void {
+  useSideThreadStore.getState().openSubagent(parentThreadId, childThreadId)
+  closeNativeInPanel(parentThreadId)
+  useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
+}
+
+/** Closes the native subagent open beside `parentThreadId`, if one is: one subagent shows beside a thread at a time. */
+function closeNativeInPanel(parentThreadId: string): void {
+  const native = useNativeSubagentViewStore.getState()
+  if (native.open?.panel && native.open.threadId === parentThreadId) native.close()
+}
+
+/**
+ * Opens a native subagent (a runtime's own, with no thread) of the selected thread. Like a Mousse subagent it opens in
+ * the side panel beside the chat, taking the place of any subagent open there, when the panel can show
+ * (`shouldOpenSubagentInSidePanel`); otherwise, or on a modifier click, its page covers the chat.
+ */
+export async function openNativeSubagent(view: Omit<NativeSubagentView, 'panel'>, event?: ClickModifiers): Promise<void> {
+  const app = useAppStore.getState()
+  const panelAvailable = app.sidebarMode !== 'chats' || botThreadShownNow()
+  if (app.activeThreadId === view.threadId && panelAvailable && shouldOpenSubagentInSidePanel(event)) {
+    if (app.mainView !== 'subagent' && !await confirmNavigation()) return
+    if (useAppStore.getState().activeThreadId !== view.threadId) return
+    showNativeSubagentBeside(view)
+    return
+  }
+  useNativeSubagentViewStore.getState().show(view)
+}
+
+/** `showSubagentBeside` for a native subagent. */
+export function showNativeSubagentBeside(view: Omit<NativeSubagentView, 'panel'>): void {
+  useSideThreadStore.getState().closeSubagent(view.threadId)
+  useNativeSubagentViewStore.getState().show({ ...view, panel: true })
+  useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
+}
+
+/** Moves the native subagent open beside its thread to a page over that chat ("Open in main view"). */
+export function popOutNativeSubagent(parentThreadId: string): void {
+  const open = useNativeSubagentViewStore.getState().open
+  if (!open?.panel || open.threadId !== parentThreadId) return
+  const { panel: _panel, ...view } = open
+  closeSubagentSideTab(parentThreadId)
+  useNativeSubagentViewStore.getState().show(view)
+}
+
 /** Closes the subagent side tab for `parentThreadId` and closes the panel if no other tabs remain. */
 export function closeSubagentSideTab(parentThreadId: string): void {
   useSideThreadStore.getState().closeSubagent(parentThreadId)
+  closeNativeInPanel(parentThreadId)
   const app = useAppStore.getState()
   if (app.activeThreadId !== parentThreadId) return
   const projectId = app.threads.find((entry) => entry.id === parentThreadId)?.projectId
@@ -84,12 +133,12 @@ export function closeSubagentSideTab(parentThreadId: string): void {
     files,
     opened: app.openedSurfaceKinds,
     terminals: app.projectTerminalTabs.filter((tab) => tab.ownerThreadId === parentThreadId || tab.ownerThreadId === null),
-    browsers: app.browserTabs.filter((tab) => tab.ownerThreadId === parentThreadId || tab.ownerThreadId === null),
-    documents: documentTabsForThread(app.documentTabs, parentThreadId)
+    documents: documentTabsForThread(app.documentTabs, parentThreadId),
+    remoteBrowser: Boolean(app.threads.find((entry) => entry.id === parentThreadId)?.node)
   })
   if (remaining.length === 0 || botThreadShownNow()) {
     app.setMainAreaOpen(false)
-    if (app.mainView === 'subagent') useAppStore.setState({ mainView: 'browser' })
+    if (app.mainView === 'subagent') useAppStore.setState({ mainView: 'terminal' })
   } else if (app.mainView === 'subagent') {
     useAppStore.setState({ mainView: remaining[0]!.view })
   }

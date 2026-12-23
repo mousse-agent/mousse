@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -271,6 +270,23 @@ export async function folderConnected(folder: string): Promise<boolean> {
   return connected
 }
 
+/**
+ * {@link folderConnected} without writing or registering anything: the folder answers, is there, and holds the marker
+ * with an id it was chosen with, or has no marker but repository folders of Mousse's that carry one. A short folder is
+ * never made, so an unplugged drive's empty mount point reads as not connected. For checks that must only read.
+ */
+export async function folderConnectedReadOnly(folder: string): Promise<boolean> {
+  const ids = idsOf(folder)
+  try {
+    await waitForFolderAccess([folder], { whenNotAnswering: 'fail' })
+    if (!(await stat(folder)).isDirectory()) return false
+    const id = await markerIdOf(folder)
+    if (id !== undefined) return ids.has(id)
+    if (await lstat(join(folder, WORKTREE_FOLDER_MARKER)).catch(() => undefined)) return false
+    return [...await repositoryMarkerIds(folder)].some((candidate) => ids.has(candidate))
+  } catch { return false }
+}
+
 /** {@link folderConnected} for every known folder, so what is Mousse's in them is registered. */
 export async function refreshWorktreeFolders(): Promise<void> {
   await Promise.all(knownWorktreeFolders().map((folder) => folderConnected(folder)))
@@ -480,12 +496,6 @@ export function isThreadWorktreePlace(path: string, input: { home: string; repos
   return Boolean(placed && placed.repositoryId === input.repositoryId && placed.rest.length === 1 && isThreadFolderName(placed.rest[0]!, input.threadId))
 }
 
-/** The folders an agent worktree of the repository may be in: Mousse's own `agents` folder, and that of its verified folder in each connected chosen folder. */
-export async function agentWorktreeBases(home: string, repositoryId: string): Promise<string[]> {
-  await refreshWorktreeFolders()
-  return [defaultAgentWorktreeBase(home, repositoryId), ...[...repositoryFolders].filter(([, entry]) => entry.repositoryId === repositoryId).map(([path]) => join(path, 'agents'))]
-}
-
 /** Whether `path` is the agent's worktree in Mousse's own folder or in a verified repository folder of a chosen folder. */
 export function isAgentWorktreePlace(path: string, input: { home: string; repositoryId: string; agentId: string }): boolean {
   if (same(path, join(defaultAgentWorktreeBase(input.home, input.repositoryId), input.agentId))) return true
@@ -546,43 +556,6 @@ export async function worktreeRegistrationOf(path: string): Promise<WorktreeRegi
   } catch (error) {
     return { problem: `${path} is not a worktree Mousse can check (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})` }
   }
-}
-
-/** {@link worktreeRegistrationOf}, blocking: only for the one caller that cannot wait (`verifySync`). */
-export function worktreeRegistrationOfSync(path: string): WorktreeRegistration {
-  try {
-    const dotGit = join(path, '.git')
-    if (!lstatSync(dotGit).isFile()) return { problem: `${path} is not a linked worktree` }
-    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1]
-    if (!pointer) return { problem: `${path} is not a linked worktree` }
-    const admin = realpathSync(resolve(path, pointer))
-    if (basename(dirname(admin)) !== 'worktrees') return { problem: `${path} is not a linked worktree of a repository` }
-    const back = resolve(admin, readFileSync(join(admin, 'gitdir'), 'utf8').trim())
-    if (!same(existsSync(back) ? realpathSync(back) : back, realpathSync(dotGit))) return { problem: `The repository's record of ${path} names another folder` }
-    const common = realpathSync(resolve(admin, existsSync(join(admin, 'commondir')) ? readFileSync(join(admin, 'commondir'), 'utf8').trim() : '../..'))
-    if (!same(dirname(admin), join(common, 'worktrees'))) return { problem: `${path} is not a linked worktree of a repository` }
-    return { repositoryId: repositoryKeyOf(common), commonDir: common, adminDir: admin }
-  } catch (error) {
-    return { problem: `${path} is not a worktree Mousse can check (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})` }
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------
-// The trash
-
-/** The trash a worktree at `worktreePath` is moved to: its chosen folder's, on the same drive, or the profile's. */
-export function trashRootFor(worktreePath: string, profileHome: string): string {
-  const folder = chosenFolderHolding(worktreePath)
-  return folder ? join(folder, WORKTREE_TRASH_FOLDER) : join(profileHome, 'trash')
-}
-
-/** The trash that holds `path`: a chosen worktree folder's, or the profile's. */
-export function trashRootOf(path: string, profileHome: string): string {
-  for (const folder of knownWorktreeFolders()) {
-    const root = join(folder, WORKTREE_TRASH_FOLDER)
-    if (below(root, path)) return root
-  }
-  return join(profileHome, 'trash')
 }
 
 // ---------------------------------------------------------------------------------------------------------

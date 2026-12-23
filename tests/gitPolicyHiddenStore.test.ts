@@ -10,9 +10,6 @@ import { expireTrashedSnapshotRefs, releaseThreadSnapshots } from '../src/mms/ac
 import { GitPolicyError, onGitPolicyEntry, userAction, withUserRequest, type GitPolicyEntry } from '../src/mms/git/gitPolicy'
 import { checkStoreCommand } from '../src/mms/git/hiddenStore'
 import { listChangedFiles, readFileVersions } from '../src/mms/git/reviewDiff'
-import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
-import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { ensureSnapshotWorkspaceAsync, expireSnapshotTrash, inThreadSnapshotScope, SNAPSHOT_TRASH_QUIET_MS, snapshotTrashRoot } from '../src/mms/workspace/SnapshotWorkspace'
 import { actionOptions } from './fixtures/gitFoundation'
 
@@ -61,28 +58,16 @@ async function thread(work: string, projectId?: string) {
   return { location, space, actions, turn, work: space.record.workTree }
 }
 
-/** The thread in the lifecycle store, trashed, with the release the profile wires (`MmsProfileServices`, `beforePurgeRemoval`). */
-async function trashed(location: string) {
-  const store = new ResourceLifecycleStore({ profileId: 'test', profileHome: home })
-  store.registerTask({ taskId: 'task', location })
-  registerThreadLifecycleGate(home, store)
-  const coordinator = new ResourceLifecycleCoordinator(store, {
-    drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {},
-    beforePurgeRemoval: async (record) => { await releaseThreadSnapshots(store.require(record.taskId).location, undefined, { discardAuthorized: Boolean(record.purge?.discardAuthorized) }) }
-  })
-  await coordinator.trash({ taskId: 'task', operationId: 'trash' })
-  return { store, coordinator }
-}
-
-/** A permanent delete of the thread. */
+/**
+ * What the delete of an incognito chat or an expired thread releases of its snapshots, as the profile does it
+ * (`MmsProfileServices.removeDeletedThreadData`); a person's delete keeps them.
+ */
 async function purge(location: string): Promise<void> {
-  const { coordinator } = await trashed(location)
-  const preview = await coordinator.cleanup.preview('task')
-  expect((await coordinator.purge({ taskId: 'task', operationId: 'purge', expectedGeneration: preview.generation, previewDigest: preview.digest })).state).toBe('purged')
+  await releaseThreadSnapshots(location, undefined, { discardAuthorized: true })
 }
 
 describe('a folder without Git under MOUSSE_GIT_POLICY=refuse', () => {
-  it('records turns, reviews them, undoes and redoes them, and deletes the thread for good with no violation', async () => {
+  it('records turns, reviews them, undoes and redoes them, and releases the thread\'s snapshots with no violation', async () => {
     const work = join(root, 'work')
     mkdirSync(work)
     writeFileSync(join(work, 'a.txt'), 'one\n')
@@ -107,7 +92,7 @@ describe('a folder without Git under MOUSSE_GIT_POLICY=refuse', () => {
     await asked('Redo', () => undo.undoLatest('main', work, undefined, undefined, undefined, 'redo'))
     expect(readFileSync(join(work, 'b.txt'), 'utf8')).toBe('b\n')
 
-    // Deleted for good: the thread's refs go, the files its restores kept move to the trash, the store is collected.
+    // Released as a deleted incognito chat's are: the thread's refs go, the files its restores kept move to the trash, the store is collected.
     await purge(t.location)
     const store = t.space.store.gitDir
     expect(execFileSync('git', ['--git-dir', store, 'for-each-ref', '--format=%(refname)', 'refs/mousse/threads/'], { encoding: 'utf8' }).trim()).toBe('')
@@ -118,7 +103,7 @@ describe('a folder without Git under MOUSSE_GIT_POLICY=refuse', () => {
     expect(readdirSync(work).sort()).toEqual(['a.txt', 'b.txt'])
   })
 
-  it('moves a thread with no project’s store to the trash, and the expiry deletes it, with no violation', async () => {
+  it('moves the store of a thread with no project to the trash, and the expiry deletes it, with no violation', async () => {
     const work = join(root, 'scratch')
     mkdirSync(work)
     const t = (await thread(work))

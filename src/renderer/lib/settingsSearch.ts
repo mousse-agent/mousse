@@ -1,7 +1,7 @@
 import { MOUSSE_BUILTIN_TOOL_GROUPS, MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
 import { COMMANDS_IN_DISPLAY_ORDER } from '../../shared/commands'
 import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
-import { STORAGE_RULE_COPY } from './storageCopy'
+import { EXTRA_TRIM_COPY, STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
 export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'projects', 'source-control', 'storage', 'activity', 'labs'] as const
@@ -73,7 +73,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'File with gh', section: 'general', anchor: 'general-report-with-gh', keywords: ['error reports', 'bug report', 'github account', 'anonymous'] },
   { title: 'Your reports', section: 'general', anchor: 'general-your-reports', keywords: ['error reports', 'bug reports', 'revoke', 'filed issues'] },
 
-  { title: 'Let a device in', section: 'connections', anchor: 'let-device-in', keywords: ['add a phone', 'phones', 'mobile', 'pair'] },
+  { title: 'Add a device', section: 'connections', anchor: 'let-device-in', keywords: ['add a phone', 'phones', 'mobile', 'pair', 'let a device in', 'qr code', 'scan'] },
   { title: 'Activity', section: 'activity', anchor: 'account-activity', keywords: ['heatmap', 'line edits'] },
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
 
@@ -147,29 +147,31 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Opacity at rest', section: 'pill', anchor: 'pill-rest-opacity', keywords: ['pill', 'see-through', 'transparent', 'fade'] },
   { title: 'Desktop shortcuts', section: 'pill', anchor: 'pill-shortcuts', keywords: ['global shortcuts', 'pill', 'quick chat', 'voice chat', 'dictate', 'show or hide the pill', 'meeting notes', 'wayland', 'keyboard'] },
   { title: 'Pause before sending', section: 'pill', anchor: 'pill-voice-pause', keywords: ['voice chat', 'end of turn', 'silence', 'quiet', 'pill'] },
-  { title: 'Interrupt by voice', section: 'pill', anchor: 'pill-voice-interrupt', keywords: ['voice chat', 'barge in', 'stop reply', 'pill'] },
   { title: 'Say when a reply is slow', section: 'pill', anchor: 'pill-voice-processing-cues', keywords: ['voice chat', 'filler', 'thinking', 'still working', 'pill'] },
   { title: 'Record computer audio', section: 'pill', anchor: 'pill-meeting-computer-audio', keywords: ['meeting notes', 'system audio', 'call', 'sources', 'pill'] },
 
   { title: 'Name of this computer', section: 'this-computer', anchor: 'devices-this-name', keywords: ['rename', 'nickname', 'computer name', 'device name'] },
+  { title: 'Networking', section: 'this-computer', anchor: 'devices-networking', keywords: ['network', 'turn on', 'turn off', 'offline'] },
   { title: 'Let my other devices work here', section: 'this-computer', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
-  { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
+  { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
   { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-plus', keywords: ['mousse plus', 'plus', 'free', 'plan', 'relay', 'sign in', 'login', 'account', 'email', 'google', 'hosts'] },
   { title: 'Your own relay', section: 'this-computer', anchor: 'devices-own-relay', keywords: ['self-hosted relay', 'relay', 'mousse-relay'] },
   { title: 'Reach this computer', section: 'this-computer', anchor: 'devices-engine-reach', keywords: ['same network', 'wi-fi', 'lan', 'tailscale', 'port forward', 'tunnel', 'relay', 'internet'] },
-  { title: 'Let my editor reach my other devices', section: 'connections', anchor: 'devices-editors', keywords: ['editors', 'ssh', 'computers'] },
+  { title: 'Let my editor reach my other devices', section: 'this-computer', anchor: 'devices-editors', keywords: ['editors', 'ssh', 'computers'] },
   { title: 'Tailscale Serve', section: 'this-computer', anchor: 'devices-tailscale-serve' },
 
   { title: 'Disk usage', section: 'storage', anchor: 'storage-usage', keywords: ['space', 'size'] },
-  { title: 'Cleanup', section: 'storage', anchor: 'storage-cleanup', keywords: ['clean up', 'free space'] },
+  { title: 'Cleanup', section: 'storage', anchor: 'storage-cleanup', keywords: ['clean up', 'free space', 'worktrees', 'restore', 'saved', 'forget'] },
   { title: 'Worktree folder', section: 'storage', anchor: 'storage-worktree-folder', keywords: ['drive', 'location'] },
   { title: 'Worktree branch naming', section: 'storage', anchor: 'storage-branch-naming', keywords: ['branch', 'prefix', 'git', 'name'] },
   { title: 'Branch prefix', section: 'storage', anchor: 'storage-branch-prefix', keywords: ['branch', 'git', 'mousse/'] },
   { title: 'Naming instructions', section: 'storage', anchor: 'storage-branch-instructions', keywords: ['branch', 'git', 'custom'] },
-  { title: STORAGE_RULE_COPY.inactive.title, section: 'storage', anchor: 'storage-inactive', keywords: ['cleanup', 'retention'] },
-  { title: STORAGE_RULE_COPY.merged.title, section: 'storage', anchor: 'storage-merged', keywords: ['cleanup'] },
-  { title: STORAGE_RULE_COPY.captures.title, section: 'storage', anchor: 'storage-captures', keywords: ['browser data', 'screenshots'] },
+  { title: STORAGE_RULE_COPY.trim.title, section: 'storage', anchor: 'storage-trim', keywords: ['cleanup', 'node_modules', 'dependencies', 'free space'] },
+  { title: STORAGE_RULE_COPY.subagents.title, section: 'storage', anchor: 'storage-subagents', keywords: ['cleanup', 'node_modules', 'agents'] },
+  { title: STORAGE_RULE_COPY.remove.title, section: 'storage', anchor: 'storage-remove', keywords: ['cleanup', 'retention', 'inactive', 'merged'] },
+  { title: 'Trim worktrees when a drive is low', section: 'storage', anchor: 'storage-low-disk', keywords: ['cleanup', 'disk', 'space', 'free', 'low'] },
+  { title: EXTRA_TRIM_COPY.title, section: 'storage', anchor: 'storage-extra-trim', keywords: ['cleanup', '.venv', 'gradle', 'dependencies', 'project'] },
 
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },

@@ -28,7 +28,7 @@ import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { toolArgsDigest } from '../../src/mms/run/tools/argsDigest'
 import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { toolNeeds } from '../../src/mms/run/mcp/appTools/authority'
-import { botFixture, chatOf, createBot, finish, flush, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, scriptedInternet, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
 import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
 
 /** A one-pixel PNG, as a browser screenshot hands it over. */
@@ -852,6 +852,7 @@ it.each(['$ref', 'allOf', 'anyOf', 'oneOf', 'recursive', 'remote', 'broken', 'de
 })
 
 it.each(['restart', 'network'] as const)('N2 repeats a sent outcome after %s only until model output confirms delivery', async failure => {
+  const net = scriptedInternet()
   const t = await setup(true)
   await t.call()
   await finish(f, t.work.payload)
@@ -866,10 +867,11 @@ it.each(['restart', 'network'] as const)('N2 repeats a sent outcome after %s onl
     f.bots = new BotEngine(f.host)
     await f.bots.reconcileOnStartup()
   } else {
-    f.host.connectivity = { online: async () => false }
+    f.host.internet = net
+    net.gone = true
     await finish(f, next.payload, 'failed', { outcome: { error: '[provider_unavailable] The provider is temporarily unavailable. Please try again.' } })
     expect(f.store.activation(t.workId)?.status).toBe('running')
-    f.host.connectivity = { online: async () => true }
+    net.gone = false
     await (f.bots as any).resumeOnline(t.workId)
   }
   await flush()
@@ -880,9 +882,10 @@ it.each(['restart', 'network'] as const)('N2 repeats a sent outcome after %s onl
   const running = await start(f, t.workId, retry.n)
   ;(running.prepared as any).modelOutput?.()
   expect(f.store.unreadWorkActions(t.workId)).toEqual([])
-  f.host.connectivity = { online: async () => false }
+  f.host.internet = net
+  net.gone = true
   await finish(f, running.payload, 'failed', { outcome: { error: '[provider_unavailable] The provider is temporarily unavailable. Please try again.' } })
-  f.host.connectivity = { online: async () => true }
+  net.gone = false
   await (f.bots as any).resumeOnline(t.workId)
   expect(f.store.lastMainDispatch(t.workId)!.prompt.text).not.toContain('Your owner sent it')
   expect(t.calls).toEqual([t.args])
@@ -1464,7 +1467,7 @@ it.each(['done', 'tool_error'] as const)('C4 integration actual forget removes %
   expect(reads.mock.calls.filter(([sql]) => sql.includes('args_digest'))).toHaveLength(0)
 })
 
-it.each(['open', 'nudge', 'settled'] as const)('C4 merged epoch receives a masked %s action fact without starting a chat turn', async state => {
+it.each(['open', 'settled'] as const)('C4 merged epoch receives a masked %s action fact without starting a chat turn', async state => {
   const t = await setup(true, false, false, false, false, true)
   const chat = async (id: string) => {
     await f.bots.service.chatSend({ botId: t.botId, text: 'Check status', clientRequestId: id })
@@ -1480,11 +1483,6 @@ it.each(['open', 'nudge', 'settled'] as const)('C4 merged epoch receives a maske
   const before = chats()
   await t.call()
   const a = f.bots.actions.forWork(t.workId)!
-  if (state === 'nudge') {
-    f.bots.setTellingWindows(1); await f.bots.deliverDueReminders()
-    f.clock.now += 60 * 60_000; await f.bots.deliverDueReminders()
-    expect(f.store.message(`${a.message_id}_n1`)).toBeDefined()
-  }
   if (state === 'settled') {
     const intermediate = await chat('epoch-held')
     await finish(f, intermediate.payload, 'completed', { text: 'Waiting' })
@@ -1503,10 +1501,9 @@ it.each(['open', 'nudge', 'settled'] as const)('C4 merged epoch receives a maske
   }
   else {
     expect(preamble).toContain('<mousse_notice kind="bot_action"')
-    expect(preamble).toContain(`ref="${state === 'nudge' ? `${a.message_id}_n1` : `${a.message_id}:status:done`}"`)
-    if (state === 'nudge') expect(preamble).toContain('<quoted from="held action">')
+    expect(preamble).toContain(`ref="${a.message_id}:status:done"`)
   }
-  const expected = state === 'open' ? 'one@example.test' : state === 'nudge' ? 'Wants to send' : 'Sent'
+  const expected = state === 'open' ? 'one@example.test' : 'Sent'
   const line = preamble.split('\n').find(line => line.includes(expected))
   expect(line, preamble).toBeDefined()
   const attributed = preamble.slice(0, preamble.indexOf(expected)).split('\n').reverse().find(part => part.startsWith('[j'))

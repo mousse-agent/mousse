@@ -3,11 +3,11 @@
  * continued run, opens the turn with a system line, replays on a repeated `continue:<runId>`
  * request, and needs `acknowledgeUncertain` for an `uncertain` run.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getExecutionLeasePath, isLeaseHeldByLivePeer } from '../../src/mms/queue/ThreadExecutionLease'
+import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { sliceRecentExchanges } from '../../src/mms/orchestrator/sliceRecentExchanges'
 import { ThreadSession } from '../../src/mms/orchestrator/ThreadSession'
 import { Reconciler } from '../../src/mms/run/Reconciler'
@@ -59,10 +59,11 @@ describe('continue after restart (SPEC §16.4)', () => {
       continuationOfRunId: sent.runId
     })
     const response = await send()
-    expect(response.message).toBe('continuing: Continue where you left off.')
+    // The agent is told what the restart cut off, ahead of the continue message (SPEC §12.5 step 5).
+    expect(response.message).toBe('continuing: The Mousse daemon restarted during the previous turn. Interrupted: 1 run(s). It restarted after a crash.\n\nContinue where you left off.')
     const continued = second.engine.getRun(response.runId!)!
     expect(continued).toMatchObject({ ordinal: 2, status: 'completed', clientRequestId: `continue:${sent.runId}`, outcome: { continuationOf: sent.runId } })
-    expect(second.orch.getMessages(thread.id).some((message) => message.role === 'system' && message.content === 'Continuing run 1 after a restart.')).toBe(true)
+    expect(second.orch.getMessages(thread.id).some((message) => message.role === 'system' && message.content === 'Continuing run 1 after a crash.')).toBe(true)
 
     const replay = await send()
     expect(replay).toMatchObject({ runId: continued.runId, replayed: true })
@@ -131,61 +132,6 @@ describe('continue after restart (SPEC §16.4)', () => {
       return session
     }
     const statusIn = (messages: ChatMessage[], id: string) => messages.find((message) => message.id === id)?.activity?.status
-    /** A live foreign process (this test's parent) owns the thread's execution lease. */
-    const peerLease = (d: Phase6Daemon, threadId: string) => {
-      const path = getExecutionLeasePath(d.store.getThreadDir(threadId))
-      const stamp = new Date().toISOString()
-      writeFileSync(path, JSON.stringify({ pid: process.ppid, token: 'peer-token', processInstanceId: 'peer-instance', acquiredAt: stamp, heartbeatAt: stamp, source: 'cli' }))
-      expect(isLeaseHeldByLivePeer(d.store.getThreadDir(threadId)).held).toBe(true)
-      return () => rmSync(path, { force: true })
-    }
-
-    it('a thread another live process holds the lease of is left alone, then swept once it is free', async () => {
-      const dir = setupHome()
-      const { threadId, pi } = await crashWithWork(dir)
-      const second = phase6Daemon(dir, [pi], { pid: 2 })
-      daemons.push(second)
-      const saves = vi.spyOn(second.store, 'mutateThreadData')
-      const release = peerLease(second, threadId)
-      try {
-        const session = loaded(second, threadId)
-        sweep(second, session)
-        expect(statusIn(session.messages, 'cmd')).toBe('running')
-        expect(statusIn(second.store.loadThreadData(threadId).messages, 'cmd')).toBe('running')
-        expect(saves).not.toHaveBeenCalled()
-        // Opening the thread the way production does leaves it running too.
-        second.orch.getOrCreateSession(threadId)
-        expect(saves).not.toHaveBeenCalled()
-      } finally {
-        release()
-      }
-      sweep(second, loaded(second, threadId))
-      expect(statusIn(second.store.loadThreadData(threadId).messages, 'cmd')).toBe('interrupted')
-      expect(saves).toHaveBeenCalledTimes(1)
-    })
-
-    it('a lease taken between the read and the write stops the write, and the session keeps what the disk has', async () => {
-      const dir = setupHome()
-      const { threadId, pi } = await crashWithWork(dir)
-      const second = phase6Daemon(dir, [pi], { pid: 2 })
-      daemons.push(second)
-      const original = second.store.mutateThreadData.bind(second.store)
-      let release = () => {}
-      vi.spyOn(second.store, 'mutateThreadData').mockImplementation((id, mutator) => {
-        // The peer starts a turn after the check that let the sweep proceed.
-        release = peerLease(second, id)
-        return original(id, mutator)
-      })
-      try {
-        const session = loaded(second, threadId)
-        sweep(second, session)
-        expect(statusIn(session.messages, 'cmd')).toBe('running')
-        expect(statusIn(second.store.loadThreadData(threadId).messages, 'cmd')).toBe('running')
-      } finally {
-        release()
-      }
-    })
-
     it('a stale snapshot never overrides a row another process finished: the session takes the saved row', async () => {
       const dir = setupHome()
       const { threadId, pi } = await crashWithWork(dir)
@@ -219,6 +165,8 @@ describe('continue after restart (SPEC §16.4)', () => {
     })
   })
 
+  // With `resumeAfterRestart` off (or after a quit), what a crash cut off waits for Continue; with it on, the same send is
+  // started again instead (resumeAfterRestart.test.ts, runEngineBoot.test.ts).
   describe('a turn a crash cut off (no clean shutdown) is recorded at boot', () => {
     const rows = (d: Phase6Daemon, threadId: string) =>
       d.store.loadThreadData(threadId).messages.map((message) => [message.role, message.content, ...(message.hidden ? ['hidden'] : []), ...(message.streaming ? ['streaming'] : []), ...(message.incomplete ? ['incomplete'] : [])])
@@ -246,7 +194,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       await first.crash()
 
       const pi = piAdapter((input) => `reply to ${input.prompt}`)
-      const second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
+      const second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(second)
       expect(second.boot.interrupted).toEqual([runId])
       expect(second.engine.getRun(runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
@@ -280,7 +228,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       })
       let second: Phase6Daemon
       try {
-        second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
+        second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       } finally {
         acknowledge.mockRestore()
       }
@@ -293,48 +241,11 @@ describe('continue after restart (SPEC §16.4)', () => {
       expect(saved.messages.filter((message) => message.role === 'system').map((message) => message.turnId)).toEqual([runId])
       await second.crash()
 
-      const third = phase6Daemon(dir, [pi], { pid: 3, orchestratorBoot: true })
+      const third = phase6Daemon(dir, [pi], { pid: 3, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(third)
       expect(third.store.loadThreadData(thread.id)).toEqual(saved)
       expect(third.engine.pendingRestartTranscripts()).toEqual([])
       expect(pi.turns).toEqual([])
-    })
-
-    it('an older build\'s steer whose copy predates it: only the copy written since it was queued is hidden', async () => {
-      const dir = setupHome()
-      const first = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 1 })
-      const thread = first.store.createThread('Steer window')
-      first.orch.setThreadModelOverride(thread.id, PI)
-      const cut = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'steer-window', source: 'gui' })
-      if (cut.status !== 'accepted') throw new Error('send rejected')
-      first.engine.markStarting(cut.runId)
-      first.engine.markRunning(cut.runId)
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const readAt = new Date().toISOString()
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const queuedAt = new Date().toISOString()
-      first.store.mutateThreadData(thread.id, () => ({
-        messages: [
-          { id: 'u1', role: 'user', content: 'Build it', timestamp: readAt },
-          // Both copies an older build wrote, with no queue item named: the turn read the first before the second was queued.
-          { id: 'read-echo', role: 'user', content: 'Look at B', timestamp: readAt, steered: true },
-          { id: 'unread-echo', role: 'user', content: 'Look at B', timestamp: queuedAt, steered: true }
-        ] as ChatMessage[]
-      }))
-      first.store.saveMessageQueue(thread.id, [
-        { id: 'steer-1', threadId: thread.id, content: 'Look at B', enqueuedAt: queuedAt, order: 1, intent: 'steer', state: 'steering', steerRunId: cut.runId }
-      ] as never)
-      await first.crash()
-
-      const pi = piAdapter((input) => `reply to ${input.prompt}`)
-      const second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
-      daemons.push(second)
-      second.orch.recoverAndDrainPendingQueues()
-      await waitFor(() => pi.turns.length === 1 && second.engine.getActiveRun(thread.id) === null && !second.orch.isActiveTurnRunning(thread.id), 'the steer run')
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Look at B'])
-      const messages = second.orch.getMessages(thread.id)
-      expect(messages.some((message) => message.id === 'read-echo')).toBe(true)
-      expect(messages.some((message) => message.id === 'unread-echo')).toBe(false)
     })
 
     it('a thread that moved on keeps the unsent prompt separate from its later model history', async () => {
@@ -345,16 +256,13 @@ describe('continue after restart (SPEC §16.4)', () => {
       first.orch.setThreadModelOverride(thread.id, PI)
       const content = 'Set it up'
       const runId = await claimStart(first, thread.id, content)
-      const threadDir = first.store.getThreadDir(thread.id)
       await first.crash()
-      // Another process holds the thread at the second boot, and a later turn runs there meanwhile.
-      const lease = getExecutionLeasePath(threadDir)
-      const stamp = new Date().toISOString()
-      writeFileSync(lease, JSON.stringify({ pid: process.ppid, token: 'peer-token', processInstanceId: 'peer-instance', acquiredAt: stamp, heartbeatAt: stamp, source: 'cli' }))
-      const booted = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true })
+      // The second boot cannot write the thread, and a later turn runs before the next one can.
+      const write = vi.spyOn(ThreadDataStore.prototype, 'mutateThreadData').mockImplementationOnce(() => { throw new Error('disk full') })
+      const booted = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(booted)
       expect(booted.engine.pendingRestartTranscripts().map((run) => run.runId)).toEqual([runId])
-      rmSync(lease, { force: true })
+      write.mockRestore()
       const later = await booted.orch.send(content, false, { threadId: thread.id, clientRequestId: 'later-1' })
       expect(later.runId).toBeTruthy()
       const beforeSlice = sliceRecentExchanges({ messages: booted.orch.getMessagesForPersistence(thread.id), budgetChars: 100_000 }).promptBlock
@@ -364,7 +272,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       }))
       await booted.crash()
 
-      const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true })
+      const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(third)
       // Out of order beats lost: the message is kept, says it never ran, and no interrupted line lands after the later turn.
       const recovered = third.store.loadThreadData(thread.id)
@@ -403,7 +311,8 @@ describe('continue after restart (SPEC §16.4)', () => {
       await expect(send(false)).rejects.toThrow()
       expect(pi.turns).toEqual([])
       await send(true)
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Continue where you left off.'])
+      // The agent is told which tools may have run, ahead of the continue message.
+      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['The Mousse daemon restarted during the previous turn. Interrupted: 1 run(s). It restarted after a crash. These tool calls may have run without a recorded result; verify before repeating: bash.\n\nContinue where you left off.'])
     })
   })
 })

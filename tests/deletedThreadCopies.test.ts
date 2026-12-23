@@ -2,7 +2,7 @@
  * A deleted thread leaves no copies behind (issue #3164, slice S2). Once a delete has purged a thread, nothing it left
  * outside its own folder remains:
  * 1. the folder each agent worked in while the thread had no project (`ProviderAdapter.standaloneWorkspace`), on every
- *    agent it ran on;
+ *    agent it ran on, and the Claude Code session each Claude entry kept for it;
  * 2. the copies of files attached to it (`<temp>/mousse-attachments/<thread id>`);
  * 3. the text the run database kept of it: its effects (a `turn.start`'s message, a `turn.steer`'s text), its subagents'
  *    results (as parent or child), its notices, its fork records, and the events that repeat each;
@@ -44,6 +44,8 @@ import { piDriver } from '../src/mms/harness/drivers/pi'
 import { piChatFolder } from '../src/mms/harness/pi/engine'
 import { instanceStateDir } from '../src/mms/harness/instances'
 import { threadWorkspaceFolder } from '../src/mms/harness/threadWorkspace'
+import { claudeSubscriptionDir } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { saveClaudeSession, savedClaudeSession } from './support/claudeSessions'
 
 // This build has no Pi runtime, whether or not `npm run build` made `out/pi-runtime`: a Pi entry is one the gateway
 // cannot build a runtime for.
@@ -53,7 +55,7 @@ vi.mock('../src/mms/harness/drivers/pi/profile', async (importOriginal) => ({
 }))
 
 /** Delete answers once the thread is in the trash; this waits for the purge storage cleanup then runs in the background. */
-const purgeDone = (services: MmsProfileServices): Promise<void> => services.storageCleanup.deletesSettled()
+const purgeDone = (services: MmsProfileServices): Promise<void> => services.deletesSettled()
 
 const subagentOf = (parentThreadId: string) => ({ parentThreadId, rootThreadId: parentThreadId, relationship: 'subagent' as const })
 
@@ -163,18 +165,27 @@ describe('a deleted thread leaves no copies behind', () => {
       writeFileSync(join(leftover, 'notes.txt'), deleted[0]!.secret)
       expect(Object.keys(f.services.providerInstances.list())).not.toContain('cursor:removed')
       deleted[0]!.workspaces.push(leftover)
+      // The session the built-in Claude and the added entry each kept for every thread.
+      const { profileHome } = f.services.threads.lifecycleStore
+      const claudeFolders = [claudeSubscriptionDir(profileHome), instanceStateDir(profileHome, 'claude:work')]
+      const sessionsOf = (threadId: string) => claudeFolders.map((folder) => savedClaudeSession(folder, threadId)?.sessionId)
+      for (const { threadId } of [...deleted, ...kept]) for (const folder of claudeFolders) saveClaudeSession(folder, threadId, { sessionId: `session of ${threadId}`, cwd: temp })
       for (const copies of [...deleted, ...kept]) expectKept(f.services, copies)
       await f.rpc.request('threads.archive', { threadId: archived.id, archived: true })
       await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
 
-      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      await f.rpc.request('threads.delete', { threadId: thread.id })
       await purgeDone(f.services)
 
       for (const copies of deleted) {
         expect(f.services.threads.lifecycleStore.require(copies.threadId).state).toBe('purged')
         expectGone(f.services, copies)
+        expect(sessionsOf(copies.threadId)).toEqual([undefined, undefined])
       }
-      for (const copies of kept) expectKept(f.services, copies)
+      for (const copies of kept) {
+        expectKept(f.services, copies)
+        expect(sessionsOf(copies.threadId)).toEqual([`session of ${copies.threadId}`, `session of ${copies.threadId}`])
+      }
       expect(f.services.threads.getThread(archived.id)?.archivedAt).toBeTruthy()
     } finally { await f.close() }
   }, 60_000)

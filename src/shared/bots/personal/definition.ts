@@ -96,31 +96,13 @@ export interface BotBudget {
 }
 
 /**
- * How much time a bot takes (Bot Phase 1 §5.6). Mousse maps it to a model tier and an effort:
- * `quick` the standard tier at low effort, `normal` the standard tier at its default effort, `deep`
- * the frontier tier at high effort.
- */
-export type BotDepth = 'quick' | 'normal' | 'deep'
-export const BOT_DEPTHS: readonly BotDepth[] = ['quick', 'normal', 'deep']
-
-/**
- * How hard a piece of work is (#673): the bot gives each job a level (`work_start`), and a level picks its Work model.
- * Light, medium and hard are the depths quick, normal and deep.
- */
-export type BotWorkLevel = 'light' | 'medium' | 'hard'
-export const BOT_WORK_LEVELS: readonly BotWorkLevel[] = ['light', 'medium', 'hard']
-export const LEVEL_DEPTH: Readonly<Record<BotWorkLevel, BotDepth>> = { light: 'quick', medium: 'normal', hard: 'deep' }
-export const DEPTH_LEVEL: Readonly<Record<BotDepth, BotWorkLevel>> = { quick: 'light', normal: 'medium', deep: 'hard' }
-
-/**
  * What a bot thread runs on, as format 2 writes it. `auto` is by usage: resolved per activation from the owner's ready
  * providers (bots from before picks only); `named` is a model by name (a catalog id, the instance's model id, or a family
- * word), matched across entries. `depth` is the bot's standing level: work that names no level runs at it. Older builds
- * run every turn on this choice; this build reads `slots` beside it (`slotsOf`).
+ * word), matched across entries. This build reads `slots` beside it (`slotsOf`).
  */
 export type BotModelChoice =
-  | { mode: 'auto'; depth: BotDepth }
-  | { mode: 'named'; model: string; depth: BotDepth }
+  | { mode: 'auto' }
+  | { mode: 'named'; model: string }
 
 /** The longest model name a definition, a pick or a method takes. */
 export const MAX_BOT_MODEL_CHARS = 200
@@ -128,16 +110,11 @@ export const MAX_BOT_MODEL_CHARS = 200
 /** The kinds of sign-in a pick remembers (`CredentialKind` without `unknown`). */
 export type BotPickCredential = 'subscription' | 'api_key' | 'ambient'
 
-/**
- * One activation's own choice (`set_depth` and `use_model` with `now`, an automation's model by hand): a depth, and a
- * named pick that replaces its row for that activation. `auto` changes the depth only.
- */
-export type BotModelOverride =
-  | { mode: 'auto'; depth: BotDepth }
-  | { mode: 'named'; model: string; depth: BotDepth; instanceId?: string; effort?: string; credential?: BotPickCredential; account?: string }
+/** One activation's own model (`use_model` with `now`, a model asked for one job, an automation's by hand): it replaces its row. */
+export type BotModelOverride = { mode: 'named' } & BotModelPick
 
-/** The model of a bot made without picks (an app from before them): by usage, at normal depth. */
-export const DEFAULT_BOT_MODEL: BotModelChoice = { mode: 'auto', depth: 'normal' }
+/** The model of a bot made without picks: by usage. */
+export const DEFAULT_BOT_MODEL: BotModelChoice = { mode: 'auto' }
 
 /**
  * A model the owner picked for a row (#673): a provider entry, its model and a reasoning level. It runs only there: when
@@ -160,22 +137,18 @@ export interface BotModelPick {
 }
 
 /**
- * A bot's models (#673): Talk for every chat turn, and one per work level. A bot made with picks has a pick on every
- * row. null is a row a bot from before picks has not been given yet: it runs on another picked row's model
- * (`pickSourceOf`: Medium work's, else Talk's), and only while no row is picked does Mousse choose (by usage). The simple
- * view shows Talk and Work, where Work is all three levels on one pick; Advanced shows the levels apart.
+ * A bot's model (#673), Talk, and an optional second one for its work. Work null: it runs on Talk's. Talk null: a bot
+ * from before picks that has not been given one yet, where Mousse chooses (by usage).
  */
 export interface BotModelSlots {
   talk: BotModelPick | null
-  light: BotModelPick | null
-  medium: BotModelPick | null
-  hard: BotModelPick | null
+  work: BotModelPick | null
 }
 export type BotModelSlotKey = keyof BotModelSlots
-export const BOT_MODEL_SLOT_KEYS: readonly BotModelSlotKey[] = ['talk', 'light', 'medium', 'hard']
+export const BOT_MODEL_SLOT_KEYS: readonly BotModelSlotKey[] = ['talk', 'work']
 
 /**
- * The rows as `main.slots` stores them: the four model rows, and the Images row (#1088), the model `make_image` runs on.
+ * The rows as `main.slots` stores them: the two model rows, and the Images row (#1088), the model `make_image` runs on.
  * The Images row is no turn's model and is never chosen by Mousse: absent or null, the bot has no image tool. Older
  * builds ignore it (`modelSlotsProblem` skips a key it does not know) and keep it while the rows are live (`withSlots`).
  */
@@ -183,7 +156,7 @@ export type BotStoredSlots = BotModelSlots & { image?: BotModelPick | null; cust
 
 /**
  * A slot the owner named (`/model iosdev <model> iOS apps, Swift, Xcode`): work whose job matches its name or
- * description runs on its pick; other work runs on its level's row. Stored as `main.slots.custom` beside the rows, which
+ * description runs on its pick; other work runs on the Work row. Stored as `main.slots.custom` beside the rows, which
  * older builds ignore and keep (`modelSlotsProblem`, `withSlots`). `name` is lower case, never a base slot's name.
  */
 export interface BotCustomSlot {
@@ -193,8 +166,8 @@ export interface BotCustomSlot {
   description?: string
 }
 
-/** The slot names the owner can't give a custom slot: the rows, Work (all three levels) and Images. */
-export const BOT_BASE_SLOT_NAMES = ['talk', 'work', 'light', 'medium', 'hard', 'images', 'image'] as const
+/** The slot names the owner can't give a custom slot: the rows and Images. */
+export const BOT_BASE_SLOT_NAMES = ['talk', 'work', 'images', 'image'] as const
 /** A custom slot's name: a letter, then letters, digits, `-` or `_`; at most 24 characters, lower case. */
 export const BOT_CUSTOM_SLOT_NAME = /^[a-z][a-z0-9_-]{0,23}$/
 /** The most custom slots a bot keeps: a ceiling no owner reaches, there only to stop a runaway. */
@@ -202,10 +175,6 @@ export const MAX_BOT_CUSTOM_SLOTS = 1000
 /** The longest custom slot description. */
 export const MAX_BOT_CUSTOM_SLOT_DESCRIPTION = 200
 
-/** At most this many images a bot makes in a day (the owner's local day), counted by the service (#1088). */
-export const BOT_IMAGES_PER_DAY = 20
-/** At most this many images one activation (a chat turn with its continuations, or one piece of work) makes. */
-export const BOT_IMAGES_PER_TURN = 4
 /** The largest image file a bot saves; a bigger one is refused and nothing is saved. */
 export const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024
 /** The longest description `make_image` sends. */
@@ -402,25 +371,24 @@ export type BotActivationTrigger =
    * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    * `threadMessageNodes`: every device whose access a tagged thread message depended on. Losing any of them while
-   * queued withdraws the message. `webhookRooted`: another bot's message sent from a chain a webhook request started
-   * (`BotEngine.webhookRooted`): this turn is held as that chain is. `ownerBot`: Mousse identified the sender as one of
+   * queued withdraws the message. `webhookRooted`: a turn on a chain a webhook request started led to this one, which is
+   * held as that chain is (`BotEngine.webhookRooted`, which lists the ways). `ownerBot`: Mousse identified the sender as one of
    * the owner's own bots (`BotOwnerBotMark`), never the model: while that still holds (`BotEngine.ownerBotTrusted`,
    * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
    * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the
    * chat, whose report answers `replyTo`, the owner's message that asked for it. `from`: the chat activation or
-   * reminder that started it. `level`: how hard the bot judged it (#673); absent, the bot's standing level. `model`: the
-   * model the owner asked for this work alone, as the work line names it, when it is not the bot's usual one for that
-   * level; the pick itself is the activation's own (`BotActivationRow.modelOverride`). `slot`: the owner's custom slot
-   * (`BotCustomSlot.name`) the bot routed this work to; it runs on that slot's pick while the slot exists, else on its
-   * level's row.
+   * reminder that started it. `model`: the model the owner asked for this work alone, as the work line names it, when
+   * it is not the bot's usual one for work; the pick itself is the activation's own (`BotActivationRow.modelOverride`).
+   * `slot`: the owner's custom slot (`BotCustomSlot.name`) the bot routed this work to; it runs on that slot's pick while
+   * the slot exists, else on the Work row.
    */
-  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; level?: BotWorkLevel; model?: BotWorkModelName; slot?: string }
+  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; model?: BotWorkModelName; slot?: string }
 
 /** The model one piece of work was asked to run on, for the work line: its name, its entry's, and a reasoning level. */
 export interface BotWorkModelName {

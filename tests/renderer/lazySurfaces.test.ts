@@ -59,7 +59,6 @@ vi.mock('../../src/renderer/services/reloadWindow', () => ({
   registerAutosaveFlush: () => () => {}
 }))
 vi.mock('../../src/renderer/components/ProjectTerminalPanel', () => ({ ProjectTerminalPanel: stub('terminal') }))
-vi.mock('../../src/renderer/components/BrowserPanel', () => ({ BrowserPanel: stub('browser') }))
 vi.mock('../../src/renderer/components/changes/ChangesPanel', () => ({ ChangesPanel: stub('changes') }))
 vi.mock('../../src/renderer/components/PullRequestPanel', () => ({ PullRequestPanel: stub('pull-request') }))
 vi.mock('../../src/renderer/components/DocumentPanel', () => ({ DocumentPanel: stub('documents') }))
@@ -80,13 +79,12 @@ function pendingBridge(): unknown {
 
 const { default: App } = await import('../../src/renderer/App')
 const { MainViewPanel } = await import('../../src/renderer/components/MainViewPanel')
-const { BrowserPanelDock } = await import('../../src/renderer/components/BrowserDock')
-/** The panel area and the one Browser panel beside it, as App.tsx lays them out. */
-const panelArea = () => createElement('div', null, createElement(MainViewPanel), createElement(BrowserPanelDock))
+/** The panel area, as App.tsx lays it out. */
+const panelArea = () => createElement('div', null, createElement(MainViewPanel))
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const surfaces = await import('../../src/renderer/lib/lazySurfaces')
-const { failedChunkUrl, lazyNamed, preloadWhenIdle } = await import('../../src/renderer/lib/lazyComponent')
+const { failedChunkUrl, lazyNamed } = await import('../../src/renderer/lib/lazyComponent')
 
 let host: HTMLDivElement
 let root: Root
@@ -109,11 +107,10 @@ beforeEach(() => {
     mainView: 'git',
     openedSurfaceKinds: ['git'],
     projectTerminalTabs: [],
-    browserTabs: [],
     documentTabs: []
   })
   useBotsStore.setState({ newBotOpen: false })
-  surfaces.useKeptPanels.setState({ files: false, terminal: false, browser: false })
+  surfaces.useKeptPanels.setState({ files: false, terminal: false })
   fileLinks.length = 0
   reloads.count = 0
   reloads.outcome = 'reloaded'
@@ -132,11 +129,11 @@ const settle = () => act(async () => { for (let i = 0; i < 10; i += 1) await new
 const shown = (testId: string) => host.querySelector(`[data-testid="${testId}"]`)
 
 describe('split-out surfaces', () => {
-  it('the panel area draws its surfaces once loaded, and mounts files, terminal and browser only when needed', async () => {
+  it('the panel area draws its surfaces once loaded, and mounts files and terminal only when needed', async () => {
     act(() => root.render(panelArea()))
     await settle()
     expect(shown('changes')).not.toBeNull()
-    for (const kept of ['files', 'terminal', 'browser']) expect(shown(kept)).toBeNull()
+    for (const kept of ['files', 'terminal']) expect(shown(kept)).toBeNull()
     act(() => useAppStore.setState({ mainView: 'pullRequest', openedSurfaceKinds: ['git', 'pullRequest'] }))
     await settle()
     expect(shown('pull-request')).not.toBeNull()
@@ -159,16 +156,6 @@ describe('split-out surfaces', () => {
     act(() => useAppStore.setState({ mainAreaOpen: true }))
     await settle()
     expect(shown('files')).not.toBeNull()
-  })
-
-  it('mounts the browser at once when it has tabs to keep, even hidden', async () => {
-    useAppStore.setState({ mainAreaOpen: false })
-    useAppStore.getState().addBrowserTab('thread_b')
-    act(() => root.render(panelArea()))
-    await settle()
-    expect(shown('browser')).not.toBeNull()
-    expect(shown('terminal')).toBeNull()
-    expect(shown('files')).toBeNull()
   })
 
   it('mounts the Automations page only when opened, then keeps it mounted', async () => {

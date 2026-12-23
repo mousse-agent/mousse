@@ -3,26 +3,32 @@ import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
 import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
-import { hiddenChatActivity, unattendedChatTurn } from '../activation/unattended'
+import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
+import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
+import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
-import { askText } from '../../../shared/bots/personal/askText'
-import { launchedActive, withAppletNames, type BotAskCard, type BotAskStatus, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
+import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { settingChanges, settingValueText, type SettingChanged, type SettingKind } from '../../../shared/bots/personal/mousseSettings'
+import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSettingsAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
 import { botState, PAUSED_HINT_PREFIX } from '../../../shared/bots/personal/state'
+import { decidePresence } from '../../../shared/bots/personal/presence'
 import { normalizeBotLook } from '../../../shared/bots/personal/look'
 import { workModelDetail } from '../../../shared/bots/personal/chips'
 import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
-import { plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
+import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { webImageAddress } from '../../../shared/replyImages'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolFiles } from './toolImages'
@@ -31,8 +37,11 @@ import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWo
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
+/** The id of Mousse's line about settings a bot changed (`BotSettingsCard`). */
+export const SETTINGS_LINE_PREFIX = 'bm_settings_'
+
 function isServiceLine(id: string): boolean {
-  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX].some(prefix => id.startsWith(prefix))
+  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX, SETTINGS_LINE_PREFIX].some(prefix => id.startsWith(prefix))
 }
 import type { AppletReference } from '../../../shared/applets'
 import { BOT_USAGE_WINDOW_MS, botContextSummary, turnUsageSummary } from '../activation/turnUsage'
@@ -80,11 +89,6 @@ export function clockTime(iso: string): string {
 }
 
 /** The Recent line of a bot whose chat is free while its work runs: "Working on Vacuum comparison", "Working on 2 things". */
-/** The work a result turn's key names (`job:work-reply:<work>:<dispatch>…`, `BotEngine.workReplyKey`), else undefined. */
-export function workReplyOf(key: string | undefined): string | undefined {
-  return key ? /^job:work-reply:(act_[^:]+):/.exec(key)?.[1] : undefined
-}
-
 function workingOn(work: readonly BotWorkItem[]): string {
   const running = work.filter((item) => item.status !== 'queued')
   if (running.length === 1 && work.length === 1) return `Working on ${running[0]!.title}`
@@ -95,6 +99,11 @@ function workingOn(work: readonly BotWorkItem[]): string {
 export function managingLine(threads: readonly BotLaunchedThread[]): string {
   if (threads.length === 1) return `Managing ${threads[0]!.title}`
   return oneLine(`Managing ${threads.length} threads: ${threads.map((thread) => thread.title).join(', ')}`, 120)
+}
+
+/** A message's words as its chat shows them. */
+function wordsOf(message: { author: 'owner' | 'bot'; text: string }): string {
+  return message.author === 'bot' ? showChatOnly(message.text) : message.text
 }
 
 /** One line of text for a list ("Recent"): the first line, cut. */
@@ -135,12 +144,15 @@ export interface PostInput {
    * message too; the chat row stands for it, so the journal holds the reply once, and a Forget of it holds.
    */
   transcriptMessageId?: string
-  /** Media the work produced, shown with the bot's answer instead of in a separate work report. */
-  workMedia?: { activationId: string; threadId: string; result: string }
   /** The message this one answers. */
   replyTo?: string
   /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
   questionId?: string
+  /**
+   * A bot's message that asks (a chat turn's reply): every question it carries, in the order asked. The message is each
+   * one's bubble; the first is its `questionId`.
+   */
+  questionIds?: readonly string[]
   /**
    * A bot's message: cards to show with it, checked already (`cardOf`, a gallery's pictures in its files folder). A
    * message of a dispatch also takes the cards its turn made (`show_card`), and a question's bubble its question's card.
@@ -182,27 +194,35 @@ function appletsOf(row: Pick<BotMessageRow, 'attachments'>): BotChatApplet[] {
   return (row.attachments ?? []).flatMap((file) => (file.applet ? [file.applet] : []))
 }
 
-/** A message's cards as the app draws them: a gallery's pictures named by their files. */
+/** A message's cards as the app draws them: a gallery's pictures named by their files, or by their address on the web (`web`). */
 function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) => BotWatcherCard | undefined): BotChatCard[] {
   return (cards ?? []).flatMap((card): BotChatCard[] => {
     if (card.type === 'watcher_result') {
       const result = watcher(card.watcherId)
       return result ? [result] : []
     }
-    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => ({ path: file.path, name: cardFileName(file.path), ...(file.caption ? { caption: file.caption } : {}) })) }]
+    if (card.type === 'settings') {
+      return [{ ...withoutSettingsUndo(card), ...(card.kept ? { undo: true as const } : {}) }]
+    }
+    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => {
+      const web = webImageAddress(file.path)
+      return { path: web ? '' : file.path, name: galleryPictureName(file.path), ...(file.caption ? { caption: file.caption } : {}), ...(web ? { web } : {}) }
+    }) }]
     return [card]
   })
 }
 
 /**
  * The pictures a message's galleries show, as its files too (`card`), so another device reads them through
- * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room.
+ * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room. One on the web
+ * is no file.
  */
 function galleryFiles(cards: readonly BotCard[], files: ReadonlyArray<{ path: string }>): Array<{ name: string; path: string; card: true }> {
   const added: Array<{ name: string; path: string; card: true }> = []
   for (const card of cards) {
     if (card.type !== 'gallery') continue
     for (const file of card.files) {
+      if (webImageAddress(file.path)) continue
       if (files.length + added.length >= MAX_BOT_CHAT_ATTACHMENTS) return added
       if (files.some((kept) => kept.path === file.path) || added.some((kept) => kept.path === file.path)) continue
       added.push({ name: cardFileName(file.path), path: file.path, card: true })
@@ -226,13 +246,12 @@ function onePerPath<T extends { path: string }>(files: readonly T[]): T[] {
 const ANSWER_SHOWN_CHARS = 120
 
 /**
- * A question as its bubble (or a nudge of it) shows it: its answers, where it stands, and the answer once there is one;
+ * A question as its bubble shows it: its answers, where it stands, and the answer once there is one;
  * for one from work, whether the work waits on it (`waits`) and whether the chat passed the answer on (`by: 'chat'`). An
  * open one with a default says what it goes with, and when; a defaulted one says what the bot went with, and what the
  * owner answered after.
  */
-function questionView(question: BotQuestionRow, waits: boolean, rowId: string): BotChatQuestion {
-  const nudge = rowId !== question.messageId
+function questionView(question: BotQuestionRow, waits: boolean): BotChatQuestion {
   const answered = (question.status === 'answered' || question.status === 'defaulted') && !question.answer?.redacted ? question.answer : undefined
   const words = answered?.choice ?? (answered?.text ? oneLine(answered.text, ANSWER_SHOWN_CHARS) : undefined)
   const late = question.status === 'defaulted' ? question.answer?.late : undefined
@@ -240,6 +259,7 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
   const goesWith = question.status === 'open' && question.follow?.kind === 'default' && question.follow.default && question.nextAt ? question.follow : undefined
   return {
     questionId: question.id,
+    words: question.spec.question,
     choices: question.spec.choices,
     other: question.spec.other,
     status: question.status,
@@ -249,16 +269,12 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
     ...(waits ? { waits: true as const } : {}),
     ...(goesWith ? { default: goesWith.default!, defaultAt: question.nextAt! } : {}),
     ...(lateWords ? { late: lateWords } : {}),
-    ...(nudge ? { nudge: true as const } : {}),
-    ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {}),
-    ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title, ...(threadOptionsOf(question.spec) ? { options: threadOptionsOf(question.spec)! } : {}) } } : {})
+    ...((question.status === 'answered' || question.status === 'defaulted') && question.answer?.skipped ? { skipped: true as const } : {}),
+    ...(question.lane === 'run' ? { work: true as const } : {}),
+    ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title, ...(threadOptionsOf(question.spec) ? { options: threadOptionsOf(question.spec)! } : {}), ...(cardViewOf(question.spec) ? { card: cardViewOf(question.spec)! } : {}) } } : {})
   }
 }
 
-/** The row that carries a question's answers while it waits: its latest nudge, else its bubble. */
-function latestCarrier(question: Pick<BotQuestionRow, 'id' | 'messageId' | 'nudges'>): string | null {
-  return question.nudges > 0 ? `bm_${question.id}_n${question.nudges}` : question.messageId
-}
 
 /** The chat rows of every bot of a profile, and the summaries built from `bots.db`. */
 export class BotChatProjection {
@@ -271,9 +287,17 @@ export class BotChatProjection {
     /** About → Can use's switches of what every bot has by default (MCP and each server, skills, automation tools). */
     defaultItems?(botId: string): BotPermissionItem[]
     aloneAsk?(botId: string, activationId: string, request: AloneRequest): { title: string; details: { summary: string; items: string[] } } | undefined
+    /** What the password memory entry `id` keeps now is for (`BotMemoryAdmin.passwordFor`). */
+    passwordFor?(botId: string, id: string): string | undefined
+    /** An account's or API's name, as Settings shows it. */
+    entryName?(instanceId: string): string | undefined
+    /** A bot's name, by its id. */
+    botName?(botId: string): string | undefined
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
+    /** Puts dots for each password the bot's memory keeps (`BotMemoryAdmin.hiding`). */
+    hiding?(botId: string): (text: string) => string
     classify?(message: BotChatMessage, input: PostInput): 'now' | 'soon' | 'later' | null
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
     schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string }>
@@ -290,6 +314,12 @@ export class BotChatProjection {
     watchers?(botId: string): BotWatcherItem[]
     /** The checklist from the bot's open items, oldest first; never throws. */
     tasks?(botId: string, now: number): BotTaskItem[]
+    /** The browser human-handoff card attached to a chat message, if any. */
+    browserAsk?(messageId: string): BotBrowserAskCard | undefined
+    /** Whether each bot's owner is typing to it now (`BotTypingHolds`): its messages wait (`post`). */
+    typing?: { holds(botId: string): boolean; stop(botId: string): void }
+    /** Messages held while the owner typed posted (`releaseHeld`): the bots' summaries changed. */
+    released?(botIds: readonly string[]): void
   }) {}
 
   private get store(): BotStore {
@@ -320,36 +350,28 @@ export class BotChatProjection {
     }
   }
 
-  private shown(input: PostInput, question?: BotQuestionRow): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
+  private shown(input: PostInput, questions: readonly BotQuestionRow[] = []): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
     const files = input.attachments ?? []
     if (input.author !== 'bot' || input.kind === 'error' || input.hidden) return { text: input.text, journal: input.text, attachments: [...files], cards: [] }
     const parts = this.replyParts
     const made = input.threadId && parts ? replyApplets(input.text, input.threadId, () => parts.published(input.threadId!)) : undefined
     // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards. One
     // that asks its owner while the work waits takes its pictures too, so they show before the owner answers.
-    const work = input.workMedia
     const own = input.threadId || input.toolImages ? takeToolFiles(input.activationId) : []
-    // A reply that relays work and hands files itself (`files_attach`) chose what its owner gets: the files the work
-    // handed are left out, as the reply read the work's report and named the ones that still matter. The work's pictures
-    // still show. A reply that hands none shows the work's files.
-    const relayChose = own.some((file) => file.kind === 'file')
-    const fromWork = work ? takeToolFiles(work.activationId).filter((file) => !relayChose || file.kind === 'picture') : []
-    const images = [...own, ...fromWork].map(({ name, path }) => ({ name, path }))
-    const workApplets = work && parts ? replyApplets(work.result, work.threadId, () => parts.published(work.threadId))?.applets : undefined
+    const images = own.map(({ name, path }) => ({ name, path }))
     const cards = [
       ...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []),
-      ...(work ? takeReplyCards(work.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])
+      ...questions.flatMap((question) => (question.spec.card ? [question.spec.card] : []))
     ]
     // Each file shows once, however many `files_attach` calls named it.
     const kept = onePerPath([...files, ...images])
     // The journal names delivered applets and cards so the chat pack, search and Forget see them.
     const words = made?.journal ?? input.text
-    const workAppletNames = (workApplets ?? []).map(({ reference }) => `[Applet: ${reference.title}]`).join('\n')
-    const journal = [words, workAppletNames, plainCards(cards)].filter(Boolean).join('\n\n')
+    const journal = [words, plainCards(cards)].filter(Boolean).join('\n\n')
     return {
       text: made?.text ?? input.text,
       journal,
-      attachments: [...kept, ...galleryFiles(cards, kept), ...[...(made?.applets ?? []), ...(workApplets ?? [])].map((applet) => ({ name: applet.reference.title, path: '', applet }))],
+      attachments: [...kept, ...galleryFiles(cards, kept), ...(made?.applets ?? []).map((applet) => ({ name: applet.reference.title, path: '', applet }))],
       cards
     }
   }
@@ -357,23 +379,35 @@ export class BotChatProjection {
   /**
    * Writes a chat row and its journal row in one transaction (joining the caller's, if any), then
    * emits `bots.message`. A row whose id or request id exists already is returned as it was.
+   *
+   * The one place a bot's message is held (docs/plans/bot-one-person.md, "The bot notices you"): while its owner types
+   * (`typing`), an update they have not seen (a job's report, a notice, a wake-up's words) is kept but not shown
+   * (`held`). What shows at once: what needs the owner (`waitsOnOwner`), and the reply of a chat turn they watched
+   * stream (`streamedTurn`), so it never vanishes and comes back. What was held posts right after the owner's next
+   * message, in order, each once, or when the hold runs out (`releaseHeld`). A row the chat never shows
+   * (`outOfSightRow`) is neither held nor ends a hold.
    */
   post(input: PostInput): BotChatMessage {
     const id = input.id ?? `bm_${randomUUID()}`
-    const { row, inserted } = this.store.db.transaction(() => {
+    const { row } = this.store.db.transaction(() => {
       const existing = this.store.message(id) ?? (input.clientRequestId ? this.store.messageByRequest(input.clientRequestId) : undefined)
       if (existing) return { row: existing, inserted: false }
+      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id) && !this.ofGroup({ id, activationId: input.activationId })
+      const typing = shownBot && this.options.typing?.holds(input.botId) === true
+      const holding = typing && !this.streamedTurn(input.activationId)
+      // A hold that ran out posts what it held before this, so the chat keeps their order.
+      if (shownBot && !typing) this.releaseHeld(input.botId)
       if (input.unlessLatest) {
         const latest = this.store.lastMessage(input.botId)
         if (latest && latest.author === input.author && latest.kind === input.kind && latest.text === input.text) return { row: latest, inserted: false }
       }
       const at = this.store.now()
       // A question's bubble is journaled with its card and its answers as text, so the chat pack, search and Forget see
-      // them. A nudge of it (a later row carrying it) is journaled as its own fixed line: a copy would outlive a forget.
-      const carried = input.questionId && input.author === 'bot' ? this.store.question(input.questionId) : undefined
-      const asked = carried && carried.messageId === null ? carried : undefined
+      // A reply that asks carries each of its questions the same way (`questionIds`), their answers numbered as its words.
+      const carriedIds = input.author === 'bot' ? input.questionIds ?? (input.questionId ? [input.questionId] : []) : []
+      const asked = carriedIds.map((questionId) => this.store.question(questionId)).filter((question): question is BotQuestionRow => question?.messageId === null)
       const shown = this.shown(input, asked)
-      if (asked) shown.journal = `${shown.journal}\n\n${plainChoices(asked.spec)}`
+      if (asked.length) shown.journal = [shown.journal, ...asked.map((question, index) => `${asked.length > 1 ? `${index + 1}. ` : ''}${plainChoices(question.spec)}`)].join('\n\n')
       this.store.insertMessage({
         id,
         botId: input.botId,
@@ -388,12 +422,12 @@ export class BotChatProjection {
         attachments: shown.attachments.length ? shown.attachments : null,
         clientRequestId: input.clientRequestId ?? null,
         replyTo: input.replyTo ?? null,
-        ...(input.questionId ? { questionId: input.questionId } : {}),
+        ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {}),
         ...(shown.cards.length ? { cards: shown.cards } : {})
       })
       if (input.askId) this.store.setEscalationMessage(input.askId, id)
       // Its follow-up counts from when the owner sees it.
-      if (asked) this.store.setQuestionMessage(asked.id, id, this.options.followUpAt?.(asked, at) ?? null)
+      for (const question of asked) this.store.setQuestionMessage(question.id, id, this.options.followUpAt?.(question, at) ?? null)
       // The journal row joins this transaction: a chat row is never kept without it (bot-context.md §4).
       this.options.journal?.appendInTx(this.store.db, {
         botId: input.botId,
@@ -414,27 +448,64 @@ export class BotChatProjection {
           ...(filesOf(shown).length ? { attachments: filesOf(shown) } : {}),
           ...(input.error ? { error: input.error } : {}),
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-          ...(input.questionId ? { questionId: input.questionId } : {})
+          ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {})
         }
       })
       // A row the chat never shows (an event's line, `outOfSightRow`) is kept for the bot's memory and its guards only:
       // it tells nobody and reaches no window.
-      const tell = input.quiet || outOfSightRow(input.kind, id) ? null : this.options.classify?.(this.toMessage(this.store.message(id)!), input) ?? null
-      this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? at : null, id)
+      const shownMessage = this.toMessage(this.store.message(id)!)
+      const tell = input.quiet || outOfSightRow(input.kind, id) || this.ofGroup(shownMessage) ? null : this.options.classify?.(shownMessage, input) ?? null
+      const holds = holding && !waitsOnOwner(shownMessage)
+      if (holds) this.store.run('UPDATE bot_messages SET held = ? WHERE id = ?', tell ?? 'quiet', id)
+      else this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? at : null, id)
+      // Emitted once the row is durable: after this transaction's commit, or its caller's; before anything it releases.
+      // A held row is emitted as it posts.
+      if (!holds && !outOfSightRow(input.kind, id)) this.store.db.afterCommit(() => {
+        const row = this.store.message(id)
+        if (row) this.emitMessage(this.toMessage(row), row.botId)
+      })
+      // The owner's message landed: they no longer type, and what was held while they did posts right after it.
+      if (input.author === 'owner') {
+        this.options.typing?.stop(input.botId)
+        this.releaseHeld(input.botId)
+      }
       return { row: this.store.message(id)!, inserted: true }
     })
-    const message = this.toMessage(row)
-    // Emitted once the row is durable: inside a caller's transaction, after its commit.
-    if (inserted && !outOfSightRow(row.kind, row.id)) this.store.db.afterCommit(() => this.emitMessage(this.toMessage(this.store.message(row.id) ?? row), row.botId))
-    return message
+    return this.toMessage(row)
   }
 
-  /** The row again, after its card changed (an answer): `bots.message` with the same seq. */
+  /**
+   * Posts the messages held while the owner typed (`post`), of one bot or of every bot (after a restart nobody is
+   * typing): each moves after everything in the chat now, in the order it was written, and is emitted and told as it
+   * posts. Joins the caller's transaction, if any.
+   */
+  releaseHeld(botId?: string): void {
+    const rows = this.store.db.transaction(() => {
+      const held = this.store.heldMessages(botId)
+      const at = this.store.now()
+      for (const row of held) this.store.postHeldMessage(row.id, at)
+      return held
+    })
+    if (!rows.length) return
+    this.store.db.afterCommit(() => {
+      for (const { id } of rows) {
+        const row = this.store.message(id)
+        if (row && !row.held) this.emitMessage(this.toMessage(row), row.botId)
+      }
+      try {
+        this.options.released?.([...new Set(rows.map((row) => row.botId))])
+      } catch {
+        // A listener never undoes what posted.
+      }
+    })
+  }
+
+  /** The row again, after its card changed (an answer): `bots.message` with the same seq. A held row shows once it posts. */
   republish(messageId: string): BotChatMessage | undefined {
     const row = this.store.message(messageId)
     if (!row) return undefined
     const message = this.toMessage(row)
-    this.emitMessage(message, row.botId)
+    if (!row.held) this.emitMessage(message, row.botId)
     return message
   }
 
@@ -446,9 +517,47 @@ export class BotChatProjection {
     }
   }
 
+  /** Whether a row is what a chat Group's turn was asked or said: that Group's alone, never shown in the private chat. */
+  ofGroup(row: { id: string; activationId?: string }): boolean {
+    return isGroupMentionRow(row.id) || isGroupTurnKey((row.activationId && this.store.activation(row.activationId)?.idempotencyKey) || '')
+  }
+
+  /**
+   * Whether a chat turn the owner could watch wrote this message (`activationId`): the owner's own turn, or one for
+   * another bot's message, whose reply streams into the live bubble as it is written. Not a notice's turn (a wake-up, a
+   * thread's notice or message), which writes out of sight.
+   */
+  private streamedTurn(activationId: string | undefined): boolean {
+    const activation = activationId ? this.store.activation(activationId) : undefined
+    return activation?.lane === 'chat' && !hiddenChatActivity(activation)
+  }
+
+  /**
+   * Whether a bot's message is what a schedule or a reminder its owner set brought (`BotChatMessage.scheduled`): a
+   * scheduled run's words, the report of work such a run or reminder started, the reminder itself, or a schedule's own
+   * line.
+   */
+  private scheduledRow(row: BotMessageRow, reminder: { wake?: boolean; ownerSet?: boolean | null } | undefined): boolean {
+    const ownerReminder = (one: { wake?: boolean; ownerSet?: boolean | null }) => !one.wake && one.ownerSet !== false
+    if (reminder) return ownerReminder(reminder)
+    if (row.id.startsWith('bm_schedule_') || row.id.startsWith('bm_page_') || row.id.includes('_sched_')) return true
+    const activation = row.activationId ? this.store.activation(row.activationId) : undefined
+    if (activation?.trigger.kind === 'schedule') return true
+    if (activation?.trigger.kind !== 'work') return false
+    const from = activation.trigger.from
+    const started = this.store.reminder(from)
+    return started ? ownerReminder(started) : this.store.activation(from)?.trigger.kind === 'schedule'
+  }
+
   /** A lightweight row-kind check for telling priority; no card or message reads. */
   isActionMessage(row: Pick<BotMessageRow, 'id'>): boolean {
     return row.id.startsWith('bm_action_')
+  }
+
+  /** `message` as it is told outside its chat (a notification): the same one, unless it holds a password memory keeps. */
+  outsideChat(botId: string, message: BotChatMessage): BotChatMessage {
+    const hide = this.options.hiding?.(botId)
+    return hide ? maskedCopy(message, hide) : message
   }
 
   toMessage(row: BotMessageRow): BotChatMessage {
@@ -461,7 +570,7 @@ export class BotChatProjection {
     const expiredRun = expiredAction ? this.store.activation(String(expiredAction.activation_id)) : undefined
     const escalation = row.askId ? this.store.escalation(row.askId) : undefined
     const question = row.questionId ? this.store.question(row.questionId) : undefined
-    // A question's bubble, or a nudge of it (any other bot row that carries it): its words, then its answers as plain text
+    // A question's bubble (a bot row that carries it): its words, then its answers as plain text
     // for an app that doesn't draw them (`plainFrom`).
     const asks = question && row.author === 'bot' && question.messageId ? question : undefined
     const relay = asks?.spec.relay
@@ -478,18 +587,28 @@ export class BotChatProjection {
       : work ?? (job ? { threadId: job.threadId, title: job.title } : undefined)
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
     const cards = row.author === 'bot' ? chatCards(row.cards, (id) => this.watcherResult(row, id)) : []
-    // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
-    const listed = asks ? threadOptionsOf(asks.spec) : undefined
-    const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')
-    // A reply a work's result turn wrote (`job:work-reply:<work>:<n>`) answers that work.
-    const forWork = row.author === 'bot' && row.activationId && !activation ? workReplyOf(this.store.activation(row.activationId)?.idempotencyKey) : undefined
+    // A reply that asked several questions is the bubble of each (`PostInput.questionIds`): all of them, in the order
+    // asked, numbered as its words number them.
+    const together = asks && asks.messageId === row.id ? this.store.activationQuestions(asks.activationId).filter((other) => other.messageId === row.id) : []
+    const carried = together.length > 1 ? together : asks ? [asks] : []
+    // A thread question whose options are not buttons: its options, one per line, as the thread wrote them. A card of
+    // several: each question's answers by its number.
+    const plainAnswers = carried.map((one, index) => {
+      const listed = threadOptionsOf(one.spec)
+      const answers = [one.spec.choices.length ? plainChoices(one.spec) : '', listed ? listed.join('\n') : '', plainCard(one.spec)].filter(Boolean).join('\n\n')
+      return answers && carried.length > 1 ? `${index + 1}. ${answers}` : answers
+    })
+    const plain = [plainCards(cards), ...plainAnswers].filter(Boolean).join('\n\n')
+    const viewOf = (one: BotQuestionRow) => questionView(one, one.lane === 'run' && one.status === 'open' && this.store.activation(one.activationId)?.endReason === 'question')
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
     const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
+    const browserAsk = this.options.browserAsk?.(row.id)
     return {
       ...(reminder && expiresAt && expiresAt > this.store.now() && !reminder.work && !reminder.wake && !this.store.messageForgotten(row.botId, row.id) ? { reminder: { expiresAt, ...(snoozed ? { snoozedUntil: snoozed.dueAt } : {}) } } : {}),
       ...(typeof sentAction?.ran_at === 'string' ? { actionSentAt: sentAction.ran_at } : {}),
       ...(action ? { action } : {}),
       ...(expiredRun?.trigger.kind === 'schedule' ? { expiredActionSchedule: expiredRun.trigger.scheduleId } : {}),
+      ...(row.author === 'bot' && this.scheduledRow(row, reminder) ? { scheduled: true as const } : {}),
       seq: row.seq,
       id: row.id,
       at: row.at,
@@ -506,7 +625,9 @@ export class BotChatProjection {
       text: plain ? (said ? `${said}\n\n${plain}` : plain) : said,
       ...(plain ? { plainFrom: said.length } : {}),
       ...(cards.length ? { cards } : {}),
-      ...(asks ? { question: questionView(asks, asks.lane === 'run' && asks.status === 'open' && this.store.activation(asks.activationId)?.endReason === 'question', row.id) } : {}),
+      ...(asks ? { question: viewOf(asks) } : {}),
+      ...(carried.length > 1 ? { questions: carried.map(viewOf) } : {}),
+      ...(browserAsk ? { browserAsk } : {}),
       ...(question && row.author === 'owner' && question.answerMessage === row.id && question.status === 'answered'
         ? { answers: { questionId: question.id, tapped: question.answer?.choice !== undefined } } : {}),
       // The owner's answer after the bot went with its default.
@@ -516,7 +637,7 @@ export class BotChatProjection {
       ...(escalation ? { ask: this.card(escalation) } : {}),
       ...(row.error ? { error: row.error } : {}),
       ...(row.activationId ? { activationId: row.activationId } : {}),
-      ...(forWork ? { forWork } : {}),
+      ...(row.author === 'owner' && row.activationId && this.store.spokenWaitsFor(row.botId, row.activationId) ? { waitsForAnswer: true as const } : {}),
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),
       ...(row.replyTo ? { replyTo: this.quoteOf(row.replyTo) } : {}),
@@ -526,8 +647,6 @@ export class BotChatProjection {
   }
 
   private actionForMessage(messageId: string): BotActionCard | undefined {
-    // Only the two known nudge ids refer back to an existing review; they never create actions.
-    messageId = messageId.replace(/_n[12]$/, '')
     const row = this.store.get('SELECT id, bot_id, activation_id, args_digest, args_json, card_json, status, created_at, ran_at, answered_at, target_json, result_json FROM bot_actions WHERE message_id = ?', messageId) as unknown as (ActionRow & { created_at: string }) | undefined
     if (!row) return undefined
     const storedMetadata = JSON.parse(row.card_json ?? '{}')
@@ -581,7 +700,7 @@ export class BotChatProjection {
     if (!quoted) return { id: messageId, author: 'owner', text: '', gone: true }
     // Its applets by name first, then its words, or with none its files' names.
     const files = filesOf(quoted)
-    const line = oneLine(quoted.text || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)
+    const line = oneLine(wordsOf(quoted) || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)
     return { id: quoted.id, author: quoted.author, text: oneLine(withAppletNames(line, appletsOf(quoted)), 160) }
   }
 
@@ -614,8 +733,55 @@ export class BotChatProjection {
       // A server ask's card offers Open in browser and Open on port N, and shows the bot's reason.
       ...('server' in escalation.permission ? { server: { ...escalation.permission.server, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
+      ...(isPasswordAsk(escalation.permission) ? this.passwordCard(escalation, escalation.permission.ref) : {}),
+      ...(isSettingsAsk(escalation.permission) ? this.settingsCard(escalation, escalation.permission.changes) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
+    }
+  }
+
+  /**
+   * Which password a `read_password` card is about, in the words the owner's memory keeps it with: read as the card is
+   * shown and never stored with it, so Forget takes them off the card too. Allow counts for that turn alone.
+   */
+  private passwordCard(escalation: BotEscalationRow, ref: string): { note?: string; noteShown?: true; allowedOnce?: true } {
+    const what = this.options.passwordFor?.(escalation.botId, ref)
+    return {
+      ...(what ? { note: `“${oneLine(what, 160).replace(/\.$/, '')}”. ${READ_OUTSIDE_ASK_NOTE}`, noteShown: true as const } : {}),
+      ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
+    }
+  }
+
+  /** The name of an account or API, or of a bot, by its id. */
+  private readonly nameOf = (of: 'entry' | 'bot', id: string): string | undefined => (of === 'entry' ? this.options.entryName?.(id) : this.options.botName?.(id))
+
+  /**
+   * Mousse's line under a turn that changed settings: each one, what it was and what it is now, with Undo. `kept`: what that
+   * goes by.
+   */
+  settingsChanged(turn: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, changed: readonly SettingChanged[], kept: BotSettingsUndo): void {
+    const words = (kind: SettingKind, value: unknown) => settingValueText(kind, value, process.platform, this.nameOf)
+    const card: BotCard = { type: 'settings', changes: changed.map(({ setting, from, to }) => ({ name: setting.name, from: words(setting.kind, from), to: words(setting.kind, to) })), kept }
+    this.post({ id: `${SETTINGS_LINE_PREFIX}${randomUUID()}`, botId: turn.botId, author: 'bot', kind: 'notice', text: '', cards: [card], quiet: true, lane: turn.lane, activationId: turn.id })
+  }
+
+  /** Whether turn `activationId` changed a setting at `at` or after. */
+  settingsChangedSince(activationId: string, at: string): boolean {
+    return this.store.get('SELECT 1 FROM bot_messages WHERE activation_id = ? AND at >= ? AND substr(id, 1, ?) = ?', activationId, at, SETTINGS_LINE_PREFIX.length, SETTINGS_LINE_PREFIX) !== undefined
+  }
+
+  /** What a `change_settings` card changes: each setting and its new value, in full on a line that opens when long. */
+  private settingsCard(escalation: BotEscalationRow, asked: Record<string, unknown>): Pick<BotAskCard, 'details' | 'allowedOnce'> & { note?: string; noteShown?: true } {
+    const changes = settingChanges(asked, process.platform)
+    if ('problem' in changes) return {}
+    const lines = changes.map(({ setting, value }) => `${setting.name}: ${settingValueText(setting.kind, value, process.platform, this.nameOf)}`)
+    const all = lines.join('. ')
+    const shown = oneLine(all, 160)
+    return {
+      note: `${shown.replace(/\.$/, '')}. ${READ_OUTSIDE_ASK_NOTE}`,
+      noteShown: true,
+      ...(shown === all ? {} : { details: { summary: lines.length === 1 ? 'In full' : `${lines.length} settings`, items: lines } }),
+      ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
     }
   }
 
@@ -704,10 +870,13 @@ export class BotChatProjection {
       .filter((until): until is string => Boolean(until))
       .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
     const paused = pausedHere || limitedUntil !== undefined
-    const error: BotError | undefined = registry?.error?.error ?? (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
+    const stored = registry?.error?.error
+    const error: BotError | undefined = stored ? { ...stored, text: hide(stored.text) } : (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
-    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !hiddenChatActivity(row))
+    // A wake-up's or a thread's notice's turn shows once it runs, so the owner can stop it; waiting, it is not the bot's work yet.
+    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !hiddenChatActivity(row) || row.status === 'running')
     const live = liveRows.length
     // The owner sees their own reply first. While their side is free, the chat can show a reply to another bot.
     const chatRows = liveRows.filter((row) => row.lane === 'chat')
@@ -718,15 +887,16 @@ export class BotChatProjection {
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
+    // A chat Group's answer is that Group's: its thread is never named, so no window or device streams it here.
+    const streams = (row: BotActivationRow) => noticeClass(row) === 'botmsg' && !isGroupTurnKey(row.idempotencyKey)
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
-      .concat(this.store.workAwaitingReply(definition.id))
       .sort((a, b) => (a.status === 'queued' ? 1 : 0) - (b.status === 'queued' ? 1 : 0) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     const work: BotWorkItem[] = workRows
       .map((row) => ({
         id: row.id,
-        title: row.trigger.kind === 'work' ? row.trigger.title : oneLine(row.trigger.input, 60),
+        title: row.trigger.kind === 'work' ? hide(row.trigger.title) : oneLine(hide(row.trigger.input), 60),
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
@@ -757,8 +927,8 @@ export class BotChatProjection {
     const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0 || held.length > 0
       || parkedNeedsOwner(this.store.activationsIn(definition.id, ['blocked']), { store: () => this.store }))
     // Threads it started that still work keep it busy: it manages them. Those that ended are listed, never counted.
-    const threads = this.launchedOf(definition.id)
-    const watchers = this.options.watchers?.(definition.id) ?? []
+    const threads = this.launchedOf(definition.id).map((thread) => ({ ...thread, title: hide(thread.title) }))
+    const watchers = (this.options.watchers?.(definition.id) ?? []).map((view) => ({ ...view, title: hide(view.title), command: hide(view.command), ...(view.lastLine ? { lastLine: hide(view.lastLine) } : {}) }))
     // Its checklist: open items kept in bot memory (`asks_save`, `item_save`).
     const tasks = this.tasksOf(definition.id, now)
     const managing = threads.filter(launchedActive)
@@ -769,15 +939,36 @@ export class BotChatProjection {
     const last = this.store.lastMessage(definition.id)
     const ended = this.store.lastEndedActivation(definition.id)
     const replied = last?.author === 'bot' && last.text ? last : this.store.lastBotReply(definition.id)
-    const lastReply = replied?.text ? replyPreviewText(replied.text) : undefined
-    const stateText = state === 'paused'
-      ? pausedHere
-        ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
-        : `Paused until ${clockTime(limitedUntil!)}`
+    const lastReply = replied?.text ? replyPreviewText(hide(replied.text)) : undefined
+    const pausedLine = !paused ? undefined : pausedHere
+      ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
+      : `Paused until ${clockTime(limitedUntil!)}`
+    // What waits on the owner, the first that does: a permission ask, an action to send, a question, held messages. A
+    // thread it started that waits on the owner (its approval shows in the chat's needs-you slot) counts for presence
+    // only: the older status fields keep what they said.
+    const asked = waitingOn[0] ?? chatQuestions[0]
+    const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
+    const needsLine = asks[0] ? `Wants to ${hide(this.card(asks[0]).title)}`
+      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(hide(approvalLabel), 80)}`
+        : asked ? `Asked: ${oneLine(hide(asked.spec.question) || 'Your answer is needed', 80)}`
+          : needsOwner ? 'Needs you'
+            : threadWaits ? `Waiting for you in ${oneLine(threadWaits.title, 60)}` : undefined
+    const stateText = state === 'paused' ? pausedLine!
       : state === 'stuck' ? `Needs you: ${error!.text}`
-        : state === 'needs_you' ? (asks[0] ? `Wants to ${this.card(asks[0]).title}` : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}` : `Asked: ${oneLine((waitingOn[0] ?? chatQuestions[0])?.spec.question ?? 'Your answer is needed', 80)}`)
+        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(hide(asked?.spec.question ?? 'Your answer is needed'), 80)}`)
           : state === 'working' ? (offline ? 'Waiting for internet' : chatTurn ? 'Working…' : work.length ? workingOn(work) : managing.length ? managingLine(managing) : 'Working…')
-            : last ? oneLine(last.text || last.error?.text || plainCards(last.cards)) : ''
+            : last ? oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards))) : ''
+    // The one presence the window draws. Offline is the internet monitor's, on every turn that runs: none of it gets through.
+    const presence = decidePresence({
+      ...(pausedLine ? { paused: pausedLine } : {}),
+      ...(!paused && error ? { stuck: `Needs you: ${error.text}` } : {}),
+      ...(!paused && needsLine ? { needsYou: needsLine } : {}),
+      offline: running.length > 0 && running.every((row) => row.offline),
+      ...(chatTurn ? { chat: { activationId: chatTurn.id, ...(chatTurn.offline ? { offline: true } : {}) } } : {}),
+      // Work at a card the owner must answer (a command's approval, a permission ask) is listed as running, yet waits on them.
+      waitsOnOwner: workRows.filter((row) => row.status === 'waiting_grant' || asks.some((ask) => ask.activationId === row.id)).map((row) => row.id),
+      work, threads, watchers
+    })
     return {
       id: definition.id,
       name: definition.name,
@@ -787,13 +978,14 @@ export class BotChatProjection {
       // The owner's edit of Mousse's text: behind once this build's text differs from the one it was made from.
       ...(definition.systemText?.chat ? { systemEdited: definition.systemText.chat.from === botMousseTextHash() ? true as const : 'behind' as const } : {}),
       look: normalizeBotLook(definition.look),
+      presence,
       state,
       ...(needsOwner ? { needsOwner: true as const } : {}),
       stateText,
       ...(offline ? { waiting: 'internet' as const } : {}),
       ...(error ? { error } : {}),
       // A message of cards alone reads as its first card's plain text.
-      ...(last ? { last: { text: oneLine(last.text || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || '', 200), at: last.at, author: last.author } } : {}),
+      ...(last ? { last: { text: oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || ''), 200), at: last.at, author: last.author } } : {}),
       ...(lastReply ? { lastReply } : {}),
       ...(ended ? { lastOutcome: ended.status === 'done' ? 'ok' as const : ended.status === 'failed' ? 'failed' as const : 'stopped' as const } : {}),
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),
@@ -803,9 +995,11 @@ export class BotChatProjection {
       ...(chatTurn ? { chat: {
         activationId: chatTurn.id,
         ...(chatTurn.offline ? { offline: true as const } : {}),
-        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId ? { threadId: chatTurn.threadId } : {}) } : {})
+        // Only another bot's message names its thread, so only its reply streams: a wake-up's or a thread's notice's words
+        // may be internal or end silent (`[SILENT]`), and the chat shows only what it posts.
+        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && streams(chatTurn) ? { threadId: chatTurn.threadId } : {}) } : {})
       } } : {}),
-      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && streams(botMessageTurn)
         ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),
@@ -849,18 +1043,19 @@ export class BotChatProjection {
   /** About this bot: what it can use beyond the starter grant, its runs, and its waiting reminders. */
   detail(definition: BotDefinition, now: number): BotDetail {
     const grant = this.store.activeGrant(definition.id)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
     const lastRuns = this.store.lastScheduleRuns(definition.id)
     const runs: BotRunItem[] = (this.options.schedules?.(definition.id) ?? []).map((schedule) => {
       const last = lastRuns.get(schedule.scheduleId)
-      const does = scheduleDoes(schedule.prompt)
+      const does = scheduleDoes(hide(schedule.prompt ?? ''))
       return {
-        id: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
-        ...(schedule.name ? { name: schedule.name } : {}), ...(does ? { does } : {}),
+        id: schedule.scheduleId, label: hide(schedule.label), ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
+        ...(schedule.name ? { name: hide(schedule.name) } : {}), ...(does ? { does } : {}),
         ...(last ? { lastAt: last.endedAt, lastOutcome: last.status === 'done' ? 'ok' as const : last.status === 'failed' ? 'failed' as const : 'stopped' as const } : {})
       }
     })
     const reminders: BotReminderItem[] = this.store.waitingReminders(definition.id).filter((reminder) => !reminder.workId).map((reminder) => (
-      { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
+      { id: reminder.id, dueAt: reminder.dueAt, text: hide(reminder.text), ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
     ))
     const disabled = grant ? this.store.disabledPermissions(definition.id) : []
     // While "Allow everything" is on, a tool it gives can be switched off but not removed: it would come straight back.

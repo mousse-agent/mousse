@@ -15,10 +15,6 @@ export function shouldAttachOAuthProvider(server: McpServerConfig): boolean {
   return inferMcpAuthMode(server) === 'oauth'
 }
 
-export function isUnauthorizedStatus(status: number | undefined): boolean {
-  return status === 401 || status === 403
-}
-
 export function classifyTransportError(err: unknown): {
   category:
     | 'auth-required'

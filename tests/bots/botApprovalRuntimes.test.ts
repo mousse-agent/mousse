@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
-import { ClaudeLockedGate, claudeOwnStorage, claudeProjectName, holdClaudeBotTemp, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { ClaudeBotGate, claudeOwnStorage, claudeProjectName, holdClaudeBotTemp, type ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { codexBotCommand } from '../../src/mms/harness/vendors/codex/botApprovals'
 import { codexBotSandboxSupport } from '../../src/mms/harness/vendors/codex/botSandbox'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
@@ -46,9 +46,9 @@ afterEach(() => f.close())
 const ledger: ToolLedger = { start: (call) => `row-${call.id}`, commit: () => {}, failed: () => {} }
 
 /** Claude Code's grant gate on the owner's entry, over the dispatch's authority. */
-function claudeGate(authority: BotAuthority): ClaudeLockedGate {
-  const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd: authority.workspace!.files!, commands: { kind: 'open' }, temps: [], systemPrompt: '' }
-  return new ClaudeLockedGate(turn, true)
+function claudeGate(authority: BotAuthority): ClaudeBotGate {
+  const turn: ClaudeBotTurn = { authority, ledger, cwd: authority.workspace!.files!, commands: { kind: 'open' }, temps: [], systemPrompt: '' }
+  return new ClaudeBotGate(turn, true)
 }
 
 async function chat(text: string, id: string) {
@@ -64,10 +64,10 @@ async function run(id: string) {
 
 describe('Claude Code\'s own storage never asks (bot-architecture.md §3.7)', () => {
   /** The gate of a turn whose Claude home is `home`: its project folder for the bot's files folder. */
-  function gateWithOwn(authority: BotAuthority, home: string): ClaudeLockedGate {
+  function gateWithOwn(authority: BotAuthority, home: string): ClaudeBotGate {
     const cwd = authority.workspace!.files!
-    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd, commands: { kind: 'open' }, temps: [], systemPrompt: '', own: claudeOwnStorage(home, cwd) }
-    return new ClaudeLockedGate(turn, true)
+    const turn: ClaudeBotTurn = { authority, ledger, cwd, commands: { kind: 'open' }, temps: [], systemPrompt: '', own: claudeOwnStorage(home, cwd) }
+    return new ClaudeBotGate(turn, true)
   }
 
   it('a link put in its storage is checked where it leads: one to a folder (a junction on Windows) or a file outside it is refused, as that path would be', async () => {

@@ -172,7 +172,8 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       turnsOf: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId),
       noticeTurns: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId && turn.prompt.startsWith(NOTICE)),
       messages: (threadId: string): ChatMessage[] => d.orch.getOrCreateSession(threadId).messages,
-      queue: (threadId: string): QueuedMessage[] => d.orch.queueSnapshot(threadId).items,
+      queue: (threadId: string): QueuedMessage[] => d.engine.queue.list(threadId),
+      visibleQueue: (threadId: string): QueuedMessage[] => d.orch.queueSnapshot(threadId).items,
       watch: (watchId: string) => d.engine.store.db.statement('SELECT * FROM thread_watches WHERE watch_id = ?').get(watchId) as Record<string, unknown> | undefined
     }
   }
@@ -239,9 +240,10 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     const going = w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go', awaitMode: 'ack' })
     await going
     await waitFor(() => w.queue(w.parent.id).filter((item) => item.settleNotice).flatMap((item) => item.settleNotice!).length === 2, 'both notices queued')
-    // Never a steer of the running turn.
+    // Never a steer of the running turn, and never visible in the user-facing queue.
     expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
     expect(w.queue(w.parent.id).filter((item) => item.settleNotice)).toHaveLength(1)
+    expect(w.visibleQueue(w.parent.id)).toEqual([])
     parentGate.resolve()
     await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'one notice turn')
     await settle()
@@ -249,7 +251,9 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     const notice = w.messages(w.parent.id).find((entry) => entry.settleNotice)!.settleNotice!
     expect(notice.map((item) => item.threadId).sort()).toEqual([w.other.id, seen.third as string].sort())
     // Each watched run was the first agent message in a row: the notice turn carries one, and adds none.
-    expect(w.d.engine.listRuns(w.parent.id)[0]!.outcome?.agentHops).toBe(1)
+    const [ran, sender] = w.d.engine.listRuns(w.parent.id)
+    expect(ran!.outcome?.agentHops).toBe(1)
+    expect(ran!.outcome?.noticeRuns).toEqual([sender!.runId])
   })
 
   describe('a repeat that joined its first copy (issue #2044) is told when that copy settles, though only the repeat asked for notify', () => {
@@ -316,6 +320,71 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     })
   })
 
+  it('a watched thread whose run failed, and a subagent held after its turn, say why: thread_read, thread_list and the delegation views', async () => {
+    const CHECK = 'Check'
+    const seen: Record<string, unknown> = {}
+    const w = world(async (input, mcp) => {
+      if (input.threadId === w.other.id) throw new Error('the provider gave up')
+      if (input.prompt === GO) {
+        parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Do the work', notify: true }))
+        parse(await call(mcp!, 'thread_create', { kind: 'subagent', title: 'Helper', message: 'Help' }))
+        return 'sent'
+      }
+      if (input.prompt === CHECK) {
+        seen.summary = parse(await call(mcp!, 'thread_read', { threadId: w.other.id, view: 'summary' }))
+        seen.list = parse(await call(mcp!, 'thread_list', {}))
+        seen.delegations = parse(await call(mcp!, 'thread_read', { view: 'delegations' }))
+      }
+      return input.threadId === w.parent.id ? 'ok' : 'helped'
+    })
+    // The subagent's agent left work running once its turn ended (a monitor, a background command, a hold).
+    const background = vi.spyOn(w.d.engine.store, 'threadBackgroundWork').mockImplementation((id) => w.d.engine.delegations.getLineage(id)?.relationship === 'subagent')
+    await w.attach()
+    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+    const child = () => w.d.engine.delegations.listForParentThread(w.parent.id)[0]
+    await waitFor(() => Boolean(child()) && w.d.engine.getRun(child()!.childRunId)?.status === 'completed', 'the subagent\'s turn')
+    await waitFor(() => w.d.engine.listRuns(w.other.id)[0]?.status === 'failed', 'the failed target')
+    await waitFor(() => w.noticeTurns(w.parent.id).length === 1 && w.d.engine.getActiveRun(w.parent.id) === null, 'the notice turn')
+    await w.d.orch.send(CHECK, false, { threadId: w.parent.id, clientRequestId: 'check' })
+
+    // The failed thread is idle, and says which run ended how: never only `idle`.
+    const failedRun = w.d.engine.listRuns(w.other.id)[0]!.runId
+    expect(seen.summary).toMatchObject({ status: 'idle', currentRun: { runId: failedRun, status: 'failed', endReason: expect.stringContaining('orchestrator_turn_failed') } })
+    const rows = (seen.list as { threads: Array<Record<string, unknown>> }).threads
+    expect(rows.find((row) => row.id === w.other.id)).toMatchObject({ status: 'idle', run: { runId: failedRun, status: 'failed' } })
+    // A thread whose latest run completed adds nothing to its row.
+    expect(rows.find((row) => row.id === w.parent.id)).not.toHaveProperty('run')
+    // The subagent's task is still open: its turn ended, and it waits on its background work, not on subagents.
+    const task = child()!
+    expect(task.status).toBe('running')
+    expect((seen.delegations as { delegations: unknown[] }).delegations).toEqual([
+      expect.objectContaining({ delegationId: task.delegationId, status: 'running', childRunStatus: 'completed', holdReasons: ['background_work'], currentRun: { runId: task.childRunId, status: 'completed' } })
+    ])
+    const parentTools = w.d.orch as unknown as { taskStatus: (parent: string, ref: { subagent: string } | { delegationId: string }, options?: { acknowledge: false }) => Record<string, unknown> }
+    const status = parentTools.taskStatus(w.parent.id, { subagent: 'Helper' }, { acknowledge: false })
+    for (const ref of [{ subagent: 'Helper' }, { delegationId: task.delegationId }]) {
+      expect(parentTools.taskStatus(w.parent.id, ref)).toMatchObject({ notificationRegistered: true, nextAction: 'end_turn' })
+    }
+    expect(status).toMatchObject({ state: 'waiting', workState: 'waiting_for_subagents', waitingOn: [], holdReasons: ['background_work'], currentRun: { status: 'completed' } })
+    // A subagent on another computer: its runs here are stand-ins, so the delegation list says nothing about them.
+    const getThread = w.d.store.getThread.bind(w.d.store)
+    const remote = vi.spyOn(w.d.store, 'getThread').mockImplementation((id) => {
+      const thread = getThread(id)
+      return thread && id === task.childThreadId ? { ...thread, runsOn: { node: 'node-b', computerName: 'Laptop' } } : thread
+    })
+    const remoteRow = w.d.orch.listDelegations(w.parent.id)[0]
+    remote.mockRestore()
+    expect(remoteRow).toMatchObject({ delegationId: task.delegationId, status: 'running' })
+    expect(remoteRow).not.toHaveProperty('currentRun')
+    expect(remoteRow).not.toHaveProperty('holdReasons')
+
+    // Once the work ends, the task publishes and its row says nothing more about a hold.
+    background.mockRestore()
+    w.d.engine.store.settleHold(task.childThreadId)
+    await waitFor(() => w.d.engine.delegations.get(task.delegationId)?.status !== 'running', 'the published task')
+    expect(w.d.orch.listDelegations(w.parent.id)[0]).not.toHaveProperty('holdReasons')
+  })
+
   describe('it never starts a turn where the sender must not be woken; it waits in the sender\'s queue', () => {
     it('in a sender a person stopped after it subscribed; the person\'s next turn lets it run after', async () => {
       const otherGate = deferred()
@@ -339,7 +408,8 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       await waitFor(() => w.queue(w.parent.id).some((item) => item.settleNotice), 'the queued notice')
       await settle()
       expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
-      expect(w.queue(w.parent.id).find((item) => item.settleNotice)).toMatchObject({ heldNotice: true })
+      expect(w.queue(w.parent.id).find((item) => item.settleNotice)).toMatchObject({ heldNotice: true, internal: true })
+      expect(w.visibleQueue(w.parent.id)).toEqual([])
       // The person comes back: the notice runs after their turn, not instead of it.
       await w.d.orch.send('next', false, { threadId: w.parent.id, clientRequestId: 'next' })
       await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice after the person\'s turn')

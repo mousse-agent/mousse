@@ -37,6 +37,7 @@ function fakeSession(options: {
   const sent: Array<{ t: string }> = []
   const session = {
     rpcControllers: new Map<string, AbortController>(),
+    lifetime: new AbortController(),
     clock,
     peer: {},
     options: {

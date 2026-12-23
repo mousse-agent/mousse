@@ -21,6 +21,7 @@ import {
   REAL_HELPER,
   rowFor,
   step,
+  inviteWay,
   type Computer
 } from './harness'
 
@@ -92,19 +93,12 @@ describe('phase1a.pair-both-ways', () => {
       caller = await fabric.computer('caller-again')
     const first = await fabric.pair(owner, caller)
     await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
-    // Joining again is a real ceremony on both sides (`replace`, docs/plans/computer-ids.md rule 7): the caller's row of
-    // the first pairing gives way to a fresh row, and stops serving.
+    // Joining again is a real ceremony on both sides. The owner's row is new, as its owner removed the caller; the caller
+    // heard of the removal, so the new pairing takes up the row it kept (its access, its nickname).
     const again = await step('one_way_stuck', () => fabric.pair(owner, caller))
     expect(again.callerOnOwner).not.toBe(first.callerOnOwner)
-    expect(again.ownerOnCaller).not.toBe(first.ownerOnCaller)
+    expect(again.ownerOnCaller).toBe(first.ownerOnCaller)
     expect(rowFor(caller, owner)?.localId).toBe(again.ownerOnCaller)
-    // (Over Add over SSH the new add's own row takes the place of the one the owner removed.)
-    if (!ONE_WAY)
-      await eventually(() =>
-        expect(['replaced', 'removed', undefined]).toContain(
-          caller.mms.netEngine.peerRows().find((row) => row.localId === first.ownerOnCaller)?.state
-        )
-      )
     await bothGrants(owner, caller)
   }, 180_000)
 
@@ -132,7 +126,7 @@ describe('phase1a.pair-both-ways', () => {
           hit = true
           return true
         }
-        const invite = await owner.dispatch('netEngine.invite', {}, true)
+        const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
         const stopApproving = approveAll(owner)
         try {
           // The join itself may end with the stop.

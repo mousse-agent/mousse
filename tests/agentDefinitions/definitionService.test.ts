@@ -25,10 +25,6 @@ import { providerResponse } from '../fixtures/agent-platform/agent-runtime-polic
 import { APPROVAL_ONLY_INSTANCE } from '../fixtures/agent-platform/exactDefinitionRuntime'
 import { createDefinitionEngine, ENGINE_MODEL, type DefinitionEngine } from '../fixtures/agent-platform/definitionEngines'
 import type { Harness } from '../../src/mms/harness/gateway'
-import type { ProviderAdapter } from '../../src/mms/harness/adapter'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import type { BrowserRuntimePort } from '../../src/shared/browser/runtime'
 
 // PR 4 §6 / §16 `definitionService`, through the real AgentExecutionService, orchestrator, gateway
 // and run engine, on a stand-in for Pi RPC with evidence (a runtime with its own loop that earned
@@ -162,6 +158,33 @@ describe('definitions through the gateway', () => {
     expect((await pending).status).toBe('completed')
   })
 
+  it('a beat that cannot read the run leaves the turn running, and nothing reaches the service (#3768)', async () => {
+    ;(orch as unknown as { definitionHeartbeatMs: number }).definitionHeartbeatMs = 20
+    const stored = publish('mousse', `pi:${PROVIDER}`)
+    const resolved = resolver.resolve({ definitionId: stored.id, revision: stored.revision })
+    const thread = store.createThread('unreadable for a moment')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    defs.setNext(async () => { await gate; return say('late answer') })
+    const uncaught: unknown[] = []
+    const previous = process.listeners('uncaughtException')
+    process.removeAllListeners('uncaughtException')
+    process.on('uncaughtException', (error) => { uncaught.push(error) })
+    const pending = orch.runAgentDefinition(request(resolved, thread.id))
+    try {
+      await vi.waitFor(() => expect(defs.turns).toHaveLength(1))
+      const read = vi.spyOn(engine, 'getRun').mockImplementation(() => { throw new Error('disk I/O error') })
+      await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))
+      read.mockRestore()
+    } finally {
+      release()
+      process.removeAllListeners('uncaughtException')
+      for (const listener of previous) process.on('uncaughtException', listener)
+    }
+    expect((await pending).status).toBe('completed')
+    expect(uncaught).toEqual([])
+  })
+
   it('a run that ends while its approval is pending runs nothing after the approval, and reports no answer', async () => {
     // The runtime's gate checks the run is still active after the approval, as Pi's does.
     const stored = publish('mousse', `pi:${PROVIDER}`, (settings) => { settings.approval.policy = 'always' })
@@ -205,86 +228,6 @@ describe('definitions through the gateway', () => {
       session.turnAdmitted = false
       session.abortRequested = false
     }
-  })
-
-  describe('a browser definition on an instance that runs definitions itself (Pi RPC)', () => {
-    const BROWSER_BUILTINS = ['read', 'write', 'question_ask', 'bash', 'thread_read', 'browser_open', 'browser_observe', 'browser_act', 'browser_screenshot']
-    /** A local browser stand-in: it records what reached it and never loads a page. */
-    function localBrowser(label: string) {
-      const dispatched: Array<{ label: string; name: string; args: unknown; actor: unknown; runId?: string }> = []
-      const runtime: BrowserRuntimePort = {
-        resolveTarget: () => ({ backend: 'managed-chromium' }),
-        dispatch: async (context, name, args) => {
-          dispatched.push({ label, name, args, actor: context.execution.actor, ...(context.execution.runId ? { runId: context.execution.runId } : {}) })
-          return { observationId: 'obs-1' }
-        }
-      }
-      return { runtime, dispatched }
-    }
-    /**
-     * A runtime with its own loop, standing in for Pi RPC: it is sent the turn's Mousse tools
-     * (`listForTurn`, as the Pi driver sends them) and calls them over the Mousse MCP registry, as
-     * Pi's extension does, under a credential bound to its run.
-     */
-    function mcpRuntime(calls: Array<{ name: string; args: Record<string, unknown> }>, seen: { tools?: string[]; results: Array<{ text: string; isError?: boolean }>; runId?: string; ran: string[] }, name: string): ProviderAdapter {
-      return {
-        driver: 'codex',
-        capabilities: { steer: 'none', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' },
-        configured: () => true,
-        startTurn: async (input, sink) => {
-          seen.ran.push(name)
-          seen.runId = input.runId
-          sink.providerRef({ provider: 'p', instanceId: input.instanceId, model: input.model })
-          const registry = orch.mcpToolRegistry()
-          seen.tools = registry.listForTurn(input.threadId, input.runId).map((tool) => tool.name)
-          for (const [index, call] of calls.entries()) {
-            seen.results.push(await registry.call(call.name, call.args, {
-              credential: { threadId: input.threadId, runId: input.runId, provider: 'pi', accessLevel: 'lineage', binding: 'rotate', current: () => true },
-              toolCallId: `call-${index}`,
-              signal: input.signal
-            }))
-          }
-          return { text: name, aborted: false, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef: { provider: 'p' } }
-        },
-        interrupt: async () => 'not_active'
-      }
-    }
-    function install(adapter: ProviderAdapter): void {
-      harness.stop()
-      // As the Pi driver declares on an RPC connection with evidence.
-      const driver = adapterDriver(adapter, { toolControl: 'exact', budgets: 'hard' })
-      let stored: unknown = { browsing: { driver: 'codex', enabled: true } }
-      harness = testHarness({ drivers: [driver], instances: new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (state) => { stored = state.instances } } }), profileHome: home })
-      orch.setHarness(harness)
-    }
-    function browsing(allowlist: string[], mutate: (settings: ReturnType<typeof defaultAgentSettings>) => void = () => {}): ResolvedAgentDefinition {
-      const lookup = new StaticAgentIntegrationLookup({ builtinToolIds: BROWSER_BUILTINS })
-      const agent = defaultAgentSettings({ name: 'Browser', slug: `browser-${allowlist.join('-').replace(/\W/g, '')}` })
-      agent.primaryModel.ref = { providerId: PROVIDER, modelId: MODEL, instanceId: 'browsing' }
-      agent.tools = { mode: 'explicit', allowlist }
-      agent.browser.mode = 'structured'
-      mutate(agent)
-      const draft = registry.createDraft({ runtimeKind: 'mousse', settings: agent, systemPrompt: 'DEFINITION_SYSTEM_PROMPT' })
-      const published = registry.publish(draft.id, draft.draftHash, { integrationLookup: lookup })
-      const entry = { ref: { providerId: PROVIDER, modelId: MODEL, instanceId: 'browsing' }, available: true, efforts: [], speeds: [], contexts: [], capabilities: ['tools'], unavailableReasons: [] }
-      return new AgentResolver({ registry, integrationLookup: lookup, modelLookup: new StaticAgentModelLookup([entry] as never) }).resolve({ definitionId: draft.id, revision: published.revision })
-    }
-
-    it('an unattended run is held: an action its approval policy denies never reaches the browser', async () => {
-      const seen = { results: [] as Array<{ text: string; isError?: boolean }>, ran: [] as string[] }
-      install(mcpRuntime([
-        { name: 'browser_act', args: { sessionId: 's', tabId: 't', generation: 1, observationId: 'o', controlLeaseId: 'l', action: { type: 'reload' } } },
-        { name: 'browser_observe', args: { sessionId: 's' } }
-      ], seen, 'runtime'))
-      const browser = localBrowser('profile')
-      orch.setBrowserRuntime(browser.runtime)
-      const resolved = browsing(['browser_act', 'browser_observe'], (agent) => { agent.approval.policy = 'unattended_deny' })
-      expect(await orch.runAgentDefinition(request(resolved, store.createThread('scheduled').id, { source: 'schedule', host: { workspaceRoots: [work], browserRuntime: browser.runtime } as never }))).toMatchObject({ status: 'completed' })
-      expect(seen.results[0]).toMatchObject({ isError: true, text: expect.stringContaining('/settings/approval/policy') })
-      // A read is not refused by that policy.
-      expect(seen.results[1]).toMatchObject({ isError: false })
-      expect(browser.dispatched.map((call) => call.name)).toEqual(['browser_observe'])
-    })
   })
 
   it('an owned lease that another holds fails the turn as busy, and never queues it', async () => {

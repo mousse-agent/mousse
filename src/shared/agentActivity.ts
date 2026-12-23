@@ -83,6 +83,11 @@ export type AgentActivityItem = ActivityBase &
         nativeId?: string
         background?: boolean
         durationMs?: number
+        /**
+         * Where the runtime writes a background agent's transcript as it works (Claude Code's task output file), read
+         * on this computer for its page while the turn that started it is over.
+         */
+        outputFile?: string
       }
     | {
         /**
@@ -336,10 +341,6 @@ export function buildUnifiedDiff(
   const header = `@@ -${oldCount === 0 ? 0 : start},${oldCount} +${newCount === 0 ? 0 : start},${newCount} @@`
   const diff = [`--- a/${path}`, `+++ b/${path}`, header, ...body].join('\n') + '\n'
   return { diff, added: addedLines.length, removed: removedLines.length }
-}
-
-export function unifiedDiff(path: string, oldText: string, newText: string): string {
-  return buildUnifiedDiff(path, oldText, newText).diff
 }
 
 /**

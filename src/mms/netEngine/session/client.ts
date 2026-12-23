@@ -1,23 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { ROUTED_PAGES_CALLER_BYTES } from '../../../shared/bridge/routed'
+import type { LiveSubject } from '../../../shared/bridge/live'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { NetError } from '../../../shared/net/errors'
-import { busyError, logBusy } from '../../../shared/net/busy'
-import type {
-  BlobId,
-  EventId,
-  RpcId,
-  StoredRecord,
-  StreamHead,
-  StreamId
-} from '../../../shared/net'
-import type { EphemeralMessage } from '../../../shared/net/wire'
-import type {
-  SessionState,
-  StreamStore,
-  SubscriptionHandlers,
-  SyncSession
-} from '../../net/contracts'
-import { SubscriptionReceiver } from '../../net/sync/subscription'
+import { busyError } from '../../../shared/net/busy'
+import type { BlobId, EventId, RpcId, StreamId } from '../../../shared/net'
+import type { SessionState, SyncSession } from '../../net/contracts'
+import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
+import { logBusy } from '../../log/busy'
 import { engineLimits } from '../limits'
 import type { HelloAbout } from './about'
 import {
@@ -37,7 +27,6 @@ import type { EngineMessage } from './frame'
 import {
   Channel,
   fromWireError,
-  GRANT_ROLE,
   isBotLabel,
   isControlLabel,
   REFUSED_HERE,
@@ -45,6 +34,7 @@ import {
   type EngineConnection,
   type EngineLabel
 } from './transport'
+import { ClientView, type PreparedView, type ViewHandlers } from './view'
 
 /** The part of a session that RoutedClient and the Hub use; the peer directory hands one out per node. */
 export type BridgeClient = Pick<
@@ -52,18 +42,22 @@ export type BridgeClient = Pick<
   | 'rpc'
   | 'rpcResult'
   | 'rpcCancel'
-  | 'subscribe'
   | 'getBlob'
   | 'append'
   | 'putBlob'
   | 'state'
   | 'onClosed'
-  | 'onEphemeral'
 > & {
   /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
   putStaged?(stage: string, offset: number, bytes: Uint8Array | StagedBytes, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+  /** Follows a live view of that computer (`EngineClient.view`); only an engine session has it. */
+  view?(subject: LiveSubject, handlers: ViewHandlers): { close(): void }
   /** A paged routed reply read whole on the bulk lane; only an engine session has it (`EngineClient.getHeldReply`). */
-  getHeldReply?(id: string, bytes: number, options?: { signal?: AbortSignal }): Promise<Uint8Array>
+  getHeldReply?(
+    id: string,
+    bytes: number,
+    options?: { signal?: AbortSignal; deadlineMs?: number; idle?: boolean }
+  ): Promise<Uint8Array>
 }
 
 /**
@@ -76,12 +70,6 @@ export interface StagedBytes {
 }
 
 export interface EngineClientPort {
-  store: StreamStore
-  /**
-   * The engine `verify` callback (§3.4): a record of `stream` is taken only while the stream is bound to this
-   * client's pairing and the client is live. No signature or v1 author check: the pinned channel is the proof.
-   */
-  verify(stream: StreamId, record: StoredRecord, snapshot: boolean, client: EngineClient): void
   /** The session features said in `hello` (`SESSION_FEATURES` without it). */
   features?(): readonly string[]
   /** What this app says of itself in `hello`: its Mousse version and platform. Absent: nothing is said. */
@@ -97,29 +85,15 @@ export interface EngineClientPort {
 const rpcLabel = (method: string | undefined): EngineLabel =>
   method !== undefined && isBotNetMethod(method) ? 'mousse.botrpc' : 'mousse.rpc'
 
-const recordsOf = (message: EngineMessage): StoredRecord[] => {
-  const rows = message.header.records
-  if (!Array.isArray(rows) || message.parts.length !== rows.length * 2)
-    throw new NetError('bad_request')
-  return rows.map((row: { epoch: number; seq: number; recvTs: number }, index) => ({
-    epoch: row.epoch,
-    seq: row.seq,
-    recvTs: row.recvTs,
-    envelope: message.parts[index * 2]!,
-    sig: message.parts[index * 2 + 1]!
-  }))
-}
-
 /**
- * This computer's side of one outbound engine connection: the calls, subscriptions, blob reads and staged
+ * This computer's side of one outbound engine connection: the calls, live views, blob reads and staged
  * writes it makes to the pairing `connection.peer`. A path switch (`switchTo`) moves it to a renewed connection
  * of the same pairing: what holds it (the Hub, a routed call) keeps it, and the old connection stays only for
  * the calls still running on it.
  */
 export class EngineClient implements BridgeClient {
   private readonly closedListeners = new Set<(error?: Error) => void>()
-  private readonly ephemeralListeners = new Set<(message: EphemeralMessage) => void>()
-  private readonly subscriptions = new Set<LiveSubscription>()
+  private readonly views = new Set<ClientView>()
   /**
    * Exchanges still waiting for their answer, by the connection they were sent on (each one's way to fail, given the
    * helper's word for why the connection closed).
@@ -138,7 +112,7 @@ export class EngineClient implements BridgeClient {
     this.watch(connection)
   }
 
-  /** The connection new calls and subscriptions use. */
+  /** The connection new calls and views use. */
   get connection(): EngineConnection {
     return this.current
   }
@@ -170,11 +144,14 @@ export class EngineClient implements BridgeClient {
     return !this.closed && this.connection.isOpen() ? 'open' : 'closed'
   }
 
-  /** The `mousse.hello` exchange; the connection is handoff-ready once it answers. */
+  /**
+   * The `mousse.hello` exchange; the connection is handoff-ready once it answers. Its stream ends there: a connection
+   * has few control places (`controlStreamsPerConnection`), and what the two computers say later needs one.
+   */
   async hello(
     name: string,
     deadlineMs = engineLimits().helloDeadlineMs
-  ): Promise<{ name: string; features: string[]; role?: string }> {
+  ): Promise<{ name: string; features: string[] }> {
     const startedAt = Date.now()
     const port = this.port.proof
     const peer = this.connection.peer
@@ -260,9 +237,8 @@ export class EngineClient implements BridgeClient {
     const features = Array.isArray(reply.header.features)
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
-    // This computer's role there (§8.4), from an app that says it.
-    const role = typeof reply.header.role === 'string' && GRANT_ROLE.test(reply.header.role) ? reply.header.role : undefined
-    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
+    channel?.end()
+    return { name: String(reply.header.name ?? ''), features }
   }
 
   /** Sends this side's `hello.proof` on the hello's channel and waits for `hello.ok`. */
@@ -389,15 +365,19 @@ export class EngineClient implements BridgeClient {
    * carry a page per call. `bytes` is the paged reply's length: a stream that says another, or carries more, is refused
    * as it comes, before more is kept. The caller checks the bytes against the paged reply's hash.
    */
-  async getHeldReply(id: string, bytes: number, options?: { signal?: AbortSignal }): Promise<Uint8Array> {
+  async getHeldReply(
+    id: string,
+    bytes: number,
+    options?: { signal?: AbortSignal; deadlineMs?: number; idle?: boolean }
+  ): Promise<Uint8Array> {
     if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > ROUTED_PAGES_CALLER_BYTES) throw new NetError('bad_request')
     const chunks: Uint8Array[] = []
     let size = -1,
       received = 0
     await this.exchange('mousse.blob', { t: 'reply', id }, [], {
-      // From the last chunk that came, as the computer counts it.
-      deadlineMs: engineLimits().blobDeadlineMs,
-      idle: true,
+      // Callers that pass a call deadline bound the whole read; streaming callers default to the idle blob timeout.
+      deadlineMs: options?.deadlineMs ?? engineLimits().blobDeadlineMs,
+      idle: options?.idle ?? true,
       signal: options?.signal,
       until: 'done',
       onMessage: (message) => {
@@ -543,41 +523,49 @@ export class EngineClient implements BridgeClient {
     return received
   }
 
-  subscribe(stream: StreamId, handlers: SubscriptionHandlers): { close(): void } {
+  /** Follows `subject` on the other computer until closed, across path switches (`docs/plans/live-views.md`). */
+  view(subject: LiveSubject, handlers: ViewHandlers): { close(): void } {
     if (this.state() !== 'open') throw new NetError('peer_offline')
-    const subscription = new LiveSubscription(this, stream, handlers, () =>
-      this.subscriptions.delete(subscription)
-    )
-    this.subscriptions.add(subscription)
-    subscription.start()
-    return { close: () => subscription.close() }
+    const offClosed = this.onClosed(() => view.fail(new NetError('peer_offline')))
+    const view: ClientView = new ClientView(subject, handlers, () => {
+      offClosed()
+      this.views.delete(view)
+    })
+    this.views.add(view)
+    try {
+      view.start(this.connection)
+    } catch (error) {
+      view.close()
+      throw error
+    }
+    return { close: () => view.close() }
   }
 
   /**
    * The path switch (§3.6) onto `next`, a renewed connection of this pairing that answered hello: every live
-   * subscription subscribes again there from this computer's cursor, and once each has its head they all move
-   * over and new calls use `next`; one subscribed meanwhile moves with them. If any fails first, nothing moves and
+   * view opens there too, and once each had its first batch they all move over and new calls use `next`; one
+   * opened meanwhile moves with them. If any fails first, nothing moves and
    * the old path stays (it rejects). Calls
    * already running stay on the old connection; `drained` waits for them.
    */
   async switchTo(next: EngineConnection, deadlineMs: number): Promise<EngineConnection> {
     if (this.state() !== 'open' || !next.isOpen()) throw new NetError('peer_offline')
     const old = this.current
-    const prepared: Prepared[] = []
-    const moving = new Set<LiveSubscription>()
+    const prepared: PreparedView[] = []
+    const moving = new Set<ClientView>()
     // Once one prepare failed, the others still under way end their streams on `next` as soon as they are ready:
     // nothing moves, and none may stay open there holding a place.
     let failed = false
     try {
-      // A subscription opened while these prepare (it starts on the old path) is prepared too, until none is
+      // A view opened while these prepare (it starts on the old path) is prepared too, until none is
       // left: from the last check to the move nothing waits, so none can open in between.
       for (;;) {
-        const fresh = [...this.subscriptions].filter((subscription) => !moving.has(subscription))
+        const fresh = [...this.views].filter((view) => !moving.has(view))
         if (!fresh.length) break
-        for (const subscription of fresh) moving.add(subscription)
+        for (const view of fresh) moving.add(view)
         await Promise.all(
-          fresh.map(async (subscription) => {
-            const ready = await subscription.prepare(next, deadlineMs)
+          fresh.map(async (view) => {
+            const ready = await view.prepare(next, deadlineMs)
             if (ready && failed) ready.abort()
             else if (ready) prepared.push(ready)
           })
@@ -627,30 +615,9 @@ export class EngineClient implements BridgeClient {
     for (const listener of [...this.settledListeners]) listener()
   }
 
-  /** @internal A delta a subscription received. */
-  emit(stream: StreamId, data: unknown): void {
-    this.emitDelta(stream, data)
-  }
-
-  onEphemeral(listener: (message: EphemeralMessage) => void): () => void {
-    this.ephemeralListeners.add(listener)
-    return () => this.ephemeralListeners.delete(listener)
-  }
-
   onClosed(listener: (error?: Error) => void): () => void {
     this.closedListeners.add(listener)
     return () => this.closedListeners.delete(listener)
-  }
-
-  private emitDelta(stream: StreamId, data: unknown): void {
-    const message: EphemeralMessage = { t: 'ephemeral', stream, kind: 'delta', data }
-    for (const listener of [...this.ephemeralListeners]) {
-      try {
-        listener(message)
-      } catch {
-        /* Independent listeners. */
-      }
-    }
   }
 
   /**
@@ -687,6 +654,9 @@ export class EngineClient implements BridgeClient {
       // Who refused the last open: this computer had no place for it (`REFUSED_HERE`), or the other one refused it.
       let refusedHere = false
       let reopen: ReturnType<typeof setTimeout> | undefined
+      // The connection's events run outside the call that made this exchange; its waits are counted inside it.
+      const inCall = AsyncLocalStorage.snapshot()
+      let retried: (() => void) | undefined
       const lost = (reason: string): void => finish(linkLost(reason))
       const running = this.running.get(on) ?? new Set<(reason: string) => void>()
       running.add(lost)
@@ -700,6 +670,7 @@ export class EngineClient implements BridgeClient {
         this.wake()
         clearTimeout(timer)
         clearTimeout(reopen)
+        retried?.()
         options.signal?.removeEventListener('abort', abort)
         if (error) {
           channel?.reset(error.code)
@@ -738,6 +709,7 @@ export class EngineClient implements BridgeClient {
         finish(error instanceof NetError ? error : new NetError('internal'))
       const open = (): void => {
         waitingToReopen = false
+        retried?.()
         const openedAt = Date.now()
         const opened = new Channel(on.open(label, method))
         channel = opened
@@ -756,13 +728,15 @@ export class EngineClient implements BridgeClient {
             refusedHere = reason === REFUSED_HERE
             const left =
               Math.min(firstRefusal + limits.busyRetryMs, startedAt + options.deadlineMs - limits.refusedStreamWaitMs) - now
+            // Until it asks again; the wait for a place on this side is counted where it happens (`HelperConnection.open`).
+            retried = inCall(() => remoteCallWait(refusedHere ? 'placeHere' : 'placeThere'))
             if (left <= 0) return finish(busy())
             waitingToReopen = true
             const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)
             reopen = setTimeout(() => {
               if (settled) return
               try {
-                open()
+                inCall(open)
               } catch (error) {
                 failed(error)
               }
@@ -826,250 +800,3 @@ function linkLost(reason: string): NetError {
  * found no place on this side for `refusedStreamWaitMs` (`HelperConnection.open`) ends `REFUSED_HERE`.
  */
 const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream', REFUSED_HERE])
-
-/** A subscription subscribed again on a renewed connection, waiting to move there. */
-interface Prepared {
-  commit(): void
-  abort(): void
-}
-
-type ErrorCode = import('../../../shared/net/errors').NetErrorCode
-
-/**
- * One subscription of a client. Its channel is on the client's current connection; a path switch subscribes it
- * again on the renewed one (`prepare`) and moves it there (`commit`), so whoever holds it sees no change.
- */
-class LiveSubscription {
-  private channel?: Channel
-  private stopped = false
-  private snapshotHead?: StreamHead
-  private readonly offClosed: () => void
-  private readonly receiver: SubscriptionReceiver
-  private readonly lane?: 'bot'
-  constructor(
-    private readonly client: EngineClient,
-    readonly stream: StreamId,
-    handlers: SubscriptionHandlers,
-    private readonly gone: () => void
-  ) {
-    if (handlers.lane === 'bot') this.lane = 'bot'
-    const { port } = client
-    this.offClosed = client.onClosed(() => this.fail('peer_offline'))
-    this.receiver = new SubscriptionReceiver(
-      stream,
-      port.store,
-      handlers,
-      (record, snapshot) => port.verify(stream, record, snapshot, client),
-      (snapshot) => this.send(snapshot ? { t: 'snapshot.get' } : this.subscribeHeader())
-    )
-  }
-
-  /** A bot stream (the bots feed, a bot's chat) rides on the bot label; every other on the thread one. */
-  private get label(): EngineLabel {
-    return this.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub'
-  }
-
-  start(): void {
-    const channel = new Channel(this.client.connection.open(this.label))
-    this.channel = channel
-    channel.onEnd((reason) => this.ended(channel, reason))
-    channel.onMessage((message) => {
-      if (this.channel === channel) this.handle(message)
-    })
-    this.send(this.subscribeHeader())
-  }
-
-  /**
-   * Subscribes again on `next` from this computer's cursor and resolves once the owner answered with its head.
-   * What comes after waits until `commit`. Nothing to move (stopped) resolves undefined.
-   */
-  prepare(next: EngineConnection, deadlineMs: number): Promise<Prepared | undefined> {
-    if (this.stopped) return Promise.resolve(undefined)
-    return new Promise<Prepared | undefined>((resolve, reject) => {
-      const channel = new Channel(next.open(this.label))
-      const early: EngineMessage[] = []
-      let phase: 'waiting' | 'ready' | 'moved' | 'dropped' = 'waiting'
-      let endedWith: { reason?: string } | undefined
-      const drop = (): void => {
-        if (phase === 'moved' || phase === 'dropped') return
-        phase = 'dropped'
-        clearTimeout(timer)
-        this.closeChannel(channel)
-      }
-      const refuse = (error: NetError): void => {
-        if (phase !== 'waiting') return
-        drop()
-        reject(error)
-      }
-      const timer = setTimeout(() => refuse(new NetError('deadline_exceeded')), deadlineMs)
-      channel.onEnd((reason) => {
-        if (phase === 'waiting') return refuse(new NetError('peer_offline'))
-        if (phase === 'ready') endedWith = { ...(reason === undefined ? {} : { reason }) }
-        else if (phase === 'moved') this.ended(channel, reason)
-      })
-      channel.onMessage((message) => {
-        if (phase === 'moved') {
-          if (this.channel === channel) this.handle(message)
-          return
-        }
-        if (phase === 'dropped') return
-        const t = message.header.t
-        if (phase === 'waiting' && (t === 'end' || t === 'error'))
-          return refuse(fromWireError(message.header.error))
-        // Deltas are display notes the old channel carries until the move; this one's are not shown twice.
-        if (t !== 'delta') early.push(message)
-        if (phase === 'waiting' && t === 'subscribed') {
-          phase = 'ready'
-          clearTimeout(timer)
-          resolve({ commit, abort: drop })
-        }
-      })
-      const commit = (): void => {
-        if (phase !== 'ready') return
-        // Closed or failed while it was being prepared: its stream on the new path goes too. Moved first, it would
-        // stay open there, holding a stream place on both computers for as long as that connection lasts.
-        if (this.stopped) return drop()
-        phase = 'moved'
-        const old = this.channel
-        this.channel = channel
-        this.closeChannel(old)
-        // From the head the owner gave here: what the old channel already stored is skipped as a repeat.
-        this.receiver.close()
-        for (const message of early.splice(0)) {
-          if (this.stopped || this.channel !== channel) return
-          this.handle(message.header.t === 'subscribed' ? this.caughtUpTo(message) : message)
-        }
-        if (endedWith) this.ended(channel, endedWith.reason)
-      }
-      try {
-        channel.send(this.subscribeHeader())
-      } catch {
-        refuse(new NetError('peer_offline'))
-      }
-    })
-  }
-
-  close(): void {
-    if (this.stopped) return
-    this.stopped = true
-    this.offClosed()
-    this.gone()
-    this.receiver.close()
-    this.closeChannel(this.channel)
-  }
-
-  /**
-   * Ends a subscription's stream cleanly (`unsubscribe` + FIN) and resets it after a short linger if an older peer
-   * leaves its half open, so it never leaks a connection stream slot.
-   */
-  private closeChannel(channel: Channel | undefined): void {
-    if (!channel) return
-    const alreadyEnded = !channel.isOpen()
-    let peerEnded = alreadyEnded
-    const timer = alreadyEnded
-      ? undefined
-      : setTimeout(() => {
-          if (!peerEnded) channel.reset('cancelled')
-        }, engineLimits().tunnelCloseLingerMs)
-    timer?.unref?.()
-    if (!alreadyEnded) {
-      channel.onEnd(() => {
-        peerEnded = true
-        clearTimeout(timer)
-      })
-    }
-    try {
-      channel.send({ t: 'unsubscribe' })
-      channel.end()
-    } catch {
-      clearTimeout(timer)
-      channel.reset('cancelled')
-    }
-  }
-
-  /**
-   * The new channel's `subscribed`, with its head moved up to the cursor here when the old channel stored more
-   * since (same generation): those records come on the new channel too and are skipped as repeats.
-   */
-  private caughtUpTo(message: EngineMessage): EngineMessage {
-    const head = message.header.head as StreamHead | undefined
-    const cursor = this.client.port.store.cursor(this.stream)
-    if (!head || cursor.epoch !== head.epoch || cursor.seq <= head.seq) return message
-    return {
-      ...message,
-      header: {
-        ...message.header,
-        head: { epoch: head.epoch, seq: cursor.seq },
-        replayThrough: cursor.seq
-      }
-    }
-  }
-
-  private subscribeHeader(): EngineMessage['header'] {
-    return {
-      t: 'subscribe',
-      stream: this.stream,
-      after: this.client.port.store.cursor(this.stream)
-    }
-  }
-
-  private ended(channel: Channel, reason: string | undefined): void {
-    if (this.channel !== channel) return
-    // Refused before it opened (no place for it, here or there): the connection is fine and the other computer busy.
-    this.fail(reason === undefined ? 'cancelled' : REFUSED_STREAM.has(reason) ? 'rate_limited' : 'peer_offline')
-  }
-
-  private fail(code: ErrorCode): void {
-    if (this.stopped) return
-    this.stopped = true
-    this.offClosed()
-    this.gone()
-    this.channel?.reset(code)
-    this.receiver.error(code)
-  }
-
-  private send(header: EngineMessage['header']): void {
-    if (this.stopped) return
-    try {
-      this.channel!.send(header)
-    } catch (error) {
-      this.fail(error instanceof NetError ? error.code : 'internal')
-    }
-  }
-
-  private handle(message: EngineMessage): void {
-    if (this.stopped) return
-    const h = message.header
-    try {
-      switch (h.t) {
-        case 'subscribed':
-          this.snapshotHead = h.head as StreamHead
-          return this.receiver.subscribed(h.head as StreamHead, Number(h.replayThrough))
-        case 'records':
-          return this.receiver.receive(recordsOf(message))
-        case 'caughtUp':
-          return this.receiver.caughtUp()
-        case 'snapshotRequired':
-          return this.receiver.snapshotRequired(h.head as StreamHead)
-        case 'snapshot':
-          return this.receiver.snapshotChunk(
-            h.target as StreamHead,
-            recordsOf(message),
-            h.done === true
-          )
-        case 'delta':
-          return this.client.emit(this.stream, h.data)
-        case 'end':
-        case 'error':
-          return this.fail(fromWireError(h.error).code)
-        default:
-          throw new NetError('bad_request')
-      }
-    } catch (error) {
-      // The cursor here is ahead of or in another generation than the owner's: take its snapshot.
-      if (error instanceof NetError && error.code === 'snapshot_required' && this.snapshotHead)
-        return this.receiver.snapshotRequired(this.snapshotHead)
-      this.fail(error instanceof NetError ? error.code : 'internal')
-    }
-  }
-}

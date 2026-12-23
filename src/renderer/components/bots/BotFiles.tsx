@@ -1,4 +1,4 @@
-import { Children, memo, useContext, useEffect, useState, type ReactNode } from 'react'
+import { Children, memo, useContext, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import { BotFilesContext, reason, resolveInBotFolder, type BotFilesHost } from './botFilesHost'
 import type { Components } from 'streamdown'
 import { FileText, FolderOpen, Image as ImageIcon, X } from '../../lib/icons'
@@ -13,6 +13,7 @@ import { DocumentViewer } from '../documents/DocumentViewer'
 import { FullScreenButton, useFileViewRegion } from '../fileViewer/FileViewRegion'
 import { ImageViewer } from '../fileViewer/ImageViewer'
 import { VideoPlayer } from '../media/VideoPlayer'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { BotMarkdownImage, BotPicturesContext, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
@@ -23,6 +24,8 @@ import { readMathClass } from '../../markdown/math/math-markup'
 import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/threadRef'
 import { parseRef } from '../../../shared/ref'
 import { useAppStore } from '../../stores/appStore'
+import { useBotsStore } from '../../stores/botsStore'
+import { openNativeWebTab } from '../../stores/nativeBrowserStore'
 import { botIdHere, useSelfNode } from '../../lib/computers'
 import { openBotMessage } from '../../lib/botMessageLink'
 import { botFileKind } from './botFileKinds'
@@ -34,8 +37,10 @@ import { botFileKind } from './botFileKinds'
 
 export { reason, useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }}>{children}</BotFilesContext.Provider>
+export function BotFilesProvider({ botId, open, failed, openBrowser, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
+  // Kept while its parts are the same: every link, file chip and picture of the chat reads it, and draws again when it changes.
+  const value = useMemo<BotFilesHost>(() => ({ botId, open, ...(failed ? { failed } : {}), ...(openBrowser ? { openBrowser } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }), [botId, open, failed, openBrowser, remote, computer, filesFolder])
+  return <BotFilesContext.Provider value={value}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
@@ -182,6 +187,27 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
   if (route.kind === 'bot' && !route.messageId) return <BotTag botId={botId ?? route.botId}>{children}</BotTag>
   // One message of a bot's chat: that bot as this window names it.
+  if (route.kind === 'web') {
+    const open = (event: MouseEvent<HTMLAnchorElement>) => {
+      event.preventDefault()
+      if (!event.metaKey && !event.ctrlKey && host?.openBrowser && !host.remote) {
+        // A web link opens as a new tab of the bot's own native browser, which its side panel then shows.
+        const homeThreadId = useBotsStore.getState().bots.find((entry) => entry.id === host.botId)?.homeThreadId
+        if (homeThreadId) {
+          const shown = host.openBrowser
+          void openNativeWebTab(homeThreadId, route.url).then(() => shown(), (error: unknown) => {
+            const message = (error as { message?: unknown } | null)?.message
+            host.failed?.(typeof message === 'string' && message ? message : 'The bot’s browser could not open this link')
+          })
+          return
+        }
+      }
+      window.open(route.url, '_blank', 'noopener,noreferrer')
+    }
+    return <a {...props} href={href} className="an-md-link" onClick={open}>
+      <LinkLabel href={href}>{children}</LinkLabel>
+    </a>
+  }
   const follow = route.kind === 'bot' && route.messageId ? () => void openBotMessage(botId ?? route.botId, route.messageId!) : () => routeLink(href)
   return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); follow() }}>
     <LinkLabel href={href}>{children}</LinkLabel>
@@ -222,7 +248,7 @@ export const BotMarkdown = memo(function BotMarkdown({ text, className, streamin
   // `streaming`: a reply being written, whose new words fade in as they show (`useFlowingText`). Its pictures from the
   // web wait for the posted message, which names them (`messageId`): the bot's computer hands over only what a stored
   // message shows.
-  const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
+  const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(showChatOnly(text, { live: streaming })))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
   const source: BotWebPictureSource = messageId ? { messageId } : streaming ? 'pending' : null
   // What the message says its pictures are, so each box has the picture's size before its bytes come. Always there,
   // described or not, so a description that comes later keeps the pictures drawn (and their boxes) where they are.
@@ -257,7 +283,7 @@ function useFileText(path: string, enabled: boolean): TextRead {
     setRead({ state: 'loading' })
     const at = fileLocation(path)
     window.mousse.fs.readFile(at.path, undefined, null, at.root)
-      .then((text) => { if (live) setRead({ state: 'read', text: text.slice(0, MAX_TEXT), cut: text.length > MAX_TEXT }) })
+      .then(({ content: text }) => { if (live) setRead({ state: 'read', text: text.slice(0, MAX_TEXT), cut: text.length > MAX_TEXT }) })
       .catch(() => { if (live) setRead({ state: 'failed' }) })
     return () => { live = false }
   }, [path, enabled])

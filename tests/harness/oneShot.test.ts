@@ -185,34 +185,3 @@ describe('pi:direct checks the entry again once its credential is read', () => {
     expect(s.pi.requests).toHaveLength(0)
   })
 })
-
-describe('the gateway admits from cached state', () => {
-  function entrySetup(options: { config?: Record<string, unknown>; auth?: 'signed_out'; enabled?: false } = {}) {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-one-shot-entry-'))
-    homes.push(home)
-    const oneShot = vi.fn(async () => 'An answer')
-    const base = adapterDriver(agent, {
-      runtime: {
-        oneShotTransport: () => ({ send: oneShot }),
-        llmProvider: () => ({ id: 'codex', label: 'Codex', models: [{ id: 'gpt-5', label: 'GPT-5' }] }),
-        models: () => [{ id: 'gpt-5', label: 'GPT-5' }],
-        ...(options.auth ? { auth: async () => ({ state: options.auth! }) } : {})
-      }
-    })
-    const driver = { ...base, oneShotRoute: () => ({ route: { id: 'codex:direct' as const, facts: CODEX_DIRECT_FACTS } }), ...(options.config ? { decodeConfig: () => ({ ...options.config }) } : {}) }
-    let stored: unknown = { codex: { driver: 'codex', enabled: options.enabled ?? true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
-    const harness = testHarness({ drivers: [driver], instances, profileHome: home })
-    harnesses.push(harness)
-    return { harness, oneShot }
-  }
-  const selection = { instanceId: 'codex', model: 'gpt-5' }
-
-  it("a bot-only entry runs its bots' name and digest through the bots' own callbacks, and refuses a thread's title", async () => {
-    const s = entrySetup({ config: { profile: 'locked', home: 'private' } })
-    expect(await botNameOneShot(s.harness, { selection, prompt: 'Watches the build.' })).toBe('An answer')
-    expect(await botDigestOneShot(s.harness, { selection, system: 'Summarise.', prompt: 'The chat.' })).toBe('An answer')
-    await expect(s.harness.oneShot({ selection: { ...selection, llmProvider: 'codex' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80 })).rejects.toMatchObject({ code: 'unsupported' })
-    expect(s.oneShot).toHaveBeenCalledTimes(2)
-  })
-})

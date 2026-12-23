@@ -2,14 +2,15 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, normalize, sep } from 'node:path'
+import { dirname, join } from 'node:path'
 import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { assertGitAllowed, decideGitCommand, GitPolicyError, gitPolicyMode } from '../src/mms/git/gitPolicy'
 import { waitAcquireExecutionLease, releaseExecutionLeaseHandle } from '../src/mms/queue/ThreadExecutionLease'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { WORKTREE_TRASH_QUIET_MS, WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
+import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
+import { sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
@@ -17,7 +18,7 @@ import { type WorktreeFolderEntry } from '../src/shared/settings'
 import {
   checkWorktreeFolder, chosenWorktreeFolder, disconnectedWorktreeFolder, DriveNotConnectedError, folderConnected, forgetWorktreeFolders,
   isAgentWorktreePlace, isThreadWorktreePlace, placeAgentWorktreeBase, placeThreadWorktree, refreshWorktreeFolders,
-  setWorktreeFolders, shortWorktreeRoot, threadTag, trashRootFor, waitForWorktreeFolder, worktreeFolderStillNeeded, WORKTREE_FOLDER_MARKER, WORKTREE_TRASH_FOLDER,
+  setWorktreeFolders, shortWorktreeRoot, threadTag, waitForWorktreeFolder, worktreeFolderStillNeeded, WORKTREE_FOLDER_MARKER, WORKTREE_TRASH_FOLDER,
   WorktreeFolderRefused
 } from '../src/mms/worktree/worktreeLayout'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
@@ -78,15 +79,13 @@ async function provisioned(f: Fixture, store: ResourceLifecycleStore, id: string
   return { location, metadata }
 }
 
-/** Retires the thread's worktree and lets its trash expire: it is deleted against its proof, and its name is free on disk. */
-async function retireAndExpire(f: Fixture, store: ResourceLifecycleStore, thread: { location: string; metadata: { threadId: string; worktreePath: string; branch: string } }) {
+/** Saves the thread's worktree and deletes it, as storage cleanup does (`sweepWorktreeAsync`): its folder is gone from disk. */
+async function saveAndDelete(f: Fixture, thread: { location: string; metadata: { worktreePath: string } }) {
   const taskLease = await waitAcquireExecutionLease(thread.location), repositoryLease = await acquireRepositoryLease(resolveRepositoryIdentity(f.repo))
   try {
-    const service = new WorktreeRetirementService(store, { taskLease, repositoryLease })
-    const path = service.pathFor(thread.metadata.threadId, thread.metadata.worktreePath)
-    await service.prepare({ taskId: thread.metadata.threadId, worktreePath: thread.metadata.worktreePath, branch: thread.metadata.branch, sourcePath: join(thread.location, 'workspace.json') })
-    await service.retire(path)
-    expect(await service.expireTrash(path, { now: Date.now() + 2 * WORKTREE_TRASH_QUIET_MS })).toEqual({ removed: true })
+    const list = worktreeListFor(f.home)
+    const record = await list.atPath(thread.metadata.worktreePath)
+    expect(await sweepWorktreeAsync({ list, record: record!, stillDue: () => undefined })).toMatchObject({ saved: { state: { kind: 'saved' } } })
   } finally { repositoryLease.release(); releaseExecutionLeaseHandle(taskLease) }
 }
 
@@ -114,8 +113,6 @@ test('a new thread worktree goes to <folder>/<project>-<short key>/<slug>-<threa
   expect(isThreadWorktreePlace(first.path, { home: f.home, repositoryId: f.key, threadId: '7f3a9c2e-0000-4000-8000-000000000001' })).toBe(true)
   expect(isThreadWorktreePlace(first.path, { home: f.home, repositoryId: f.key, threadId: 'b41c55aa-0000-4000-8000-000000000002' })).toBe(false)
   expect(isAgentWorktreePlace(join(f.repositoryFolder, 'agents', 'worker'), { home: f.home, repositoryId: f.key, agentId: 'worker' })).toBe(true)
-  expect(trashRootFor(first.path, f.home)).toBe(join(f.folder, WORKTREE_TRASH_FOLDER))
-  expect(trashRootFor(join(f.home, 'repositories', f.key, 'worktrees', 'threads', 't', 'main'), f.home)).toBe(join(f.home, 'trash'))
 })
 
 test('with no folder chosen, a short worktree root takes new worktrees with short names; worktrees made before in Mousse’s own folder stay put', async () => {
@@ -142,7 +139,6 @@ test('with no folder chosen, a short worktree root takes new worktrees with shor
     const leaf = made.worktreePath.slice(short.path.length + 1).split(/[\\/]/)
     expect(leaf).toEqual([`shop-${f.key.slice(0, 12)}`, `thread-${threadTag('thread-short')}`])
     expect((await new ThreadWorkspaceManager(location).verify(made)).lifecycle).toBe('ready')
-    expect(trashRootFor(made.worktreePath, f.home)).toBe(join(short.path, WORKTREE_TRASH_FOLDER))
     // The worktree made before is still Mousse's and still ready.
     expect((await new ThreadWorkspaceManager(join(f.home, 'thread-data', 'thread-before')).verify(before)).lifecycle).toBe('ready')
     // A folder chosen later takes new worktrees; the short root stays known, so its worktrees stay Mousse's.
@@ -165,13 +161,13 @@ test('a thread branch named "agents" never takes the agents folder', async () =>
 
 // ---- One thread, one folder ----
 
-test("a thread whose trashed worktree expired gets its own worktree back, never another thread's that took its name", async () => {
+test("a thread whose worktree was saved and deleted gets its own worktree back, never another thread's that took its name", async () => {
   const f = await fixture()
   await f.choose(f.entry)
   const store = storeOf(f)
   const a = await provisioned(f, store, 'aaaaaa11-0000-4000-8000-000000000001', 'Fix the prices')
   writeFileSync(join(a.metadata.worktreePath, 'mine-a.txt'), 'A\n')
-  await retireAndExpire(f, store, a)
+  await saveAndDelete(f, a)
   expect(existsSync(a.metadata.worktreePath)).toBe(false)
   // A new thread with the same first message.
   const b = await provisioned(f, store, 'bbbbbb22-0000-4000-8000-000000000002', 'Fix the prices')
@@ -191,7 +187,7 @@ test('a name a record still names is never given to a new worktree', async () =>
   await f.choose(f.entry)
   const threadId = 'cccccc33-0000-4000-8000-000000000003'
   const path = join(f.repositoryFolder, `fix-${threadTag(threadId)}`)
-  // Gone from disk, but still named (by Git, or a reconstruction manifest).
+  // Gone from disk, but still named (by Git, or the worktree list).
   const placed = await placeThreadWorktree({ home: f.home, folder: f.folder, repositoryId: f.key, projectName: 'shop', threadId, conversationBranchId: 'main', branch: 'mousse/fix', taken: async (candidate) => candidate === path })
   expect(placed.path).toBe(`${path}-2`)
 })
@@ -323,104 +319,6 @@ function filesOf(root: string): Record<string, string> {
   return out
 }
 
-/** An agent worktree in the chosen folder, with its owner record, a lifecycle store and the leases a retirement needs. */
-async function agentInChosenFolder() {
-  const f = await fixture()
-  await f.choose(f.entry)
-  const task = f.thread('task')
-  const store = new ResourceLifecycleStore({ profileId: 'test', profileHome: f.home }); store.registerTask({ taskId: 'task', location: task })
-  const base = await placeAgentWorktreeBase({ home: f.home, folder: f.folder, repositoryId: f.key, projectName: 'shop' })
-  const worktree = join(base, 'worker'), branch = 'mousse/agent/worker'
-  git(f.repo, ['worktree', 'add', '-q', '-b', branch, worktree])
-  const sourcePath = join(task, 'agents.json'); writeFileSync(sourcePath, JSON.stringify([{ id: 'worker', worktreePath: worktree, branch }]))
-  registerThreadLifecycleGate(f.home, store)
-  const taskLease = await waitAcquireExecutionLease(task), repositoryLease = await acquireRepositoryLease(resolveRepositoryIdentity(f.repo))
-  releases.push(() => repositoryLease.release(), () => releaseExecutionLeaseHandle(taskLease))
-  const service = new WorktreeRetirementService(store, { taskLease, repositoryLease })
-  return { ...f, task, store, service, worktree, branch, input: { taskId: 'task', worktreePath: worktree, branch, sourcePath }, path: service.pathFor('task', worktree) }
-}
-
-test('a worktree in a chosen folder is trashed on its own drive, and a restore moves it back byte for byte', async () => {
-  const f = await agentInChosenFolder()
-  writeFileSync(join(f.worktree, 'a.txt'), 'edited\n')
-  await f.service.prepare(f.input)
-  const trashed = await f.service.retire(f.path)
-  expect(normalize(trashed.trashPath!).startsWith(join(f.folder, WORKTREE_TRASH_FOLDER, 'worktrees') + sep)).toBe(true)
-  expect(existsSync(f.worktree)).toBe(false)
-  expect(existsSync(join(f.home, 'trash', 'worktrees'))).toBe(false)
-  const before = filesOf(trashed.trashPath!)
-  await f.service.reconstruct(f.path)
-  expect(filesOf(f.worktree)).toEqual(before)
-  expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toBe('edited\n')
-})
-
-test("a permanent deletion removes a trashed worktree in a chosen folder from that folder's trash", async () => {
-  const f = await agentInChosenFolder()
-  await f.service.prepare(f.input)
-  const trashed = await f.service.retire(f.path)
-  await (f.service as unknown as { removeTrashed(manifest: unknown): Promise<void> }).removeTrashed(trashed)
-  expect(existsSync(trashed.trashPath!)).toBe(false)
-  expect(git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(trashed.trashPath!)
-})
-
-test('a delete interrupted after its rename settles nothing while the drive is away, and once it is back a restore keeps the late write', async () => {
-  const f = await agentInChosenFolder()
-  await f.service.prepare(f.input)
-  await f.service.retire(f.path)
-  const later = Date.now() + 2 * WORKTREE_TRASH_QUIET_MS
-  await expect(f.service.expireTrash(f.path, { now: later, afterRename: (path) => { writeFileSync(join(path, 'late.bin'), Buffer.from([1, 2, 3, 4])); throw new Error('simulated crash') } })).rejects.toThrow('simulated crash')
-  const deleting = f.service.load(f.path)
-  expect(deleting.state).toBe('deleting')
-  const listed = git(f.repo, ['worktree', 'list', '--porcelain'])
-  renameSync(f.folder, `${f.folder}-unplugged`)
-  expect(await f.service.expireTrash(f.path, { now: later })).toEqual({ kept: `Drive not connected: ${f.folder}`, waiting: true })
-  // The record and Git's registration are as they were, and nothing rebuilds while the drive is away.
-  expect(f.service.load(f.path)).toEqual(deleting)
-  expect(git(f.repo, ['worktree', 'list', '--porcelain'])).toBe(listed)
-  await expect(f.service.reconstruct(f.path)).rejects.toThrow(DriveNotConnectedError)
-  renameSync(`${f.folder}-unplugged`, f.folder)
-  await f.service.reconstruct(f.path)
-  expect(readFileSync(join(f.worktree, 'late.bin'))).toEqual(Buffer.from([1, 2, 3, 4]))
-})
-
-// ---- A rebuild that fails, and a pin that would lose a commit ----
-
-test('a second retirement never moves a pin off a commit nothing else reaches', async () => {
-  const f = await agentInChosenFolder()
-  writeFileSync(join(f.worktree, 'a.txt'), 'first edit, never committed\n')
-  const first = await f.service.prepare(f.input)
-  expect(first.snapshotSha).toBeTruthy()
-  // The files change again before the retirement goes ahead, and it is prepared once more.
-  writeFileSync(join(f.worktree, 'a.txt'), 'second edit\n')
-  const second = await f.service.prepare(f.input)
-  expect(second.snapshotSha).not.toBe(first.snapshotSha)
-  const kept = `${first.resultRef.slice(0, -'/result'.length)}/kept/${first.snapshotSha}`
-  expect(git(f.repo, ['for-each-ref', '--format=%(refname)', '--contains', first.snapshotSha!]).split('\n')).toContain(kept)
-  expect(second.keptRefs).toContain(kept)
-  git(f.repo, ['gc', '--prune=now', '-q'])
-  expect(git(f.repo, ['cat-file', '-p', `${first.snapshotSha}:a.txt`])).toBe('first edit, never committed')
-})
-
-// ---- A drive that is not connected ----
-
-test('a drive that is not connected never blocks cleanup in another repository, and its own worktree is left as it is', async () => {
-  const f = await agentInChosenFolder()
-  const otherRepo = join(f.root, 'other'); mkdirSync(otherRepo)
-  git(otherRepo, ['init', '-q']); git(otherRepo, ['config', 'user.email', 'test@example.com']); git(otherRepo, ['config', 'user.name', 'Test'])
-  writeFileSync(join(otherRepo, 'b.txt'), 'other\n'); git(otherRepo, ['add', '.']); git(otherRepo, ['commit', '-qm', 'base'])
-  const drive = await checkWorktreeFolder(join(f.other, 'Drive'), f.home)
-  await f.choose(drive, [f.entry])
-  const away = await provisioned(f, f.store, 'away', 'On the drive', otherRepo)
-  renameSync(drive.path, `${drive.path}-unplugged`)
-  await f.service.prepare(f.input)
-  expect((await f.service.retire(f.path)).state).toBe('trashed')
-  await f.service.reconstruct(f.path)
-  expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toBe('first\n')
-  renameSync(`${drive.path}-unplugged`, drive.path)
-  expect((await new ThreadWorkspaceManager(away.location).verify()).lifecycle).toBe('ready')
-  expect(readFileSync(join(away.metadata.worktreePath, 'b.txt'), 'utf8')).toBe('other\n')
-})
-
 test('a Stop ends the wait for a drive that is not connected', async () => {
   const f = await fixture()
   await f.choose(f.entry)
@@ -433,30 +331,21 @@ test('a Stop ends the wait for a drive that is not connected', async () => {
 
 // ---- Agents ----
 
-test('agent worktrees of a dispatch go to the chosen folder and are cleaned up there', async () => {
+test('agent worktrees of a dispatch go to the chosen folder', async () => {
   const f = await fixture()
   await f.choose(f.entry)
   const manager = new WorktreeManager(f.repo, f.home)
   const info = await manager.createWorktree('dispatch-one', f.repo, undefined, undefined, { worktreeFolder: f.folder })
   expect(info.path).toBe(join(f.repositoryFolder, 'agents', 'dispatch-one'))
-  expect(manager.isValidatedAgentWorktreePath(info.path)).toBe(true)
-  // Cleanup renames the folder beside itself, in the chosen folder and so on its drive, before it deletes it.
-  const renamed: string[] = []
-  expect(await manager.cleanupValidatedAgentWorktree(info, { keepIgnored: { owner: f.thread('dispatch-owner'), deleteIgnored: true, record: (step) => { if (step.phase === 'deleting') renamed.push(step.path) } } })).toMatchObject({ success: true })
-  expect(renamed.map((path) => basename(path))).toEqual([expect.stringMatching(/^\.deleting-[a-f0-9]{16}$/)])
-  expect(dirname(renamed[0]!)).toBe(join(f.repositoryFolder, 'agents'))
-  expect(manager.isValidatedAgentWorktreePath(renamed[0]!)).toBe(true)
-  expect(existsSync(info.path)).toBe(false)
-  expect(existsSync(renamed[0]!)).toBe(false)
 })
 
 // ---- File modes ----
 
 /**
  * Opt-in (`MOUSSE_TEST_SECOND_VOLUME=1`, macOS): real second volumes. An exFAT disk image keeps no file modes, so it is
- * refused when chosen, by name; an APFS one is accepted, and the trash round trip stays on it, byte for byte.
+ * refused when chosen, by name; an APFS one is accepted, and a save then delete and bring back stays on it, byte for byte.
  */
-test.runIf(process.platform === 'darwin' && process.env.MOUSSE_TEST_SECOND_VOLUME === '1')('on real second volumes: exFAT is refused, and on APFS the trash round trip stays on that drive', async () => {
+test.runIf(process.platform === 'darwin' && process.env.MOUSSE_TEST_SECOND_VOLUME === '1')('on real second volumes: exFAT is refused, and on APFS a save then delete and bring back stays on that drive', async () => {
   const volume = (fs: string, name: string): string => {
     const images = scratch(`mousse-volume-${name}-`)
     const mount = join(images, 'mnt'); mkdirSync(mount)
@@ -477,7 +366,7 @@ test.runIf(process.platform === 'darwin' && process.env.MOUSSE_TEST_SECOND_VOLUM
   expect(lstatSync(a.metadata.worktreePath).dev).not.toBe(lstatSync(f.home).dev)
   writeFileSync(join(a.metadata.worktreePath, 'a.txt'), 'edited on the drive\n')
   const before = filesOf(a.metadata.worktreePath)
-  await retireAndExpire(f, store, a)
+  await saveAndDelete(f, a)
   const context = await new WorkspaceResolver(a.location, 'thread-a', f.repo, 'worktree').resolve('agent')
   expect(filesOf(context.workspacePath)).toEqual(before)
 }, 120_000)

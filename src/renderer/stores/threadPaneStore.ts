@@ -1,7 +1,7 @@
 import type { StoreApi } from 'zustand'
 import type { ChatMessage } from '../../shared/types'
 import { useAppStore, type AppState } from './appStore'
-import { addSideThreadMessage, dropSideThreadMessage, sideChatMessages, useSideChatsStore } from './sideChatsStore'
+import { addSideThreadMessage, dropSideThreadMessage, markSideThreadMessageTaken, sideChatMessages, useSideChatsStore } from './sideChatsStore'
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 
@@ -16,7 +16,8 @@ export function threadPaneStore(threadId: string, fork: boolean): Pick<StoreApi<
   const actions = {
     addMessage: (message: ChatMessage) => addSideThreadMessage(threadId, message),
     updateMessage: (message: ChatMessage) => addSideThreadMessage(threadId, message),
-    dropMessage: (owner: string | null, id: string) => { if (owner === threadId) dropSideThreadMessage(threadId, id) }
+    dropMessage: (owner: string | null, id: string) => { if (owner === threadId) dropSideThreadMessage(threadId, id) },
+    markMessageTaken: (owner: string | null, id: string) => { if (owner === threadId) markSideThreadMessageTaken(threadId, id) }
   }
   const getState = (): AppState => {
     const state = useAppStore.getState()

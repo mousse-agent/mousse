@@ -4,7 +4,12 @@
  * tools themselves are in
  * tests/run/botThreadTools.test.ts and the service's side in tests/run/botThreadsDaemon.test.ts.
  */
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { launchedThreadsOf, remoteLaunchedThreadsOf, watchLaunchedThreads, type LaunchedThreadMeta } from '../../src/mms/bots/launchedThreads'
+import { BOT_LAUNCHED_RECENT_MS } from '../../src/shared/bots/personal/chat'
+import type { RunRecord } from '../../src/mms/run/types'
+import type { Thread } from '../../src/shared/types'
 import { threadsActOf, threadsReadOnlyOf } from '../../src/mms/bots/activation/BotEngine'
 import type { BotActivationTrigger } from '../../src/shared/bots/personal/definition'
 import { BOT_SCHEDULES_NOT_OWNER_TEXT, BOT_THREADS_NOT_OWNER_TEXT, botAppToolRefusal } from '../../src/shared/bots/personal/walls'
@@ -101,6 +106,13 @@ describe('"use your threads" in the bot engine', () => {
     await finish(f, work.payload, 'completed', { text: 'Done.' })
   })
 
+  it('the run of a bot turn names the bot (a launch record keeps that run); any other run names none', async () => {
+    const turn = await chat('Hello.', 'r1')
+    expect(f.bots.botOfRun(turn.payload.runId)).toEqual({ botId, name: 'Alpha' })
+    expect(f.bots.botOfRun('run:not-a-bot')).toBeUndefined()
+    await finish(f, turn.payload, 'completed', { text: 'Hi.' })
+  })
+
   it('deleting a bot withdraws its messages still waiting in its owner\'s threads, under its name', async () => {
     const withdrawn = vi.fn()
     f.host.threadsWithdrawn = withdrawn
@@ -112,5 +124,81 @@ describe('"use your threads" in the bot engine', () => {
     await f.bots.remove(botId)
     expect(withdrawn).toHaveBeenCalledTimes(1)
     expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [homeThreadId], name: 'Alpha' })
+  })
+
+  // Its approval shows in the bot chat's needs-you slot, so the bot needs the owner, and Needs me counts it.
+  it('a thread it started that waits on the owner: the bot needs them, until the thread goes on', async () => {
+    const thread = { threadId: 't1', title: 'Fix login', startedAt: new Date(f.clock.now).toISOString(), updatedAt: new Date(f.clock.now).toISOString() }
+    const presence = () => f.bots.service.list().bots.find((bot) => bot.id === botId)!.presence!
+    f.launched = () => [{ ...thread, status: 'needs_input' }]
+    expect(presence()).toMatchObject({ state: 'needs_you', line: 'Waiting for you in Fix login', needsYou: true })
+    // One on another computer this one can't reach has nothing to answer from here.
+    f.launched = () => [{ ...thread, status: 'needs_input', unreached: true }]
+    expect(presence().needsYou).toBeUndefined()
+    f.launched = () => [{ ...thread, status: 'running' }]
+    expect(presence().needsYou).toBeUndefined()
+  })
+})
+
+/**
+ * Which threads a bot's list holds (`launchedThreadsOf` with its `botId`): the same threads its "See all" counts. Before,
+ * the list read only threads started by its threads now, so one it started from a chat since reset was missing while
+ * "See all" counted it, and side chats were listed though "See all" leaves them out.
+ */
+describe("a bot's started threads, as its summary lists them", () => {
+  const NOW = Date.parse('2026-12-19T12:00:00.000Z')
+  const at = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString()
+  const thread = (id: string, over: Partial<LaunchedThreadMeta> = {}): LaunchedThreadMeta => ({ id, name: id, createdAt: at(2), updatedAt: at(1), createdByThreadId: 'chat', startedByBot: { botId: 'b1' }, ...over })
+  const run = (threadId: string, status: RunRecord['status']) => ({ runId: `run:${threadId}`, threadId, status, requestedAt: at(1), startedAt: at(1) }) as RunRecord
+  const threads = [
+    thread('t1'),
+    thread('t2'),
+    thread('t3'),
+    // Started from the bot's chat before a reset: that chat is no longer one of its threads.
+    thread('t4', { createdByThreadId: 'old-chat' }),
+    // Not its own: a side chat, a thread of another bot, one a bot of another computer started here, one it archived, and
+    // one finished more than six hours ago ("See all" still counts that one; the summary stays bounded).
+    thread('side', { lineage: { parentThreadId: 't1', rootThreadId: 't1', relationship: 'side' } }),
+    thread('other', { createdByThreadId: 'b2-chat', startedByBot: { botId: 'b2' } }),
+    thread('far', { createdByThreadId: 'x', startedByBot: { botId: 'b1', node: 'nod_desk' } }),
+    thread('gone', { archivedAt: at(1) }),
+    thread('old', { updatedAt: at(8), createdAt: at(9) })
+  ]
+  const active = [run('t1', 'running'), run('t2', 'paused'), run('t4', 'running')]
+  const list = (botId?: string) => launchedThreadsOf({
+    creators: new Set(['chat']),
+    threads,
+    activeRuns: () => active,
+    lastRun: (id) => (id === 't3' ? { ...run('t3', 'completed'), completedAt: at(0.5) } : undefined),
+    asks: () => false,
+    // t2's pause has no timer: only its owner moves it on.
+    standing: (record) => (record.threadId === 't2' ? 'held' : 'goes'),
+    doneSince: new Date(NOW - BOT_LAUNCHED_RECENT_MS).toISOString(),
+    ...(botId ? { botId } : {})
+  }).map((item) => [item.threadId, item.status])
+
+  it('lists the four it started (working, on hold, finished, and one from a reset chat), never a side chat or another bot\'s', () => {
+    expect(list('b1')).toEqual([['t1', 'running'], ['t4', 'running'], ['t2', 'on_hold'], ['t3', 'done']])
+  })
+
+  it('a job\'s lookup (no bot) still reads only what its creators started', () => {
+    expect(list().map(([id]) => id)).not.toContain('t4')
+  })
+
+  it("a change in a thread naming the bot reaches the bot even when the thread's creator is no longer its", () => {
+    const runs = new EventEmitter()
+    const changed = vi.fn()
+    const stop = watchLaunchedThreads({ runs, questions: new EventEmitter(), thread: (id) => threads.find((row) => row.id === id), changed })
+    runs.emit('event', { type: 'run.status', payload: { threadId: 't4' } })
+    runs.emit('event', { type: 'run.status', payload: { threadId: 'far' } })
+    stop()
+    expect(changed.mock.calls).toEqual([['old-chat', 't4', 'b1'], ['x', 'far']])
+  })
+
+  it("a row of another computer naming the bot counts when its launcher is no longer the bot's", () => {
+    const row = { id: 'nod_desk:r1', name: 'r1', node: 'nod_desk', createdAt: at(1), updatedAt: at(1), startedByBot: { botId: 'b1', name: 'Alpha', node: 'nod_self' }, startedFrom: { node: 'nod_self', agent: { thread: 'old-chat', title: 'Alpha', mode: 'ask' } } } as unknown as Thread
+    const remote = (botId?: string) => remoteLaunchedThreadsOf({ creators: new Set(['chat']), rows: [row], activity: { [row.id]: 'processing' } as never, ...(botId ? { botId } : {}) }).map((item) => item.threadId)
+    expect(remote('b1')).toEqual([row.id])
+    expect(remote()).toEqual([])
   })
 })

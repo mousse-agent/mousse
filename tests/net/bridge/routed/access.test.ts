@@ -169,6 +169,22 @@ describe('who may call a routed method', () => {
     expect(Object.keys(info.routed!)).not.toContain('threads.purge')
   }, 60_000)
 
+  it('offers a released phone its thread Browser panel where it reads it: browser.view.get, hold and tab, and send at 2', async () => {
+    const { a, join } = await authority()
+    const phone = await join(await inviteText(a), 'phone')
+    const info = (await call(phone.net, a, 'net.info')) as { routed?: Record<string, number> }
+    const routed = info.routed!
+    // mousse-client `src/connection/threadPanels.ts`: the panel shows only if every row of `PANEL_ROWS.browser` is listed;
+    // control needs `BROWSER_CONTROL_ROWS`, tabs `BROWSER_TAB_ROW`, focus-checked typing `browser.view.send` at 2 or later.
+    const PANEL_ROWS_BROWSER = ['browser.view.get']
+    const BROWSER_CONTROL_ROWS = ['browser.view.hold', 'browser.view.send']
+    expect(PANEL_ROWS_BROWSER.every((row) => row in routed)).toBe(true)
+    expect(BROWSER_CONTROL_ROWS.every((row) => row in routed)).toBe(true)
+    expect(routed).toMatchObject({ 'browser.view.get': 1, 'browser.view.hold': 1, 'browser.view.resume': 1, 'browser.view.tab': 1, 'browser.view.send': 2 })
+    // What the native browser can't do is not offered, so the phone hides it: a page's files.
+    expect(routed).not.toHaveProperty('browser.view.files')
+  }, 60_000)
+
   it('runs a numbered change outside the ledger, behind the same checks, and refuses one that is not routed', async () => {
     const { a, join } = await authority()
     const applied: number[] = []

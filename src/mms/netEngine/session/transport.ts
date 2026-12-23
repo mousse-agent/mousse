@@ -1,6 +1,7 @@
 import { NetError, stageRefusalText, type NetErrorCode } from '../../../shared/net/errors'
 import { busyDetails, busyError } from '../../../shared/net/busy'
 import { forbiddenReason, type NodeId } from '../../../shared/net'
+import type { NetEngineRelayKind } from '../../../shared/netEngine/local'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
 
 /** The stream labels an engine connection carries (§3.2); the helper passes on only these. */
@@ -26,7 +27,8 @@ export const isBotLabel = (label: EngineLabel): boolean => BOT_ENGINE_LABELS.has
 
 /**
  * The labels that take the control places of a connection (mousse-net `CONTROL_LABELS`), apart from the thread and bot
- * ones: `mousse.hello`, which stays open as long as the connection, so it never holds a place a call needs.
+ * ones: `mousse.hello`, whose access exchange stays open as long as the connection, so it never holds a place a call
+ * needs.
  */
 export const CONTROL_ENGINE_LABELS: ReadonlySet<EngineLabel> = new Set(['mousse.hello'])
 export const isControlLabel = (label: EngineLabel): boolean => CONTROL_ENGINE_LABELS.has(label)
@@ -89,7 +91,7 @@ export interface EngineStream {
  */
 /**
  * A connection's route (Phase 1b §7): its pipe kind and the class of the address it reached. A relay connection
- * (Phase 3) has kind `relay`, class `relay` or `relay_bulk`, and the relay's `relay://host:port`. A Direct QUIC path
+ * (Phase 3) has kind `relay`, class `relay` or `relay_bulk`, its destination and whose relay it is. A Direct QUIC path
  * (Phase 7, a relayed session punched through to UDP) has kind `quic`; the side that dialled it also names the class
  * of the address it reached (`lan` or `public`), the side that answered names none.
  */
@@ -97,16 +99,18 @@ export type EngineRoute =
   | {
       kind: 'tcp' | 'ws' | 'ssh' | 'relay'
       class: 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'relay_bulk'
-      /** A relay connection's destination, `relay://host:port`. */
+      /** A relay connection's destination: `relay://host:port`, or a Mousse relay's `mousse-relay:<id>` key. */
       destination?: string
-      /** A relay connection's relay id (hex), where the helper names it (this computer's dials). */
-      relay?: string
+      /** A relay connection's relay: whose it is, as the helper says (`relay_kind`). */
+      relayKind?: NetEngineRelayKind
       /** The exact route this computer dialled (`tcp://…`), when the helper names it. */
       address?: string
     }
   | { kind: 'quic'; class?: 'lan' | 'public' }
 
 export interface EngineConnection {
+  /** The local helper selected this path for a policy change or renewal. */
+  readonly selectedPath?: boolean
   readonly id: string
   readonly peer: NodeId
   readonly direction: 'inbound' | 'outbound'

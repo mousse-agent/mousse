@@ -6,8 +6,9 @@
  * - anonymous (default): Mousse Plus's report service (`RELAY_URL`; `MOUSSE_BUG_RELAY_URL` overrides it for tests) files
  *   it as Mousse's bot, so no token ships in the app and nothing names the person. Besides the draft it gets only the
  *   app version and the system (`linux`, `darwin` or `win32`). It answers with a revoke key, kept with the report and
- *   never shown or logged, that Revoke sends back. When the service is down or cannot be reached, the report opens
- *   on GitHub instead; when it says too many reports came, nothing is sent.
+ *   never shown or logged, that Revoke sends back. Every address the service's name resolves to is tried in turn
+ *   (`relayFetch`), so one Plus server down does not stop reports. When the service is down or cannot be reached, the
+ *   report opens on GitHub instead; when it says too many reports came, nothing is sent.
  * - not anonymous: the person's own GitHub sign-in (`gh auth token`).
  * When neither works, the person gets a prefilled new-issue page instead and submits it there.
  *
@@ -23,6 +24,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { readFile } from 'node:fs/promises'
 import { homedir, release, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
+import { Agent, fetch as undiciFetch } from 'undici'
 import {
   BUG_REPORT_BODY_MAX,
   BUG_REPORT_ISSUES_URL,
@@ -65,6 +67,18 @@ const SEARCH_SIGNATURES = 6
 const API = 'https://api.github.com'
 /** Mousse Plus's report service: files and revokes anonymous reports as Mousse's bot. */
 const RELAY_URL = 'https://api.mousse.work/v1/reports'
+/** How long one address of the report service gets to connect before the next one is tried as well. */
+export const RELAY_ATTEMPT_MS = 750
+let relayAgent: Agent | undefined
+/**
+ * `fetch` to the report service with Node's Happy Eyeballs on: every A and AAAA record of its name is tried, the next
+ * one `RELAY_ATTEMPT_MS` after the last started without connecting, so a down or silent Plus server is passed over.
+ * It needs no network helper: reports work with networking off.
+ */
+export const relayFetch: typeof fetch = (url, init) => {
+  relayAgent ??= new Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: RELAY_ATTEMPT_MS })
+  return undiciFetch(url as string, { ...(init as object), dispatcher: relayAgent }) as unknown as Promise<Response>
+}
 /** The longest revoke key and server message kept. */
 const REVOKE_TOKEN_MAX = 512
 const MESSAGE_MAX = 300
@@ -109,6 +123,7 @@ export class BugReportService {
   private readonly pending = new Map<string, PendingBugReport & { resolve: (outcome: BugReportOutcome | null) => void; timer: ReturnType<typeof setTimeout> }>()
   private readonly listPath: string
   private readonly fetcher: typeof fetch
+  private readonly relayFetcher: typeof fetch
   private readonly now: () => number
   private readonly env: NodeJS.ProcessEnv
   /** The person's own reports on GitHub were added once already. */
@@ -117,6 +132,7 @@ export class BugReportService {
   constructor(private readonly options: BugReportServiceOptions) {
     this.listPath = join(options.profileHome, 'bug-reports.json')
     this.fetcher = options.fetch ?? fetch
+    this.relayFetcher = options.fetch ?? relayFetch
     this.now = options.now ?? Date.now
     this.env = options.env ?? process.env
   }
@@ -459,7 +475,7 @@ export class BugReportService {
    */
   private async relay(payload: Record<string, unknown>): Promise<RelayAnswer> {
     try {
-      const response = await this.fetcher(this.env.MOUSSE_BUG_RELAY_URL?.trim() || RELAY_URL, {
+      const response = await this.relayFetcher(this.env.MOUSSE_BUG_RELAY_URL?.trim() || RELAY_URL, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'user-agent': 'mousse-bug-report' },
         body: JSON.stringify({ repository: BUG_REPORT_REPOSITORY, ...payload }),

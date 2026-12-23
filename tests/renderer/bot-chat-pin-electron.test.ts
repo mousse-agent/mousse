@@ -20,7 +20,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
   builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }\nexport async function finishMicrophone() { return new Float32Array(0) }', loader: 'js' }))
 } }
 
-type View = { top: number; fromEnd: number; clientHeight: number; latestInView: boolean; cards: number }
+type View = { top: number; fromEnd: number; clientHeight: number; latestInView: boolean; replyHeight: number; cards: number; drawn: number }
 type Evidence = { opened: View; approved: View; grown: View; folded: View; unfolded: View; scrolled: View; stayed: View; pageErrors: string[]; rendererErrors: string[] }
 
 it('keeps a bot chat at its end when approvals load below it or its newest reply grows, and leaves a reader who scrolled up where they are', async () => {
@@ -47,8 +47,9 @@ it('keeps a bot chat at its end when approvals load below it or its newest reply
     expect(evidence.opened, all).toMatchObject({ cards: 0, latestInView: true })
     expect(evidence.opened.fromEnd, all).toBeLessThan(2)
     // The approvals took more of the chat's height than the short reply has, so a chat that kept its scroll would hide it.
-    expect(evidence.opened.clientHeight - evidence.approved.clientHeight, all).toBeGreaterThan(100)
-    expect(evidence.approved, all).toMatchObject({ cards: 2, latestInView: true })
+    expect(evidence.opened.clientHeight - evidence.approved.clientHeight, all).toBeGreaterThan(evidence.opened.replyHeight)
+    // Both wait; the needs-you slot draws one at a time.
+    expect(evidence.approved, all).toMatchObject({ cards: 2, drawn: 1, latestInView: true })
     expect(evidence.approved.fromEnd, all).toBeLessThan(2)
     // The newest reply grew: the chat is still at its end.
     expect(evidence.grown.fromEnd, all).toBeLessThan(2)
@@ -56,9 +57,9 @@ it('keeps a bot chat at its end when approvals load below it or its newest reply
     expect(evidence.folded.fromEnd, all).toBeLessThan(2)
     expect(evidence.unfolded.top, all).toBe(evidence.folded.top)
     expect(evidence.unfolded.fromEnd, all).toBeGreaterThan(500)
-    // Scrolled up, a new approval narrows the chat again and the reader stays where they were.
+    // Scrolled up, new approvals narrow the chat again and the reader stays where they were.
     expect(evidence.scrolled.top, all).toBe(200)
-    expect(evidence.stayed.cards, all).toBe(3)
+    expect(evidence.stayed, all).toMatchObject({ cards: 3, drawn: 1 })
     expect(evidence.stayed.clientHeight, all).toBeLessThan(evidence.scrolled.clientHeight)
     expect(evidence.stayed.top, all).toBe(200)
   } finally {

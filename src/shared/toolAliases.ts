@@ -70,7 +70,7 @@ const VARIANT_ARGUMENTS: Readonly<Record<string, Readonly<Record<string, string>
 type ToolArgs = Record<string, unknown>
 
 interface ToolVariant {
-  holds(args: ToolArgs): boolean
+  holds(args: ToolArgs, callerThreadId?: string): boolean
   runs?: VariantRuns
   says?: string
   fixes?: ToolArgs
@@ -116,7 +116,11 @@ const TOOL_VARIANTS: Readonly<Record<string, ToolVariant>> = Object.freeze({
     says: "thread \"bot:<name>\" (another of your owner's bots, by the name bot_list gives)"
   },
   queue_enqueue: { holds: queuesMessage, runs: 'any' },
-  list_delegations: { holds: (args) => args.view === 'delegations' && args.threadId === undefined, runs: 'thread' }
+  list_delegations: {
+    holds: (args, callerThreadId) =>
+      args.view === 'delegations' && (args.threadId === undefined || (callerThreadId !== undefined && args.threadId === callerThreadId)),
+    runs: 'thread'
+  }
 })
 
 /**
@@ -178,14 +182,14 @@ export function isRunningVariant(name: string): boolean {
 }
 
 /** The grant and handler identity for a public tool call. */
-export function toolVariant(name: string, args: ToolArgs, turn: VariantTurn | undefined): string | undefined {
-  return toolVariants(name, args, turn)[0]
+export function toolVariant(name: string, args: ToolArgs, turn: VariantTurn | undefined, callerThreadId?: string): string | undefined {
+  return toolVariants(name, args, turn, callerThreadId)[0]
 }
 
 /** Matching variant identities, in dispatch order. */
-export function toolVariants(name: string, args: ToolArgs, turn: VariantTurn | undefined): string[] {
+export function toolVariants(name: string, args: ToolArgs, turn: VariantTurn | undefined, callerThreadId?: string): string[] {
   if (!turn) return []
-  return Object.entries(TOOL_VARIANTS).flatMap(([old, variant]) => (runsOn(variant.runs, turn) && MOUSSE_TOOL_ALIASES[old] === name && variant.holds(args) ? [old] : []))
+  return Object.entries(TOOL_VARIANTS).flatMap(([old, variant]) => (runsOn(variant.runs, turn) && MOUSSE_TOOL_ALIASES[old] === name && variant.holds(args, callerThreadId) ? [old] : []))
 }
 
 /** Whether `name` identifies a personal bot's variant. */
@@ -224,11 +228,11 @@ export function hasBotVariant(name: string): boolean {
 }
 
 /** A variant grant holds only its required arguments on the public tool. */
-export function grantHoldsCall(granted: string, name: string, args?: ToolArgs): boolean {
+export function grantHoldsCall(granted: string, name: string, args?: ToolArgs, callerThreadId?: string): boolean {
   if (canonicalToolName(granted) !== name) return false
   if (!args) return true
   if (own(VARIANT_ARGUMENTS, granted)) return Object.entries(VARIANT_ARGUMENTS[granted]).every(([key, value]) => args[key] === value)
-  if (own(TOOL_VARIANTS, granted)) return TOOL_VARIANTS[granted].holds(args)
+  if (own(TOOL_VARIANTS, granted)) return TOOL_VARIANTS[granted].holds(args, callerThreadId)
   return true
 }
 

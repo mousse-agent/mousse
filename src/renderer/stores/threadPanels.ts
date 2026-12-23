@@ -8,6 +8,10 @@ export interface SavedThreadPanel {
   view: MainView
   openedSurfaceKinds?: MainView[]
   viewedPullRequest?: ViewedPullRequest | null
+  /** Remembered panel width in pixels for this thread (`null`/absent = default). */
+  width?: number | null
+  /** Remembered info card preference for this thread (absent = `true`). */
+  sideCardOn?: boolean
 }
 
 export interface ThreadPanelFields {
@@ -15,9 +19,11 @@ export interface ThreadPanelFields {
   profileReady: boolean
   workspaceReady: boolean
   mainAreaOpen: boolean
+  mainAreaWidth: number | null
   mainView: MainView
   openedSurfaceKinds: MainView[]
   viewedPullRequest: ViewedPullRequest | null
+  sideCardOn: boolean
   /** Each thread's side panel, by thread id. */
   panelByThread: Record<string, SavedThreadPanel>
 }
@@ -25,8 +31,13 @@ export interface ThreadPanelFields {
 /** Threads remembered; the least recently left are forgotten first. */
 export const MAX_SAVED_THREAD_PANELS = 300
 
-export function hasThreadPanel(state: Pick<ThreadPanelFields, 'mainAreaOpen' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest'>): boolean {
-  return state.mainAreaOpen || state.mainView !== 'browser' || state.openedSurfaceKinds.length > 0 || state.viewedPullRequest !== null
+export function hasThreadPanel(state: Pick<ThreadPanelFields, 'mainAreaOpen' | 'mainAreaWidth' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest' | 'sideCardOn'>): boolean {
+  return state.mainAreaOpen
+    || state.mainAreaWidth !== null
+    || state.mainView !== 'browser'
+    || state.openedSurfaceKinds.length > 0
+    || state.viewedPullRequest !== null
+    || state.sideCardOn === false
 }
 
 /**
@@ -49,7 +60,9 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
       open: before.mainAreaOpen,
       view: before.mainView,
       openedSurfaceKinds: before.openedSurfaceKinds,
-      viewedPullRequest: before.viewedPullRequest
+      viewedPullRequest: before.viewedPullRequest,
+      width: before.mainAreaWidth,
+      sideCardOn: before.sideCardOn
     }
     const keys = Object.keys(panelByThread)
     for (const key of keys.slice(0, Math.max(0, keys.length - MAX_SAVED_THREAD_PANELS))) delete panelByThread[key]
@@ -62,15 +75,17 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
     ?? (saved?.open && view !== 'documents' && view !== 'subagent' && view !== 'extensionPanel' ? [view] : [])
   // An update that spreads the whole state names every field (and the same map): only a changed value is its own.
   const spread = patch.panelByThread === before.panelByThread
-  const own = (key: 'mainAreaOpen' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest') =>
+  const own = (key: 'mainAreaOpen' | 'mainAreaWidth' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest' | 'sideCardOn') =>
     patch[key] !== undefined && (!spread || patch[key] !== before[key])
   return {
     ...patch,
     ...(panelByThread !== before.panelByThread ? { panelByThread } : {}),
     ...(!own('mainAreaOpen') ? { mainAreaOpen: saved?.open ?? false } : {}),
+    ...(!own('mainAreaWidth') ? { mainAreaWidth: saved?.width ?? null } : {}),
     ...(!own('mainView') ? { mainView: view } : {}),
     ...(!own('openedSurfaceKinds') ? { openedSurfaceKinds } : {}),
-    ...(!own('viewedPullRequest') ? { viewedPullRequest: saved?.viewedPullRequest ?? null } : {})
+    ...(!own('viewedPullRequest') ? { viewedPullRequest: saved?.viewedPullRequest ?? null } : {}),
+    ...(!own('sideCardOn') ? { sideCardOn: typeof saved?.sideCardOn === 'boolean' ? saved.sideCardOn : true } : {})
   }
 }
 

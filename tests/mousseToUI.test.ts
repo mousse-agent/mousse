@@ -148,6 +148,15 @@ describe('provider events through the assembler into the cards', () => {
     expect(parts[1]).toMatchObject({ type: 'tool-mcp__mousse__profiler_overview', state: 'output-available' })
   })
 
+  it.each([
+    ['mcp_mousse_0123456789ab_thread_send', 'tool-mcp__mousse__thread_send'],
+    ['mcp_mousse_abcdef012345_secret_request', 'tool-mcp__mousse__secret_request'],
+    ['mcp_mousse-relay_abcdef012345_docs__search', 'tool-mcp__mousse-relay__docs__search']
+  ])('keeps the tool identity of %s in chat', (name, type) => {
+    const messages = replay([event('start', 'call', name, { toolName: name, details: [`Server: ${name.split('_').slice(1, 3).join('_')}`] })])
+    expect(partOf(mousseToUIMessages(messages)[0]!)).toMatchObject({ type })
+  })
+
   it('shows a Codex MCP call (titled `server.tool`) as that server\'s tool', () => {
     const call = { type: 'mcpToolCall', id: 'mcp1', server: 'docs', tool: 'search_pages', arguments: { query: 'install' }, status: 'inProgress' }
     const done = { ...call, status: 'completed', result: { content: [{ type: 'text', text: 'found 2' }] } }

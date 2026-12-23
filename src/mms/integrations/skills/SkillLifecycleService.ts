@@ -3,12 +3,7 @@ import { cp, mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { randomUUID } from 'crypto'
 import { assertOwnedPath } from '../../profiles/pathSafety'
-import type {
-  IntegrationDiagnostic,
-  IntegrationScope,
-  SkillDescriptor,
-  SkillPackageFile
-} from '../../../shared/integrations'
+import type { IntegrationScope, SkillPackageFile } from '../../../shared/integrations'
 import type {
   ManagedSkillRecord,
   SkillCreateInput,
@@ -420,8 +415,4 @@ export class SkillLifecycleService {
     }
     return entry
   }
-}
-
-export function skillDiagnosticsSummary(diagnostics: IntegrationDiagnostic[]): string {
-  return diagnostics.map((item) => item.message).join('; ')
 }

@@ -20,6 +20,7 @@ import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/ada
 import type { McpAttachment } from '../../src/mms/run/mcp/MousseMcpServer'
 import { CODEX_APP_SERVER_BOUNDARY, replayCodexAppServer, replayCodexEnv } from '../../src/mms/run/testkit/codexAppServerReplay'
 import { parseTranscript, ReplayTransport, type TranscriptFrame } from '../../src/mms/run/testkit/ReplayTransport'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const RELAY_URL = 'http://127.0.0.1:4567/mcp/relay'
@@ -181,7 +182,7 @@ describe('Codex', () => {
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
     context: { headEntryIdAfterTurn: (value) => `history+${value}` }
   })
-  const control = () => ({ drainSteer: () => undefined, heartbeat: () => {} })
+  const control = () => ({ delivery: noDelivery(), heartbeat: () => {} })
 
   it('forks a loaded thread when the relay or its revision changes, and continues it while the relay is the same', async () => {
     const replay = transport([
@@ -286,9 +287,12 @@ describe('ACP agents', () => {
     await antigravity.chat({ ...chat, prompt: 'second', headEntryId: 'history-1', history: 'history-1', mcp: relayed('rev-1') })
     expect(opened()).toHaveLength(2)
     expect(opened()[1]).toMatchObject({ method: 'session/resume' })
+    expect(opened()[0].params.mcpServers).toEqual([
+      { name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: auth }
+    ])
     expect(opened()[1].params.mcpServers).toEqual([
-      { name: 'mousse', type: 'http', url: MCP.url, headers: auth },
-      { name: 'mousse-relay', type: 'http', url: RELAY_URL, headers: auth }
+      { name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: auth },
+      { name: 'mousse-relay_e3b98a4da31a', type: 'http', url: RELAY_URL, headers: auth }
     ])
 
     antigravity.commitConversation('t', 'history-2')
@@ -299,6 +303,10 @@ describe('ACP agents', () => {
     await antigravity.chat({ ...chat, prompt: 'fourth', headEntryId: 'history-3', history: 'history-3', mcp: relayed('rev-2') })
     expect(opened()).toHaveLength(3)
     expect(opened()[2]).toMatchObject({ method: 'session/resume' })
+    expect(opened()[2].params.mcpServers).toEqual([
+      { name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: auth },
+      { name: 'mousse-relay_e3b98a4da31a', type: 'http', url: RELAY_URL, headers: auth }
+    ])
     await antigravity.stop()
   })
 })

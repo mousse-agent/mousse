@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { Script } from 'node:vm'
 import { join } from 'node:path'
@@ -26,7 +26,7 @@ function fixture() {
   const home = mkdtempSync(join(tmpdir(), 'mousse-applets-'))
   directories.push(home)
   const resolve = (threadId: string) => {
-    if (!['one', 'two'].includes(threadId)) throw new Error('Unknown thread')
+    if (!['one', 'two', 'three'].includes(threadId)) throw new Error('Unknown thread')
     return join(home, threadId)
   }
   return { home, store: new AppletStore(home, resolve), resolve }
@@ -233,5 +233,145 @@ describe('publication crash recovery', () => {
     writeFileSync(path, JSON.stringify(index))
     expect(store.recoverPublication(firstInput)?.revisionId).toBe(first.revisionId)
     expect(store.list('one')[0].revisionId).toBe(updated.revisionId)
+  })
+})
+
+describe('forking applets', () => {
+  it('copies revisions up to the fork point, isolates state, survives source deletion, and forks a fork', () => {
+    const { home, store } = fixture()
+    const rev1 = store.publish({ threadId: 'one', messageId: 'm1', turnId: 't1', submission: source })
+    store.saveState('one', rev1.appletId, rev1.revisionId, { slider: 10 })
+    const rev2 = store.publish({
+      threadId: 'one',
+      messageId: 'm2',
+      turnId: 't2',
+      submission: { ...source, title: 'Rev 2', appletId: rev1.appletId, expectedRevision: rev1.revisionId }
+    })
+    store.saveState('one', rev2.appletId, rev2.revisionId, { slider: 20 })
+    // A revision created after the fork point in the source must never become the fork's head.
+    const rev3 = store.publish({
+      threadId: 'one',
+      messageId: 'm3',
+      turnId: 't3',
+      submission: { ...source, title: 'Rev 3', appletId: rev1.appletId, expectedRevision: rev2.revisionId }
+    })
+    store.saveState('one', rev3.appletId, rev3.revisionId, { slider: 30 })
+
+    const refOf = (bundle: typeof rev1) => ({
+      appletId: bundle.appletId,
+      revisionId: bundle.revisionId,
+      sourceHash: bundle.sourceHash,
+      title: bundle.title,
+      description: bundle.description
+    })
+
+    // Empty references create no directory.
+    store.forkApplets('one', 'two', [])
+    expect(existsSync(join(home, 'two', 'applets'))).toBe(false)
+
+    // Fork at rev2 with cloned message ids.
+    store.forkApplets('one', 'two', [
+      { reference: refOf(rev1), messageId: 'fork-m1' },
+      { reference: refOf(rev2), messageId: 'fork-m2' }
+    ])
+    expect(store.head('two', rev1.appletId)?.revisionId).toBe(rev2.revisionId)
+    expect(store.load('two', rev1.appletId, rev1.revisionId)).toMatchObject({
+      threadId: 'two',
+      messageId: 'fork-m1',
+      turnId: 't1',
+      title: 'Calculator'
+    })
+    expect(store.load('two', rev2.appletId, rev2.revisionId)).toMatchObject({
+      threadId: 'two',
+      messageId: 'fork-m2',
+      turnId: 't2',
+      previousRevisionId: rev1.revisionId
+    })
+    expect(() => store.load('two', rev3.appletId, rev3.revisionId)).toThrow()
+    expect(store.loadState('two', rev2.appletId, rev2.revisionId)).toEqual({ slider: 20 })
+    const forkIndex = JSON.parse(readFileSync(join(home, 'two', 'applets', 'index.json'), 'utf8'))
+    expect(forkIndex.receipts).toEqual({})
+
+    // State mutations are isolated between fork and source.
+    store.saveState('two', rev2.appletId, rev2.revisionId, { slider: 99 })
+    expect(store.loadState('one', rev2.appletId, rev2.revisionId)).toEqual({ slider: 20 })
+    expect(store.loadState('one', rev3.appletId, rev3.revisionId)).toEqual({ slider: 30 })
+
+    // Forking a fork works, and deleting the original source leaves both intact.
+    store.forkApplets('two', 'three', [{ reference: refOf(rev2), messageId: 'fork2-m2' }])
+    rmSync(join(home, 'one'), { recursive: true, force: true })
+    expect(store.load('two', rev2.appletId, rev2.revisionId).threadId).toBe('two')
+    expect(store.loadState('two', rev2.appletId, rev2.revisionId)).toEqual({ slider: 99 })
+    expect(store.load('three', rev2.appletId, rev2.revisionId).threadId).toBe('three')
+    expect(store.loadState('three', rev2.appletId, rev2.revisionId)).toEqual({ slider: 99 })
+    expect(store.head('three', rev2.appletId)?.revisionId).toBe(rev2.revisionId)
+  })
+
+  it('carries ancestor revisions and saved state when only a newer revision is referenced (e.g. across /clear)', () => {
+    const { store } = fixture()
+    const rev1 = store.publish({ threadId: 'one', messageId: 'm1', turnId: 't1', submission: source })
+    store.saveState('one', rev1.appletId, rev1.revisionId, { count: 7 })
+    const rev2 = store.publish({
+      threadId: 'one',
+      messageId: 'm2',
+      turnId: 't2',
+      submission: { ...source, title: 'Rev 2', appletId: rev1.appletId, expectedRevision: rev1.revisionId }
+    })
+
+    store.forkApplets('one', 'two', [
+      {
+        reference: {
+          appletId: rev2.appletId,
+          revisionId: rev2.revisionId,
+          sourceHash: rev2.sourceHash,
+          title: rev2.title,
+          description: rev2.description
+        },
+        messageId: 'fork-m2'
+      }
+    ])
+
+    expect(store.load('two', rev1.appletId, rev1.revisionId)).toMatchObject({
+      threadId: 'two',
+      messageId: 'm1'
+    })
+    expect(store.load('two', rev2.appletId, rev2.revisionId)).toMatchObject({
+      threadId: 'two',
+      messageId: 'fork-m2',
+      previousRevisionId: rev1.revisionId
+    })
+    expect(store.loadState('two', rev2.appletId, rev2.revisionId)).toEqual({ count: 7 })
+  })
+
+  it('skips missing source bundles and absent source applet directories cleanly', () => {
+    const { home, store } = fixture()
+    const rev1 = store.publish({ threadId: 'one', messageId: 'm1', turnId: 't1', submission: source })
+    rmSync(join(home, 'one', 'applets', rev1.appletId, `${rev1.revisionId}.json`))
+    store.forkApplets('one', 'two', [
+      {
+        reference: {
+          appletId: rev1.appletId,
+          revisionId: rev1.revisionId,
+          sourceHash: rev1.sourceHash,
+          title: rev1.title,
+          description: rev1.description
+        }
+      }
+    ])
+    expect(existsSync(join(home, 'two', 'applets'))).toBe(false)
+
+    // Source thread without an applets/ directory is a clean no-op.
+    store.forkApplets('two', 'three', [
+      {
+        reference: {
+          appletId: rev1.appletId,
+          revisionId: rev1.revisionId,
+          sourceHash: rev1.sourceHash,
+          title: rev1.title,
+          description: rev1.description
+        }
+      }
+    ])
+    expect(existsSync(join(home, 'three', 'applets'))).toBe(false)
   })
 })

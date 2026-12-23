@@ -15,7 +15,6 @@ import { FileKeyStore, NetIdentityService } from '../../../src/mms/net/identity'
 import { NetDatabase } from '../../../src/mms/net/store/database'
 import { SqliteStreamStore } from '../../../src/mms/net/store/streams'
 import { FileBlobStore } from '../../../src/mms/net/store/blobs'
-import { NodeStreamAuthority } from '../../../src/mms/net/sync/nodeAuthority'
 import { SqliteExecutionLedger } from '../../../src/mms/net/store/executions'
 import { openSecureChannel } from '../../../src/mms/net/link/secureChannel'
 import { fingerprint, generateSelfSignedCert } from '../../../src/mms/net/link/selfSignedCert'
@@ -25,6 +24,7 @@ import { DurableRpcDispatcher } from '../../../src/mms/net/sync/rpcDispatcher'
 import { SubscriptionReceiver } from '../../../src/mms/net/sync/subscription'
 import { SyncSupervisor } from '../../../src/mms/net/sync/supervisor'
 import { makeTempDir } from '../harness/tmp'
+import { OwnStreamAuthority, ownStream, readsOwnStreams } from '../streamAuthority'
 import { memoryPair } from '../harness/MemoryTransport'
 import type { Clock, TlsCredentials } from '../../../src/mms/net/contracts'
 import type { SessionCapability } from '../../../src/shared/net/capabilities'
@@ -74,12 +74,7 @@ async function profiles(clock: Clock = systemClock) {
     bStore = new SqliteStreamStore(bDb)
   const aBlobs = new FileBlobStore(aDb)
   resources.push(() => aBlobs.close())
-  const stream: StreamDescriptor = {
-    id: newId('stream'),
-    kind: 'node.thread',
-    authority: aIdentity.self()!.node,
-    createdAt: systemClock.now()
-  }
+  const stream = ownStream(aIdentity.self()!.node, user, node)
   aStore.createStream(stream, 1)
   bStore.createStream(stream, 1)
   const record = (seq: number, streamId = stream.id): StoredRecord => {
@@ -161,12 +156,7 @@ async function sessions(
       deadlineMs: 2_000
     })
   ])
-  const authority = new NodeStreamAuthority(
-    p.aIdentity,
-    p.aStore,
-    p.aBlobs,
-    options.clock ?? systemClock
-  )
+  const authority = new OwnStreamAuthority(p.aIdentity, p.aStore, p.aBlobs, options.clock)
   const a = new NetSyncSession({
     channel: aChannel,
     identity: p.aIdentity,
@@ -184,6 +174,7 @@ async function sessions(
     store: p.bStore,
     capabilities: options.readerCapabilities ?? ['streams.v1', 'rpc.v1', 'blobs.v1'],
     clock: options.clock,
+    ...readsOwnStreams(p.bIdentity),
     ...options.lan?.b
   })
   resources.push(
@@ -242,7 +233,7 @@ function internals(session: NetSyncSession) {
     held: Map<string, unknown>
     finishDeadlineMs: number
     receive(message: { header: { t: string } }): Promise<void>
-    options: { authority: NodeStreamAuthority }
+    options: { authority: OwnStreamAuthority }
   }
 }
 
@@ -430,8 +421,7 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     expect(connection.b.state()).toBe('open')
   })
   it('delivers a burst of large live records in order without dropping any', async () => {
-    // A refreshed thread display snapshot appends one ~44 KiB chunk record after another and
-    // publishes each as it commits; together they exceed the 256 KiB control-lane queue.
+    // Records of ~44 KiB, each published as it commits; together they exceed the 256 KiB control-lane queue.
     const p = await profiles(),
       connection = await sessions(p)
     await Promise.all([connection.a.opened, connection.b.opened])
@@ -447,16 +437,11 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
         minor: 0,
         id: newId('event'),
         stream: p.stream.id,
-        type: 'thread.snapshot.chunk',
+        type: 'message.posted',
         crit: false,
         author: { user, node, keyEpoch: 1 },
         ts: systemClock.now(),
-        body: {
-          threadId: 'thread-1',
-          snapshot: '00000000-0000-4000-8000-000000000000',
-          index: seq - 1,
-          data: Buffer.alloc(32 * 1024, seq).toString('base64url')
-        }
+        body: { text: String(seq % 10).repeat(44 * 1024) }
       })
       const sig = p.aKeys.signAsNode(envelope)
       const position = p.aStore.appendAsAuthority(p.stream.id, {
@@ -488,7 +473,7 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     const send = vi
       .spyOn(connection.a as unknown as { sendRecords: () => Promise<void> }, 'sendRecords')
       .mockImplementation(() => stalled)
-    // One refreshed display snapshot is enqueued all at once: 20 x 500 KiB passes the former cap.
+    // Enqueued all at once: 20 x 500 KiB passes the former cap.
     const queued = Array.from({ length: 20 }, (_, i) =>
       connection.a.publishRecord(p.stream.id, oversizedRecord(i + 1, 500 * 1024))
     )
@@ -619,10 +604,10 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     ) => {
       sent.push(header.t)
       const result = await (send as (...args: unknown[]) => Promise<void>)(header, ...rest)
-      // A display snapshot refresh trims the history the replay was about to read.
+      // A trim takes the history the replay was about to read.
       if (header.t === 'subscribed' && !trimmed) {
         trimmed = true
-        p.aStore.truncate(p.stream.id, 2, { forgetIds: true })
+        p.aStore.truncate(p.stream.id, 2)
       }
       return result
     }) as never)
@@ -972,35 +957,6 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
       expect(heard.b).toHaveBeenCalledWith(40_001, expect.objectContaining({ node: p.aIdentity.self()!.node }))
     })
     expect(heard.a).toHaveBeenCalledTimes(1)
-  })
-  it('stops a chunk part way when its space is archived, so the archive drains and the reader is not left waiting', async () => {
-    const p = await profiles()
-    appendLarge(p, 20, 40 * 1024)
-    const connection = await sessions(p)
-    await Promise.all([connection.a.opened, connection.b.opened])
-    const owner = internals(connection.a)
-    connection.pair.backward.slow(4 * 1024)
-    vi.spyOn(p.aStore, 'snapshotReason').mockReturnValueOnce('cursorTooOld')
-    const h = handlers()
-    connection.b.subscribe(p.stream.id, h)
-    await vi.waitFor(() => expect(owner.mux.lanes.bulk.active?.offset ?? 0).toBeGreaterThan(0), {
-      interval: 1,
-      timeout: 10_000
-    })
-    // A member that stops reading cannot hold the archive up.
-    connection.pair.backward.stall()
-    const space = 'spc_archive' as never
-    connection.a.cancelSpaceStreams(space, [p.stream.id])
-    const drained = await Promise.race([
-      Promise.allSettled(connection.a.archiveTasks(space, [p.stream.id])).then(() => 'drained'),
-      new Promise((resolve) => setTimeout(() => resolve('stuck'), 2_000))
-    ])
-    expect(drained).toBe('drained')
-    // The reader learns at once: its staged snapshot is dropped and it can reconnect.
-    await vi.waitFor(() => expect(h.onError).toHaveBeenCalledOnce())
-    expect(connection.b.state()).toBe('closed')
-    expect(h.onSnapshotInstalled).not.toHaveBeenCalled()
-    expect(p.bStore.cursor(p.stream.id).seq).toBe(0)
   })
   it('closes at once on revocation while a stopped chunk is still being written', async () => {
     const p = await profiles()
@@ -1662,7 +1618,7 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
       }
     const rpc = new DurableRpcDispatcher({ db: p.aDb, executions, identity: p.aIdentity, clock })
     rpc.register({ method: 'test.revoked', capability: 'read', handle: async () => null })
-    const authority = new NodeStreamAuthority(p.aIdentity, p.aStore, p.aBlobs, clock),
+    const authority = new OwnStreamAuthority(p.aIdentity, p.aStore, p.aBlobs, clock),
       record = p.record(1),
       context = {
         id: newId('rpc'),
@@ -2386,7 +2342,7 @@ describe('a stream the peer loses the right to read while it is served', () => {
     appendRows(p, p.stream.id, 1, 600)
     const connection = await sessions(p)
     await Promise.all([connection.a.opened, connection.b.opened])
-    const authority = (connection.a as unknown as { options: { authority: NodeStreamAuthority } }).options
+    const authority = (connection.a as unknown as { options: { authority: OwnStreamAuthority } }).options
       .authority
     const canRead = authority.canRead.bind(authority)
     const lost = new Set<string>()
@@ -2498,7 +2454,7 @@ describe('a stream the peer loses the right to read while it is served', () => {
         )
       )
       const canRead = vi.mocked(
-        (connection.a as unknown as { options: { authority: NodeStreamAuthority } }).options
+        (connection.a as unknown as { options: { authority: OwnStreamAuthority } }).options
           .authority.canRead
       )
       const before = canRead.getMockImplementation()!
@@ -2560,9 +2516,9 @@ describe('a replay trimmed after some of it was applied', () => {
     log.after(async (frame) => {
       if (frame.t !== 'events' || trimmed) return
       trimmed = true
-      // The first page is applied on the subscriber, then a display snapshot refresh trims past it.
+      // The first page is applied on the subscriber, then a trim goes past it.
       await vi.waitFor(() => expect(p.bStore.cursor(p.stream.id).seq).toBe(499), { timeout: 10_000 })
-      p.aStore.truncate(p.stream.id, 550, { forgetIds: true })
+      p.aStore.truncate(p.stream.id, 550)
     })
     const h = handlers()
     connection.b.subscribe(p.stream.id, h)

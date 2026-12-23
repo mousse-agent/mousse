@@ -161,12 +161,50 @@ html[data-theme='light'] {
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   border-radius: 4px;
 }
-/* " · (message icon) 3": how many replies the fold hides, in the line's own colour. */
+/* Row holding "Worked for … ›" and, when the fold hides earlier replies, the "· (icon) N" replies-only toggle. */
+.an-message-list .turn-work-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-self: flex-start;
+}
+.an-message-list .turn-work-sep {
+  user-select: none;
+}
+/* " · (subagent icon) 3": how many subagents the fold hides, in the line's own colour. */
 .an-message-list .turn-work-replies {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   margin-left: 4px;
+}
+/* "(message icon) 3": toggles only the hidden text replies without opening tools or thoughts. */
+.an-message-list .turn-work-replies-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  margin: -1px -5px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: color 150ms ease-out, background-color 150ms ease-out;
+}
+.an-message-list .turn-work-replies-toggle:hover,
+.an-message-list .turn-work-replies-toggle:focus-visible,
+.an-message-list .turn-work-replies-toggle[data-open] {
+  color: var(--text-primary);
+}
+.an-message-list .turn-work-replies-toggle:hover,
+.an-message-list .turn-work-replies-toggle:focus-visible {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  outline: none;
+}
+.an-message-list .turn-work-replies-toggle[data-open] {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
 }
 .an-message-list .turn-work-replies-icon {
   width: 13px;
@@ -337,7 +375,7 @@ html[data-theme='light'] {
 }
 
 /* New text behind a blurred dialog should appear without redrawing the blur for every fade step. */
-body:has([data-motion-foreground]) .an-markdown:not([data-motion-foreground] *) {
+body[data-motion-foreground-active] .an-markdown:not([data-motion-foreground] *) {
   &[data-streaming] > div > *, &[data-streaming] li, &[data-reveal-words] .an-word { transition: none; }
 }
 
@@ -559,8 +597,7 @@ html.platform-darwin .overlay-titlebar {
 }
 
 .overlay-page-drag-header .overlay-titlebar-back,
-.overlay-page-drag-header .settings-back-btn,
-.overlay-page-drag-header .overlay-page-back {
+.overlay-page-drag-header .settings-back-btn {
   cursor: pointer;
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -758,8 +795,8 @@ html.platform-darwin .overlay-titlebar {
 
 /* A prompt: 12px padding, at most 80% of the column, text at 14px on a 22.75px line. */
 /* A prompt on its way: a small clock where its time shows on hover (the toolbar row under it), gone once it is saved. */
-.chat-user-sending { position: absolute; right: 4px; bottom: 9px; display: inline-flex; color: var(--text-secondary); opacity: .8; pointer-events: none; transition: opacity .12s; }
-[data-prompt-id]:hover > .chat-user-sending { opacity: 0; }
+.chat-user-sending { position: absolute; right: 4px; bottom: 14px; display: inline-flex; color: var(--text-secondary); opacity: .8; pointer-events: none; transition: opacity .12s; }
+[data-prompt-id]:not([data-steered-id]):hover > .chat-user-sending { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .chat-user-sending { transition: none; } }
 .chat-user-bubble {
   min-width: 0;
@@ -773,20 +810,23 @@ html.platform-darwin .overlay-titlebar {
 .chat-user-bubble .chat-user-markdown {
   --an-foreground: var(--an-user-message-text);
 }
-.chat-user-bubble.is-agent .chat-user-markdown {
-  --an-foreground: var(--text-primary);
-}
 /* A long prompt shows its first 176px, fading out, until "Show full message" is pressed. */
 .chat-user-text.is-folded {
   max-height: 176px;
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
 }
-/* The monochrome site mark before a web link, in every chat surface (link-label-view.tsx). */
+/* The site mark or fetched origin favicon before a web link, in every chat surface (link-label-view.tsx). */
 .chat-link-mark {
   display: inline-block;
   margin-right: 0.25em;
   vertical-align: -0.15em;
+}
+.chat-link-favicon {
+  width: 1em;
+  height: 1em;
+  border-radius: 2px;
+  object-fit: contain;
 }
 .chat-link-unbroken {
   white-space: nowrap;
@@ -812,67 +852,6 @@ html.platform-darwin .overlay-titlebar {
 }
 .chat-user-bubble .chat-user-image-carousel {
   margin-left: 0;
-}
-/* A message another thread's agent sent: a soft neutral fill on the pane, not the person's colour, with a header naming
-   the agent. A bot's takes a soft tint of its own colour (user-message.tsx sets --from-colour). Fills, no outline. */
-.chat-user-bubble.is-agent {
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--pane-surface, var(--surface-soft)));
-  color: var(--text-primary);
-}
-.chat-user-bubble.is-agent.is-bot {
-  background: color-mix(in srgb, var(--from-colour) 13%, var(--pane-surface, var(--surface-soft)));
-}
-/* It folds sooner than a person's prompt (AGENT_FOLD_HEIGHT in user-message.tsx). */
-.chat-user-bubble.is-agent .chat-user-text.is-folded {
-  max-height: 110px;
-}
-/* "Agent · <sending thread>": the robot, the word, then the thread's title, which opens it. A bot's: "<face> <name> · open". */
-.chat-agent-sender {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.3;
-}
-.chat-agent-sender > svg {
-  flex: none;
-}
-.chat-agent-sender-kind {
-  flex: none;
-  color: var(--text-primary);
-  font-weight: 600;
-}
-.chat-agent-sender-link,
-.chat-agent-sender-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chat-agent-sender-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-decoration: none;
-  cursor: pointer;
-}
-/* A bot's message: its face, drawn still, in place of the robot. */
-.chat-bot-sender .chat-bot-sender-face {
-  flex: none;
-}
-.chat-agent-sender-link:hover {
-  color: var(--text-primary);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.chat-agent-sender-link:focus-visible {
-  border-radius: 4px;
-  outline: none;
-  background-image: var(--ui-focus-layer);
 }
 /* "from <computer>" under a turn that a person on another of the user's computers sent. */
 .chat-user-sent-from {

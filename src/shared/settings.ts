@@ -11,12 +11,14 @@ import { MOUSSE_BUILTIN_TOOL_IDS } from './integrations'
 import type { ChatMode } from './types'
 import type { ModelOverride } from './providerInstances'
 import { getSkillIdFromMode } from './chatMode'
-import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionMode } from './permissionMode'
+import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionLimits, type PermissionMode } from './permissionMode'
+import type { HarnessCaps } from './harness/types'
 import type { OwnerAddressRecord } from './ownerAddress'
 import { normalizeBranchPrefix, type BranchNamingMode } from './mousseBranches'
 import type { ShortcutOverrides } from './commands'
 import { DEFAULT_FONT_CHOICE, normalizeFontChoice, type FontChoice } from './fontSettings'
 import { normalizeUserThemes, type UserTheme } from './themes/userThemes'
+import type { VoiceModel } from './voiceModels'
 
 /** Color themes only — acrylic is a separate appearance toggle. */
 export type ThemeId =
@@ -287,6 +289,12 @@ export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> 
 export interface RunSettings {
   resumeAfterUsageLimit: boolean
   usageLimitPauseCap: number
+  /**
+   * After an update, a restart or a crash, work the restart cut off carries on by itself (a thread's turn, a subagent's,
+   * the provider's background work); after a person quits Mousse it waits for Continue (SPEC §12.9). Read at boot.
+   * Absent counts as on.
+   */
+  resumeAfterRestart: boolean
   newThreadWorktree: boolean
   /** When a new private thread archives itself (`Thread.expiresAt`); `never`: it does not. Each new chat can change it. */
   privateThreadExpiry: ExpiryPreset | 'never'
@@ -297,27 +305,16 @@ export interface RunSettings {
    * after the last one ends. The screen may still turn off. Absent counts as on.
    */
   keepAwake: boolean
-  /**
-   * How a held steer is released, per provider instance (docs/design/steer-and-interruptions.md §2.3.2). `strict`: on
-   * a provider that reports a tool only when it starts, a steer held for a tool waits for the provider's own turn to
-   * end, or Send now. Absent or `best_effort`: it goes in shortly after the tool. No UI sets it.
-   */
-  steerRelease?: Record<string, SteerRelease>
 }
-
-export type SteerRelease = 'best_effort' | 'strict'
 
 export const DEFAULT_USAGE_LIMIT_PAUSE_CAP = 3
 export const MAX_USAGE_LIMIT_PAUSE_CAP = 10
 
 export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSettings {
   const cap = raw?.usageLimitPauseCap
-  const release = raw?.steerRelease && typeof raw.steerRelease === 'object'
-    ? Object.entries(raw.steerRelease).filter((entry): entry is [string, SteerRelease] => entry[1] === 'strict' || entry[1] === 'best_effort')
-    : []
   return {
-    ...(release.length ? { steerRelease: Object.fromEntries(release) } : {}),
     resumeAfterUsageLimit: raw?.resumeAfterUsageLimit === true,
+    resumeAfterRestart: raw?.resumeAfterRestart !== false,
     usageLimitPauseCap:
       typeof cap === 'number' && Number.isInteger(cap) && cap >= 1 && cap <= MAX_USAGE_LIMIT_PAUSE_CAP
         ? cap
@@ -616,6 +613,13 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
+  /**
+   * Which permission modes the agent can run in, for a composer that has this listing but not the instance's snapshot:
+   * a chat on another computer. Absent from a computer on an older version.
+   */
+  caps?: Pick<HarnessCaps, 'toolControl' | 'autoPermissionMode'>
+  /** What limits those modes on its computer now, when something does. */
+  permissionLimits?: PermissionLimits
 }
 
 /**
@@ -672,6 +676,8 @@ export interface SettingsOptions {
   themes: ThemeOption[]
   accentColors: AccentColorOption[]
   llmProviders: LlmProviderOption[]
+  /** The online voice models those providers offer. Absent from a daemon that predates them. */
+  voiceModels?: VoiceModel[]
   agentTypes: AgentTypeOption[]
   /**
    * The bot model choices (`botModel`): the listing narrowed to the ready instances and models that

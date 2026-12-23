@@ -86,9 +86,10 @@ const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string>
   work_off: (name) => `${name} lets this computer view threads only.`,
   full_control_needed: (name) => `Only a computer with Full control on ${name} can update it.`,
   bots_off: (name) => `${name} doesn't let this device reach its bots.`,
-  bots_full_needed: (name) => `${name} lets this device use its bots, not set them up.`,
+  bots_full_needed: (name) => `${name} lets this device use its bots, not set them up. That needs Full control there.`,
   full_access_needed: (name) => `Allow this on ${name}.`,
   answer_on_computer: (name) => `Answer this on ${name}.`,
+  not_greeted: (name) => `${name} dropped a connection that was not set up in time. Restart Mousse here to connect again.`,
   unknown: (name) => `${name} refused this request.`
 }
 
@@ -172,6 +173,24 @@ export function mayHaveHappened(computer: ComputerRef, method: string): DomainRp
     'outcome_uncertain',
     `${computer.name} did not confirm this. It may have happened; check before trying again.`,
     { node: computer.node, name: computer.name, method }
+  )
+}
+
+/** Why a pairing can never serve again: the computer was paired again, under a new pairing id, or the pairing ended. */
+export type PairingGone = 'paired_again' | 'ended'
+
+/**
+ * The pairing a call was on is gone, so its link never comes back: the call ends with it. The codes are those of a
+ * computer that went away; the words are not, as it may well be connected under its new pairing.
+ */
+export function pairingGone(computer: ComputerRef, why: PairingGone, durable: boolean): DomainRpcError {
+  const what = why === 'paired_again' ? `${computer.name} was paired again` : `The pairing with ${computer.name} ended`
+  return new DomainRpcError(
+    durable ? 'outcome_uncertain' : 'computer_offline',
+    durable
+      ? `${what} before it confirmed this. It may have happened; check it there.`
+      : `${what} before it answered.${why === 'paired_again' ? ' Try again.' : ''}`,
+    { node: computer.node, name: computer.name, pairing: why }
   )
 }
 
@@ -275,6 +294,13 @@ export function translateNetError(
     }
   }
 }
+
+/**
+ * Whether the code a live view was refused with is its computer's own no: what it shows is gone, or not for this
+ * computer. Any other refusal (one of the two needs an update, it is not used from here) leaves what is kept as it is.
+ */
+export const isOwnersNo = (code: string | undefined): boolean =>
+  code !== undefined && ['stream_unknown', 'forbidden', 'policy_denied', 'revoked', 'computer_forbidden'].includes(code)
 
 /** The parts of a busy refusal's `BusyDetails` a person's error carries: the limit, its value, which computer refused. */
 function busyFields(error: unknown): { limit?: string; value?: number; side?: BusySide } {

@@ -1,14 +1,21 @@
 import { EventEmitter } from 'events'
 import { v4 as uuidv4 } from 'uuid'
+import { userInfo } from 'os'
 import { resolve } from 'path'
 import * as pty from 'node-pty'
+import { mousseVersion } from '../appVersion'
+import { findOnPath } from '../harness/env'
+import { programEnvironment } from './programEnvironment'
 import { WorkerHandle } from './WorkerHandle'
 import { countLineBreaks } from './terminalText'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
+import type { PtyOutput } from '../../shared/types'
+import { readProcessTable } from '../running/snapshot'
 import {
   ProcessLifecycleController,
   createDefaultProcessTreeSignaler,
   isOwnedPidAlive,
+  runsPrograms,
   type ProcessShutdownOptions,
   type TerminalProcessLifecycleOptions
 } from './processLifecycle'
@@ -46,13 +53,17 @@ export interface PtySession {
   pty: pty.IPty
   /** Monotonic per-PTY output sequence (starts at 0; first chunk is 1). */
   sequence: number
-  /** Interrupted after daemon restart (process not reattachable). */
-  interrupted: boolean
+  /** How many characters its kept chunks hold. */
+  ringChars: number
+  /** The terminal modes (alternate screen, bracketed paste, mouse) set in output that is no longer kept: `h` on, `l` off. */
+  modes: Map<string, string>
+  /** The title its programs gave it, empty with none. */
+  title: string
+  /** The end of its output, for a title that came in two pieces. */
+  recent: string
   handle: WorkerHandle
   /** The quick action that opened it (`PtyCreateOptions.label`); agents see it as the terminal's title. */
   label?: string
-  /** The command it was started with, when it was not a plain shell. */
-  command?: string
   /** The shell program. */
   shell: string
   /** The folder it started in. */
@@ -61,13 +72,37 @@ export interface PtySession {
   lastOutputAt?: number
   /** Its width now, where long lines wrap. */
   columns: number
+  rows: number
+  /** The size each screen that shows it has for it, by device (`HERE`: this computer's windows), the one in use at the end. */
+  sizes: Map<string, { cols: number; rows: number }>
+  /** The screen in use: the last of `sizes`. */
+  used?: string
 }
 
+/** This computer's windows, as a screen of a terminal; any other screen is a device's id. */
+const HERE = ''
+
+/** Another screen of a terminal is in use from now on, or none (`used` absent), or the terminal has another size. */
+export interface PtyUse {
+  ptyId: string
+  agentId: string
+  threadId: string
+  used?: string
+  size: { cols: number; rows: number }
+  /** Another screen is in use than before; else only the size changed. */
+  moved: boolean
+}
+
+/** Whether `screen` is the one in use; nothing when none is. */
+export const isUsed = (used: string | undefined, screen = HERE): boolean | undefined => used === undefined ? undefined : used === screen
+
 export interface PtyCreateOptions {
-  env?: Record<string, string>
-  shellArgs?: string[]
   threadId?: string
-  ownership?: { assert(): void; heartbeat(): void; settled(): Promise<void> }
+  /** The size of the view that shows it; a program draws its first screen for this size. */
+  cols?: number
+  rows?: number
+  /** The device that view is on; this computer's windows when absent. */
+  screen?: string
   /** The quick action that opened the terminal, told to agents with what runs in it (`RunningRegistry`). */
   label?: string
 }
@@ -77,7 +112,6 @@ export interface TerminalInfo {
   ptyId: string
   threadId: string
   title?: string
-  command?: string
   shell: string
   /** The program in the foreground now (the shell itself when nothing else runs), where the platform says. */
   foreground?: string
@@ -92,16 +126,31 @@ export interface TerminalInfo {
   lastOutputAt?: number
 }
 
+/** What a list of terminals says of one. */
+export interface TerminalShown {
+  program: string
+  /** It runs more than its shell, where the platform says. */
+  busy?: boolean
+  /** The quick action that opened it. */
+  label?: string
+  /** The title its programs gave it. */
+  title?: string
+  /** The folder it started in. */
+  cwd: string
+}
+
 interface ExitedTerminal {
   info: TerminalInfo
   scrollback: string
   droppedLines: number
   columns: number
+  /** The number of its last piece of output. */
+  sequence: number
 }
 
 export type PtyLookupResult =
   | { alive: true; ptyId: string; agentId: string; threadId: string; sequence: number }
-  | { alive: false; ptyId: string; interrupted?: boolean }
+  | { alive: false; ptyId: string }
 
 export interface PtyOutputChunk {
   sequence: number
@@ -114,19 +163,38 @@ export interface InjectedPtyTransport {
   signal?: (force: boolean) => void
 }
 
-export function appendBoundedScrollback(
-  existing: string,
-  chunk: string,
-  maxChars = MAX_PTY_SCROLLBACK_CHARS
-): string {
-  const next = existing + chunk
-  if (next.length <= maxChars) return next
-  return next.slice(next.length - maxChars)
-}
+/** A program turning terminal modes on or off (`CSI ? 1049 h`), or resetting the terminal (`ESC c`). */
+const MODE_CHANGE = /\u001bc|(?:\u001b\[|\u009b)\?([\d;]+)([hl])/gu
+/** The start of an escape sequence (a string such as a title or a link included) at the end of a text. */
+const CUT_SEQUENCE = /(?:\u001b[ -/]*|(?:\u001b\[|\u009b)[ -?]*|(?:\u001b[\]PX^_]|[\u0090\u0098\u009d-\u009f])[^\u0007\u001b\u009c]*\u001b?)$/u
+/** The first half of a character at the end of a text. */
+const CUT_CHARACTER = /[\ud800-\udbff]$/u
+/** The longest sequence kept whole; an endless one is cut. */
+const MAX_WHOLE_SEQUENCE = 64_000
+
+/** The longest title of a terminal passed on. */
+const MAX_TITLE = 200
+
+/** A program's name from its path or its own title: `/usr/bin/vim`, `-zsh` (a login shell) or `C:\\...\\pwsh.exe`. */
+const programName = (program: string): string =>
+  (/^(\/|[A-Za-z]:\\)/.test(program) ? program.split(/[\\/]/).pop()! : program).replace(/^-|\.exe$/gi, '') || program
+
+/** A title a program gave the terminal: `ESC ] 0 ; title BEL`. */
+const TITLE = /\u001b\][02];([^\u0007\u001b\u009c]*)[\u0007\u001b\u009c]/g
+/** The end of the output kept to read a title that came in two pieces. */
+const TITLE_PIECE = 4 * MAX_TITLE
+
+/**
+ * A shell still open this long after it was hung up, and running nothing, is hung up once more: Bash can miss a hangup
+ * that arrives while it draws its prompt, and then waits for a key. A second one would cut short a shell that is still
+ * doing what it was told to do on exit.
+ */
+const SECOND_HANGUP_MS = 500
 
 export class PtyManager extends EventEmitter {
   private sessions = new Map<string, PtySession>()
-  private ownedTaskTerminals = new Map<string, { assert(): void; drain: Promise<void> }>()
+  /** Threads a terminal is being opened for, before it has a shell ({@link opening}). */
+  private openingFor = new Map<string, number>()
   private stopping = new Map<string, Promise<void>>()
   private scrollbacks = new Map<string, string>()
   /** Per-PTY sequenced output ring for reconnect. */
@@ -159,49 +227,18 @@ export class PtyManager extends EventEmitter {
 
   async shutdown(options?: ProcessShutdownOptions): Promise<void> {
     await this.lifecycle.shutdown(options)
-    await Promise.all([...this.ownedTaskTerminals.values()].map((owner) => owner.drain))
   }
 
-  focusWindow(): void {
-    this.emit('focus-intent', {})
-  }
-
-  create(
-    agentId: string,
-    cwd: string,
-    command?: string,
-    options: PtyCreateOptions = {}
-  ): string {
+  /** Opens the person's own shell in `cwd`, as the system's own terminal would. */
+  create(agentId: string, cwd: string, options: PtyCreateOptions = {}): string {
     this.lifecycle.assertAdmits('create')
     const ptyId = uuidv4()
     const threadId = options.threadId ?? '__unbound__'
     const resolvedCwd = resolve(cwd || process.env.HOME || process.cwd())
-    const shell = process.platform === 'win32' ? 'powershell.exe' : process.env.SHELL || 'bash'
-    const shellArgs =
-      options.shellArgs ??
-      (process.platform === 'win32'
-        ? [
-            '-NoLogo',
-            '-NoExit',
-            '-Command',
-            command
-              ? `Set-Location -LiteralPath '${resolvedCwd.replace(/'/g, "''")}'; ${command}`
-              : `Set-Location -LiteralPath '${resolvedCwd.replace(/'/g, "''")}'`
-          ]
-        : command
-          ? ['-c', `cd "${resolvedCwd}" && ${command}; exec $SHELL`]
-          : [])
-
-    // Interactive Bash ignores SIGTERM. Hang up plain shells, but let commands
-    // and custom shell invocations finish their SIGTERM cleanup.
-    const closeSignal = shellArgs.length === 0 ? 'SIGHUP' : 'SIGTERM'
-    const instance = this.spawnPty(shell, shellArgs, {
-      name: 'xterm-256color',
-      cols: 120,
-      rows: 30,
-      cwd: resolvedCwd,
-      env: { ...process.env, ...(options.env ?? {}) } as Record<string, string>
-    })
+    const env = terminalEnvironment()
+    const { shell, args } = personShell(env)
+    const { cols = 120, rows = 30, screen = HERE } = options
+    const instance = this.spawnPty(shell, args, { name: 'xterm-256color', cols, rows, cwd: resolvedCwd, env })
 
     const handle = new WorkerHandle(ptyId, agentId, 'pty')
     const session: PtySession = {
@@ -210,14 +247,18 @@ export class PtyManager extends EventEmitter {
       threadId,
       pty: instance,
       sequence: 0,
-      interrupted: false,
+      ringChars: 0,
+      modes: new Map(),
+      title: '',
+      recent: '',
       handle,
       ...(options.label ? { label: options.label } : {}),
-      ...(command ? { command } : {}),
       shell,
       cwd: resolvedCwd,
       startedAt: Date.now(),
-      columns: 120
+      columns: cols,
+      rows,
+      ...(options.cols === undefined ? { sizes: new Map() } : { sizes: new Map([[screen, { cols, rows }]]), used: screen })
     }
     this.sessions.set(ptyId, session)
     this.scrollbacks.set(ptyId, '')
@@ -235,30 +276,48 @@ export class PtyManager extends EventEmitter {
         // before taskkill /T captures descendants. The owned tree signal is the
         // authoritative Windows termination operation.
         if (process.platform === 'win32' && isRecordablePid(instance.pid)) return
-        if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
-        try {
-          if (process.platform === 'win32') instance.kill()
-          else instance.kill(force ? 'SIGKILL' : closeSignal)
-        } catch {
-          /* already exited */
+        const send = (signal?: string): void => {
+          if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
+          try {
+            instance.kill(signal)
+          } catch {
+            /* already exited */
+          }
         }
+        if (process.platform === 'win32') return send()
+        // A terminal that closes hangs up its shell, which passes that on to what it runs.
+        send(force ? 'SIGKILL' : 'SIGHUP')
+        if (force) return
+        setTimeout(() => {
+          if (this.sessions.get(ptyId) === session && !runsPrograms(instance.pid)) send('SIGHUP')
+        }, SECOND_HANGUP_MS).unref()
       }
     })
 
     instance.onData((data) => {
-      const existing = this.scrollbacks.get(ptyId) || ''
-      const overflow = existing.length + data.length - MAX_PTY_SCROLLBACK_CHARS
-      if (overflow > 0) {
-        const dropped = overflow >= existing.length ? existing + data.slice(0, overflow - existing.length) : existing.slice(0, overflow)
+      let output = (this.scrollbacks.get(ptyId) ?? '') + data
+      if (output.length > MAX_PTY_SCROLLBACK_CHARS) {
+        // A character or an escape sequence is dropped whole or not at all: half of one would show as text.
+        const dropped = output.slice(0, output.length - MAX_PTY_SCROLLBACK_CHARS)
+          .replace(CUT_SEQUENCE, (start) => start.length > MAX_WHOLE_SEQUENCE ? start : '').replace(CUT_CHARACTER, '')
+        output = output.slice(dropped.length)
         this.droppedLines.set(ptyId, (this.droppedLines.get(ptyId) ?? 0) + countLineBreaks(dropped))
+        for (const [, numbers, state] of dropped.matchAll(MODE_CHANGE)) {
+          if (numbers) for (const mode of numbers.split(';')) session.modes.set(mode, state)
+          else session.modes.clear()
+        }
       }
-      this.scrollbacks.set(ptyId, appendBoundedScrollback(existing, data))
+      this.scrollbacks.set(ptyId, output)
       session.lastOutputAt = Date.now()
+      const recent = session.recent + data
+      for (const [, title] of recent.matchAll(TITLE)) session.title = title.trim().slice(0, MAX_TITLE)
+      session.recent = recent.slice(-TITLE_PIECE)
       session.sequence += 1
       const chunk: PtyOutputChunk = { sequence: session.sequence, data }
       const ring = this.outputRings.get(ptyId) ?? []
       ring.push(chunk)
-      while (ring.length > MAX_PTY_OUTPUT_RING) ring.shift()
+      session.ringChars += data.length
+      while (ring.length > MAX_PTY_OUTPUT_RING || (ring.length > 1 && session.ringChars > MAX_PTY_SCROLLBACK_CHARS)) session.ringChars -= ring.shift()!.data.length
       this.outputRings.set(ptyId, ring)
       this.emit('data', { ptyId, data, sequence: session.sequence, threadId, agentId })
     })
@@ -278,25 +337,6 @@ export class PtyManager extends EventEmitter {
       this.emit('exit', payload)
     })
 
-    if (options.ownership) {
-      const ownership = options.ownership
-      const heartbeat = setInterval(() => {
-        try { ownership.assert(); ownership.heartbeat() } catch { this.lifecycle.signalWorker(ptyId, false) }
-      }, 2_000)
-      heartbeat.unref()
-      const drain = (async () => {
-        await handle.waitForExit(); await handle.waitForClose()
-        const started = Date.now()
-        while (this.lifecycle.snapshotRemaining().some((entry) => entry.id === ptyId)) {
-          if (Date.now() - started > 5_000) this.lifecycle.signalWorker(ptyId, true)
-          await new Promise((done) => setTimeout(done, 25))
-        }
-        try { await ownership.settled() }
-        finally { clearInterval(heartbeat); this.ownedTaskTerminals.delete(ptyId) }
-      })()
-      this.ownedTaskTerminals.set(ptyId, { assert: ownership.assert, drain })
-      void drain.catch((error) => this.emit('ownership-error', { ptyId, threadId, error: String(error) }))
-    }
     this.emit('created', { ptyId, agentId, threadId })
     return ptyId
   }
@@ -322,22 +362,31 @@ export class PtyManager extends EventEmitter {
 
   write(ptyId: string, data: string): void {
     if (this.stopping.has(ptyId)) throw new Error('Terminal is stopping')
-    this.ownedTaskTerminals.get(ptyId)?.assert()
     this.lifecycle.assertAdmits('write')
     const session = this.sessions.get(ptyId)
     session?.pty.write(data)
-  }
-
-  has(ptyId: string): boolean {
-    return this.sessions.has(ptyId)
   }
 
   isAlive(ptyId: string): boolean {
     return this.sessions.has(ptyId)
   }
 
-  getHandle(ptyId: string): WorkerHandle | undefined {
-    return this.sessions.get(ptyId)?.handle
+  /**
+   * Says a terminal of the thread is being opened, until the returned function is called. Taken before the thread's folder
+   * is looked at, so whatever would remove that folder sees it ({@link usedBy}) or has already said it is removing it.
+   */
+  opening(threadId: string): () => void {
+    this.openingFor.set(threadId, (this.openingFor.get(threadId) ?? 0) + 1)
+    return () => {
+      const left = (this.openingFor.get(threadId) ?? 1) - 1
+      if (left) this.openingFor.set(threadId, left)
+      else this.openingFor.delete(threadId)
+    }
+  }
+
+  /** Whether the thread has a terminal open, or one being opened. */
+  usedBy(threadId: string): boolean {
+    return this.openingFor.has(threadId) || [...this.sessions.values()].some((session) => session.threadId === threadId)
   }
 
   lookup(ptyId: string): PtyLookupResult {
@@ -354,26 +403,55 @@ export class PtyManager extends EventEmitter {
     }
   }
 
-  resize(ptyId: string, cols: number, rows: number): void {
+  /**
+   * `screen` shows the terminal at this size. The shell has the size of the screen in use: this one from now on when a
+   * person uses it there (`use`), or when no other is in use. A size alone never takes the shell from another screen.
+   */
+  resize(ptyId: string, cols: number, rows: number, screen = HERE, use = false): void {
     this.lifecycle.assertAdmits('resize')
     const session = this.sessions.get(ptyId)
-    session?.pty.resize(cols, rows)
-    if (session) session.columns = cols
+    if (!session) return
+    if (use) session.sizes.delete(screen)
+    if (use || session.sizes.has(screen)) session.sizes.set(screen, { cols, rows })
+    else session.sizes = new Map([[screen, { cols, rows }], ...session.sizes])
+    this.followLast(session)
+  }
+
+  /** `screen` no longer shows the terminal: the shell gets back the size of the one used before it. */
+  left(ptyId: string, screen: string): void {
+    const session = this.sessions.get(ptyId)
+    if (!session?.sizes.delete(screen)) return
+    try { this.followLast(session) } catch { /* the shell is ending */ }
+  }
+
+  /** Whether `screen` is the one in use (nothing when none is known to be), and the size the terminal has. */
+  usedOn(ptyId: string, screen = HERE): Pick<PtyOutput, 'here' | 'size'> {
+    const session = this.sessions.get(ptyId)
+    return session ? { here: isUsed(session.used, screen), size: { cols: session.columns, rows: session.rows } } : {}
+  }
+
+  private followLast(session: PtySession): void {
+    const [used, size = { cols: session.columns, rows: session.rows }] = [...session.sizes].at(-1) ?? []
+    const moved = used !== session.used
+    if (size.cols !== session.columns || size.rows !== session.rows) {
+      session.pty.resize(size.cols, size.rows)
+      session.columns = size.cols
+      session.rows = size.rows
+    } else if (!moved) return
+    session.used = used
+    this.emit('used', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId, used, size, moved } satisfies PtyUse)
   }
 
   kill(ptyId: string): void {
     if (this.stopping.has(ptyId)) return
-    const drain = this.lifecycle.stopWorker(ptyId).then(async () => {
-      await this.ownedTaskTerminals.get(ptyId)?.drain
-    })
-    this.stopping.set(ptyId, drain)
-    void drain.then(() => {
+    const stopped = this.lifecycle.stopWorker(ptyId)
+    this.stopping.set(ptyId, stopped)
+    void stopped.then(() => {
       this.stopping.delete(ptyId)
       this.scrollbacks.delete(ptyId)
       this.outputRings.delete(ptyId)
     }, (error) => {
-      // Keep the physical task lease and actual transport ownership on failure.
-      // A later stop request can retry; do not manufacture an exit observation.
+      // The terminal is kept as it is: a later stop request can retry; do not manufacture an exit observation.
       this.stopping.delete(ptyId)
       this.emit('termination-error', { ptyId, error: String(error) })
     })
@@ -382,14 +460,6 @@ export class PtyManager extends EventEmitter {
   async killAndWait(ptyId: string): Promise<void> {
     this.kill(ptyId)
     await this.stopping.get(ptyId)
-  }
-
-  killByAgentId(agentId: string): void {
-    for (const [ptyId, session] of [...this.sessions]) {
-      if (session.agentId === agentId) {
-        this.kill(ptyId)
-      }
-    }
   }
 
   /** Kill only PTYs for one thread — never global killAll on selection. The thread is going: none of them is kept. */
@@ -423,7 +493,8 @@ export class PtyManager extends EventEmitter {
       },
       scrollback: kept,
       droppedLines,
-      columns: session.columns
+      columns: session.columns,
+      sequence: session.sequence
     })
     this.pruneExited()
   }
@@ -441,20 +512,23 @@ export class PtyManager extends EventEmitter {
     if (this.exited.length > MAX_EXITED_TERMINALS) this.exited.splice(0, this.exited.length - MAX_EXITED_TERMINALS)
   }
 
-  private describe(session: PtySession): TerminalInfo {
-    let foreground: string | undefined
+  /** The name of the program in the terminal's foreground; undefined on Windows, where node-pty only knows the terminal's type. */
+  private foregroundOf(session: PtySession): string | undefined {
+    if (process.platform === 'win32') return undefined
     try {
-      // node-pty reads the terminal's foreground process name (Linux and macOS); Windows reports the shell.
       const name = session.pty.process
-      if (typeof name === 'string' && name.trim()) foreground = name.trim().slice(0, 200)
+      return typeof name === 'string' ? name.trim().slice(0, 200) || undefined : undefined
     } catch {
-      // Not readable now.
+      return undefined
     }
+  }
+
+  private describe(session: PtySession): TerminalInfo {
+    const foreground = this.foregroundOf(session)
     return {
       ptyId: session.id,
       threadId: session.threadId,
       ...(session.label ? { title: session.label } : {}),
-      ...(session.command ? { command: session.command } : {}),
       shell: session.shell,
       ...(foreground ? { foreground } : {}),
       cwd: session.cwd,
@@ -476,11 +550,16 @@ export class PtyManager extends EventEmitter {
   }
 
   /** A terminal's kept output (running, or ended and still kept) and how many lines came before it; undefined when gone. */
-  terminalOutput(ptyId: string): { scrollback: string; droppedLines: number; columns: number } | undefined {
+  terminalOutput(ptyId: string): Omit<ExitedTerminal, 'info'> | undefined {
     const session = this.sessions.get(ptyId)
-    if (session) return { scrollback: this.scrollbacks.get(ptyId) ?? '', droppedLines: this.droppedLines.get(ptyId) ?? 0, columns: session.columns }
-    const ended = this.exited.find((entry) => entry.info.ptyId === ptyId)
-    return ended ? { scrollback: ended.scrollback, droppedLines: ended.droppedLines, columns: ended.columns } : undefined
+    if (session)
+      return {
+        scrollback: this.scrollbacks.get(ptyId) ?? '',
+        droppedLines: this.droppedLines.get(ptyId) ?? 0,
+        columns: session.columns,
+        sequence: session.sequence
+      }
+    return this.exited.find((entry) => entry.info.ptyId === ptyId)
   }
 
   /**
@@ -503,6 +582,28 @@ export class PtyManager extends EventEmitter {
       }))
   }
 
+  /** What tells terminals from each other in a list (a thread's, or all), by terminal. */
+  async shownIn(threadId?: string): Promise<Map<string, TerminalShown>> {
+    const sessions = [...this.sessions.values()].filter((session) => !threadId || session.threadId === threadId)
+    const told = process.platform !== 'win32'
+    const processes = (told && sessions.length && (await readProcessTable())) || []
+    return new Map(sessions.map((session) => {
+      const shell = programName(session.shell)
+      const foreground = programName(this.foregroundOf(session) ?? shell)
+      // By that name alone, a shell in the shell and `cat log | less` once `cat` is done look like the shell.
+      const { pid } = session.pty
+      const group = processes.find((row) => row.pid === pid)?.tpgid
+      const job = group === pid ? undefined : processes.find((row) => row.pgid === group)
+      return [session.id, {
+        program: foreground === shell && job ? programName(job.command.split(' ')[0]!) : foreground,
+        ...(told ? { busy: foreground !== shell || job !== undefined } : {}),
+        ...(session.label ? { label: session.label } : {}),
+        ...(session.title ? { title: session.title } : {}),
+        cwd: session.cwd
+      }]
+    }))
+  }
+
   /** The live terminals with their shell's pid, folder and quick action, for the running list (`RunningRegistry`). */
   runningTerminals(): Array<{ ptyId: string; pid?: number; threadId: string; cwd: string; label?: string }> {
     return Array.from(this.sessions.values()).map((s) => ({
@@ -519,73 +620,48 @@ export class PtyManager extends EventEmitter {
     return this.sessions.size
   }
 
-  getScrollbacks(threadId?: string): Record<string, string> {
-    // A bot's terminals are no thread's: only a call that names their owner reads them.
-    if (!threadId) return Object.fromEntries([...this.scrollbacks].filter(([ptyId]) => terminalOwnerBot(this.sessions.get(ptyId)?.threadId ?? '') === undefined))
-    const out: Record<string, string> = {}
-    for (const [ptyId, session] of this.sessions) {
-      if (session.threadId === threadId) {
-        out[ptyId] = this.scrollbacks.get(ptyId) ?? ''
-      }
-    }
-    // Also include pure scrollback-only (dead) entries if tagged — keep full map keys that match live sessions.
-    return out
+  /** The kept output, with the modes set before it: a full-screen program stays one when its view is made again. */
+  getScrollback(ptyId: string): string {
+    const modes = [...(this.sessions.get(ptyId)?.modes ?? [])].map(([mode, state]) => `\u001b[?${mode}${state}`)
+    return modes.join('') + (this.scrollbacks.get(ptyId) ?? '')
   }
 
-  getScrollback(ptyId: string): string {
-    return this.scrollbacks.get(ptyId) ?? ''
+  /** The length of each of the newest chunks, oldest first, that the kept output ends with. */
+  keptChunkLengths(ptyId: string): number[] {
+    return (this.outputRings.get(ptyId) ?? []).map((chunk) => chunk.data.length)
   }
 
   /**
-   * Output chunks with sequence > afterSequence, for reconnect without silent loss.
+   * What the terminal printed after chunk `afterSequence` (0: all of it), for a view that shows it again. `gap` says some
+   * of that is no longer held: `scrollback` is then the most recent output, to show instead of the chunks.
    */
   getOutputSince(ptyId: string, afterSequence: number): {
     sequence: number
     gap: boolean
     chunks: PtyOutputChunk[]
-    scrollback: string
+    scrollback?: string
   } {
     this.lifecycle.assertAdmits('getOutputSince')
-    const session = this.sessions.get(ptyId)
     const ring = this.outputRings.get(ptyId) ?? []
-    const currentSeq = session?.sequence ?? ring[ring.length - 1]?.sequence ?? 0
-    if (ring.length === 0) {
-      return {
-        sequence: currentSeq,
-        gap: false,
-        chunks: [],
-        scrollback: this.scrollbacks.get(ptyId) ?? ''
-      }
-    }
-    const oldest = ring[0].sequence
-    const gap = afterSequence < oldest - 1
-    return {
-      sequence: currentSeq,
-      gap,
-      chunks: ring.filter((c) => c.sequence > afterSequence),
-      scrollback: this.scrollbacks.get(ptyId) ?? ''
-    }
+    const sequence = this.sessions.get(ptyId)?.sequence ?? 0
+    if (ring.length > 0 && afterSequence < ring[0].sequence - 1) return { sequence, gap: true, chunks: [], scrollback: this.getScrollback(ptyId) }
+    return { sequence, gap: false, chunks: ring.filter((chunk) => chunk.sequence > afterSequence) }
   }
+}
 
-  loadScrollbacks(data: Record<string, string>): void {
-    this.lifecycle.assertAdmits('loadScrollbacks')
-    // Merge rather than replace — multi-thread must not wipe other threads' buffers.
-    for (const [k, v] of Object.entries(data)) {
-      this.scrollbacks.set(k, v)
-    }
-  }
+/** The person's own shell, started as this system's own terminals start it. */
+function personShell(env: NodeJS.ProcessEnv): { shell: string; args: string[] } {
+  if (process.platform === 'win32') return { shell: findOnPath(['pwsh.exe'], { env, searchPath: [] }) ?? 'powershell.exe', args: ['-NoLogo'] }
+  // A Mac terminal starts a login shell, which is where the person's PATH is set up there; a Linux one does not.
+  return { shell: env.SHELL || userInfo().shell || '/bin/sh', args: process.platform === 'darwin' ? ['-l'] : [] }
+}
 
-  clearScrollbacks(): void {
-    this.scrollbacks.clear()
-  }
-
-  clearScrollbacksForThread(threadId: string): void {
-    for (const [ptyId, session] of this.sessions) {
-      if (session.threadId === threadId) {
-        this.scrollbacks.delete(ptyId)
-      }
-    }
-  }
+/** The person's environment, with what a terminal tells programs about itself. */
+function terminalEnvironment(): Record<string, string> {
+  const env: Record<string, string> = { ...programEnvironment(), COLORTERM: 'truecolor', TERM_PROGRAM: 'Mousse', TERM_PROGRAM_VERSION: mousseVersion() }
+  // A Mac app started from the Dock or at login has no locale, and without one a shell cannot show or type é or 漢.
+  if (process.platform === 'darwin' && !env.LC_ALL && !env.LC_CTYPE && !env.LANG) env.LANG = 'en_US.UTF-8'
+  return env
 }
 
 function isRecordablePid(pid: number | undefined): pid is number {

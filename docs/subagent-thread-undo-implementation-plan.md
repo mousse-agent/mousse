@@ -94,8 +94,6 @@ Implement and test these invariants before enabling thread workspaces:
             actions.json
           journal/<sequence>.json
           terminals/
-          execution.lease
-          thread-data.mut.lock
           queue.mut.lock
       trash/
         threads/<threadId>/...

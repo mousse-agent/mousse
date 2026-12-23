@@ -27,6 +27,7 @@ import type { SkillDescriptor } from '../../src/shared/integrations'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { callTool } from './appToolVendorFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const skill = (name: string, extra: Partial<SkillDescriptor> = {}): SkillDescriptor => ({
   id: name,
@@ -222,7 +223,7 @@ function transport(frames: TranscriptFrame[]): ReplayTransport {
 }
 
 const sink = (): TurnSink => new Proxy({} as TurnSink, { get: () => () => undefined })
-const control = { drainSteer: () => undefined, heartbeat: () => undefined }
+const control = { delivery: noDelivery(), heartbeat: () => undefined }
 
 /** A host whose bridge carries `preamble` and `instructions`, with no MCP attachment. */
 function bridged(preamble: string, instructions: string, mcp: { url: string; token: string } | null = null): AdapterHost {
@@ -273,9 +274,9 @@ describe('resumed runtimes keep getting the turn preamble', () => {
     const codex: CodexProviderService = createCodexProviderService(home, questions, { launch: replayCodexAppServer(replay) }, { env: replayCodexEnv(home), launch: () => ({ binaryPath: binary }) })
     services.push(codex, { stop: () => questions.shutdown() })
     const adapter = new CodexAdapter(() => codex)
-    const input = (prompt: string, nativeHistory?: string): TurnInput => ({
+    const input = (prompt: string, headEntryId?: string): TurnInput => ({
       runId: 'run-1', attemptId: 'attempt-1', threadId: 'thread-1', cwd: work, instanceId: 'codex', model: 'gpt-x', llmProvider: 'codex',
-      modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt, messages: [], signal: new AbortController().signal, ...(nativeHistory ? { nativeHistory } : {})
+      modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt, messages: [], signal: new AbortController().signal, ...(headEntryId ? { headEntryId } : {})
     })
     expect((await adapter.startTurn(input('/review the engine'), sink(), control, bridged(preamble, 'GUIDE'))).text).toBe('one')
     expect((await adapter.startTurn(input('/review the adapters', 'history+one'), sink(), control, bridged(preamble, 'GUIDE'))).text).toBe('two')
@@ -315,9 +316,9 @@ describe('resumed runtimes keep getting the turn preamble', () => {
     services.push(antigravity, { stop: () => questions.shutdown() })
     Object.assign(antigravity as unknown as Record<string, unknown>, { configured: () => true })
     const adapter = antigravityAdapter(() => antigravity)
-    const input = (prompt: string, nativeHistory?: string): TurnInput => ({
+    const input = (prompt: string, headEntryId?: string): TurnInput => ({
       runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: workspace, instanceId: 'antigravity', model: 'm1', llmProvider: 'antigravity',
-      modelPinned: true, mode: 'agent', prompt, messages: [], signal: new AbortController().signal, ...(nativeHistory ? { nativeHistory } : {})
+      modelPinned: true, mode: 'agent', prompt, messages: [], signal: new AbortController().signal, ...(headEntryId ? { headEntryId } : {})
     })
     const mcp = (token: string) => ({ url: 'http://127.0.0.1:4567/mcp', token })
     await adapter.startTurn(input('review the engine'), sink(), control, bridged(preamble, 'GUIDE', mcp('tok-1')))

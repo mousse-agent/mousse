@@ -12,7 +12,7 @@ describe('a Send link used with the right code', () => {
   it('keeps its tries and shows no next code', async () => {
     const host = await fabric.computer('host'),
       joiner = await fabric.computer('joiner')
-    const link = await host.dispatch('netEngine.invite', { kind: 'link' }, true)
+    const link = await host.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
     const shown = () =>
       host.mms.netEngine.status().links?.find((one) => one.invitation === link.invitation)
     const joined = joiner.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link' }, true)

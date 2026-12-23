@@ -2,24 +2,23 @@ import { describe, expect, it, vi } from 'vitest'
 import { LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, type DictationSelection } from '../src/shared/dictation'
 import type { LocalModelStatus } from '../src/shared/localModels'
 import type { ReadAloudSelection } from '../src/shared/readAloud'
-import type { LlmProviderOption } from '../src/shared/settings'
+import { onlineVoiceAbility, type VoiceModel } from '../src/shared/voiceModels'
 import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type SpeechJobInput } from '../src/shared/speechRelay'
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
+import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../src/renderer/speechRelay/phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from '../src/renderer/speechRelay/startPhoneSpeechHost'
+import { SpeechRelay } from '../src/mms/speech/SpeechRelay'
+import { registerSpeechHostMethods } from '../src/mms/speech/registerSpeechHostMethods'
+import { phoneSpeechMethods } from '../src/mms/bridge/remote/speech'
+import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../src/mms/protocol/handlers'
+import type { RpcContext } from '../src/mms/net/contracts'
+import { NET_LOCAL_CAPABILITY } from '../src/shared/net/local'
 import { DEFAULT_SPEECH_PREFERENCES, type SpeechPreferences } from '../src/renderer/speech/speechPreferences'
 
-const providers = [
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    models: [
-      { id: 'gpt-5', label: 'GPT-5' },
-      { id: 'whisper-1', label: 'Whisper' },
-      { id: 'tts-1', label: 'TTS 1' }
-    ]
-  }
-] as unknown as LlmProviderOption[]
+const LISTENS: VoiceModel = { providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: onlineVoiceAbility('openai', 'whisper-1') }
+const SPEAKS: VoiceModel = { providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1', can: onlineVoiceAbility('openai', 'tts-1') }
 
 function fakeDeps(overrides: Partial<PhoneSpeechDeps> & { states?: Record<string, LocalModelStatus['state']> } = {}) {
   let dictation: DictationSelection | null = null
@@ -36,7 +35,7 @@ function fakeDeps(overrides: Partial<PhoneSpeechDeps> & { states?: Record<string
     setReadAloudSelection: (selection) => void (readAloud = selection),
     preferences: () => preferences,
     voiceFor: (prefs, selection) => prefs.voices[selection.modelId] ?? (selection.source === 'local' ? 'af_heart' : 'alloy'),
-    providers: async () => providers,
+    onlineModels: async (kind) => [kind === 'dictation' ? LISTENS : SPEAKS],
     localModels: async () => Object.entries(states).map(([modelId, state]) => ({ modelId, state })),
     download: async (_kind, modelId) => ({ modelId, state: { status: 'downloaded' } }),
     cancelDownload: async () => undefined,
@@ -45,8 +44,10 @@ function fakeDeps(overrides: Partial<PhoneSpeechDeps> & { states?: Record<string
       return () => statusListeners.delete(listener)
     },
     transcribe: async () => 'hello',
+    listen: async () => ({ push: () => undefined, finish: async () => 'hello', cancel: () => undefined }),
     synthesizeLocal: async () => undefined,
     synthesizeProvider: async () => ({ audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg' }),
+    warmLocal: () => undefined,
     ...overrides
   }
   return {
@@ -69,6 +70,12 @@ function io(signal = new AbortController().signal, active = () => true) {
 }
 
 describe('phone speech jobs', () => {
+  it('tells a phone which online models there are, and nothing a phone does not read', async () => {
+    const answer = await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)
+    expect(answer).toMatchObject({ ok: true, providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }] })
+    expect(JSON.stringify(answer)).not.toContain('"can"')
+  })
+
   it('only stops following a download that was already running when the phone stops, leaving it to finish', async () => {
     const cancelDownload = vi.fn(async () => undefined)
     // Started in Settings (or for another device) before the phone asked: the phone's request joins it.
@@ -109,6 +116,37 @@ describe('phone speech jobs', () => {
     expect(wav.length).toBe(44 + 4)
   })
 
+  it('answers a piece with no words to say (a chat-only block, what one leaves, a rule, an emoji) with no clips, and speaks only what is around one', async () => {
+    const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => { await options.onClip(new Float32Array(4), 24_000) })
+    const fake = fakeDeps({ synthesizeLocal, states: { 'kokoro-82m': { status: 'downloaded' } } })
+    fake.deps.setReadAloudSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' })
+    const speak = (text: string) => runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
+    for (const text of ['```chat-only\nsecret\n```', '~~~~Chat-Only\nsecret\n\n```sh\nsecret\n```\n~~~~\n', '```chat-only\nsecret, not closed', '\n<!-- -->\n\n', '\n\n', '---', '\u{1F44D}']) {
+      expect(await speak(text), text).toEqual({ ok: true, clips: 0 })
+    }
+    expect(synthesizeLocal).not.toHaveBeenCalled()
+    expect(await speak("It's in chat.\n\n```chat-only\nsecret\n```\n\nAnything else?")).toEqual({ ok: true, clips: 1 })
+    expect(synthesizeLocal.mock.calls[0]![1]).toMatch(/^It's in chat\.[^]*Anything else\?$/)
+    expect(synthesizeLocal.mock.calls[0]![1]).not.toMatch(/secret|chat-only/)
+    // A whole reply with a rule on each side of its block: only the words around them are said.
+    expect(await speak("It's in chat.\n\n---\n\n```chat-only\nsecret\n```\n\n---\n\nAnything else?")).toEqual({ ok: true, clips: 1 })
+    expect(markdownToSpeechText(synthesizeLocal.mock.calls[1]![1]).replace(/\s+/g, ' ')).toBe("It's in chat. Anything else?")
+    // Empty text is still refused, as before.
+    expect(await speak('')).toMatchObject({ ok: false, code: 'invalid' })
+  })
+
+  it('says the place of a numbered item the phone sends on its own, as each sentence of a reply arrives', async () => {
+    const synthesizeProvider = vi.fn<PhoneSpeechDeps['synthesizeProvider']>(async () => ({ audio: new Uint8Array(4), mimeType: 'audio/mpeg' }))
+    const fake = fakeDeps({ synthesizeProvider })
+    fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI' })
+    for (const text of ['Do this:\n\n1. Open the door.', '\n2. Close it.', '\n3. Lock it.', '\n\n2024. It was a good year.']) {
+      await runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
+    }
+    expect(synthesizeProvider.mock.calls.map(([request]) => request.text)).toEqual([
+      'Do this. First, Open the door.', 'Second, Close it.', 'Third, Lock it.', 'two thousand twenty-four. It was a good year.'
+    ])
+  })
+
   it('stops reading once the phone stops listening', async () => {
     let signal: AbortSignal | undefined
     const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => {
@@ -130,24 +168,24 @@ describe('phone speech jobs', () => {
     }
 
     it('drops a provider choice that finishes after the window switched profiles', async () => {
-      const pending = deferred<readonly LlmProviderOption[]>()
-      const fake = fakeDeps({ providers: () => pending.promise })
+      const pending = deferred<readonly VoiceModel[]>()
+      const fake = fakeDeps({ onlineModels: () => pending.promise })
       const choice = { selection: { source: 'provider', providerId: 'openai', modelId: 'tts-1' } }
       const running = runPhoneSpeechJob(job('choose', 'readAloud', choice), fake.deps, io().io)
       fake.switchProfile('profile-b')
-      pending.resolve(providers)
+      pending.resolve([SPEAKS])
       expect(await running).toMatchObject({ ok: false, code: 'failed' })
       expect(fake.current().readAloud).toBeNull()
     })
 
     it('drops a choice whose job was cancelled while it waited', async () => {
-      const pending = deferred<readonly LlmProviderOption[]>()
-      const fake = fakeDeps({ providers: () => pending.promise })
+      const pending = deferred<readonly VoiceModel[]>()
+      const fake = fakeDeps({ onlineModels: () => pending.promise })
       const abort = new AbortController()
       const choice = { selection: { source: 'provider', providerId: 'openai', modelId: 'tts-1' } }
       const running = runPhoneSpeechJob(job('choose', 'readAloud', choice), fake.deps, io(abort.signal).io)
       abort.abort()
-      pending.resolve(providers)
+      pending.resolve([SPEAKS])
       await running
       expect(fake.current().readAloud).toBeNull()
     })
@@ -208,6 +246,51 @@ describe('phone speech jobs', () => {
       ready.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
       await runPhoneSpeechJob(request, ready.deps, io(live.signal).io)
       expect(transcribe).toHaveBeenCalledWith(expect.any(Blob), expect.anything(), expect.any(Function), live.signal)
+    })
+  })
+
+  describe('a recording transcribed while it arrives', () => {
+    it('feeds the local model each piece as the daemon hands it over and answers once the last is in', async () => {
+      const pushed: number[][] = []
+      let finished = false
+      const fake = fakeDeps({
+        states: { 'moonshine-base': { status: 'downloaded' } },
+        listen: async (_selection, onPartial) => ({
+          push: (bytes) => {
+            pushed.push([...bytes])
+            onPartial(`heard ${pushed.length}`)
+          },
+          finish: async () => ((finished = true), '  hello there  '),
+          cancel: () => undefined
+        })
+      })
+      fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+      const answers = [
+        { pieces: [bytesToBase64(new Uint8Array([1, 2]))], end: false },
+        { pieces: [], end: false },
+        { pieces: [bytesToBase64(new Uint8Array([3])), bytesToBase64(new Uint8Array([4, 5]))], end: true }
+      ]
+      const asked: number[] = []
+      const { io: base, sent } = io()
+      const result = await runPhoneSpeechJob(job('listen', 'dictation'), fake.deps, {
+        ...base,
+        audio: async (from) => (asked.push(from), answers.shift()!)
+      })
+      expect(result).toEqual({ ok: true, text: 'hello there' })
+      expect(asked).toEqual([0, 1, 1])
+      expect(pushed).toEqual([[1, 2], [3], [4, 5]])
+      expect(finished).toBe(true)
+      expect(sent.at(-1)).toEqual({ type: 'partial', text: 'heard 3' })
+    })
+
+    it('leaves a provider model to the whole recording', async () => {
+      const listen = vi.fn(fakeDeps().deps.listen)
+      const fake = fakeDeps({ listen })
+      fake.deps.setDictationSelection({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' })
+      const audio = vi.fn(async () => ({ pieces: [], end: true }))
+      expect(await runPhoneSpeechJob(job('listen', 'dictation'), fake.deps, { ...io().io, audio })).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(listen).not.toHaveBeenCalled()
+      expect(audio).not.toHaveBeenCalled()
     })
   })
 
@@ -284,6 +367,19 @@ describe('phone speech jobs', () => {
       expect(signal?.aborted).toBe(true)
     })
 
+    it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {
+      const warmLocal = vi.fn()
+      const fake = routed({ 'speech.warm': { ok: false, code: 'no_host', error: 'Mousse is not open.' } })
+      fake.deps.warmLocal = warmLocal
+      expect(await runPhoneSpeechJob(fromPhone(job('warm', 'readAloud')), fake.deps, io().io)).toMatchObject({
+        ok: false,
+        code: 'no_host',
+        error: expect.stringContaining('Studio Mac')
+      })
+      expect(fake.calls).toEqual([{ node: MAC, method: 'speech.warm', params: { kind: 'readAloud' } }])
+      expect(warmLocal).not.toHaveBeenCalled()
+    })
+
     it('serves another computer, the chosen computer itself, and an older daemon with the models here, so nothing loops', async () => {
       const fake = routed()
       const otherComputer: SpeechJobInput = { ...job('speak', 'readAloud', { text: 'Hi' }), from: { node: 'nod_laptop', computer: true } }
@@ -293,6 +389,56 @@ describe('phone speech jobs', () => {
       expect(await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hi' }), fake.deps, io().io)).toMatchObject({ ok: true, clips: 1 })
       expect(fake.synthesizeProvider).toHaveBeenCalledTimes(3)
       expect(fake.route.call).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('warming up the chosen model when a phone starts voice mode', () => {
+    // Inputs: kind (dictation, read aloud); choice (none, provider, local downloaded, local missing); serving on/off.
+    const DICTATION_LOCAL: DictationSelection = { source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' }
+    const READ_LOCAL: ReadAloudSelection = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' }
+
+    function warmFake(states: Record<string, LocalModelStatus['state']> = { 'moonshine-base': { status: 'downloaded' }, 'kokoro-82m': { status: 'downloaded' } }) {
+      const warmLocal = vi.fn<PhoneSpeechDeps['warmLocal']>()
+      const download = vi.fn<PhoneSpeechDeps['download']>()
+      const fake = fakeDeps({ warmLocal, download, states })
+      return { ...fake, warmLocal, download }
+    }
+
+    it('starts loading the local model of that kind, with the read aloud voice, and answers at once', async () => {
+      const fake = warmFake()
+      fake.deps.setDictationSelection(DICTATION_LOCAL)
+      fake.deps.setReadAloudSelection(READ_LOCAL)
+      fake.setPreferences({ voices: { 'kokoro-82m': 'bm_george' } })
+      expect(await runPhoneSpeechJob(job('warm', 'dictation'), fake.deps, io().io)).toEqual({ ok: true })
+      expect(await runPhoneSpeechJob(job('warm', 'readAloud'), fake.deps, io().io)).toEqual({ ok: true })
+      expect(fake.warmLocal.mock.calls).toEqual([
+        ['dictation', 'moonshine-base', undefined],
+        ['readAloud', 'kokoro-82m', 'bm_george']
+      ])
+    })
+
+    it('has nothing to load for a provider model', async () => {
+      const fake = warmFake()
+      fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS 1' })
+      expect(await runPhoneSpeechJob(job('warm', 'readAloud'), fake.deps, io().io)).toEqual({ ok: true })
+      expect(fake.warmLocal).not.toHaveBeenCalled()
+    })
+
+    it('refuses without a choice, without the model on disk (never downloading it), or with serving off', async () => {
+      const none = warmFake()
+      expect(await runPhoneSpeechJob(job('warm', 'dictation'), none.deps, io().io)).toMatchObject({ ok: false, code: 'no_model' })
+
+      const missing = warmFake({ 'kokoro-82m': { status: 'not-downloaded' } })
+      missing.deps.setReadAloudSelection(READ_LOCAL)
+      expect(await runPhoneSpeechJob(job('warm', 'readAloud'), missing.deps, io().io)).toMatchObject({ ok: false, code: 'no_model' })
+      expect(missing.download).not.toHaveBeenCalled()
+
+      const off = warmFake()
+      off.deps.setDictationSelection(DICTATION_LOCAL)
+      off.setPreferences({ serveRemoteSpeech: false })
+      expect(await runPhoneSpeechJob(job('warm', 'dictation'), off.deps, io().io)).toMatchObject({ ok: false, code: 'unavailable' })
+
+      expect([none, missing, off].some((fake) => fake.warmLocal.mock.calls.length > 0)).toBe(false)
     })
   })
 
@@ -326,6 +472,110 @@ describe('phone speech host loop', () => {
     expect(finish.result.ok).toBe(true)
     stop()
   })
+  /**
+   * The real relay and host methods between a phone's requests and this window's loop; only the models and the other
+   * computer are faked. The window's local model hears every byte it is handed.
+   */
+  async function phoneToWindow(overrides: Partial<PhoneSpeechDeps> = {}) {
+    const relay = new SpeechRelay({ now: () => Date.now(), setTimeout: (callback, ms) => {
+      const timer = setTimeout(callback, ms)
+      return { cancel: () => clearTimeout(timer) }
+    } })
+    const registry = new DomainHandlerRegistry()
+    registerSpeechHostMethods(registry, () => relay)
+    const window = {
+      mms: {} as HandlerContext['mms'],
+      globalSequence: () => 0,
+      connection: { id: 'window-a', clientType: 'gui', binding: { profileId: 'default', epoch: 1 }, capabilities: new Set([NET_LOCAL_CAPABILITY]) }
+    } as unknown as HandlerContext
+    const request: SpeechHostRequest = (method, params) => registry.dispatch(window, method, params ?? {}) as never
+    const phone = (method: string, params: Record<string, unknown>) =>
+      // The caller is a phone, not another computer, so "Run on" applies to it.
+      phoneSpeechMethods(relay, () => false).find((row) => row.method === method)!.handle(params, {
+        id: 'rpc_phone_1',
+        caller: { node: 'node_phone', user: 'user_a' },
+        signal: new AbortController().signal,
+        deadlineAt: Date.now() + 60_000,
+        progress: () => undefined
+      } as unknown as RpcContext)
+    const heard: number[] = []
+    const transcribe = vi.fn<PhoneSpeechDeps['transcribe']>(async () => 'whole')
+    const fake = fakeDeps({
+      states: { 'moonshine-base': { status: 'downloaded' }, 'moonshine-tiny': { status: 'downloaded' } },
+      transcribe,
+      listen: async () => ({
+        push: (bytes) => void heard.push(...bytes),
+        finish: async () => `heard ${heard.join(' ')}`,
+        cancel: () => undefined
+      }),
+      ...overrides
+    })
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+    const stop = startPhoneSpeechHost(request, fake.deps)
+    await vi.waitFor(() => expect(relay.hostAttached()).toBe(true))
+    const upload = (index: number, bytes: number[]) => phone('speech.upload', { upload: 'rec_12345678', index, data: Buffer.from(bytes).toString('base64') })
+    const askForText = (parts: number) => phone('speech.transcribe', { upload: 'rec_12345678', parts, mimeType: 'audio/webm;codecs=opus' })
+    const close = () => {
+      stop()
+      relay.shutdown()
+    }
+    return { fake, heard, transcribe, upload, askForText, close }
+  }
+
+  it("transcribes a phone's recording through the daemon while it arrives, leaving only its end for the request", async () => {
+    const run = await phoneToWindow()
+    try {
+      await run.upload(0, [1, 2])
+      await run.upload(1, [3])
+      // The window has the recording before the phone asks for the text.
+      await vi.waitFor(() => expect(run.heard).toEqual([1, 2, 3]))
+      await run.upload(2, [4])
+      expect(await run.askForText(3)).toEqual({ ok: true, text: 'heard 1 2 3 4' })
+      expect(run.transcribe).not.toHaveBeenCalled()
+    } finally {
+      run.close()
+    }
+  })
+
+  describe('settings changed while the recording arrives', () => {
+    // The window started on the local model Moonshine Base. When the phone asks for the text, the answer follows the
+    // settings as they are then, as if the whole recording had been sent after Stop.
+    const provider: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
+    const tiny: DictationSelection = { source: 'local', modelId: 'moonshine-tiny', label: 'Moonshine Tiny' }
+    const rows: Array<{ change: string; apply: (fake: ReturnType<typeof fakeDeps>) => void; answer: unknown; wholeWith?: DictationSelection }> = [
+      {
+        change: 'speech service turned off',
+        apply: (fake) => fake.setPreferences({ serveRemoteSpeech: false }),
+        answer: { ok: false, code: 'unavailable', error: expect.stringContaining('Speech service is turned off') }
+      },
+      { change: 'a provider model chosen', apply: (fake) => fake.deps.setDictationSelection(provider), answer: { ok: true, text: 'whole' }, wholeWith: provider },
+      { change: 'another local model chosen', apply: (fake) => fake.deps.setDictationSelection(tiny), answer: { ok: true, text: 'whole' }, wholeWith: tiny },
+      {
+        change: 'dictation moved to another computer under Run on',
+        apply: (fake) => fake.setPreferences({ dictationNode: 'node_desk' }),
+        answer: { ok: true, text: 'from Desk' }
+      }
+    ]
+    for (const row of rows) {
+      it(`answers under the new settings after ${row.change}`, async () => {
+        const run = await phoneToWindow({
+          route: { call: vi.fn(async () => ({ ok: false })), transcribe: vi.fn(async () => 'from Desk'), name: () => 'Desk' }
+        })
+        try {
+          await run.upload(0, [1, 2])
+          await vi.waitFor(() => expect(run.heard).toEqual([1, 2]))
+          row.apply(run.fake)
+          await run.upload(1, [3])
+          expect(await run.askForText(2)).toEqual(row.answer)
+          if (row.wholeWith) expect(run.transcribe.mock.calls.map((call) => call[1])).toEqual([row.wholeWith])
+          else expect(run.transcribe).not.toHaveBeenCalled()
+        } finally {
+          run.close()
+        }
+      })
+    }
+  })
+
   describe('when the window stops or the phone cancels', () => {
     function hostRequest(overrides: { take?: () => Promise<unknown>; progress?: () => Promise<unknown> } = {}) {
       const calls: Array<[string, any]> = []
@@ -561,6 +811,66 @@ describe('phone speech host loop', () => {
         ok: true,
         clips: 1
       })
+    })
+
+    it('honors requested speed on speak jobs for both local and provider synthesis', async () => {
+      const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, opts) => {
+        await opts.onClip(new Float32Array(4), 24_000)
+      })
+      const synthesizeProvider = vi.fn(async () => ({ audio: new Uint8Array([1, 2]), mimeType: 'audio/mpeg' }))
+      const fake = fakeDeps({
+        synthesizeLocal,
+        synthesizeProvider,
+        states: { 'kokoro-82m': { status: 'downloaded' } }
+      })
+      fake.setPreferences({ speed: 1 })
+      fake.deps.setReadAloudSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' })
+      await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hello.', speed: 2.75 }), fake.deps, io().io)
+      expect(synthesizeLocal).toHaveBeenCalledWith('kokoro-82m', 'Hello.', expect.objectContaining({ speed: 2.75 }))
+
+      const providerChannel = io()
+      fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS 1' })
+      await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hello.', speed: 3 }), fake.deps, providerChannel.io)
+      expect(providerChannel.sent[0]).toMatchObject({ type: 'audio', rate: 3 })
+
+      // Forwarding speak with speed retries once without speed if the target computer rejects speed with bad_request.
+      const forwardedParams: Array<Record<string, unknown>> = []
+      const routedFake = fakeDeps({
+        route: {
+          call: vi.fn(async (_node, _method, params: Record<string, unknown>) => {
+            forwardedParams.push({ ...params })
+            if ('speed' in params) throw { name: 'PlatformRequestError', code: 'bad_request', message: 'The request is malformed.' }
+            return { ok: true, clips: 1 }
+          }),
+          transcribe: vi.fn(async () => ''),
+          name: () => 'Mac'
+        }
+      })
+      routedFake.setPreferences({ readAloudNode: 'nod_mac' })
+      const fwdResult = await runPhoneSpeechJob(
+        { ...job('speak', 'readAloud', { text: 'Hello.', speed: 2.5 }), from: { node: 'nod_phone', computer: false } },
+        routedFake.deps,
+        io().io
+      )
+      expect(fwdResult).toEqual({ ok: true, clips: 1 })
+      expect(forwardedParams).toEqual([{ text: 'Hello.', speed: 2.5 }, { text: 'Hello.' }])
+    })
+
+    it('chunks Groq Orpheus English speech at 200 characters while keeping bracket directions', async () => {
+      const synthesizeProvider = vi.fn(async () => ({ audio: new Uint8Array([1, 2]), mimeType: 'audio/wav' }))
+      const fake = fakeDeps({ synthesizeProvider })
+      fake.deps.setReadAloudSelection({
+        source: 'provider',
+        providerId: 'groq',
+        modelId: 'canopylabs/orpheus-v1-english',
+        label: 'Groq · Orpheus'
+      })
+      const text = `[cheerful] ${'This is a sentence that keeps going smoothly. '.repeat(6)}`
+      const result = await runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
+      expect(result).toMatchObject({ ok: true })
+      expect(synthesizeProvider.mock.calls.length).toBeGreaterThan(1)
+      expect(synthesizeProvider.mock.calls[0]![0].text).toContain('[cheerful]')
+      for (const [req] of synthesizeProvider.mock.calls) expect(req.text.length).toBeLessThanOrEqual(200)
     })
   })
 })

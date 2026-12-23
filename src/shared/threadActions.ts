@@ -1,4 +1,4 @@
-import type { ActionId, ConversationBranchId, OperationId, TurnId, WorkspaceActor } from './workspace'
+import type { ActionId, ConversationBranchId, TurnId, WorkspaceActor } from './workspace'
 
 /**
  * What the thread's own Git did while a change was recorded. Mousse never moves HEAD or a branch for a
@@ -135,6 +135,11 @@ export interface ThreadAction {
    * big.bin (over 50 MB)". The whole folder (".") when its files could not be recorded at all.
    */
   notCovered?: string
+  /**
+   * Why the files could not be snapshotted when the action started. `startSha` only stood in for them, so the action is
+   * recorded from its end: no file is attributed to it, and Undo restores none.
+   */
+  uncapturedStart?: string
   /** The turn's workspace folder was gone when it ended (the agent removed it): `endSha` is the last snapshot recorded. */
   workspaceRemoved?: true
   /**
@@ -172,19 +177,4 @@ export interface ConversationBranch {
   lifecycle: 'active' | 'inactive' | 'tombstoned'
   creationReason: 'initial' | 'fork' | 'undo' | 'recovery'
   createdAt: string
-}
-
-export interface ThreadOperation {
-  id: OperationId
-  type: 'checkpoint' | 'integrate' | 'publish' | 'undo' | 'revert' | 'fork' | 'redo' | 'trash' | 'restore'
-  actionId?: ActionId
-  conversationBranchId: ConversationBranchId
-  state: string
-  owner: string
-  expectedGitState?: unknown
-  conflictFiles?: string[]
-  error?: string
-  recoveryDecision?: string
-  createdAt: string
-  updatedAt: string
 }

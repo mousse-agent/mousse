@@ -6,6 +6,7 @@ import { computerIdOf } from '../../src/mms/identity/computer'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
+import { verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import type { NodeId } from '../../src/shared/net'
 
@@ -53,6 +54,25 @@ describe('own enrollments', () => {
     for (const enrollment of first) expect(Buffer.from(enrollment, 'base64url').byteLength).toBe(32)
     expect(new Set(first).size).toBe(2)
     expect(new EnginePeerStore(database(dir)).all().map((r) => r.ownEnrollment)).toEqual(first)
+  })
+
+  it('an upgraded phone is still a phone, and only one whose bots the owner had answered about has them picked', () => {
+    const dir = profile()
+    const old = database(dir)
+    old.database.exec(OLD_TABLE)
+    const rows = [['nod_00000000000000000000000001', 'saved'], ['nod_00000000000000000000000002', 'pending'], ['nod_00000000000000000000000003', null]] as const
+    for (const [id, phone] of rows)
+      old.database
+        .prepare("INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,paired_at,phone_bots) VALUES(?,?,?,?,?,'connected',1,?)")
+        .run(id, `endpoint-${id}`, 'f', `grant-${id}`, 'old', phone)
+    old.close()
+    const read = () => {
+      const peers = new EnginePeerStore(database(dir))
+      return rows.map(([id]) => peers.get(id as NodeId)).map((row) => [row?.deviceKind, row?.botsPicked])
+    }
+    const expected = [['phone', true], ['phone', undefined], [undefined, undefined]]
+    expect(read()).toEqual(expected)
+    expect(read()).toEqual(expected)
   })
 
   it('a new row gets its own, never another row’s', () => {
@@ -164,6 +184,27 @@ describe('replace in one write', () => {
     expect(port.proven(fresh.localId, computer(1))).toBeUndefined()
     expect(retired).toEqual([holder.localId])
     expect(computers.pairingOf(computer(1))).toBe(fresh.localId)
+  })
+
+  it('projects saved account and direct grants for a proven endpoint together without retiring either', () => {
+    const peers = new EnginePeerStore(database(profile()))
+    const computers = new EngineComputers(peers)
+    const endpoint = 'a'.repeat(64)
+    const direct = peers.add(row(endpoint))
+    const account = peers.add({ ...row(endpoint), source: 'account', computerBinding: 'c'.repeat(64), grant: 'account' })
+    const port = helloProofPort({ identity: {} as never, peers, endpoint: () => undefined })
+    expect(port.proven(direct.localId, computer(1))).toBeUndefined()
+    expect(port.proven(account.localId, computer(1))).toBeUndefined()
+    expect(peers.connectionPeer(endpoint, account.grant)?.localId).toBe(account.localId)
+    expect(peers.connectionPeer(endpoint, direct.grant)?.localId).toBe(direct.localId)
+    expect(peers.connectionPeer(endpoint, 'missing')).toBeUndefined()
+    expect(peers.connectionPeer(endpoint)?.localId).toBe(direct.localId)
+    const rows = peers.all().map(r => ({ node: r.localId, deviceId: peers.deviceKey(r.localId) }))
+    const groups = verifiedRoutes(rows, computers.conflicts(), r => r.node === direct.localId)
+    expect(groups.size).toBe(1)
+    expect(groups.get(direct.localId)?.map(r => r.node)).toEqual([direct.localId, account.localId])
+    expect(peers.serving(account.localId)?.grant).toBe('account')
+    expect(peers.serving(direct.localId)?.grant).toBe(direct.grant)
   })
 
   it('a connected holder keeps the computer: the newer hello is refused and nothing is fenced', () => {

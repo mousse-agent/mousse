@@ -49,7 +49,7 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
       setOpening(false)
     }
   }
-  // Plays the close, then drops the dialog. The owner's Cancel, Escape and backdrop click (`dismiss`) wait while a save or
+  // Plays the close, then drops the dialog. The owner's Cancel, Escape and close button (`dismiss`) wait while a save or
   // reset is on its way, so its answer never lands in a closed dialog.
   const close = () => {
     if (closing) return

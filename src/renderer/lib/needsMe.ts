@@ -5,8 +5,8 @@ import { threadAttention } from '../../shared/threadAttention'
 import { hiddenFromOwner, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { useAppStore } from '../stores/appStore'
-import { useChatsStore } from '../stores/chatsStore'
 import { useBotsStore } from '../stores/botsStore'
+import { summaryPresence } from '../../shared/bots/personal/presence'
 
 function newestFirst(a: Thread, b: Thread): number {
   return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
@@ -57,7 +57,7 @@ export function standingActivity(
 /**
  * The threads that wait for the person (an answer or an approval, their own or a subagent's below them, a question
  * asked without waiting included (`open`); or an archive its agent asked for that was kept, `Thread.archiveKept`, which
- * waits on their Stop and archive or Dismiss), newest first. `hidden` holds threads another list shows (agent chats).
+ * waits on their Stop and archive or Dismiss), newest first.
  * A thread a bot keeps out of the sidebar is left out, like its banners, unless the person chose to hear about bot
  * threads (`notifyBotThreads`); its bot's chat lists it. A thread whose own wait its bot answers (`supervised`) waits
  * on no one, wherever it is listed; a subagent's question below it still counts.
@@ -65,7 +65,6 @@ export function standingActivity(
 export function needsMeThreads(
   threads: readonly Thread[],
   activity: ThreadActivitySnapshot,
-  hidden: ReadonlySet<string | undefined> = new Set(),
   notifyBotThreads = false,
   supervised: ReadonlySet<string> = new Set(),
   open: ReadonlySet<string> = new Set()
@@ -76,8 +75,8 @@ export function needsMeThreads(
   return visibleThreads(threads)
     .filter((thread) =>
       !thread.archivedAt &&
+      !thread.muted &&
       isThreadStarted(thread) &&
-      !hidden.has(thread.id) &&
       (notifyBotThreads || !hiddenFromOwner(thread.id, (id) => byId.get(id))) &&
       (Boolean(thread.archiveKept) || threadAttention(rolledUp[thread.id] ?? activity[thread.id]) === 'needs-me'))
     .sort(newestFirst)
@@ -90,7 +89,7 @@ export function needsMeThreads(
  */
 export function useSupervisedWaits(): ReadonlySet<string> {
   const key = useAppStore((state) => Object.keys(state.threadActivity).filter((threadId) => state.threadActivity[threadId] === 'awaiting_input').sort().join('\n'))
-  const botsKey = useBotsStore((state) => state.bots.map((bot) => `${bot.id}:${bot.state}`).join('\n'))
+  const botsKey = useBotsStore((state) => state.bots.map((bot) => `${bot.id}:${summaryPresence(bot).state}`).join('\n'))
   // What the last read found, and for which waiting threads.
   const [read, setRead] = useState<{ key: string; threads: ReadonlySet<string> }>(() => ({ key: '', threads: new Set() }))
   const [revision, setRevision] = useState(0)
@@ -196,19 +195,18 @@ export function useWithOpenSecrets(threads: readonly Thread[], open: ReadonlySet
 export function useNeedsMeThreads(): Thread[] {
   const threads = useAppStore((s) => s.threads)
   const activity = useAppStore((s) => s.threadActivity)
-  const agentChats = useChatsStore((s) => s.snapshot.chats)
   const notifyBotThreads = useAppStore((s) => s.notifyBotThreads)
   const supervised = useSupervisedWaits()
   const open = useWithOpenSecrets(threads, useOpenQuestionThreads())
   return useMemo(
-    () => needsMeThreads(threads, activity, new Set(agentChats.map((chat) => chat.threadId)), notifyBotThreads, supervised, open),
-    [threads, activity, agentChats, notifyBotThreads, supervised, open]
+    () => needsMeThreads(threads, activity, notifyBotThreads, supervised, open),
+    [threads, activity, notifyBotThreads, supervised, open]
   )
 }
 
-/** Threads and bots waiting on an answer, one per bot regardless of its number of open cards. */
+/** Threads and bots waiting on an answer, one per bot regardless of its number of open cards or what else it does. */
 export function useNeedsMeCounts(): { threads: number; bots: number } {
   const threads = useNeedsMeThreads()
   const bots = useBotsStore((s) => s.bots)
-  return { threads: threads.length, bots: bots.filter((bot) => bot.state !== 'paused' && (bot.needsOwner || bot.state === 'needs_you')).length }
+  return { threads: threads.length, bots: bots.filter((bot) => summaryPresence(bot).needsYou).length }
 }

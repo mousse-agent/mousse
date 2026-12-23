@@ -2,13 +2,13 @@ import type { BotReachView, BotTagDelivery } from '../../../shared/bots/personal
 import { createHash, randomUUID } from 'node:crypto'
 import { open, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import { BOT_METHODS, BOT_PERSON_KEY, BOT_SPOKEN_SEND_VERSION, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
+import { BOT_CHAT_STOP_TURN_VERSION, BOT_METHODS, BOT_PERSON_KEY, BOT_QUESTION_SEND_VERSION, BOT_SPOKEN_SEND_VERSION, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
-import { isUnreachedCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import {
   BOT_FILE_PICTURES_VERSION,
@@ -24,6 +24,15 @@ import {
   isSvgName,
   type BotFolderListing
 } from '../../../shared/bots/personal/remoteFiles'
+import {
+  createRemoteBrowserFrameAssembler,
+  isRemoteBrowserTabId,
+  parseRemoteBrowserControl,
+  parseRemoteBrowserControlAction,
+  type RemoteBotBrowserControl,
+  type RemoteBotBrowserControlParams,
+  type RemoteBotBrowserViewResult
+} from '../../../shared/bots/personal/remoteBrowser'
 import type {
   BotTransferFinalizeResult,
   BotTransferImportResult,
@@ -35,6 +44,7 @@ import { Lanes } from './lanes'
 import type { RemoteBotFile, RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
 import { isId, type BlobId, type NodeId } from '../../../shared/net'
+import { NET_ERRORS } from '../../../shared/net/errors'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -47,14 +57,13 @@ import type { BotRouterPort } from '../../protocol/botRouterPort'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import { AttachedBots, type AttachedBotEvent } from './attachedBots'
 import { qualifyBotResult, type BotIdsHere } from './botIds'
-import { outgoingMessageText } from '../../../shared/bridge/routedIds'
+import { outgoingMessageText, type QualifyContext } from '../../../shared/bridge/routedIds'
+import { outgoingTo } from '../../protocol/remoteComputersPort'
 import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComputer, routesForPerson, translateNetError, type ComputerRef } from './computerErrors'
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { RoutedClient } from './RoutedClient'
 import { valueOfFile, type SendValue } from './sendUpload'
-import type { RemoteBotViews } from './remoteBotViews'
-import { isCount, isWatchId } from '../../browser/viewer/watchedParams'
 import {
   BOT_GRANT_REFUSALS,
   BOT_GRANT_SEND_VERSION,
@@ -93,6 +102,9 @@ export function offeredRowId(node: string, botId: string, offerId: string): stri
 /** A refusal of an offered message's Send, before anything was kept: its code, and the words the window shows. */
 /** The method a bot's computer lists one folder of its files folder with, for another computer's window. */
 const BOT_FOLDER_METHOD = 'bots.files.list'
+const BOT_BROWSER_VIEW_METHOD = 'bots.browser.view'
+const BOT_BROWSER_CONTROL_METHOD = 'bots.browser.control'
+const REMOTE_BROWSER_DEADLINE_MS = 15_000
 
 const offerRefused = (code: BotOfferRefusal, details?: Record<string, unknown>): DomainRpcError =>
   new DomainRpcError(code, BOT_OFFER_REFUSALS[code], { reason: code, ...details })
@@ -215,17 +227,16 @@ async function fileValue(file: BotChatAttachment, size: number): Promise<SendVal
 
 /**
  * A listed bot of another computer as a window's Bots list has it: its summary, and where it lives, with this computer's
- * bot level there (`full` sets it up from here), or why that level could not be read there.
+ * bot level there (`full` sets it up from here).
  */
-function windowRow(row: RemoteBotRow, level: BotLevel | undefined, levelProblem: ComputerFailureKind | 'unknown' | undefined, here: BotIdsHere): BotSummary {
+function windowRow(row: RemoteBotRow, level: BotLevel | undefined, here: BotIdsHere): BotSummary {
   // What the feed adds for telling and reading is the viewing computer's own business, not the window's.
   const { botId: _botId, node, computerName, offline, readSeq: _readSeq, telling: _telling, activity: _activity, id, ...summary } = row
   const lives = {
     node,
     name: computerName,
     ...(level === 'full' ? { level: 'full' as const } : {}),
-    ...(offline ? { offline } : {}),
-    ...(levelProblem ? { levelProblem } : {})
+    ...(offline ? { offline } : {})
   }
   return { ...(qualifyBotResult(node, summary, here) as Omit<BotSummary, 'id'>), id, lives }
 }
@@ -240,8 +251,8 @@ export interface BotRouterOptions {
   client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
-    Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelProblemOn' | 'levelRefused'>> & {
-      chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> & Partial<Pick<RemoteBotRegistry['chats'], 'observe'>>
+    Partial<Pick<RemoteBotRegistry, 'displayRows' | 'computers' | 'levelOn' | 'levelRefused'>> & {
+      chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages' | 'live' | 'writing'> & Partial<Pick<RemoteBotRegistry['chats'], 'observe'>>
     }
   /** The copies here of the files those bots' chats show. Absent: none show, and none are kept of what is sent. */
   files?: Pick<RemoteBotFiles, 'fetch' | 'fetchWeb' | 'seed'>
@@ -252,6 +263,8 @@ export interface BotRouterOptions {
   /** The name a person knows `node` by. */
   name(node: NodeId): string
   self(): string | undefined
+  /** How text sent to `node` names threads (`ThreadRouter.outgoing`). */
+  outgoing?(node: string): QualifyContext
   /**
    * The computer a helper identity is, as this one names it (`NetEngineService.nodeOfEndpoint`): a thread a bot started
    * on a further computer comes with it (`BotLaunchedThread.computerKey`). Absent: such a thread keeps its id.
@@ -265,11 +278,6 @@ export interface BotRouterOptions {
   onConnectionClosed?(listener: (id: string) => void): () => void
   /** Tests make the wait for a read shorter. */
   readWaitMs?: number
-  /**
-   * The live views of those bots' browsers (`bots.browser.watch` and `unwatch`), each on a stream of its own to the bot's
-   * computer. Absent: they are not offered for a bot of another computer.
-   */
-  views?: Pick<RemoteBotViews, 'watch' | 'unwatch'>
   /** Local personal bots service on this computer, used when moving a bot to or from this computer. */
   localBots?: () => BotChatService | undefined
   /** Marks kept on this computer (`bot-marks.json`): moved along when a bot transfers to a new ref. */
@@ -309,15 +317,7 @@ export interface BotRouterOptions {
  * Nothing here is on a thread's or a turn's start, and a bot call takes none of the slots of large thread reads.
  */
 /** The calls the bot's computer takes only from a person at a Mousse window (`BOT_PERSON_KEY`). */
-const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke'])
-
-/** Why a bot's browser could not open on its computer (`browser_<reason>` from `RemoteBots`), in this window's words. */
-const BOT_BROWSER_REFUSALS = {
-  browser_no_window: ['setup_required', (computer: string) => `Open Mousse on ${computer} to use this bot's browser, then try again.`],
-  browser_tab_not_ready: ['setup_required', (computer: string) => `Mousse on ${computer} did not get this bot's browser tab ready in time. Keep its window open and try again.`],
-  browser_tab_in_use: ['human_controlled', (computer: string) => `Another run of this bot is using its browser on ${computer} now. Try again in a moment.`],
-  browser_tab_held: ['human_controlled', (computer: string) => `Someone has control of this bot's browser on ${computer}. Give it back from the view that holds it, then try again.`]
-} as const satisfies Record<string, readonly [string, (computer: string) => string]>
+const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.settings.undo', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke'])
 
 export class BotRouter implements BotRouterPort {
   readonly attached: AttachedBots
@@ -333,11 +333,6 @@ export class BotRouter implements BotRouterPort {
   constructor(private readonly options: BotRouterOptions) {
     this.attached = new AttachedBots({
       chats: options.registry.chats,
-      openable: (node, botId) => {
-        const row = options.registry.row(node, botId)
-        return !!row && !row.offline && options.online(node) && options.enabled()
-      },
-      onChange: (listener) => options.registry.onChange(listener),
       emit: options.emit,
       here: () => this.here()
     })
@@ -377,7 +372,8 @@ export class BotRouter implements BotRouterPort {
     if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const registry = this.options.registry
     const here = this.here()
-    return registry.rows().map((row) => windowRow(row, registry.levelOn?.(row.node), registry.levelProblemOn?.(row.node), here))
+    const rows = registry.displayRows?.() ?? registry.rows()
+    return rows.map((row) => windowRow(row, registry.levelOn?.(row.node), here))
   }
 
   /**
@@ -408,7 +404,7 @@ export class BotRouter implements BotRouterPort {
       // Offline is the link alone: a computer that turned bot access off has no bot feed here either, but is online.
       if (!this.options.online(c.node)) return [{ id: c.node, name: c.name, offline: true, unavailable: `${c.name} is offline.` }]
       if (c.level === 'full' && !c.offline) return [{ id: c.node, name: c.name }]
-      return [{ id: c.node, name: c.name, unavailable: `Needs Full bot access on ${c.name}.` }]
+      return [{ id: c.node, name: c.name, unavailable: `Needs Full control on ${c.name}.` }]
     })
   }
 
@@ -462,7 +458,7 @@ export class BotRouter implements BotRouterPort {
     if (sourceNode !== 'this_computer' && !this.options.online(sourceNode)) throw computerOffline(this.computer(sourceNode))
     if (resolvedTarget !== 'this_computer' && !this.options.online(resolvedTarget)) throw computerOffline(this.computer(resolvedTarget))
 
-    const signal = ctx.connection.lifetime
+    const signal = ctx.connection?.lifetime
     const requireLocal = (): BotChatService => {
       const service = this.options.localBots?.()
       if (!service) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable on this computer.')
@@ -643,6 +639,8 @@ export class BotRouter implements BotRouterPort {
   async dispatch(ctx: HandlerContext, method: string, params: unknown): Promise<{ result: unknown } | undefined> {
     const row = rowOf(method)
     if (!row || !isRecord(params)) return undefined
+    // A method of this computer alone about one device (`bots.forDevice.*`): its `node` says which, not where it runs.
+    if (row.level === 'local' && row.local.keys.includes('node')) return undefined
     const ref = parseQualifiedId(params.botId)
     const target = params.node
     // A plain id, and no computer named: this computer's bot.
@@ -665,8 +663,10 @@ export class BotRouter implements BotRouterPort {
     if (node === this.selfNode())
       throw new DomainRpcError('invalid_params', 'That bot is on this computer. Use its own id.')
     // Kept to the bot's own computer (a `local` row has no `remote`), or not offered to other devices yet: never asked.
-    if ((method === 'bots.browser.watch' || method === 'bots.browser.unwatch') && ref) return { result: await this.view(ctx, node, ref.id, method, params) }
     if (!row.remote) throw notAvailableRemotely(computer, method)
+    // Browser view/control use dedicated ephemeral local GUI methods so they never enter replay/retry paths.
+    if (method === BOT_BROWSER_VIEW_METHOD || method === BOT_BROWSER_CONTROL_METHOD)
+      throw new DomainRpcError('invalid_params', 'Use bots.remote.browserView or bots.remote.browserControl for remote bot browsers.')
     // A bot's message to another bot goes from this computer's bot engine alone: no window speaks as a bot.
     if (row.remote.fromBot) throw new DomainRpcError('forbidden', 'Only a bot sends a message as a bot.')
     // A message's files go ahead of it (`bots.stage`); the message names what they became there.
@@ -687,10 +687,7 @@ export class BotRouter implements BotRouterPort {
     if (person && ctx.connection.clientType === 'gui') owner[BOT_PERSON_KEY] = 'person'
     // The owner's words name this computer's threads by plain links: named with this computer there, so the bot (and its
     // reply, read back here) never takes them for threads of its own (`outgoingMessageText`, as for a thread's message).
-    if (sending && typeof owner.text === 'string') {
-      const self = this.selfNode()
-      owner.text = outgoingMessageText(owner.text, { node, ...(self ? { self } : {}) })
-    }
+    if (sending && typeof owner.text === 'string') owner.text = outgoingMessageText(owner.text, outgoingTo({ self: () => this.selfNode(), outgoing: this.options.outgoing }, node))
     // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
     // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here; from version 4 it also hears what
     // becomes of them, and a message from the window holding the chat's grant carries a run token the turn's offers
@@ -705,17 +702,23 @@ export class BotRouter implements BotRouterPort {
     }
     // A voice chat's message to a bot's computer from before `spoken`: sent as typed, as to an older daemon here.
     if (sending && ref && owner.spoken !== undefined && (await this.sendVersion(node, 'bots.chat.send')) < BOT_SPOKEN_SEND_VERSION) delete owner.spoken
+    // Which question a reply answers, to a bot's computer from before `questionId`: it answers the message's first question.
+    if (sending && ref && owner.questionId !== undefined && (await this.sendVersion(node, 'bots.chat.send')) < BOT_QUESTION_SEND_VERSION) delete owner.questionId
+    // A Stop of the turn shown to a bot's computer from before `activationId`: it stops the owner's reply, as it always did there.
+    if (method === 'bots.chat.stop' && owner.activationId !== undefined && (await this.sendVersion(node, method)) < BOT_CHAT_STOP_TURN_VERSION) delete owner.activationId
     // Make private from this window (`offers: false`): the bot takes no offered messages on its computer either, when
     // that computer takes the word (`bots.devices.set` version 2); an older one keeps them as they were.
     if (method === 'bots.devices.set' && owner.offers !== undefined) {
       if (owner.offers !== false) throw new DomainRpcError('invalid_params', 'offers is false: Make private closes them.')
       if ((await this.sendVersion(node, method)) < 2) delete owner.offers
     }
+    // The devices the window was shown, to a computer from before the word (version 3).
+    if (method === 'bots.devices.set' && owner.listed !== undefined && (await this.sendVersion(node, method)) < 3) delete owner.listed
     // Who reaches the bot changes from here (Make private among them): its chat's grant ends first, whatever that answers.
     if (method === 'bots.devices.set' && ref) this.grants.end(node, ref.id, 'private')
     const write = row.remote.mutating
     // Nothing is kept here to send later: the client refuses a call to a computer it does not reach at once.
-    const signal = ctx.connection.lifetime
+    const signal = ctx.connection?.lifetime
     if (method === 'bots.chat.list' && ref) return { result: await this.chatList(node, ref.id, owner, signal) }
     if (files.length && ref) return { result: await this.sendWithFiles(node, ref.id, owner, files, signal) }
     let raw: unknown
@@ -734,13 +737,6 @@ export class BotRouter implements BotRouterPort {
       // A pick that computer refused before it made anything (`BotCreateModelRefused`): certain, as for a bot made here.
       if (method === 'bots.create' && reason === 'model_unavailable' && error instanceof DomainRpcError && error.code === 'conflict')
         throw new DomainRpcError('model_unavailable', BOT_SETUP_REFUSALS.model_unavailable(), error.details)
-      // A browser hold that ended there: the window's own words for it, as for a bot of this computer.
-      if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
-      // A bot's browser that could not open there: why, in plain words, instead of a bare conflict.
-      if (method.startsWith('bots.browser.') && typeof reason === 'string' && Object.hasOwn(BOT_BROWSER_REFUSALS, reason)) {
-        const [code, words] = BOT_BROWSER_REFUSALS[reason as keyof typeof BOT_BROWSER_REFUSALS]
-        throw new DomainRpcError(code, words(computer.name))
-      }
       // Held bot messages already answered there: the same refusal as for a bot of this computer.
       if (reason === 'hold_settled') throw new DomainRpcError('hold_settled', 'These were already answered. The chat shows what waits now.')
       // Refused with no reason: a computer from before answers from other devices (it does not list the method) needs
@@ -750,6 +746,9 @@ export class BotRouter implements BotRouterPort {
       // A device choice refused there before it ran: the window's own wrong params, said in its words.
       if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
         throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
+      // A kind of choice that computer does not know (a Mousse from before All my devices) is refused with no word of why.
+      if ((method === 'bots.devices.set' || method === 'bots.create') && owner.access !== undefined && (error as Error).message === NET_ERRORS.bad_request.message)
+        throw new DomainRpcError('invalid_params', `${computer.name} doesn't know this choice of devices. Update Mousse there, or pick the devices one by one.`, (error as { details?: unknown }).details)
       // A custom slot or a schedule refused there before it ran: said in the words its computer uses, from these params.
       if (BOT_SETUP_REFUSAL_METHODS.includes(method) && isBotSetupRefusal(reason))
         throw new DomainRpcError('invalid_params', BOT_SETUP_REFUSALS[reason](params), (error as { details?: unknown }).details)
@@ -1053,9 +1052,9 @@ export class BotRouter implements BotRouterPort {
 
   /** Why the chat's grant can't stay open now, if it can't: the first of blocked, removed and offline that holds. */
   private grantEndReason(node: NodeId, botId: string): BotChatGrantEnd | undefined {
-    if (!this.options.enabled() || this.options.blocked?.(node)) return 'blocked'
+    if (this.options.blocked?.(node)) return 'blocked'
     if (!this.options.registry.row(node, botId)) return 'removed'
-    if (!this.options.online(node)) return 'offline'
+    if (!this.options.enabled() || !this.options.online(node)) return 'offline'
     return undefined
   }
 
@@ -1087,37 +1086,29 @@ export class BotRouter implements BotRouterPort {
     // An end that comes in while this waits (End access, pressed after Allow) wins: nothing opens after it.
     const ends = this.grants.ends(node, botId)
     if ((await this.sendVersion(node, 'bots.chat.send')) < BOT_GRANT_SEND_VERSION) throw grantRefused('grant_unsupported')
-    // Its own hold on the chat's stream: the stream ending, or a new snapshot (a connection that dropped and came back,
-    // either computer restarted), ends the grant. The window's stream is open, so nothing is waited for here.
-    // Why it ended is read from what holds now (a block or a removal closes the stream first); a bot its computer
-    // stopped offering here (`stream_unknown`) is removed; anything else is the connection.
-    let grant: ChatGrant | undefined
-    const end = (code?: string): void => {
-      if (!grant || this.grants.get(node, botId) !== grant) return
-      this.grants.end(node, botId, this.grantEndReason(node, botId) ?? (code === 'stream_unknown' || code === 'forbidden' ? 'removed' : 'offline'))
-    }
-    const stream = await this.options.registry.chats.open(node, botId, { snapshot: () => end(), restarted: () => end(), ended: (code) => end(code) })
     // Checked again after the wait, with nothing awaited from here to the grant: what changed meanwhile wins.
-    try {
-      if (this.grants.ends(node, botId) !== ends) {
-        stream.close()
-        return { grant: this.grantView(node, botId, window) }
-      }
-      if (!this.options.enabled() || this.options.blocked?.(node) || !this.options.registry.row(node, botId)) throw grantRefused('sender_blocked')
-      if (!this.options.online(node)) throw grantRefused('grant_offline')
-      const now = this.grants.get(node, botId)
-      if (now && now.window !== window) throw grantRefused('grant_elsewhere')
-      if (!this.attached.shows(window, node, botId)) throw grantRefused('grant_not_shown')
-      for (const id of input.recipients) {
-        const state = local.offerRecipientState(id)
-        if (state === 'gone') throw grantRefused('recipient_gone')
-        if (state === 'closed') throw grantRefused('recipient_closed')
-      }
-      grant = this.grants.start({ node, botId, window, recipients: input.recipients, stream })
-    } catch (error) {
-      stream.close()
-      throw error
+    if (this.grants.ends(node, botId) !== ends) return { grant: this.grantView(node, botId, window) }
+    if (!this.options.enabled() || this.options.blocked?.(node) || !this.options.registry.row(node, botId)) throw grantRefused('sender_blocked')
+    if (!this.options.online(node)) throw grantRefused('grant_offline')
+    const now = this.grants.get(node, botId)
+    if (now && now.window !== window) throw grantRefused('grant_elsewhere')
+    if (!this.attached.shows(window, node, botId)) throw grantRefused('grant_not_shown')
+    for (const id of input.recipients) {
+      const state = local.offerRecipientState(id)
+      if (state === 'gone') throw grantRefused('recipient_gone')
+      if (state === 'closed') throw grantRefused('recipient_closed')
     }
+    // Its own hold on the chat, which is live now: the moment it is not (a connection that dropped, a restart of either
+    // computer, the bot lost) the grant ends. Why is read from what holds then (a block or a removal comes first); a
+    // chat its computer no longer shows this one is removed; anything else is the connection.
+    let grant: ChatGrant | undefined
+    const stream = this.options.registry.chats.open(node, botId, {
+      state: (state) => {
+        if (state === 'live' || !grant || this.grants.get(node, botId) !== grant) return
+        this.grants.end(node, botId, this.grantEndReason(node, botId) ?? (state === 'refused' ? 'removed' : 'offline'))
+      }
+    })
+    grant = this.grants.start({ node, botId, window, recipients: input.recipients, stream })
     return { grant: this.grantView(node, botId, window) }
   }
 
@@ -1159,31 +1150,6 @@ export class BotRouter implements BotRouterPort {
     } catch {
       return false
     }
-  }
-
-  /**
-   * A window's watch of the browser of a bot there, or its end: pictures come on a stream of the view's own
-   * (`RemoteBotViews`), never in a call. It never lays the bot's page out at the window's size (`page` is left out).
-   */
-  private async view(ctx: HandlerContext, node: NodeId, botId: string, method: 'bots.browser.watch' | 'bots.browser.unwatch', params: Record<string, unknown>): Promise<unknown> {
-    const views = this.options.views
-    const connection = ctx.connection
-    if (!views || !connection?.emitConnectionEvent) throw notAvailableRemotely(this.computer(node), method)
-    if (!isWatchId(params.watchId)) throw new DomainRpcError('invalid_params', 'A watch id is required')
-    if (method === 'bots.browser.unwatch') {
-      views.unwatch(connection.id, node, botId, params.watchId)
-      return { ok: true }
-    }
-    if (!isCount(params.width, 1, 10_000)) throw new DomainRpcError('invalid_params', 'width must be a number of pixels')
-    if (!isCount(params.fps, 1, 60)) throw new DomainRpcError('invalid_params', 'fps must be a number of pictures a second')
-    if (params.viewId !== undefined && !isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'viewId must be an id')
-    const emit = connection.emitConnectionEvent
-    return views.watch(
-      { id: connection.id, emit: (type, data) => emit(type as never, data as never), ...(connection.lifetime ? { lifetime: connection.lifetime } : {}) },
-      node,
-      botId,
-      { watchId: params.watchId, width: params.width, fps: params.fps, ...(params.viewId ? { viewId: params.viewId as string } : {}) }
-    )
   }
 
   /** What the bot's computer is asked: its own bot id, and only the keys its row takes from another device. */
@@ -1372,9 +1338,117 @@ export class BotRouter implements BotRouterPort {
     }
     if (versions?.[BOT_FOLDER_METHOD] === undefined)
       throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to browse this bot’s files here.`, { node: computer.node, name: computer.name, method: BOT_FOLDER_METHOD })
-    const signal = ctx.connection.lifetime
+    const signal = ctx.connection?.lifetime
     const raw = await this.options.client.callBot(node, BOT_FOLDER_METHOD, { botId: ref.id, ...(path ? { path } : {}) }, { write: false, ...(signal ? { signal } : {}) })
     return cleanBotFolderListing(raw)
+  }
+
+  private remoteBrowserTarget(ctx: HandlerContext, botId: string): { node: NodeId; rawBotId: string; computer: ComputerRef } {
+    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+      throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
+    const ref = parseQualifiedId(botId)
+    if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its browser there.')
+    const node = ref.node as NodeId
+    if (node === this.selfNode())
+      throw new DomainRpcError('invalid_params', 'That bot is on this computer. Use its own id.')
+    const computer = this.computer(node)
+    if (!this.options.enabled()) throw computerOffline(computer)
+    if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
+    return { node, rawBotId: ref.id, computer }
+  }
+
+  private async ensureRemoteBrowserMethod(node: NodeId, computer: ComputerRef, method: string): Promise<void> {
+    let versions: Record<string, number> | undefined
+    try {
+      versions = await this.options.client.botVersions(node)
+    } catch (error) {
+      throw translateNetError(error, computer, method) ?? error
+    }
+    if (versions?.[method] === undefined) {
+      throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to use this bot’s browser here.`, {
+        node: computer.node,
+        name: computer.name,
+        method
+      })
+    }
+  }
+
+  /**
+   * One fresh picture of a remote bot's browser (`bots.browser.view`). Reassembles ordered progress chunks strictly
+   * and verifies count/size/type/id. Sends at most once (no busy retry, no reconnect retry) and never stores frames.
+   */
+  async browserView(ctx: HandlerContext, botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult> {
+    const { node, rawBotId, computer } = this.remoteBrowserTarget(ctx, botId)
+    if (tabId !== undefined && !isRemoteBrowserTabId(tabId))
+      throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
+    await this.ensureRemoteBrowserMethod(node, computer, BOT_BROWSER_VIEW_METHOD)
+    const assembler = createRemoteBrowserFrameAssembler()
+    const badChunk = new AbortController()
+    let progressFailed = false
+    const callerSignal = ctx.connection?.lifetime
+    const signal = callerSignal ? AbortSignal.any([callerSignal, badChunk.signal]) : badChunk.signal
+    try {
+      const raw = await this.options.client.callBot(
+        node,
+        BOT_BROWSER_VIEW_METHOD,
+        { botId: rawBotId, ...(tabId !== undefined ? { tabId } : {}) },
+        {
+          write: false,
+          noRetry: true,
+          deadlineMs: REMOTE_BROWSER_DEADLINE_MS,
+          signal,
+          onProgress: (chunk) => {
+            if (!assembler.push(chunk)) {
+              progressFailed = true
+              badChunk.abort()
+            }
+          }
+        }
+      )
+      if (progressFailed) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser frame.')
+      const view = assembler.finish(raw, tabId)
+      if (!view) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser frame.')
+      return view
+    } catch (error) {
+      if (progressFailed) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser frame.')
+      throw error
+    } finally {
+      assembler.clear()
+    }
+  }
+
+  /**
+   * Ephemeral take/release/input on a remote bot's browser (`bots.browser.control`).
+   * Sent at most once with no idempotency key, no busy retry, and no reconnect retry.
+   */
+  async browserControl(ctx: HandlerContext, params: RemoteBotBrowserControlParams): Promise<RemoteBotBrowserControl> {
+    const { node, rawBotId, computer } = this.remoteBrowserTarget(ctx, params.botId)
+    const action = parseRemoteBrowserControlAction(params)
+    if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
+    await this.ensureRemoteBrowserMethod(node, computer, BOT_BROWSER_CONTROL_METHOD)
+    const signal = ctx.connection?.lifetime
+    const raw = await this.options.client.callBot(
+      node,
+      BOT_BROWSER_CONTROL_METHOD,
+      {
+        botId: rawBotId,
+        tabId: action.tabId,
+        epoch: action.epoch,
+        documentVersion: action.documentVersion,
+        op: action.op,
+        ...(action.op === 'input' ? { input: action.input } : {}),
+        ...(action.op === 'resume' ? { requestId: action.requestId } : {})
+      },
+      {
+        write: false,
+        noRetry: true,
+        deadlineMs: REMOTE_BROWSER_DEADLINE_MS,
+        ...(signal ? { signal } : {})
+      }
+    )
+    const control = parseRemoteBrowserControl(raw)
+    if (!control) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser control reply.')
+    return control
   }
 
   /**
@@ -1478,7 +1552,7 @@ export class BotRouter implements BotRouterPort {
         lifetime.addEventListener('abort', () => this.attached.dropLeases(lease), { once: true })
       }
     }
-    await this.attached.focus(lease, node, ref.id)
+    this.attached.focus(lease, node, ref.id)
     return { routed: true, focused: true }
   }
 

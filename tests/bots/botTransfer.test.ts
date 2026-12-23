@@ -39,7 +39,7 @@ const cleanups: Array<() => void> = []
 function archivedThreadsStay(f: BotFixture): void {
   const ensure = f.host.threads.ensureExecutionThread
   f.host.threads.ensureExecutionThread = (key, ...rest) => {
-    if (f.archived.includes(`thread:${key}`)) throw new Error('Execution thread identity or state changed')
+    if (f.archived.includes(`thread:${key}`)) throw Object.assign(new Error('Execution thread identity or state changed'), { code: 'execution_thread_archived' })
     return ensure(key, ...rest)
   }
   f.host.threads.restoreArchived = (key) => {
@@ -237,12 +237,8 @@ describe('personal bot transfer engine', () => {
     })
     const botId = created.botId
     await src.fixture.bots.service.modelSlotsSet(botId, {
-      slots: {
-        talk: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        light: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        medium: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        hard: { instanceId: 'claude', model: 'claude-sonnet-4-6' }
-      }
+      talk: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
+      work: { instanceId: 'claude', model: 'claude-sonnet-4-6' }
     })
 
     // 2. Permissions: turn on Allow everything + disable a specific permission (`run commands`)
@@ -297,6 +293,12 @@ describe('personal bot transfer engine', () => {
       clientRequestId: null,
       replyTo: null
     })
+    // Settings of Mousse it changed there, with how Undo puts them back there.
+    src.fixture.store.insertMessage({
+      id: 'bm_settings_1', botId, at: '2026-11-07T09:06:10.000Z', author: 'bot', kind: 'notice', text: '', chips: [], askId: null, error: null, activationId: null, attachments: null, clientRequestId: null, replyTo: null,
+      cards: [{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], kept: { 'appearance.animationSpeed': { from: 'normal', to: 'fast' } } }]
+    })
+    expect(src.fixture.bots.chat.toMessage(src.fixture.store.message('bm_settings_1')!).cards).toEqual([expect.objectContaining({ undo: true })])
     src.fixture.store.setOwnerReaction('msg-bot-1', '🔥', '2026-11-07T09:06:30.000Z')
     const botMsgRow = src.fixture.store.message('msg-bot-1')!
     src.fixture.bots.service.markRead(botId, botMsgRow.seq)
@@ -312,6 +314,7 @@ describe('personal bot transfer engine', () => {
     const mem1 = src.memory.save(botId, {
       kind: 'owner',
       text: 'Always write concise bullet points.',
+      secret: 'sunshine rain',
       lane: 'chat'
     })
     const mem2 = src.memory.save(botId, {
@@ -339,7 +342,8 @@ describe('personal bot transfer engine', () => {
       text: 'Remind me about the conference deadline',
       work: null,
       replyTo: null,
-      createdAt: '2026-11-07T09:07:00.000Z'
+      createdAt: '2026-11-07T09:07:00.000Z',
+      ownerBegan: true
     })
 
     // The notices thread, made at the bot's first notice turn: archived with the source copy, taken again when it comes back.
@@ -347,7 +351,14 @@ describe('personal bot transfer engine', () => {
     notices(src.fixture)
 
     // 7. Execute transfer Source -> Target
-    const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01')
+    let lineSent: { cards: Array<Record<string, unknown>> } | undefined
+    const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01', { rewrite: (bundle) => {
+      const line = (bundle.messages as Array<{ id: string; cards: Array<Record<string, unknown>> }>).find((message) => message.id === 'bm_settings_1')!
+      lineSent = structuredClone(line)
+      // One that names them all the same is not believed.
+      line.cards[0]!.kept = { 'appearance.animationSpeed': { from: 'normal', to: 'fast' } }
+      return bundle
+    } })
     expect(committed.imported).toBe(true)
     expect(committed.modelsNeedPick).toBeUndefined()
     expect(finalized.retired).toBe(true)
@@ -378,6 +389,9 @@ describe('personal bot transfer engine', () => {
     const dstFiles = dst.fixture.bots.filesFolder(botId)
     expect(transferredOwner?.attachments?.[0]?.path).toBe(join(dstFiles, 'notes', 'reading-list.md'))
     expect(transferredBot?.reaction).toBe('🔥')
+    // The line stays; that computer's old settings never leave it, and Undo does not write them here.
+    expect(lineSent!.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }] }])
+    expect(dstChat.find((m) => m.id === 'bm_settings_1')?.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }] }])
     expect(dst.fixture.store.registry(botId)?.readSeq).toBe(transferredBot?.seq)
 
     // Files copied, empty file preserved, symlink NOT copied
@@ -389,6 +403,8 @@ describe('personal bot transfer engine', () => {
     // Memory entries + FTS5 search + open items + chat summary preserved
     const dstMemEntries = dst.memory.active(botId)
     expect(dstMemEntries.map((e) => e.id).sort()).toEqual([mem1Id, mem2Id].sort())
+    // A password kept with an entry moves with it.
+    expect(dst.memory.versions(botId, mem1Id).at(-1)!.secret).toBe('sunshine rain')
     const ftsHits = dst.memory.search(botId, { query: 'distributed systems' })
     expect(ftsHits.some((hit) => hit.ref.startsWith(mem2Id))).toBe(true)
     const openItemRow = dst.fixture.store.get(
@@ -412,7 +428,9 @@ describe('personal bot transfer engine', () => {
     expect(dstSchedules).toHaveLength(2)
     expect(dstSchedules.find((s) => s.scheduleId === sched1.scheduleId)?.paused).toBeFalsy()
     expect(dstSchedules.find((s) => s.scheduleId === sched2.scheduleId)?.paused).toBe(true)
-    expect(dst.fixture.store.waitingReminders(botId).some((r) => r.id === reminderId)).toBe(true)
+    // … and who began each: only then may it read a password memory keeps.
+    expect(dst.fixture.jobStore.listJobs().map((job) => job.bot?.ownerBegan)).toEqual([true, true])
+    expect(dst.fixture.store.waitingReminders(botId).find((r) => r.id === reminderId)).toMatchObject({ ownerBegan: true })
 
     // Model pick re-stamped to target's auth identity
     const dstSlots = dst.fixture.bots.ownerSlots(botId)
@@ -632,7 +650,7 @@ describe('BotRouter.transfer orchestration', () => {
           { node: NODE_C, name: 'Studio', level: 'full' }
         ],
         levelOn: (node) => (node === NODE_B || node === NODE_C ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       marks,
@@ -734,7 +752,7 @@ describe('BotRouter.transfer orchestration', () => {
         // Studio is online but turned bot access off: no bot feed (`offline` in the registry) and no level.
         computers: () => [{ node: NODE_B, name: 'Laptop', level: 'full' }, { node: NODE_C, name: 'Studio', offline: true }],
         levelOn: (node) => (node === NODE_B ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       online: () => true,
@@ -745,7 +763,7 @@ describe('BotRouter.transfer orchestration', () => {
     })
     expect(router.allComputers(guiCtx)).toEqual([
       { id: NODE_B, name: 'Laptop' },
-      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full bot access on Studio.' }
+      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full control on Studio.' }
     ])
 
     // One lost reply: asking again finds the committed bot, and the move finishes with one copy.

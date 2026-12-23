@@ -1,6 +1,6 @@
 import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL, catalogueLine, type CatalogueGroup } from '../../../../shared/bots/personal/catalogue'
 import { APPLET_GENERATION_GUIDANCE } from '../../../../shared/appletGuidance'
-import { BROWSER_AUTOMATION_TOOLS } from '../../../../shared/browser/automation'
+import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import { PROFILER_TOOL_NAMES } from '../../../../shared/diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../../../shared/computerUse'
 import { DEV_GUI_TOOL_NAMES } from '../../../devgui/DevGuiTools'
@@ -11,6 +11,7 @@ import {
   BOTS_REACH_BULLET,
   BROWSER_BULLET,
   COMPUTER_USE_BULLET,
+  FILES_ATTACH_BULLET,
   IMAGES_BULLET,
   MESSAGE_PARENT_BULLET,
   ORCHESTRATION_INTRO,
@@ -112,7 +113,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   {
     id: 'background',
     line: 'wait on a command, CI, a log line or a socket in the background instead of polling; what already runs in your folder',
-    tools: ['monitor_start', 'background_run', 'background_stop', 'keep_working', 'running_list'],
+    tools: ['monitor_start', 'background_run', 'background_extend', 'background_stop', 'keep_working', 'running_list'],
     guidance: [bullet(BACKGROUND_BULLET), bullet(RUNNING_COMMANDS_BULLET)].join('\n')
   },
   {
@@ -129,15 +130,15 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'browser',
-    line: 'a browser to open pages, click, type and read them, when web_fetch is not enough',
-    tools: BROWSER_AUTOMATION_TOOLS,
+    line: 'a browser to open pages, click, type and read them',
+    tools: BOT_BROWSER_TOOLS,
     guidance: bullet(BROWSER_BULLET)
   },
   {
     id: 'showing',
     line: 'charts, comparisons, calculators and dashboards as applets under your reply; handing the user a file',
     tools: ['publish_applet', 'read_applet', 'preview_applet', 'files_attach'],
-    guidance: [bullet(APPLETS_BULLET), APPLET_GENERATION_GUIDANCE.trim()].join('\n')
+    guidance: [bullet(APPLETS_BULLET), bullet(FILES_ATTACH_BULLET), APPLET_GENERATION_GUIDANCE.trim()].join('\n')
   },
   {
     id: 'themes',
@@ -147,8 +148,8 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'voice',
-    line: 'voice chat settings (speaking speed, filler cues), only in voice chat and when the person asks',
-    tools: ['voice_settings_read', 'voice_settings_set'],
+    line: 'voice chat settings (speaking speed, filler cues) and ending voice chat, only in voice chat and when the person asks',
+    tools: ['voice_settings_read', 'voice_settings_set', 'voice_chat_end'],
     guidance: bullet(VOICE_SETTINGS_BULLET)
   },
   {
@@ -190,7 +191,6 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
 ]
 
 const GROUPS: ReadonlyMap<string, CatalogueGroup> = new Map(THREAD_CATALOGUE.map((group) => [group.id, group]))
-const GROUP_OF: ReadonlyMap<string, string> = new Map(THREAD_CATALOGUE.flatMap((group) => group.tools.map((tool) => [tool, group.id] as const)))
 
 /** Groups visible for the thread's role, filtered against `SUBAGENT_OMITTED_UI_TOOLS`. */
 export function threadCatalogueGroups(options?: { subagent?: boolean }): readonly CatalogueGroup[] {
@@ -212,7 +212,7 @@ export function threadCatalogueGroups(options?: { subagent?: boolean }): readonl
       ...group,
       line: group.id === 'showing' ? 'handing the user a file' : group.line,
       tools: keptTools,
-      guidance: group.id === 'showing' ? '' : group.guidance
+      guidance: group.id === 'showing' ? bullet(FILES_ATTACH_BULLET) : group.guidance
     })
   }
   return out
@@ -221,11 +221,6 @@ export function threadCatalogueGroups(options?: { subagent?: boolean }): readonl
 export function threadCatalogueGroup(id: string, options?: { subagent?: boolean }): CatalogueGroup | undefined {
   if (!options?.subagent) return GROUPS.get(id)
   return threadCatalogueGroups(options).find((group) => group.id === id)
-}
-
-/** The group a catalogued tool sits in, if any. */
-export function threadCatalogueGroupOf(tool: string): string | undefined {
-  return GROUP_OF.get(tool)
 }
 
 /**
@@ -270,7 +265,7 @@ export function piDescription(text: string): string {
 }
 
 /** The catalogue's rule in the base text: when to read a group, and how to call its tools. */
-export const THREAD_CATALOGUE_RULE = `- Beyond the tools you see, more come in the groups below. When a request fits a group, read it with ${THREAD_CATALOGUE_TOOL} {"group": "<id>"} the first time in a conversation, then call its tools with ${THREAD_USE_TOOL} {"tool": "<name>", "arguments": {...}}; its entry counts as these instructions. Never answer in chat or use the shell instead, and never say a tool is missing before you look.`
+export const THREAD_CATALOGUE_RULE = `- Beyond the tools you see, more come in the groups below. When a request fits a group, read it with ${THREAD_CATALOGUE_TOOL} {"group": "<id>"} the first time in a conversation, then call its tools with ${THREAD_USE_TOOL} {"tool": "<name>", "arguments": {...}}; its entry counts as these instructions. Never say a tool is missing before you look.`
 
 /** The index of the base text: one line per group for the thread's role. */
 export function threadCatalogueIndex(options?: { subagent?: boolean }): string {
@@ -327,12 +322,6 @@ export function mcpServersLine(tools: ReadonlyArray<{ name: string; server?: str
   })
   return `The user's MCP servers (group mcp): ${parts.join('; ')}.`
 }
-
-/**
- * The per-connection switch (`ProviderInstanceConfig.config.toolCatalogue`). For a Pi connection's threads `auto` (or no
- * setting) is on like `on`; for its bots `auto` is compact on a local server only (`botPromptProfile`).
- */
-export type ToolCatalogueSwitch = 'auto' | 'on' | 'off'
 
 /**
  * Whether a Pi connection's threads get the catalogue: on unless its switch is `off`, on cloud and local servers alike,

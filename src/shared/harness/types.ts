@@ -21,21 +21,21 @@ export type HarnessDriverKind = ProviderDriverKind
  * `contextUsage` keep the meaning of `ProviderCapabilities` in `harness/adapter.ts`.
  */
 export interface HarnessCaps {
-  /** How steer text reaches a live turn (`CommandPolicy.steerStrategy`). */
-  steer: 'native' | 'interrupt_restart' | 'queue_only'
   /**
-   * When the adapter reports a tool call, so a person's steer can wait for it (`CommandPolicy.steerDelivery`):
-   * `announce` before it runs, `start` when it starts, `none` when the adapter keeps the behaviour from before
-   * the hold (a steer cuts in at once). Caps from before the key existed read as `none`.
+   * How a person's steer reaches a live turn (`DeliveryController`). Whatever the mode, it never waits for a call that
+   * only reads or waits, nor for a `turn_end` provider's turn end: when stopping what runs is cheap it goes in at once,
+   * by an interrupt where the provider cannot take it then:
+   * - `native`: the adapter hands it over mid-turn: the message the model writes is cut (by the provider, or by the
+   *   adapter where the provider would first run every call in it), and a running call ends on its own;
+   * - `cut_on_announce`: Mousse waits for the running call, then cuts the reply;
+   * - `turn_end`: the provider takes nothing mid-turn: Mousse waits for the running call, then interrupts.
    */
-  steerBoundary: 'announce' | 'start' | 'none'
+  humanSteerMode: 'native' | 'cut_on_announce' | 'turn_end'
   /**
-   * The release window after a tool on a `start` provider (`CommandPolicy.steerReleaseWindow`): twice the largest
-   * gap measured between a tool's result and the next start of the same response, plus 100 ms. `null`: no window
-   * applies (`announce`, `none`), or the gap was never measured, and then a held steer waits for the provider's turn
-   * to end (strict release), whatever the instance's setting. Caps from before the key existed read as `null`.
+   * How an agent's note or a subagent notice reaches a live turn: `native_background` the provider takes it at its
+   * next step by itself; `tool_boundary` it waits until no foreground tool runs.
    */
-  steerSettleMs: number | null
+  agentNoticeDelivery: 'native_background' | 'tool_boundary'
   /** The live turn can be interrupted natively (`CommandPolicy.stopStrategy`). */
   interrupt: boolean
   rollback: 'native' | 'none'
@@ -65,6 +65,12 @@ export interface HarnessCaps {
    */
   toolControl: 'exact' | 'approval_only' | 'uncontrolled'
   /**
+   * How a runtime holds a personal bot to its grant: `exact` (Mousse gates every call before it
+   * runs; requires `toolControl: 'exact'`), `approvals` (the runtime runs in Ask mode and Mousse
+   * answers every approval it raises), or `none` (cannot hold a bot).
+   */
+  botControl: 'exact' | 'approvals' | 'none'
+  /**
    * The agent has an auto mode of its own that decides which actions are safe to run and asks about the
    * rest (Claude Code's `auto` permission mode), so a thread set to Auto runs in it. Without it a thread
    * set to Auto runs as Auto-accept edits. Caps from before the key existed read as `false`.
@@ -91,11 +97,11 @@ export interface HarnessCaps {
  */
 export type RunCapabilities = Pick<
   HarnessCaps,
-  'steer' | 'steerBoundary' | 'steerSettleMs' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'mcp' | 'childPolicy'
+  'humanSteerMode' | 'agentNoticeDelivery' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'mcp' | 'childPolicy'
 >
 
 export const HARNESS_CAP_KEYS = [
-  'steer', 'steerBoundary', 'steerSettleMs', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
+  'humanSteerMode', 'agentNoticeDelivery', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'botControl', 'autoPermissionMode', 'budgets', 'spendLimits'
 ] as const satisfies ReadonlyArray<keyof HarnessCaps>
 
 /** What a caller picks to run an agent. */
@@ -653,7 +659,16 @@ export interface SignInResponse {
 
 /** Progress and completion of one provider operation (`providers.operation`). */
 export type ProviderOperationEvent = ProviderOperationStarted & (
-  | { phase: 'progress'; message: string; /** 0..1 when known. */ fraction?: number; receivedBytes?: number; totalBytes?: number }
+  | {
+      phase: 'progress'
+      message: string
+      /** 0..1 when known. */
+      fraction?: number
+      receivedBytes?: number
+      totalBytes?: number
+      /** It waits for something (running chats) before changing anything: cancelling it now is safe. */
+      waiting?: true
+    }
   | { phase: 'prompt'; prompt: SignInPrompt }
   | { phase: 'completed'; /** Done, with something the user should know (a sign-in saved while its old one waits). */ warning?: string }
   | { phase: 'failed'; error: HarnessError }

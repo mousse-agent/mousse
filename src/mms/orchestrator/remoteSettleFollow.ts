@@ -1,7 +1,7 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
 import type { QueuedMessage } from '../../shared/types'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { followMessage, type Followed, type WatchTarget } from '../run/settle/follow'
+import { followMessage, queueRunPrefix, type Followed, type WatchTarget } from '../run/settle/follow'
 import type { ThreadWatchRecord, ThreadWatches } from '../run/settle/ThreadWatches'
 import { TERMINAL_RUN_STATUSES, type RunRecord } from '../run/types'
 import type { RemoteTarget, RemoteWaitResult } from './RemoteLaunchedThreads'
@@ -17,7 +17,7 @@ import type { RemoteTarget, RemoteWaitResult } from './RemoteLaunchedThreads'
  *   (a restart resumes from the watch alone). Nothing follows a launched thread nobody asked about.
  * - **Keyed on the message.** When the run it followed ends, the loop reads that computer's runs and queue and resolves
  *   them with the same `followMessage` as on one computer: a run a pause handed on, a queued message a person edited
- *   (its run cancelled, a fresh one `queue:<itemId>` when it drains), a steer handed back to the queue. The message is
+ *   (its run cancelled, a fresh one when it drains), a steer handed back to the queue. The message is
  *   only as visible as those reads: the newest `RUNS_READ` runs and the queue as it is now.
  * - **Never a false end.** A computer that does not answer (offline, Bridge off here, slow) is asked again later, backing
  *   off up to `MAX_RETRY_MS`, until the watch's 24 hours end it. A computer that refuses this device, stops sharing its
@@ -213,6 +213,11 @@ export class RemoteSettleFollower {
             if (watch.needsInput === null) this.decide.needsInput(watchId, { runId: reply.run.runId, hops: await this.hopsOf(reads, target, watch, reply.run.runId, signal) })
           }
           if (awaiting) locate = true
+          // A message sent into a reply that has not read it yet: that reply asks, and the message waits for the answer.
+          else if (reply.run?.status === 'queued' && watch.needsInput === null) {
+            const { followed } = await this.locate(reads, target, watch, signal)
+            if (followed.kind === 'live' && followed.joins) this.decide.needsInput(watchId, { runId: followed.joins, hops: await this.hopsOf(reads, target, watch, followed.joins, signal) })
+          }
           // It waits on a person: asked again a little later, not at once (the wait there answers at once meanwhile).
           await this.pause(this.host.needsInputRecheckMs ?? DEFAULT_NEEDS_INPUT_RECHECK_MS, signal)
           continue
@@ -250,26 +255,33 @@ export class RemoteSettleFollower {
     const read = (method: string, params: Record<string, unknown>): Promise<unknown> => reads.readThread(target, method, params, 'following the thread for a settle notice', signal)
     const listed = await read('runs.list', { limit: RUNS_READ })
     const runs = (isRecord(listed) && Array.isArray(listed.runs) ? listed.runs : []).filter(isRecord) as unknown as RunRecord[]
-    if (watch.runId && !runs.some((run) => run.runId === watch.runId)) {
+    /** Run `runId`, read on its own when it is not among the newest. */
+    const include = async (runId: string | null | undefined): Promise<RunRecord | undefined> => {
+      const known = runs.find((run) => run.runId === runId)
+      if (known || !runId) return known
       try {
-        const got = await read('runs.get', { runId: watch.runId })
+        const got = await read('runs.get', { runId })
         if (isRecord(got) && isRecord(got.run)) runs.push(got.run as unknown as RunRecord)
       } catch (error) {
         if (codeOf(error) !== 'run_not_found') throw error
       }
+      return runs.find((run) => run.runId === runId)
     }
+    // The reply a message joined can be older than the newest runs: each message that joins it is a run of its own.
+    await include((await include(watch.runId))?.outcome?.joinedRunId)
     const queue = await read('queue.list', {})
     const items = (isRecord(queue) && Array.isArray(queue.items) ? queue.items : []).filter(isRecord) as unknown as QueuedMessage[]
     const byId = (runId: string): RunRecord | undefined => runs.find((run) => run.runId === runId)
     const snapshot: WatchTarget = {
       getRun: (runId) => byId(runId) ?? null,
       continuationOf: (_threadId, runId) => runs.find((run) => run.outcome?.continuationOf === runId),
-      queueRun: (_threadId, itemId) => runs.filter((run) => run.clientRequestId === `queue:${itemId}`).sort((a, b) => b.ordinal - a.ordinal)[0],
+      queueRun: (_threadId, itemId) => runs.filter((run) => run.clientRequestId?.startsWith(queueRunPrefix(itemId))).sort((a, b) => b.ordinal - a.ordinal)[0],
       queueItemForRun: (_threadId, runId) => items.find((item) => item.runId === runId && item.state !== 'claimed')?.id,
       queueItem: (_threadId, itemId) => items.find((item) => item.id === itemId),
       activeRun: () => runs.find((run) => run.status === 'starting' || run.status === 'running' || run.status === 'finalizing') ?? null
     }
     const queueItemId = watch.queueItemId ?? (watch.runId ? snapshot.queueItemForRun(watch.targetThreadId, watch.runId) ?? null : null)
+    if (queueItemId) await include(snapshot.queueRun(watch.targetThreadId, queueItemId)?.outcome?.joinedRunId)
     return { followed: followMessage(snapshot, watch.targetThreadId, watch.runId, queueItemId), queueItemId, runs }
   }
 

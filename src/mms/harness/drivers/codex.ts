@@ -36,6 +36,7 @@ export const CODEX_CAPS: HarnessCaps = Object.freeze({
   contextUsage: 'reported',
   // Codex asks Mousse before each tool under the approval policy Mousse sets.
   toolControl: 'approval_only',
+  botControl: 'approvals',
   autoPermissionMode: false,
   budgets: 'unsupported',
   spendLimits: 'unsupported'
@@ -184,6 +185,11 @@ function readAuth(service: CodexProviderService, status: Awaited<ReturnType<Code
  */
 async function readUsage(service: CodexProviderService, signal: AbortSignal, proxyKeys?: UsageProxyKeys): Promise<RuntimeUsage> {
   if (service.customRoute()) return routeUsage(service.agreedRoute()?.baseUrl, proxyKeys, signal)
+  if (!service.account()?.email) await service.status().catch(() => undefined)
+  const account = service.account()
+  const signedInAs = account?.email
+    ? { email: account.email, ...(account.workspaceId ? { organization: account.workspaceId } : {}) }
+    : undefined
   const limits = await service.rateLimits(signal)
   const windows = limits.live ? usageWindows(limits.snapshot) : reportedUsageWindows(limits.snapshot, Date.now())
   if (!windows.length) return { status: 'unavailable', windows: [], message: 'Codex reported no usage limits for this plan.' }
@@ -192,7 +198,8 @@ async function readUsage(service: CodexProviderService, signal: AbortSignal, pro
     windows,
     ...(snapshotPlan(limits.snapshot) ? { plan: snapshotPlan(limits.snapshot) } : {}),
     ...(snapshotResets(limits.snapshot) ? { resets: snapshotResets(limits.snapshot) } : {}),
-    ...(limits.live ? {} : { message: "Codex couldn't be reached.", readAt: new Date(limits.at).toISOString() })
+    ...(signedInAs ? { signedInAs } : {}),
+    ...(limits.live ? {} : { message: "Codex couldn't be reached.", staleReason: 'read_failed' as const, readAt: new Date(limits.at).toISOString() })
   }
 }
 
@@ -397,10 +404,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // The user's own Codex (the built-in entry), an added entry's service, and a managed entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [codexProviderDir(profileHome), stateDir, managedCodexDir(stateDir)].map((base) => threadWorkspaceFolder(base, threadId)),
     caps: () => CODEX_CAPS,
-    // Every entry holds a bot to its grant through Codex's approvals: its turn runs in Codex's asking
-    // mode, and each approval is answered by the bot's authority (`vendors/codex/botApprovals.ts`).
-    botAuthority: () => true,
-    botApprovals: () => true,
     // Its sandbox holds a bot's commands as the owner set it (`codexBotSandbox`): probed through the entry's own Codex
     // and environment, as its runtime would start it now.
     botSandbox: (_config, _env, instanceId) => codexBotSandboxSupport({ platform, program: instanceId ? adapters.get(instanceId)?.botSandboxProgram() : undefined }),
@@ -436,7 +439,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'imageModels' | 'generateImage' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -457,6 +460,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       // Codex compacts with no focus of its own.
       compactConversation: (request) => service.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.signal),
       oneShotTransport: (spec) => service.oneShotTransport(spec),
+      imageModels: () => service.imageModels(),
+      generateImage: (spec, signal) => service.generateImage(spec, signal),
       // Codex's app-server stays open between turns and holds codex.exe; an update needs it closed.
       releaseExecutable: () => service.stopAll('Codex is being updated.'),
       // No new app-server while the update replaces codex.exe: it would hold the files again.

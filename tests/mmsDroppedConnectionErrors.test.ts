@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { guiPlatformRequestError, guiSendFailureAnswer } from '../src/main/mms/requestErrors'
-import { LocalMmsClient } from '../src/mms/protocol/client'
+import { HELLO_TIMEOUT_CODE, LocalMmsClient } from '../src/mms/protocol/client'
 import { envelopeFrames } from '../src/mms/protocol/envelopeChunks'
 import { FrameDecoder, encodeFrame } from '../src/mms/protocol/framing'
 import { MMS_PROTOCOL_CHUNK_BYTES, MMS_PROTOCOL_CHUNK_CAPABILITY, MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
@@ -103,14 +103,14 @@ describe('a request in flight when the connection to the service drops', () => {
 
 describe('a window request this app refused while its connection to the service was down or being opened again', () => {
   // `GuiMmsController`'s own refusals: nothing was written, so a bot chat send tries again with the same request id.
-  it.each(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exiting', 'service_exited', 'service_unresponsive'])('%s: is a lost connection the window may retry, with no reference', (code) => {
+  it.each(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exited', 'service_unresponsive', HELLO_TIMEOUT_CODE])('%s: never left, so the window may retry it, with no reference', (code) => {
     const platform = guiPlatformRequestError(Object.assign(new Error('MMS client not connected'), { code }), 'bots.chat.send')
-    expect(platform.code).toBe('service_connection_lost')
+    expect(platform.code).toBe('service_reconnecting')
     expect(platform.message).not.toContain('Reference:')
     expect(platform.errorInfo).toMatchObject({ retryable: true })
   })
 
   it('an update being installed, or this app stopping, is not', () => {
-    for (const code of ['installing', 'stopped']) expect(guiPlatformRequestError(Object.assign(new Error('held'), { code }), 'bots.chat.send').code).not.toBe('service_connection_lost')
+    for (const code of ['installing', 'stopped']) expect(guiPlatformRequestError(Object.assign(new Error('held'), { code }), 'bots.chat.send').code).not.toMatch(/^service_(connection_lost|reconnecting)$/)
   })
 })

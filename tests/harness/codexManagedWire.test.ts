@@ -33,6 +33,7 @@ import { signIn } from './chatgpt/signInFlow'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const root = resolve(__dirname, '..', '..')
 const pinHome = join(root, '.cache', 'codex-pin')
@@ -639,8 +640,8 @@ assistant: ${text}`),
       }
     }
     const kept: boolean[] = []
-    const sink = { text() {}, thinking() {}, tool() {}, nativeMessages() {}, compaction() {}, retry() {}, progress() {}, usage() {}, providerRef() {}, steerAccepted() {}, providerMetrics() {}, lineEdits() {}, sessionKept: () => void kept.push(true) } satisfies TurnSink
-    const control = { drainSteer: () => undefined, heartbeat: () => {} }
+    const sink = { text() {}, thinking() {}, tool() {}, nativeMessages() {}, compaction() {}, retry() {}, progress() {}, usage() {}, providerRef() {}, providerMetrics() {}, lineEdits() {}, sessionKept: () => void kept.push(true) } satisfies TurnSink
+    const control = { delivery: noDelivery(), heartbeat: () => {} }
     const input = (over: Partial<TurnInput>): TurnInput => ({
       runId: 'run-1', attemptId: 'attempt-1', threadId: 'wire-continue', cwd: workspace, instanceId: run.instanceId, model: 'gpt-wire',
       llmProvider: 'codex', modelPinned: true, mode: 'agent', permissionMode: 'full', prompt: 'Run the command.', messages: [],

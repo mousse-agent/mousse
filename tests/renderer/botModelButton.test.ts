@@ -18,10 +18,6 @@ import { useComputersStore } from '../../src/renderer/lib/computers'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -40,7 +36,7 @@ const botsInitial = useBotsStore.getInitialState()
 
 const SONNET = 'claude-sonnet-5-5'
 const providers = [{ id: 'claude', instanceId: 'claude', label: 'Claude', models: [{ id: SONNET, label: 'Sonnet 5.5' }, { id: 'claude-opus-5-5', label: 'Opus 5.5' }] }]
-const rows = { talk: { instanceId: 'claude', model: SONNET }, light: null, medium: { instanceId: 'claude', model: SONNET }, hard: { instanceId: 'claude', model: 'claude-opus-5-5' } }
+const rows = { talk: { instanceId: 'claude', model: SONNET }, work: { instanceId: 'claude', model: 'claude-opus-5-5' } }
 /** What the bot's computer offers (`bots.model.get`); a test changes it as that computer's models change. */
 /** The bot's rows as that computer answers them. */
 let shownRows: typeof rows | (Omit<typeof rows, 'talk'> & { talk: { instanceId: string; model: string; effort?: string } }) = rows
@@ -110,16 +106,38 @@ it('with Use bot access there, its button rings what its computer tells and says
   await open(pooled(72), remotePip('use'))
   expect(button()?.getAttribute('aria-disabled')).toBe('true')
   // Until its computer tells anything, the greyed button alone.
-  expect(button()?.title).toBe('Needs Full bot access on Laptop')
+  expect(button()?.title).toBe('Needs Full control on Laptop')
   expect(ring()).toBeNull()
   await act(async () => fake.emit.usage(told(44)))
-  expect(button()?.title).toBe('5-hour: 44% left\nNeeds Full bot access on Laptop')
+  expect(button()?.title).toBe('5-hour: 44% left\nNeeds Full control on Laptop')
   expect(ring()?.getAttribute('data-usage-level')).toBe('getting-low')
   await act(async () => button()!.click())
   expect(host.querySelector('[role="dialog"][aria-label="Pip\'s models"]')).toBeNull()
   expect(fake.client.model).not.toHaveBeenCalled()
   expect(watchUsage).not.toHaveBeenCalled()
   expect(fake.calls.some(([name]) => name === 'setSlots')).toBe(false)
+})
+
+it('drops an expired remote usage window instead of showing its stale pre-reset percentage', async () => {
+  await open(pooled(72), remotePip('use'))
+  const past = new Date(Date.now() - 60_000).toISOString()
+  const future = new Date(Date.now() + 3_600_000).toISOString()
+  await act(async () => fake.emit.usage(told(12, {
+    limits: [
+      { label: '5-hour', left: 12, resetsAt: past },
+      { label: 'Weekly', left: 68, resetsAt: future }
+    ]
+  })))
+  expect(button()?.title).not.toContain('5-hour: 12%')
+  expect(button()?.title).toContain('Weekly: 68% left')
+  expect(ring()?.getAttribute('data-usage-level')).toBe('plenty')
+  // When every window has expired, no ring or stale percent is shown.
+  await act(async () => fake.emit.usage(told(12, {
+    limits: [{ label: '5-hour', left: 12, resetsAt: past }]
+  })))
+  expect(ring()).toBeNull()
+  expect(button()?.title).not.toContain('12%')
+  expect(button()?.title).toContain('No usage info')
 })
 
 it('keeps the rows of the newest read of a bot\'s models when an older one answers after it', async () => {

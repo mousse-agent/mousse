@@ -11,6 +11,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
 import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from '../fixtures/agyVerification'
+import { fakeDelivery } from '../support/deliveryControl'
 
 /** A fake agent process over NDJSON stdio, as `connectAcpProcess` reads a real one: messages go out in the order sent. */
 function stdioAgent() {
@@ -127,13 +128,15 @@ describe('a reply streamed through the ACP sessions', () => {
   })
 
   /**
-   * agy 1.5 over its stdio, with a native steer: the first prompt writes `first`, then answers once the steer's prompt
-   * arrives; the steer's prompt writes `second` (when given) at `when` after that answer, and answers. The order on the
-   * wire is exact, as Mousse reads it from a real agy.
+   * agy 1.5 over its stdio, with a steer once the first prompt wrote `first`. With no call running, an agent's note goes
+   * in as a second prompt, and the first answers once it arrives; a person's message cancels the first prompt, which
+   * answers the cancel, and goes in as the next. The steer's prompt writes `second` (when given) at `when` after that
+   * answer, and answers. The order on the wire is exact, as Mousse reads it from a real agy.
    */
-  async function steered(first: string, second: string | undefined, when: 'with the answer' | 'next tick' | 'later') {
+  async function steered(first: string, second: string | undefined, when: 'with the answer' | 'next tick' | 'later', from: 'agent' | 'person' = 'agent') {
     const fake = stdioAgent()
     let prompts = 0
+    let cancels = 0
     let wrote = false
     let firstPromptId: unknown
     const chunk = (text: string) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
@@ -144,10 +147,14 @@ describe('a reply streamed through the ACP sessions', () => {
         firstPromptId = message.id
         fake.send(chunk(first))
         wrote = true
+      } else if (message.method === 'session/cancel') {
+        cancels += 1
+        fake.send({ jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'cancelled' } })
       } else if (message.method === 'session/prompt') {
         const answerFirst = { jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'end_turn' } }
         const reply = [...(second === undefined ? [] : [chunk(second)]), { jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } }]
-        if (when === 'with the answer') fake.send(answerFirst, ...reply)
+        if (cancels) fake.send(...reply)
+        else if (when === 'with the answer') fake.send(answerFirst, ...reply)
         else {
           fake.send(answerFirst)
           if (when === 'next tick') setImmediate(() => fake.send(...reply))
@@ -163,14 +170,20 @@ describe('a reply streamed through the ACP sessions', () => {
       launchGeneration: () => 0, signInGeneration: () => 0, markSignedOut: () => {}, signInRequiredMessage: 'Sign in'
     })
     opened.push(sessions)
-    let steered = false
     const shown: string[] = []
-    const outcome = await sessions.chat({
+    const delivery = fakeDelivery()
+    const chatting = sessions.chat({
       threadId: 't', instanceId: 'acp:fake', cwd: process.cwd(), model: 'default', prompt: 'hello', onText: (value) => shown.push(value),
-      drainSteer: () => (wrote && !steered ? (steered = true, 'and the tests?') : undefined)
-    }).then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
+      delivery: delivery.port
+    })
+    // A steer offered once the first prompt wrote.
+    void (async () => {
+      while (!wrote || !delivery.registered()) await new Promise((resolve) => setTimeout(resolve, 5))
+      delivery.offer('and the tests?', 'mid_turn', { person: from === 'person' })
+    })()
+    const outcome = await chatting.then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
     fake.close()
-    expect(prompts).toBe(2)
+    expect({ prompts, cancels }).toEqual({ prompts: 2, cancels: from === 'person' ? 1 : 0 })
     return { outcome, shown }
   }
 
@@ -182,6 +195,13 @@ describe('a reply streamed through the ACP sessions', () => {
       expect(shown.some((text) => text.includes('Verification Required'))).toBe(false)
       expect(shown.at(-1)?.trimEnd()).toBe('Answer one.')
     })
+
+  it("fails when the prompt of a person's message, which cancelled the first one, answers with the notice alone", async () => {
+    const { outcome, shown } = await steered('Answer one.', AGY_VERIFICATION_REPLY, 'with the answer', 'person')
+    expect(outcome).toMatchObject({ error: { code: VERIFICATION_REQUIRED_CODE } })
+    expect(shown.some((text) => text.includes('Verification Required'))).toBe(false)
+    expect(shown.at(-1)?.trimEnd()).toBe('Answer one.')
+  })
 
   it.each(['with the answer', 'later'] as const)(
     "keeps the first prompt's own held line with it, written before its answer, when the steer's prompt writes nothing (%s)",

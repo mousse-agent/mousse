@@ -24,7 +24,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import type { LlmModelOption } from '../../src/shared/settings'
-import { holdControl } from '../support/steerHoldControl'
+import { deliveryControl } from '../support/deliveryControl'
 
 /** Recorded from `agy` 1.5.14 (`Antigravity ACP Server`) for a 2-question `ask_question` call. */
 const AGY_TWO_QUESTIONS = {
@@ -445,16 +445,18 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     })
     cleanups.push(() => sessions.stop())
 
-    const hold = holdControl(ANTIGRAVITY_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0 } })
-    const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, steerAccepted: () => {} } as unknown as TurnSink)
+    const hold = deliveryControl(ANTIGRAVITY_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0, on: (event, listener) => questions.on(event, listener), off: (event, listener) => questions.off(event, listener) } })
+    cleanups.push(() => hold.close())
+    const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
     const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
     const input = { threadId: 't', instanceId: 'antigravity', llmProvider: '', model: 'fast', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
     const result = adapter.startTurn(input, sink, hold.ctl, { context: { headEntryIdAfterTurn: (v: string) => v } } as unknown as AdapterHost)
 
     await vi.waitFor(() => expect(questions.listPendingForThread('t')).toHaveLength(1))
     hold.steer(STEER)
-    await vi.waitFor(() => expect(hold.held()).toBe(true))
+    await vi.waitFor(() => expect(hold.wait()?.reason).toEqual({ kind: 'approval', interruptible: false }))
     await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(hold.log).toEqual([])
     expect(cancels).toEqual([])
     expect(asked).toBeUndefined()
     // The person picks Blue on the card: that is the answer, and the steer goes in after the call.
@@ -464,9 +466,10 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     expect(questions.settle(pending!.requestId, { [question.id]: blue.id }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
     expect((await result).text).toBe(`then ${STEER}`)
 
-    const events = hold.log.map(([event, detail]) => `${event}:${detail}`)
-    expect(events.indexOf('awaiting:call_9880650333549724779:false')).toBeLessThan(events.indexOf(`drain:${STEER}`))
+    // Offered only after the answer, and read once. This agent (1.4) takes nothing into a running prompt, so once the
+    // call ends the steer goes in by Send now's path: one cancel, after the answer, never before.
+    expect(hold.read).toEqual([STEER])
     expect(asked).toMatchObject({ action: 'accept' })
-    expect(cancels).toEqual([])
+    expect(cancels).toEqual(['cancel'])
   })
 })

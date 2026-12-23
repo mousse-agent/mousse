@@ -28,7 +28,7 @@ const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
 
 let root: Root
 let host: HTMLElement
-let writeFile: ReturnType<typeof vi.fn>
+let saveFile: ReturnType<typeof vi.fn>
 const initialApp = useAppStore.getState()
 const initialFiles = useFileWorkspaceStore.getState()
 
@@ -38,12 +38,10 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  writeFile = vi.fn(async () => undefined)
+  saveFile = vi.fn(async () => ({ revision: '2' }))
   ;(window as unknown as { mousse: unknown }).mousse = {
     app: { getFilesRoot: async () => '/repo' },
-    fs: { readFile: async () => 'hello', readFileInWorkspace: async () => ({
-      content: await window.mousse.fs.readFile('note.txt'), workspaceRoot: '/repo'
-    }), writeFile, readAsset: async () => null },
+    fs: { readFile: async () => ({ content: 'hello', folder: '/repo', revision: '1' }), saveFile, readAsset: async () => null },
     threads: { select: async () => undefined }
   }
   window.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList
@@ -68,7 +66,7 @@ async function openNotes() {
 
 describe('closing the last open file', () => {
   it('keeps the tab, and focus on it, when unsaved edits cannot be saved', async () => {
-    writeFile.mockRejectedValue(new Error('disk full'))
+    saveFile.mockRejectedValue(new Error('disk full'))
     await openNotes()
     const editor = host.querySelector<HTMLTextAreaElement>('.editor-stub')!
     await act(async () => {
@@ -79,7 +77,7 @@ describe('closing the last open file', () => {
     await act(async () => { tab()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })) })
     await flush()
     await flush()
-    expect(writeFile).toHaveBeenCalled()
+    expect(saveFile).toHaveBeenCalled()
     expect(tab()?.textContent).toBe('notes.txt •')
     expect(document.activeElement).toBe(tab())
   })
@@ -87,11 +85,11 @@ describe('closing the last open file', () => {
 
 describe('an open file', () => {
   it('that was open before a restart loads, even through the development double mount', async () => {
-    let finishRead!: (text: string) => void
-    ;(window as unknown as { mousse: { fs: { readFile: () => Promise<string> } } }).mousse.fs.readFile = () => new Promise((resolve) => { finishRead = resolve })
+    let finishRead!: (file: object) => void
+    ;(window as unknown as { mousse: { fs: { readFile: () => Promise<object> } } }).mousse.fs.readFile = () => new Promise((resolve) => { finishRead = resolve })
     useFileWorkspaceStore.getState().openFile(fileWorkspaceScope(useAppStore.getState().profileId, useAppStore.getState().activeThreadId, null), 'notes.txt')
     await act(async () => root.render(createElement(StrictMode, null, createElement(FilesPanel))))
-    await act(async () => finishRead('restored text'))
+    await act(async () => finishRead({ content: 'restored text', folder: '/repo', revision: '1' }))
     await flush()
     expect(host.querySelector('.panel-error')).toBeNull()
     expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')?.value).toBe('restored text')

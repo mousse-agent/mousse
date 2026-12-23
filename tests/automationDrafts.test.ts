@@ -48,7 +48,7 @@ function setup(options: { ceiling?: PermissionMode } = {}) {
     remove: (id) => service.deleteJob(id),
     pause: (id, reason, until) => service.pauseJob(id, reason, until),
     resume: (id) => service.resumeJob(id),
-    updateBotSchedule: (job, patch, device) => book.update(job, patch, { device }),
+    updateBotSchedule: (job, patch, editor) => book.update(job, patch, editor),
     projects: () => [{ id: 'p1', name: 'mousse' }],
     thread: (id) => threads.get(id),
     botExists: (id) => id === 'bot_1',
@@ -83,7 +83,9 @@ describe('automation drafts', () => {
     expect(stored.permissionMode).toBe('accept_edits')
     expect(() => drafts.turnOn(saved.draftId)).toThrow('Which project should it run in?')
 
-    drafts.ask({ draftId: saved.draftId, question: 'Which project?', options: ['mousse', 'other', '', 'x', 'y'] }, { managerThreadId: 'manager' })
+    expect(drafts.ask({ draftId: saved.draftId, question: 'How often?' }, { managerThreadId: 'manager' })).toEqual({ draftId: saved.draftId })
+    // The card shows one question, so the asker is told which open one this took the place of.
+    expect(drafts.ask({ draftId: saved.draftId, question: 'Which project?', options: ['mousse', 'other', '', 'x', 'y'] }, { managerThreadId: 'manager' })).toEqual({ draftId: saved.draftId, replaced: 'How often?' })
     expect(service.getJob(saved.draftId)!.draft!.ask).toMatchObject({ question: 'Which project?', options: ['mousse', 'other', 'x', 'y'] })
     drafts.answered(saved.draftId)
     expect(service.getJob(saved.draftId)!.draft!.ask).toBeUndefined()
@@ -176,8 +178,8 @@ describe('automation drafts', () => {
     drafts.nextWho({}, { kind: 'bot', botId: 'bot_1' })
     const { draftId } = drafts.save(PR_CHECK, {})
     const job = drafts.turnOn(draftId)
-    const editor = { botId: 'bot_1', device: { limit: 'ask' as const, node: 'phone' } }
-    const other = { botId: 'bot_2' }
+    const editor = { botId: 'bot_1', device: { limit: 'ask' as const, node: 'phone' }, ownerBegan: true }
+    const other = { botId: 'bot_2', ownerBegan: true }
     const id = job.id
     expect(drafts.list(editor.botId)).toContainEqual(expect.objectContaining({ id }))
     expect(() => drafts.update({ id, prompt: 'Other work' }, other)).toThrow(/own/)
@@ -188,6 +190,19 @@ describe('automation drafts', () => {
     expect(() => drafts.update({ id, enabled: true }, other)).toThrow(/own/)
     expect(drafts.update({ id, enabled: true }, editor)).toMatchObject({ enabled: true, paused: false })
     expect(service.getJob(id)).toMatchObject({ resumeAt: undefined, bot: { device: editor.device } })
+  })
+
+  it('a bot\'s schedule keeps whether the owner is behind who turned it on and who last worded it', () => {
+    const { drafts, service, botSchedules } = setup()
+    for (const ownerBegan of [true, false]) {
+      drafts.nextWho({}, { kind: 'bot', botId: 'bot_1' })
+      const { draftId } = drafts.save(PR_CHECK, {})
+      const { id } = drafts.turnOn(draftId, undefined, ownerBegan)
+      expect(botSchedules.at(-1)).toMatchObject({ ownerBegan })
+      drafts.update({ id, prompt: `Review draft PRs (${ownerBegan}).` }, { botId: 'bot_1', ownerBegan })
+      expect(service.getJob(id)!.bot!.ownerBegan === true).toBe(ownerBegan)
+      service.deleteJob(id)
+    }
   })
 
   it('never leaves both the draft and the bot\'s schedule when Turn on cannot remove the draft', () => {

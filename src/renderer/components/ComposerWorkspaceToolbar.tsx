@@ -1,18 +1,20 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ExpiryIcon, ExpiryMenu } from './ExpiryMenu'
 import { expiryDurationLabel, expiryShortLabel } from '../../shared/threadExpiry'
-import { Check, ChevronDown, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, RefreshCw, Search, Server } from '../lib/icons'
+import { Check, ChevronDown, ChevronRight, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, RefreshCw, Search, Server } from '../lib/icons'
 import type { NodeId } from '../../shared/net'
 import type { GitScope, Project } from '../../shared/types'
-import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
+import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import type { Device } from '../lib/netDevices'
-import { workspaceWithProject, type ComposerWorkspace } from '../lib/newThread'
+import type { ComposerWorkspace } from '../lib/newThread'
 import { terminalLocations } from '../lib/folderLabel'
-import { groupProjects } from '../lib/projectGroups'
+import { groupProjects, type ProjectGroup } from '../lib/projectGroups'
+import { groupUnavailable, newThreadPlace, placeWithoutProject } from '../lib/projectPlace'
+import { localProjectsOf } from '../hooks/useLocalProjects'
 import { folderKey } from '../lib/activeProject'
 import { useGitStatus, type GitStatusView } from '../stores/gitStatusStore'
-import { LOCAL_RUN_ON_ID, canPickComputer, menuRowLabel, runOnLabel, runOnRows } from './sideCard/deviceMenu'
+import { LOCAL_RUN_ON_ID, canMoveTo, canPickComputer, menuRowLabel, runOnLabel, runOnRows, type UnreadComputer } from './sideCard/deviceMenu'
 import type { DraftProjectPlaces } from '../lib/addToMachine'
 import { Spinner } from './ui/Spinner'
 import { RemoteProjectDialog } from './RemoteProjectDialog'
@@ -21,6 +23,7 @@ import { remoteReason } from '../lib/remoteComputers'
 import { ProjectIcon } from './ProjectIcon'
 import { shortPath } from './newThreadPickerLogic'
 import { shortenPathMiddle } from '../lib/projectTooltip'
+import { openDevice } from '../lib/settingsNavigation'
 import { branchSearchAria, localBranchNames } from './sideCard/gitSectionLogic'
 import '../styles/composer-workspace.css'
 import { errorText } from '../lib/errorText'
@@ -29,7 +32,7 @@ import { errorText } from '../lib/errorText'
 export interface ComposerDeviceProps {
   /** This computer's name. */
   localName: string
-  /** The user's devices; phones and disconnected ones are left out of the menu. */
+  /** The user's devices; phones are left out of the menu. */
   devices: readonly Device[]
   /** Computers that stopped sharing their threads with this one: named in the menu, not offered. */
   notSharing?: ReadonlySet<string>
@@ -47,6 +50,10 @@ export interface ComposerDeviceProps {
   /** Reads a computer's project list again (a failed row picked). */
   onRetryProjects?: (node: string) => void
   onAddToMachine?: () => void
+  /** The computer the chat left for one that has its project (`ComposerWorkspace.wantedNode`): one click adds it there. */
+  addToWanted?: { name: string; project: string; onAdd: () => void }
+  /** The computers whose projects the project menu cannot list now. */
+  unread?: readonly UnreadComputer[]
 }
 
 /** A trigger and its floating menu: focus moves into the menu on open and back on close; a click outside closes it. */
@@ -56,6 +63,7 @@ function useAnchoredMenu(disabled: boolean, itemCount: number, onOpen?: () => vo
   const menuRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
   const initialFocusRef = useRef(0)
+  const focusedRowRef = useRef<Element | null>(null)
   const menuId = useId()
   const open = menuOpen && !disabled
   const menuStyle = useFloatingPosition({ open, anchorRef: triggerRef, contentRef: menuRef, placement: 'below-start', deps: [itemCount] })
@@ -72,14 +80,25 @@ function useAnchoredMenu(disabled: boolean, itemCount: number, onOpen?: () => vo
 
   useEffect(() => {
     if (!open) return
+    const focused = (event: FocusEvent) => { focusedRowRef.current = event.target as Element }
+    document.addEventListener('focusin', focused)
     if (menuStyle.visibility === 'visible') itemRefs.current[initialFocusRef.current]?.focus()
     const outside = (event: PointerEvent) => {
       const target = event.target as Node
       if (!menuRef.current?.contains(target) && !triggerRef.current?.contains(target)) setMenuOpen(false)
     }
     document.addEventListener('pointerdown', outside)
-    return () => document.removeEventListener('pointerdown', outside)
+    return () => {
+      document.removeEventListener('focusin', focused)
+      document.removeEventListener('pointerdown', outside)
+    }
   }, [open, menuStyle.visibility])
+
+  // The focused row can go while the menu is open (a computer's list was read): the keyboard stays in the menu.
+  // Focus that left a row still listed is left alone.
+  useEffect(() => {
+    if (open && menuStyle.visibility === 'visible' && document.activeElement === document.body && focusedRowRef.current?.isConnected === false) focusInitialMenuItem(menuRef.current)
+  })
 
   /** Arrow keys on the trigger open the menu on the selected item (Down) or the last one (Up). */
   const triggerKeyDown = (selectedIndex: number) => (event: ReactKeyboardEvent) => {
@@ -114,18 +133,32 @@ export function sameNamePaths(projects: readonly Pick<Project, 'id' | 'name' | '
   return paths
 }
 
-/** Above a new thread's composer: the project it starts in. */
-export function ComposerProjectPicker({ projects, workspace, disabled, device, onChange, onOpenProject, onError }: {
+/** Why each computer that has the project cannot run it: the tooltip of a row that cannot be picked. */
+function unavailableReason(group: ProjectGroup, nameOf: (node: string | undefined) => string): string {
+  const reasons = group.members.map((member) => `${nameOf(member.node)} ${member.offline ? 'is offline' : 'is not sharing its projects with this computer'}`)
+  return [...new Set(reasons)].join('. ')
+}
+
+/**
+ * Above a new thread's composer: the project it starts in. It lists the projects of every computer, whichever one is
+ * picked, a project on several as one row; a row names a computer only when picking it would move the chat there.
+ */
+export function ComposerProjectPicker({ projects: listed, workspace, disabled, device, placeOf = (group) => newThreadPlace(group, [], workspace), onPick, onOpenProject, onError }: {
+  /** The projects of every computer; a private thread is offered this computer's only. */
   projects: Project[]
   workspace: ComposerWorkspace
   disabled: boolean
   device?: ComposerDeviceProps
-  onChange: (workspace: ComposerWorkspace) => void
+  /** The checkout a new thread in the project would run in (`newThreadPlace`). */
+  placeOf?: (group: ProjectGroup) => Project | undefined
+  /** Picks a project; undefined is none. */
+  onPick: (group: ProjectGroup | undefined) => void
   onOpenProject: () => Promise<void>
   onError: (message: string) => void
 }) {
   const [opening, setOpening] = useState(false)
   const [remoteDialog, setRemoteDialog] = useState(false)
+  const projects = useMemo(() => workspace.localOnly ? localProjectsOf(listed) : listed, [listed, workspace.localOnly])
   const project = projects.find((entry) => entry.id === workspace.projectId)
   const { groups, groupOf } = useMemo(() => groupProjects(projects), [projects])
   const selectedGroup = workspace.projectId ? groupOf.get(workspace.projectId) ?? workspace.projectId : ''
@@ -136,7 +169,10 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
   ]
   const projectName = groups.find((group) => group.id === selectedGroup)?.project.name
   const selectedIndex = Math.max(0, choices.findIndex((entry) => entry.id === selectedGroup))
-  const menu = useAnchoredMenu(disabled || opening, choices.length + 1)
+  const unread = (!workspace.localOnly && device?.unread) || []
+  const menu = useAnchoredMenu(disabled || opening, choices.length + unread.length + 1, device?.onRefresh)
+  const nameOf = (node: string | undefined) => device ? runOnLabel(device.localName, device.devices, node as NodeId | undefined) : ''
+  const withoutProject = placeWithoutProject(workspace, (node) => Boolean(device && canMoveTo(device.devices, device.notSharing, node)))
   // Two projects of one name are told apart by their folders.
   const folders = useMemo(() => sameNamePaths(groups.map((group) => group.project)), [groups])
 
@@ -162,37 +198,68 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
           <div
             ref={menu.menuRef}
             id={menu.menuId}
-            className={`composer-workspace-menu scrollbar-ultra-thin${folders.size > 0 ? ' composer-workspace-project-menu-wide' : ''}`}
+            className={`composer-workspace-menu composer-workspace-project-menu scrollbar-ultra-thin${folders.size > 0 ? ' composer-workspace-project-menu-wide' : ''}`}
             role="menu"
             aria-label="Select project"
             style={menu.menuStyle}
             onKeyDown={menu.menuKeyDown}
           >
-            {choices.map((entry, index) => (
+            {choices.map((entry, index) => {
+              const group = groups.find((candidate) => candidate.id === entry.id)
+              const place = group && placeOf(group)
+              const unavailable = group && !place ? groupUnavailable(group) : undefined
+              // Picking it moves the chat to another computer, which the row names.
+              const goesTo = entry.id === '' ? withoutProject : place?.node
+              const moves = Boolean(device && (place || entry.id === '') && goesTo !== workspace.node)
+              return (
+                <button
+                  key={entry.id}
+                  ref={(element) => { menu.itemRefs.current[index] = element }}
+                  type="button"
+                  role="menuitemradio"
+                  tabIndex={-1}
+                  aria-checked={entry.id === selectedGroup}
+                  aria-disabled={unavailable ? true : undefined}
+                  className="composer-workspace-menu-item"
+                  data-project-id={entry.id}
+                  title={unavailable && device ? unavailableReason(group!, nameOf) : place?.path ?? group?.project.path}
+                  onClick={() => {
+                    if (unavailable) return
+                    if (entry.id !== selectedGroup || moves) onPick(group)
+                    menu.close()
+                  }}
+                >
+                  <ProjectIcon project={group?.project} fallback={<Folder size={16} aria-hidden="true" />} />
+                  <span className="composer-workspace-project-name">{entry.name}</span>
+                  {folders.has(entry.id) && <span className="composer-workspace-project-folder">{folders.get(entry.id)}</span>}
+                  {(unavailable || moves) && (
+                    <span className="composer-workspace-menu-note composer-workspace-menu-hint composer-workspace-project-place">{unavailable ?? nameOf(goesTo)}</span>
+                  )}
+                  {entry.id === selectedGroup && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                </button>
+              )
+            })}
+            {unread.map((computer, index) => (
               <button
-                key={entry.id}
-                ref={(element) => { menu.itemRefs.current[index] = element }}
+                key={computer.node}
+                ref={(element) => { menu.itemRefs.current[choices.length + index] = element }}
                 type="button"
-                role="menuitemradio"
+                role="menuitem"
                 tabIndex={-1}
-                aria-checked={entry.id === selectedGroup}
+                aria-disabled={computer.retry ? undefined : true}
                 className="composer-workspace-menu-item"
-                data-project-id={entry.id}
-                title={'path' in entry ? entry.path : undefined}
-                onClick={() => {
-                  if (entry.id !== selectedGroup) onChange(workspaceWithProject(workspace, entry.id || undefined, projects))
-                  menu.close()
-                }}
+                data-unread-node={computer.node}
+                title={computer.retry ? 'Read again' : undefined}
+                onClick={computer.retry ? () => device?.onRetryProjects?.(computer.node) : undefined}
               >
-                <ProjectIcon project={'path' in entry ? entry : undefined} fallback={<Folder size={16} aria-hidden="true" />} />
-                <span className="composer-workspace-project-name">{entry.name}</span>
-                {folders.has(entry.id) && <span className="composer-workspace-project-folder">{folders.get(entry.id)}</span>}
-                {entry.id === selectedGroup && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                {computer.loading ? <Spinner size={14} /> : <Server size={16} aria-hidden="true" />}
+                <span>{computer.text}</span>
+                {computer.retry && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
               </button>
             ))}
             <div className="composer-workspace-menu-separator" role="separator" />
             <button
-              ref={(element) => { menu.itemRefs.current[choices.length] = element }}
+              ref={(element) => { menu.itemRefs.current[choices.length + unread.length] = element }}
               type="button"
               role="menuitem"
               tabIndex={-1}
@@ -226,7 +293,7 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
 export function AddRemoteProjectDialog({ node, device, projects, onClose }: {
   node: NodeId
   device: ComposerDeviceProps
-  /** The projects listed for that computer: their folders are offered as recent. */
+  /** The projects of every computer: the folders of that computer's are offered as recent. */
   projects: readonly Project[]
   onClose: () => void
 }) {
@@ -234,7 +301,7 @@ export function AddRemoteProjectDialog({ node, device, projects, onClose }: {
   return (
     <RemoteProjectDialog
       deviceName={name}
-      recents={projects.map((entry) => entry.path)}
+      recents={projects.filter((entry) => entry.node === node).map((entry) => entry.path)}
       browse={(path) => sourceControlClient.browse(node, path).catch((error: unknown) => {
         // In that computer's own words when it gave a reason (an older Mousse there cannot browse).
         throw new Error(remoteReason(error, name))
@@ -249,7 +316,7 @@ export function AddRemoteProjectDialog({ node, device, projects, onClose }: {
  * Below a new thread's composer: where it runs (computer, then checkout or worktree) on the left;
  * Private and when it archives itself on the right.
  */
-export function ComposerThreadSettings({ workspace, disabled, device, checkouts, onChange, onPrivateChange, onExpiryChange, readsGit = true }: {
+export function ComposerThreadSettings({ workspace, disabled, device, checkouts, onChange, onPrivateChange, privateBlocked, onExpiryChange, readsGit = true }: {
   workspace: ComposerWorkspace
   disabled: boolean
   checkouts?: readonly Project[]
@@ -259,6 +326,8 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
   onChange: (workspace: ComposerWorkspace) => void
   /** Turns Private on or off for the new chat (`Thread.localOnly`). Without it the toggle is not shown. */
   onPrivateChange?: (localOnly: boolean) => void
+  /** Why the chat cannot be made private: its project is not on this computer, the only one a private thread runs on. */
+  privateBlocked?: string
   /** Picks when the new chat archives itself (`ms` after it is created, or null for never). Without it the menu is not shown. */
   onExpiryChange?: (ms: number | null, stopsRun: boolean) => void
 }) {
@@ -281,6 +350,18 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
               <span>This computer</span>
             </div>
           )}
+        {device?.addToWanted && !workspace.localOnly && (
+          <button
+            type="button"
+            className="new-thread-chip new-thread-add-to"
+            title={`${device.addToWanted.project} is not on ${device.addToWanted.name}. Add it to run there.`}
+            disabled={disabled}
+            onClick={device.addToWanted.onAdd}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>Add to {device.addToWanted.name}</span>
+          </button>
+        )}
         {checkouts && checkouts.length > 1 && (
           <ComposerCheckoutPicker checkouts={checkouts} workspace={workspace} disabled={disabled} readsGit={readsGit} onChange={onChange} />
         )}
@@ -292,10 +373,10 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
           <button
             type="button"
             className={`new-thread-chip new-thread-icon new-thread-private${workspace.localOnly ? ' active' : ''}`}
-            title={workspace.localOnly ? 'Private: stays on this computer' : 'Make private: keep this thread on this computer, away from your other devices'}
+            title={workspace.localOnly ? 'Private: stays on this computer' : privateBlocked ?? 'Make private: keep this thread on this computer, away from your other devices'}
             aria-label="Make private"
             aria-pressed={Boolean(workspace.localOnly)}
-            disabled={disabled}
+            disabled={disabled || Boolean(privateBlocked && !workspace.localOnly)}
             onClick={() => onPrivateChange(!workspace.localOnly)}
           >
             <Incognito size={15} aria-hidden="true" />
@@ -628,21 +709,26 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
             <div className="composer-workspace-menu-label" aria-hidden="true">Run on</div>
             {run.map((option, index) => {
               const RowIcon = option.id === LOCAL_RUN_ON_ID ? Laptop : Server
+              const elsewhere = option.fix && !option.active
               return (
                 <button
                   key={option.id}
                   ref={(element) => { menu.itemRefs.current[index] = element }}
                   type="button"
-                  role="menuitemradio"
+                  role={elsewhere ? 'menuitem' : 'menuitemradio'}
                   tabIndex={-1}
-                  aria-checked={option.active}
-                  className="composer-workspace-menu-item"
+                  aria-checked={elsewhere ? undefined : option.active}
+                  className={`composer-workspace-menu-item${option.fix ? ' fix' : ''}`}
                   data-node={option.id === LOCAL_RUN_ON_ID ? '' : option.id}
-                  disabled={option.disabled && !option.offline}
-                  aria-disabled={option.offline}
+                  disabled={option.disabled && !option.note}
+                  aria-disabled={(option.note && !option.fix) ? true : undefined}
                   title={option.reason}
-                  aria-label={option.projects ? menuRowLabel(option.name, option.reason) : undefined}
-                  onClick={option.offline ? undefined : () => {
+                  aria-label={option.projects || option.fix ? menuRowLabel(option.name, option.reason) : undefined}
+                  onClick={option.note && !option.fix ? undefined : () => {
+                    if (option.fix) {
+                      menu.close()
+                      return openDevice(option.id)
+                    }
                     // A computer whose list could not be read: the list is read again, and the menu stays open on it.
                     if (option.projects === 'failed') return device.onRetryProjects?.(option.id)
                     device.onSelect(option.id === LOCAL_RUN_ON_ID ? undefined : option.id as NodeId)
@@ -652,8 +738,9 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   {option.projects === 'loading' ? <Spinner size={14} /> : <RowIcon size={16} aria-hidden="true" />}
                   <span>{option.name}</span>
                   {option.projects === 'failed' && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
-                  {option.offline && <span className="composer-workspace-menu-note composer-workspace-menu-hint">Offline</span>}
-                  {option.active && !option.offline && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                  {option.note && <span className="composer-workspace-menu-note composer-workspace-menu-hint">{option.note}</span>}
+                  {elsewhere && <ChevronRight size={14} aria-hidden="true" />}
+                  {option.active && (!option.note || option.fix) && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )
             })}

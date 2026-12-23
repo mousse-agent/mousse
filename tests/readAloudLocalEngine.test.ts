@@ -289,3 +289,58 @@ describe('local synthesis for a phone', () => {
     expect(FakeAudioContext.sources).toHaveLength(0)
   })
 })
+
+describe('warming a model before voice mode reads', () => {
+  it('loads the model once, and the read that follows uses it', async () => {
+    engine.warmLocalEngine('kokoro-82m', 'bm_george')
+    engine.warmLocalEngine('kokoro-82m', 'bm_george')
+    await answerAll()
+    expect(engines).toHaveLength(1)
+    expect(engines[0].speakRequests().map((request) => [request.text, request.voice])).toEqual([['Hi.', 'bm_george']])
+
+    const read = startRead(SHORT)
+    await answerAll()
+    for (const source of FakeAudioContext.sources) source.onended?.()
+    await read.done
+    expect(engines).toHaveLength(1)
+    expect(engines[0].terminated).toBe(0)
+  })
+
+  it('never replaces the model a read is using', async () => {
+    const read = startRead(SHORT)
+    await flush()
+    engine.warmLocalEngine('supertonic-3')
+    await answerAll()
+    for (const source of FakeAudioContext.sources) source.onended?.()
+    await read.done
+    expect(engines).toHaveLength(1)
+    expect(engines[0].terminated).toBe(0)
+    expect(FakeAudioContext.sources).toHaveLength(1)
+  })
+})
+
+describe('playback speed and pause scaling', () => {
+  it('scales inter-chunk pauses down when speaking above 1x', async () => {
+    const runAt = async (speed: number): Promise<number> => {
+      FakeAudioContext.sources = []
+      const controller = new AbortController()
+      const done = engine.speakWithLocalModel('kokoro-82m', LONG, {
+        signal: controller.signal,
+        onPlaying: vi.fn(),
+        voice: undefined,
+        speed: () => speed,
+        pause: new PauseGate(),
+        onLevels: () => undefined
+      })
+      await answerAll()
+      const [first, second] = FakeAudioContext.sources
+      const gap = second!.startedAt! - first!.startedAt!
+      for (const source of FakeAudioContext.sources) source.onended?.()
+      await done
+      return gap
+    }
+    const normalGap = await runAt(1)
+    const fastGap = await runAt(3)
+    expect(fastGap).toBeLessThan(normalGap)
+  })
+})

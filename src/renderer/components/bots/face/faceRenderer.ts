@@ -1419,20 +1419,3 @@ function shrinkIdleRenderer(): void {
   if (sharedListeners.size > 0 || !shared) return
   shared.shrink()
 }
-
-export function faceRendererStats(): FaceRendererStats | null {
-  return shared ? shared.stats() : null
-}
-
-/** Drops the shared renderer; the next use makes a new one from `env` (the browser by default). */
-export function resetSharedFaceRenderer(env?: () => FaceRendererEnv | null): void {
-  cancelIdleShrink?.()
-  cancelIdleShrink = null
-  unsubscribeShared?.()
-  unsubscribeShared = null
-  shared?.dispose()
-  shared = undefined
-  sharedTimerEnv = null
-  sharedEnv = env ?? browserEnv
-  notifyShared()
-}

@@ -2,7 +2,7 @@ import { Menu, type BrowserWindow, type WebContents } from 'electron'
 import { systemClipboard } from './clipboard/systemClipboard'
 
 /** A menu click's copy: a failure is logged, never left as an unhandled rejection. */
-function copyText(text: string): void {
+export function copyText(text: string): void {
   systemClipboard().writeText(text).catch((error: unknown) => console.warn('[contextMenu] copy failed', error))
 }
 

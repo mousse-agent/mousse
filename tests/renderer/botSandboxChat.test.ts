@@ -12,27 +12,13 @@ import { botSandboxCard, type BotSandboxView } from '../../src/shared/bots/perso
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-// xterm draws on a canvas jsdom lacks: a bot's terminal here keeps what it was given to show.
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    rows = 24
-    options = {}
-    loadAddon(addon: { activate?: (terminal: unknown) => void }) { addon.activate?.(this) }
-    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
-    onData() { return { dispose() {} } }
-    focus() {}
-    refresh() {}
-    reset() {}
-    write() {}
-    dispose() {}
-  }
-}))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+// xterm draws on a canvas jsdom lacks.
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
+vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
+vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -56,7 +42,7 @@ let host: HTMLElement
 let fake: FakeBots
 let created: Ref[]
 let written: Array<{ ref: Ref; ptyId: string; text: string }>
-let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+let output: ((payload: { ptyId: string; data: string; sequence: number }) => void) | undefined
 let exited: ((payload: { ptyId: string }) => void) | undefined
 const chatsInitial = useChatsStore.getInitialState()
 const botsInitial = useBotsStore.getInitialState()
@@ -96,8 +82,10 @@ beforeEach(() => {
     pty: {
       onData: (cb: typeof output) => { output = cb; return () => { output = undefined } },
       onExit: (cb: typeof exited) => { exited = cb; return () => { exited = undefined } },
+      onUsed: () => () => {},
       bot: {
         create: vi.fn(async (ref: Ref) => { created.push(ref); return { ptyId: `pty-${++next}`, folder: '/home/me/bots/files/inbox' } }),
+        outputSince: vi.fn(async () => ({ sequence: 0, gap: false, chunks: [] })),
         write: vi.fn(async (ref: Ref, ptyId: string, text: string) => { written.push({ ref, ptyId, text }) }),
         kill: vi.fn(async () => undefined),
         resize: vi.fn(async () => undefined)
@@ -166,8 +154,8 @@ describe("the chat's sandbox card", () => {
     expect(button('Repair', card()!)!.disabled).toBe(true)
     // Typed once the shell shows its prompt, without Enter: the owner runs it and signs in to sudo there.
     expect(written).toEqual([])
-    await act(async () => output?.({ ptyId: 'pty-1', data: 'me@ubuntu:~$ ' }))
-    await act(async () => output?.({ ptyId: 'pty-1', data: 'more' }))
+    await act(async () => output?.({ ptyId: 'pty-1', data: 'me@ubuntu:~$ ', sequence: 1 }))
+    await act(async () => output?.({ ptyId: 'pty-1', data: 'more', sequence: 2 }))
     expect(written).toEqual([{ ref: { botId: there.id, node: MAC }, ptyId: 'pty-1', text: COMMAND }])
     expect(fake.calls.filter(([name]) => name === 'sandbox')).toEqual([['sandbox', there.id]])
 

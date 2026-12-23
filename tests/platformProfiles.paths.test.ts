@@ -2,15 +2,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { INVALID_PROFILE_IDS } from '../src/shared/profiles'
-import {
-  assertOwnedPath,
-  canonicalizeAbsolutePath,
-  createInstallationPaths,
-  createProfilePaths,
-  isPathInsideRoot,
-  joinOwnedPath
-} from '../src/mms/profiles'
+import { INVALID_PROFILE_IDS } from '../src/shared/profiles/fixtures'
+import { assertOwnedPath, canonicalizeAbsolutePath, isPathInsideRoot, joinOwnedPath } from '../src/mms/profiles/pathSafety'
+import { createInstallationPaths, createProfilePaths } from '../src/mms/profiles/paths'
 import { ProfilePathError } from '../src/shared/profiles/errors'
 
 const tempDirs: string[] = []

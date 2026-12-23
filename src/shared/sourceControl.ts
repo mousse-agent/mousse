@@ -11,6 +11,7 @@ export const SOURCE_CONTROL_METHODS = [
   'sourceControl.signOut',
   'sourceControl.repositories',
   'sourceControl.clone',
+  'sourceControl.cancelClone',
   'sourceControl.projectSource',
   'folders.browse'
 ] as const
@@ -98,3 +99,6 @@ export interface SourceRepositoryList {
   /** When the list was read from the provider (ms since the epoch). */
   fetchedAt: number
 }
+
+/** The most a clone may take in all, here or on another computer. One whose download goes silent is stopped long before. */
+export const CLONE_TIMEOUT_MS = 12 * 60 * 60_000

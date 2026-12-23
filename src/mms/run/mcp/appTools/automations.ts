@@ -18,6 +18,8 @@ export interface AutomationToolHost {
   activationOf?(threadId: string): string | undefined
   /** A device limit inherited by this turn and by changes it makes to a bot schedule. */
   deviceOf?(activationId: string): SavedDevice | undefined
+  /** Whether nothing from outside has reached the thread's bot turn (`BotEngine.ownerBegan`), or it is no bot's thread. */
+  ownerBegan?(threadId: string): boolean
   /** Saves only a bot schedule cursor, through its engine and bot store. */
   saveLeftOff?(activationId: string, text: string): string | undefined
   /**
@@ -95,7 +97,7 @@ export function automationTools(host: AppToolHost): MousseTool[] {
     const botId = tools.botOf(ctx.caller.threadId)
     if (botId) {
       const activationId = tools.activationOf?.(ctx.caller.threadId)
-      return { botId, device: activationId ? deviceToSave(tools.deviceOf?.(activationId)) : undefined }
+      return { botId, device: activationId ? deviceToSave(tools.deviceOf?.(activationId)) : undefined, ownerBegan: tools.ownerBegan?.(ctx.caller.threadId) === true }
     }
     return { threadId: ctx.caller.threadId, permissionMode: ctx.turn.permissionMode }
   }
@@ -150,12 +152,12 @@ export function automationTools(host: AppToolHost): MousseTool[] {
         'Turn an automation on yourself, as if your owner pressed Turn on: it runs on its trigger in their permission mode until they pause or delete it. Only for a bot its owner allowed to "create and turn on automations" (without it, write a draft and ask with escalate {tool:"automation_enable"}). Pass draftId alone to turn on a draft you wrote, or the fields of automation_draft_save (with draftId to change one you wrote) to write one and turn it on at once. Turn one on only when your owner asked for it to run. Returns { id, enabled, problems[], automation }: with problems it stays a draft; fix them or ask, then call again.',
       inputSchema: { type: 'object', properties: { draftId: { type: 'string' }, ...FIELDS } },
       class: 'mutation',
-      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.enable(args, author(tools, ctx)))
+      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.enable(args, author(tools, ctx), tools.ownerBegan?.(ctx.caller.threadId) === true))
     },
     {
       ...common,
       name: 'automation_ask',
-      description: 'Ask the person one short question under a draft, with up to 4 quick answers. Their answer comes back as a message. Ask at most one question at a time.',
+      description: 'Ask the person one short question under a draft, with up to 4 quick answers. Their answer comes back as a message. A draft shows one question; replaced names an open one this took the place of.',
       inputSchema: {
         type: 'object',
         properties: { draftId: { type: 'string' }, question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, maxItems: 4 } },

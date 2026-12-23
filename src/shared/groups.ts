@@ -3,6 +3,8 @@ export type ChannelSummary = {
   name: string
   isGeneral: boolean
   unread: number
+  /** Highest sequence read by this member on any device (when server negotiated read-sync). */
+  maxRead?: string
 }
 export type GroupSummary = {
   groupId: string
@@ -15,11 +17,16 @@ export type GroupSummary = {
   channels: ChannelSummary[]
   // Listed by MMS for a Group hosted by Mousse Plus. Its edits follow the hosted provider, not the chat client.
   hosted?: true
+  // Read-only discovered hosted Space row from /v1/spaces/list before enrolling on this device.
+  discovered?: true
+  spaceId?: string
+  owned?: boolean
+  epoch?: number
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
   members: { memberId: string; name: string; role: GroupSummary['role'] }[]
-  bots: { botId: string; name: string; ownerMemberId: string; online: boolean }[]
+  bots: { botId: string; name: string; ownerMemberId: string; online: boolean; look?: string; inactive?: true }[]
 }
 export type ChannelInfo = ChannelSummary & {
   groupId: string
@@ -38,8 +45,33 @@ export type GroupPage = Channel & {
   head: string
   /** Retention removed messages up to this sequence. Absent when none were removed (or from an older client). */
   floor?: string
-  messages: { messageId: string; sequence: string; memberId: string; text: string }[]
+  /** Highest synced sequence read by this member (when server negotiated read-sync). */
+  maxRead?: string
+  messages: {
+    messageId: string
+    sequence: string
+    memberId: string
+    text: string
+    botId?: string
+    mentions?: string[]
+  }[]
 }
+/** Reads the messages of a channel this computer kept from earlier reads (MMS only; the Group's client is not asked). */
+export const GROUP_CACHED = 'groups.cached'
+export type GroupCachedInput = Channel & { includeMeta?: true }
+/** The kept messages, and the people and bots that wrote them. */
+export type GroupCachedPage = Pick<GroupPage, 'groupId' | 'channelId' | 'head' | 'floor' | 'messages'> & {
+  myMemberId: string
+  members: GroupInfo['members']
+  bots: GroupInfo['bots']
+}
+/** `null` when nothing is kept, or this run of Mousse has not yet read that the Group and channel are still open to it. */
+export type GroupCachedReply = { page: GroupCachedPage | null }
+/**
+ * Kept messages MMS deleted, so every window drops them too: of one channel, of a Group (no `channelId`) or all (no
+ * `groupId`). `before`: only the messages before this sequence, which are past the Group's retention.
+ */
+export type GroupForgotten = { groupId?: string; channelId?: string; before?: string }
 const maxGroupMessageBytes = 16 * 1024
 const groupTextEncoder = new TextEncoder()
 export const groupMessageTooLong = (text: string) =>
@@ -56,7 +88,7 @@ export function isGroupMessageText(value: unknown): value is string {
   )
 }
 
-export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: [] }
+export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[] }
 export type GroupReceipt = Channel & {
   clientMessageId: string
   messageId: string
@@ -65,9 +97,9 @@ export type GroupReceipt = Channel & {
 export type GroupCalls = {
   // `chatUnavailable`: only hosted Groups are listed because the local chat client did not answer.
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true }]
-  'groups.info': [Group, GroupInfo]
+  'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
-  'groups.open': [Channel & { after?: string }, GroupPage]
+  'groups.open': [Channel & { after?: string; includeMeta?: true }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
   GroupBotCalls &
@@ -105,7 +137,12 @@ export type ChildJoinResult =
   | { operationId: string; state: 'cancelled' }
   /** Status or cancel only: the server holds no request for a join whose reply was lost. Join again. */
   | { operationId: string; state: 'retry' }
-export type ChildJoinPreview = { kind: 'standalone'; host: string; fingerprint: string; expires: number }
+  /** Status only, for a hosted join: the application's reply was lost before any receipt. Only joining again sends it. */
+  | { operationId: string; state: 'replay' }
+/** A private server's invitation names it; a Mousse Plus one names no server. */
+export type ChildJoinPreview =
+  | { kind: 'standalone'; host: string; fingerprint: string; expires: number }
+  | { kind: 'managed'; expires: number }
 export type ChannelEditInput = ChannelEdit
 export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
 export type PendingDecision = Edit & { requestId: string; approve: boolean }
@@ -123,7 +160,7 @@ export type GroupEditCalls = {
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
-  'groups.history': [Channel & { before: string }, GroupPage]
+  'groups.history': [Channel & { before: string; includeMeta?: true }, GroupPage]
   'groups.permissions': [PermissionsInput, Revision]
   // Group management (mousse-spaces #62, #63). A leave or delete revokes this device once it commits.
   'groups.retention': [Edit & { retentionDays: number }, Revision]
@@ -186,6 +223,7 @@ export type GroupBotCalls = {
   ]
   'groups.bots.approve': [Group & Operation & { expectedRevision: string; botId: string; publicKey: string }, Revision]
   'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
+  'groups.bots.look': [Group & Operation & { expectedRevision: string; botId: string; look: string }, Revision]
   'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
   'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
   /**
@@ -208,6 +246,7 @@ export const GROUP_BOT_METHODS = [
   'groups.bots.register',
   'groups.bots.approve',
   'groups.bots.remove',
+  'groups.bots.look',
   'groups.bots.list',
   'groups.bots.pending',
   'groups.bots.mentions',
@@ -223,14 +262,51 @@ export const GROUP_BOT_RUNNER_METHODS = [
 ] as const satisfies readonly (keyof GroupBotCalls)[]
 /**
  * A Group bot this profile runs, answered by one of this computer's own Mousse bots, and the members whose mentions
- * invoke it. Anyone else's mention is read and skipped.
+ * invoke it. Anyone else's mention is read and skipped. `tools`: what the bot may use when it answers in that Group, as
+ * its owner chose (`GroupBotTool` ids); absent: nothing.
  */
-export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[] }
+export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[]; tools?: string[] }
+/** The web, as Mousse's own search and page tools. */
+export const GROUP_TOOL_WEB = 'web'
+/** The folders the owner allowed the bot, to read: never its own files folder, which holds their private chat's files. */
+export const GROUP_TOOL_FOLDERS = 'folders'
+/** One connected app (an MCP server, by its exact identity), to read. */
+export const GROUP_TOOL_APP = 'app:'
+/**
+ * The bot's memory in that Group, by the account that switched it on (`local` when this computer never signed in): what
+ * the bot saved in its memory, to read, and that Group's own notes. Signed in as someone else, it gives nothing.
+ */
+export const GROUP_TOOL_MEMORY = 'memory:'
+export const isGroupMemoryChoice = (id: string): boolean => id.startsWith(GROUP_TOOL_MEMORY)
+/**
+ * Whether `id`, saved in a binding, is the memory choice `choice` of one account. Saved, it ends with a mark of its own for
+ * each time it was switched on (`memory:<account>:<mark>`): what was read under an earlier one stays taken back.
+ */
+export const isMemoryChoiceOf = (id: string, choice: string | undefined): boolean => choice !== undefined && (id === choice || id.startsWith(choice + ':'))
+/** `GROUP_TOOL_MEMORY` itself in `off`: every memory choice there is when this is saved, but the one in `on`. */
+export type GroupBotToolsChange = { groupId: string; botId: string; mousseBotId: string; on: string[]; off: string[] }
+export type GroupBotMemoryTarget = { groupId: string; botId: string; mousseBotId: string }
+/** One thing its owner may let a bot use in a Group: only what the bot may already use. */
+export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: string; folders?: string[] }
 /** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
 export type GroupBotBindingCalls = {
-  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[] }]
+  /** `memory`: the memory choice of the account signed in now (`GROUP_TOOL_MEMORY`); any other in a binding gives nothing. */
+  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[]; memory?: string }]
   'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
   'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
+  /** What a bot of this computer could be let use in a Group. */
+  'groups.bots.bindings.tools': [{ mousseBotId: string }, { tools: GroupBotTool[] }]
+  /** Switch tools on and off for a bound bot; everything else of the binding stays as it is when this is saved. */
+  'groups.bots.bindings.tools.set': [GroupBotToolsChange, { binding: GroupBotBindingRecord }]
+  /**
+   * The memory choice of a bound bot in that Group: its id for `tools.set` (absent: whose Groups these are is not known
+   * now, so it can't be switched on), and how many notes it keeps of that Group
+   * (null: they can't be read now; they can still be deleted, and memory switched off). `unprotected`: this computer has
+   * no OS vault now, so no notes are kept or read.
+   */
+  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number | null; unprotected?: true }]
+  /** Delete the notes it keeps of that Group, of the account `id` was answered for: refused once another is signed in. */
+  'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget & { id: string }, Record<string, never>]
   /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
   'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
 }
@@ -238,10 +314,14 @@ export const GROUP_BOT_BINDING_METHODS = [
   'groups.bots.bindings.list',
   'groups.bots.bindings.set',
   'groups.bots.bindings.remove',
+  'groups.bots.bindings.tools',
+  'groups.bots.bindings.tools.set',
+  'groups.bots.bindings.memory',
+  'groups.bots.bindings.memory.clear',
   'groups.bots.own.remove'
 ] as const satisfies readonly (keyof GroupBotBindingCalls)[]
 /**
- * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
+ * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.
  */
 export type TransferReceipt = Revision & { successorMemberId: string }
@@ -302,24 +382,32 @@ export const GROUP_TRANSFER_METHODS = [
 ] as const satisfies readonly (keyof GroupTransferCalls)[]
 
 export const GROUP_WATCH = 'groups.watch'
-export type GroupCapability = GroupMethod | typeof GROUP_WATCH
+export const GROUP_SEND_MENTIONS = 'groups.send.mentions'
+export type GroupCapability =
+  | GroupMethod
+  | typeof GROUP_WATCH
+  | 'groups.messages.meta'
+  | typeof GROUP_SEND_MENTIONS
 export type GroupWatchInput = Group & { channelIds: string[] }
 /**
  * The channels the watch covers, each with the head it was watched from: every later message is pushed. A Group
  * already watched keeps the channels it was first watched with. A window reads up to these heads after the reply.
  */
-export type GroupWatchReply = Group & { channels: { channelId: string; head: string }[] }
-/** A change the window reads again: a new message (`groups.open` with `after`), or the Group's details. */
+export type GroupWatchReply = Group & {
+  channels: { channelId: string; head: string; maxRead?: string }[]
+}
+/** A change the window reads again: a new message (`groups.open` with `after`), read position update, or the Group's details. */
 export type GroupWatchEvent =
   | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string })
+  | (Channel & { reason: 'read'; maxRead: string })
   | (Group & { reason: 'revision'; revision: string })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
 /** What the profile's chat Group client advertised: only these may be offered in the UI. */
 export type GroupCapabilities = { capabilities: GroupCapability[] }
 
-/** One of this member's devices in a Group on a private server. */
-export type GroupDevice = { deviceId: string; current: boolean; revoked: boolean }
+/** One of this member's devices in a Group (private server or hosted). */
+export type GroupDevice = { deviceId: string; current: boolean; revoked: boolean; addedAt?: number }
 /** A device of this member asking to be added, shown with its comparison code. */
 export type DeviceRequest = { requestId: string; comparison: string; expires: number }
 export type DeviceList = Group & {
@@ -400,13 +488,14 @@ export interface GroupsAdapter {
   'groups.bots.approve'?: Method<GroupBotCalls['groups.bots.approve'][0], GroupBotCalls['groups.bots.approve'][1]>
   'groups.bots.pending'?: Method<GroupBotCalls['groups.bots.pending'][0], GroupBotCalls['groups.bots.pending'][1]>
   'groups.bots.remove'?: Method<GroupBotCalls['groups.bots.remove'][0], GroupBotCalls['groups.bots.remove'][1]>
+  'groups.bots.look'?: Method<GroupBotCalls['groups.bots.look'][0], GroupBotCalls['groups.bots.look'][1]>
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<
     { cursor?: string },
     { groups: GroupSummary[]; next?: string; chatUnavailable?: true }
   >
-  'groups.info': Method<Group, GroupInfo>
+  'groups.info': Method<Group & { includeLook?: true }, GroupInfo>
   'groups.channels.info': Method<Channel, ChannelInfo>
   'groups.channels.create': Method<ChannelEdit, SavedChannel>
   'groups.channels.update': Method<ChannelEdit & Channel, SavedChannel>
@@ -538,9 +627,16 @@ export type HostedGroupsState = {
   usage?: GroupUsage
   available: boolean
   linked: boolean
+  /**
+   * Whose Groups this computer holds: a short hash of the account, or `local` for none. The same while the helper is
+   * away. Null while an account's Groups are being cleared, or when it can't be told. Missing from an older service.
+   */
+  groupsOwner?: string | null
   recoveryScope: string
   displayName: string
 }
+/** Result of reconciling read-only hosted Group discovery from Plus. */
+export type HostedSyncResult = { synced: boolean; active: number; pruned: number; stale?: boolean }
 /** Profile methods behind the hosted creation adapter. Keys and request IDs stay in the profile process. */
 export type HostedGroupCalls = {
   'groups.hosted.state': [{ usage?: boolean }, HostedGroupsState]
@@ -548,6 +644,7 @@ export type HostedGroupCalls = {
   'groups.hosted.create': [GroupCreateRequest, CreationResult]
   'groups.hosted.status': [{ operationId: string }, CreationResult]
   'groups.hosted.cancel': [{ operationId: string }, CancelCreation]
+  'groups.hosted.sync': [Record<string, never>, HostedSyncResult]
 }
 export type HostedGroupMethod = keyof HostedGroupCalls
 export const HOSTED_GROUP_METHODS = [
@@ -555,5 +652,6 @@ export const HOSTED_GROUP_METHODS = [
   'groups.hosted.prepare',
   'groups.hosted.create',
   'groups.hosted.status',
-  'groups.hosted.cancel'
+  'groups.hosted.cancel',
+  'groups.hosted.sync'
 ] as const satisfies readonly HostedGroupMethod[]

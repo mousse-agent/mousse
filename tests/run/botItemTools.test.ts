@@ -55,4 +55,24 @@ describe('the open items tools', () => {
     expect((await call('item_save', 'bob-home', { id: 'i1', state: 'done' })).isError).toBe(true)
     expect((await call('item_list', 'ada-run', {})).value.items).toHaveLength(1)
   })
+
+  it('refuses invalid argument types, empty update text, and oversize link lists with invalid_arguments before writing', async () => {
+    const fx = memoryFixture()
+    const { call } = setup(fx)
+    const created = await call('item_save', 'ada-home', { text: 'Ship the item fix' })
+    expect(created.isError).toBeUndefined()
+    for (const args of [
+      { id: 12 },
+      { text: 123 },
+      { id: created.value.id, text: '   ' },
+      { id: created.value.id, note: 42 },
+      { text: 'Too many links', links: Array.from({ length: 13 }, (_, n) => `https://example.com/${n}`) },
+      { text: 'Bad state', state: 'shipped' },
+      { text: 'Bad source', source: 7 }
+    ]) {
+      expect((await call('item_save', 'ada-home', args)).refusal?.code).toBe('invalid_arguments')
+    }
+    expect((await call('item_list', 'ada-home', { state: 'unknown' })).refusal?.code).toBe('invalid_arguments')
+    expect((await call('item_list', 'ada-home', { state: 'all' })).value.items).toHaveLength(1)
+  })
 })

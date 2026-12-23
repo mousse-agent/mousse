@@ -1,10 +1,13 @@
 import type { AgentActivityItem } from './agentActivity'
 import type { AppletReference } from './applets'
+import type { CloneProgress } from './cloneProgress'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
+import type { DeviceModeLimit } from './bridge/deviceLimit'
 import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
+import type { ComputerId } from './ref'
 export type { PermissionMode } from './permissionMode'
 export type { GitPullRequestInfo, GitPullRequestLookup, PullRequestCheckState } from './pullRequests'
 /** `extensionPanel`: an open extension side panel; which one is the thread's `activePanelSessionByOwner` entry. */
@@ -115,6 +118,8 @@ export interface ScheduledJobBot {
   say?: string
   /** The owner's message or tapped answer started the turn that added this timer. */
   ownerAsked?: boolean
+  /** What it does was last written by the owner, or by a turn nothing from outside had reached (`BotEngine.ownerBegan`). */
+  ownerBegan?: true
   botId: string
   scheduleId: string
   /** Who added it: the owner (the Automations page, `bots.schedules.add`) or the bot itself (`bot_schedule_add`). */
@@ -504,6 +509,8 @@ export interface ThreadSearchResult {
   matchType: 'thread' | 'project' | 'message'
   snippet?: string
   messageId?: string
+  /** On a result from a personal bot's chat: the bot's id on the computer that runs it. */
+  botId?: string
   /** On a result from another of the user's computers: the computer that runs the thread. */
   node?: string
   /** The thread is archived. */
@@ -584,8 +591,8 @@ export interface OrchestratorSendRequest {
   await?: 'ack'
   /**
    * Steer: the message is meant for the turn that runs or is being set up, not for after it. When the thread is busy
-   * the service queues it and sends it into that turn at once, or, while the turn is set up, keeps it first to join
-   * the turn as it runs (`QueuedMessage.steerOnStart`). Decided with the send's admission, so it holds whatever the
+   * the service queues it as a steer bound to that turn's run (`QueuedMessage.steerRunId`), which the turn takes once it
+   * runs. Decided with the send's admission, so it holds whatever the
    * window shows by the time the send answers. This computer's threads only.
    */
   steer?: boolean
@@ -613,6 +620,8 @@ export interface ThreadSetupFailure {
   runId?: string
   /** The message can be sent again with Retry: Mousse kept it. */
   retryable: boolean
+  /** A later message got past the setup: the queue no longer waits for Retry. */
+  passed?: true
 }
 
 export interface OrchestratorContextUsageRequest {
@@ -637,6 +646,11 @@ export interface UserQuestion {
   prompt: string
   options: UserQuestionOption[]
   allowMultiple?: boolean
+  /**
+   * The question asks for a step in the thread's browser (`browser_request_human`): its card opens the tab, and its one
+   * option says the step is done. Only a person answers it, and it ends with the tab.
+   */
+  browser?: { tabId: string }
 }
 
 /**
@@ -753,8 +767,9 @@ export interface DocumentTab {
   id: string
   title: string
   markdown: string
+  /** The thread whose panel holds the tab. */
   ownerThreadId?: string | null
-  /** Set when the tab shows an applet from a thread rather than Markdown. */
+  /** Set when the tab shows an applet rather than Markdown; its thread may be one shown beside the panel's own. */
   applet?: { threadId: string; profileId: string | null; reference: AppletReference }
   /**
    * Set when the tab shows, read-only, the uncommitted change of a file a thread's agent wrote outside what the
@@ -1048,13 +1063,6 @@ export interface ChatMessage {
    * Older transcripts do not carry it.
    */
   steered?: boolean
-  /**
-   * On a steered message that is the copy of a queued message sent now: that queue item's id. A turn that ends
-   * before it reads the steer hides exactly this copy, never another message with the same words.
-   */
-  steerItemId?: string
-  /** Set once the provider accepted the steered message; durable proof for restart recovery. */
-  steerAccepted?: true
   /** Durable model-context input that is intentionally omitted from the user-facing transcript. */
   hidden?: boolean
   /** Original presentation visibility while a conversation-undo is active. */
@@ -1117,8 +1125,8 @@ export interface ChatMessage {
     /** "context rebuilt (N of M items)": N = selected, M = selected + omitted. */
     selectedItems?: number
     omittedItems?: number
-    /** Set when the handoff came from a thread transfer (SPEC §16.2). */
-    transfer?: 'fork' | 'merge_back'
+    /** Set when the handoff came from a thread transfer (SPEC §16.2), or a subagent's takeaway (issue #3456). */
+    transfer?: 'fork' | 'merge_back' | 'takeaway'
   }
   /**
    * A `context_compaction` row: `manual` when a person started it (`/compact`, Compact now), so it can be
@@ -1226,6 +1234,8 @@ export interface OrchestratorResponse {
   heldByPause?: boolean
   /** With `queued`: the send's Steer (`OrchestratorSendRequest.steer`) was applied to the queued message by the service. */
   steerApplied?: boolean
+  /** An agent's message that was to join the running reply and waits in the queue instead: why. */
+  notJoined?: string
   /**
    * With `queued`, from a computer whose Mousse takes no Steer with a send: the message went without it, and Send now on
    * it was refused, for this reason. It waits in the queue.
@@ -1263,16 +1273,18 @@ export type QueuedMessageIntent = 'normal' | 'steer'
 
 /**
  * Lifecycle state of a durable thread message queue entry.
- * `claimed` means an owner has atomically reserved the item for execution without removing it.
+ * `claimed` means an owner has atomically reserved the item for execution without removing it (handed to a provider,
+ * or owned by one). `uncertain`: it was handed to a provider and whether the provider read it is unknown (the daemon
+ * stopped meanwhile); it is never sent again on its own, only when a person resends it, or dismissed.
  */
-export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'drained' | 'removed'
+export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'uncertain' | 'drained' | 'removed'
 
 /**
  * Minimal durable claim metadata for a normal queue item reserved by an execution owner.
  * Sufficient to identify the owner and claim time; not a broad workflow state machine.
  */
 /** What a pending message waits for (`QueuedMessage.waitsFor`). */
-export type QueuedMessageWait = 'finish' | 'setup'
+export type QueuedMessageWait = 'finish' | 'setup' | 'lease'
 
 export interface QueuedMessageClaim {
   ownerPid: number
@@ -1313,12 +1325,21 @@ export interface QueuedMessage {
    * that sent it can tell it from the copy it shows while the send is on its way.
    */
   clientRequestId?: string
-  /** Internal orchestration input: durable and executable, but hidden from queue/transcript UI. */
+  /**
+   * Internal Mousse-generated work (system notices, settle notices, pause/goal continuations): durable and executable,
+   * hidden from every user-facing queue surface and rejected by user queue mutations. Notice turns still write their
+   * structured notice row when they run; synthetic `resume`/`goal` continuations stay hidden.
+   */
   internal?: boolean
   /** Run Engine run this item executes when drained. */
   runId?: string
   /** The paused run a resume item continues (`resume:<runId>`); its drain sends the continue turn for it. */
   continuationOfRunId?: string
+  /**
+   * An agent's message that goes ahead of what people queued or steered (SPEC §15.1), behind the agents' messages that
+   * came before it. Absent on one sent to wait its turn (`queue: true`), and once a person moved it back or rewrote it.
+   */
+  agentFirst?: true
   /** Inbox rows whose notice this item delivers (a steer that missed its turn); rebuilt when it runs. */
   inboxIds?: string[]
   /** The subagent results the item's message reports. */
@@ -1329,6 +1350,8 @@ export interface QueuedMessage {
   settleHops?: number
   /** With `settleNotice`: the chain of the messages the notices are about (issue #1442); the turn stays in it. */
   settleChain?: string
+  /** With `settleNotice`: the runs that sent those messages, each of which the turn carries on. */
+  settleRuns?: string[]
   /**
    * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, or the notice
    * says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
@@ -1343,22 +1366,17 @@ export interface QueuedMessage {
   stopGeneration?: number
   /**
    * A Stop left this item waiting: it runs when the person sends it (Send now) or the thread runs a turn again,
-   * never on its own. Saved so that a restart holds it too (startup recovery skips a held queue). Cleared from
-   * every item of the queue when the next turn of the thread starts.
+   * never on its own: the queue passes over it. Saved so that a restart holds it too. Cleared from every item of the
+   * queue when the next turn of the thread starts.
    */
   heldAfterStop?: true
-  /**
-   * The item was queued only because the thread's execution lease was held (a git operation, a workspace restore,
-   * work in another process) and waits for it to be free. Saved so that a restart into a queue a Stop held runs it
-   * first, as the running app would have, and leaves what was only added after the Stop waiting for the person. Kept
-   * on a pending item only: claiming it, or a Stop holding it, clears it. Older builds drop it, which leaves the item
-   * waiting for Send now after such a restart.
-   */
-  waitsForLease?: true
+  /** Sent with Send now: it starts also while a message kept for Retry holds the queue. A Stop ends it. */
+  sentNow?: true
   /**
    * Why a pending message waits right now, beyond its place in the queue: the last turn's reply is shown complete but
-   * the turn is still finishing (its end checkpoint), or the next turn is being set up. Set only on the lists the
-   * service sends (never saved), and sent again whenever it changes.
+   * the turn is still finishing (its end checkpoint), the next turn is being set up, or other work holds the thread's
+   * execution lease (a git operation, a workspace restore). Set only on the lists the service sends (never saved), and
+   * sent again whenever it changes.
    */
   waitsFor?: QueuedMessageWait
   /** A mode this turn must not exceed, set by a daemon-side sender (a scheduled job); it only tightens. */
@@ -1374,30 +1392,10 @@ export interface QueuedMessage {
    */
   steerRunId?: string
   /**
-   * Set on a `steering` item this build promoted: every copy it writes of the steer into the turn names the item
-   * (`ChatMessage.steerItemId`), so a steered message with no item named is never this item's copy. Absent on an
-   * item an older build promoted, whose copy may carry no name; only those are matched to such copies by their words.
+   * On a steer that carries notices (`inboxIds`): the `turn.steer` effect that delivered its rows. While it waits its
+   * rows are the item's own (`queue:<id>`); once the turn reads it they go back to that effect, read by the run.
    */
-  promotedWithCopyId?: true
-  /**
-   * Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the run and hold the click was shown for,
-   * and its request. The run that holds the item forces the hold once, only for that run and that hold; every path
-   * that moves the item out of `steering` drops the field.
-   */
-  steerNow?: { runId: string; holdGeneration: number; requestId: string }
-  /**
-   * Steered (Steer, or Send now) while its run was still being set up: the item waits first in the queue and joins that
-   * run (`runId`) once, as soon as it runs. The saved target also identifies a steer returned unread to the queue.
-   * An explicit Send now into a different run clears it.
-   */
-  steerOnStart?: { runId: string }
-  /**
-   * Set only on the lists the service sends (never saved). `sendsNext`: the item waits to join the run being set up
-   * (`steerOnStart`). `steerMissed`: it was steered, but its run ended before it could join; it is an ordinary queued
-   * message again, first in the queue.
-   */
-  sendsNext?: true
-  steerMissed?: true
+  inboxEffectId?: string
   /**
    * Who the item is from when it is not a person. `schedule`: set on the occurrence of a scheduled job
    * that found its thread busy; the run drains with the job's model and origin, and the ids travel on to
@@ -1427,8 +1425,8 @@ export interface AgentOrigin {
   runId?: string
   /**
    * A sender on another of the user's computers: that computer (`node`), the thread and run there by their ids on it,
-   * and the sender's title then. The fields are not named `…Id`, so the routed id rewriting leaves them alone
-   * (`routedIds.ts`, `isRemoteAgentFrom`); on the computer named by `node` they are its own plain ids.
+   * and the sender's title then. The fields are not named `…Id`, so the routed id rewriting leaves them alone but for
+   * `node` (`routedIds.ts`, `qualifyFrom`); on the computer named by `node` they are its own plain ids.
    */
   from?: AgentOriginFrom
   /**
@@ -1481,9 +1479,13 @@ export interface AgentMessageBody {
 /** Who sent an agent message from another computer (`AgentOrigin.from`). */
 export interface AgentOriginFrom {
   node: string
+  /** Its public id, as in `ThreadStartedFrom`. */
+  computer?: ComputerId
   thread: string
   run: string
   title: string
+  /** Whether a webhook request started the sender's work, as that computer said (`RoutedAgentMark.webhookRooted`). */
+  webhookRooted?: boolean
 }
 
 /** The category for the unsent draft: it is not yet in the context, so it never shows that usage is known. */
@@ -1551,15 +1553,30 @@ export interface PtyCreateRequest {
    * The thread the terminal belongs to; null for a terminal of no thread. Absent: the thread the window shows.
    */
   threadId?: string | null
-  command?: string
-  env?: Record<string, string>
-  shellArgs?: string[]
   /** The quick action that opened the terminal: agents are told it runs, by this name. */
   label?: string
+  /** The size of the view that shows it, so a program's first screen fits. */
+  cols: number
+  rows: number
 }
 
 export interface PtyCreateResult {
   ptyId: string
+}
+
+/**
+ * What a terminal printed after a chunk, in order (`pty.outputSince`). With `gap`, some of it is no longer held and
+ * `scrollback`, the most recent output, takes its place. `sequence` is the newest chunk either one includes.
+ */
+export interface PtyOutput {
+  sequence: number
+  gap: boolean
+  chunks: Array<{ sequence: number; data: string }>
+  scrollback?: string
+  /** Whether the asker's screen is the one of the terminal's screens in use; absent when none is. */
+  here?: boolean
+  /** The size the terminal has now, that of the screen in use. */
+  size?: { cols: number; rows: number }
 }
 
 /**
@@ -1618,6 +1635,11 @@ export interface Project {
   quickActionsVersion?: number
   /** GitHub repositories associated with this project. Absent until configured. */
   repositories?: string[]
+  /**
+   * Folder names storage cleanup trims in this project's worktrees besides `node_modules` and build output, at any depth,
+   * when Git ignores the whole folder (Settings → Storage → Extra folders to trim). Absent until set.
+   */
+  trimFolders?: string[]
   /** The original project this folder was added as a checkout of. */
   checkoutOf?: string
 }
@@ -1702,6 +1724,8 @@ export interface SubagentWorkspaceBinding {
  */
 export interface ThreadStartedFrom {
   node: string
+  /** That device's public id, when it proved one: `node` is this computer's own name for it, which no other computer knows. */
+  computer?: ComputerId
   projectId?: string
   /**
    * Set when an agent on that device started the thread (a routed `threads.create` marked as an agent's): the sender's
@@ -1722,6 +1746,8 @@ export interface ThreadStartedFrom {
 /** The computer a thread's latest routed message came from. */
 export interface ThreadSentFrom {
   node: string
+  /** Its public id, as in `ThreadStartedFrom`. */
+  computer?: ComputerId
 }
 
 /**
@@ -1735,6 +1761,14 @@ export interface ThreadRunsOn {
   computerName: string
   /** The thread on that computer, qualified; absent until that computer has created it. */
   ref?: string
+  /** That computer's public id: `node` and `ref` hold this computer's own name for it, which no other computer knows. */
+  computer?: ComputerId
+  /** On a stand-in of another computer: it runs on this one, and `ref` is its thread's own id here (`computerHere`). */
+  local?: true
+  /** On a stand-in of another computer: this one is not connected to the computer it runs on, so there is no `ref`. */
+  unpaired?: true
+  /** That computer's limit for this one made its latest task run in a stricter mode than was asked. */
+  modeLimit?: DeviceModeLimit
 }
 
 /**
@@ -1794,6 +1828,8 @@ export interface ThreadAnsweredAsInput {
   kind: 'quick_chat' | 'meeting_notes'
 }
 
+export type { ThreadHide } from './threadHide'
+
 export interface Thread {
   id: string
   name: string
@@ -1846,6 +1882,16 @@ export interface Thread {
    * unless the person turned on `notifications.botThreads`; an agent's notifies like any thread.
    */
   hidden?: true
+  /**
+   * User-controlled mute: suppresses system banners, toasts, completion sounds, and attention badge counts.
+   * Running work and messages continue normally.
+   */
+  muted?: true
+  /**
+   * User-controlled hide (`threads.setHide`): keeps the thread out of the default sidebar view without stopping
+   * running work. Shown under the Hidden filter and in search results.
+   */
+  hide?: import('./threadHide').ThreadHide
   /** Set on a thread another of the user's devices created through Bridge. */
   startedFrom?: ThreadStartedFrom
   /**
@@ -1876,6 +1922,12 @@ export interface Thread {
    * every other thread, including private threads made before it existed, which these rules never delete.
    */
   incognito?: true
+  /**
+   * Set on the thread a personal bot answers chat Groups on: what is said there is in memory only. Its saved rows say
+   * that a message was, never what it was (`withoutWords`), and its runtime keeps no session. Written with the first
+   * `meta.json`.
+   */
+  unwritten?: true
   /**
    * Set on a personal bot's home, run and context threads: the bot's chat in the Agents tab is how the
    * owner sees them, so no client lists or searches them as threads.
@@ -2044,10 +2096,15 @@ export interface TurnState {
    */
   uncertain?: { runId: string; tools: string[] }
   /**
-   * A person's steer the turn holds until a foreground tool has its result (docs/design/steer-and-interruptions.md §2.9).
-   * In memory, like `step`; set only while the turn is active.
+   * The thread's queued steers the live turn has not read yet, and why they wait (`DeliveryController`). In memory,
+   * like `step`; set only while the turn is active and something waits.
    */
-  heldSteer?: HeldSteer
+  steerWait?: SteerWaitState
+  /**
+   * The steers (queued message ids) the agent has and has not answered yet: they no longer wait, and what it does from
+   * now on comes after them. Kept like `steerWait`. A Stop before the answer hands them back, so the queue still has them.
+   */
+  steersTaken?: string[]
   /**
    * A chain of agent messages that started in this thread reached its budget, and its messages wait for the person's
    * Continue or Stop (issue #1443). Shown through every phase of the thread's own turns, and after a restart, until it
@@ -2072,34 +2129,40 @@ export interface ChainHoldView {
   between: Array<{ threadId: string; title: string | null }>
 }
 
-/** What a held steer waits for (`TurnState.heldSteer`). */
-export interface HeldSteer {
-  /** The oldest foreground tool's name (`Bash`), or `compaction`. Kept while the release window is open after the last result. */
-  waitsFor: string
-  /** That tool's first input line (its command, a path). */
+/** A call a steer waits for (`SteerWaitReason` `tool`). */
+export interface SteerToolRef {
+  callId: string
+  /** The tool's display name (`Bash`, an MCP tool's own name). */
+  name: string
+  /** Its first input line (a command, a path). */
   detail?: string
+  /** It only reads or only waits: a person's steer stops it to go in at once instead of waiting for it. */
+  safeToStop?: true
+}
+
+/**
+ * Why the live turn has not read a queued steer yet. `interruptible`: Send now may deliver it now
+ * (`queue.interrupt`); never while the turn waits for a person's answer or a compaction.
+ */
+export type SteerWaitReason =
+  | { kind: 'approval'; interruptible: false }
+  | { kind: 'compaction'; interruptible: false }
+  | { kind: 'tool'; calls: SteerToolRef[]; interruptible: boolean }
+  | { kind: 'turn_end'; interruptible: boolean }
+
+/** What a live turn's queued steers wait for (`TurnState.steerWait`). */
+export interface SteerWaitState {
+  runId: string
   /**
-   * No tool runs any more: strict release keeps the steer until the provider's turn ends (`waitsFor` is `turn`).
-   * The line says so instead of naming a tool that already finished.
+   * Rises whenever the reason's kind, the waiting messages or the calls waited for change. Send now names the
+   * revision it was shown for; any other is stale and refused.
    */
-  untilTurnEnd?: true
-  /**
-   * A call of the turn waits for the person's answer (an approval, a question; `waitsFor` is `answer`): the steer goes
-   * in once they have answered it and the call is over. A message never answers it, so the line offers no Send now.
-   */
-  untilAnswered?: true
-  /** How many foreground tools run. */
-  tools: number
-  /** Every foreground tool, for the tooltip. */
-  toolList?: Array<{ name: string; detail?: string }>
-  /** When the hold began. */
+  waitRev: number
+  /** The queued messages that wait, oldest first. */
+  messageIds: string[]
+  reason: SteerWaitReason
+  /** When this wait began. */
   since: string
-  /** The hold a Send now click names; it rises when the held steers change. */
-  holdGeneration: number
-  /** The held queue items, a row another process promoted included. */
-  itemIds: string[]
-  /** The run the hold belongs to: Send now names it. */
-  runId?: string
 }
 
 export type TurnStateSnapshot = Record<string, TurnState>
@@ -2122,10 +2185,11 @@ export type TurnStep =
   | { kind: 'preparing'; what: TurnSetupStep }
 
 /**
- * A step of a turn's setup that can take long: checking the thread's worktree, making it, making it again from its
- * snapshot, or recording its files before the turn (each may wait for other work on the same repository).
+ * A step of a turn's setup that can take long: waiting for the disk its folder is on, checking the thread's worktree,
+ * making it, making it again from its snapshot, or recording its files before the turn (each but the first may wait for
+ * other work on the same repository).
  */
-export type TurnSetupStep = 'check' | 'worktree' | 'restore' | 'snapshot'
+export type TurnSetupStep = 'folder' | 'check' | 'worktree' | 'restore' | 'snapshot'
 
 export function isTurnActivePhase(phase: TurnPhase): boolean {
   return phase === 'queued' || phase === 'thinking' || phase === 'streaming' || phase === 'tool_running' || phase === 'finalizing'
@@ -2160,8 +2224,8 @@ export interface ThreadData {
   mousseAgentSessions?: MousseAgentSessionSnapshot[]
   /**
    * Pending/claimed user messages for this thread (FIFO). Omitted on legacy threads.
-   * Loaded from dedicated `queue.json` via the queue API. Callers must not rely on
-   * `saveThreadData` to persist this field — use `saveMessageQueue` / `mutateDurableQueue`.
+   * Read from the run database's queue (`MessageQueue`). Callers must not rely on
+   * `saveThreadData` to persist this field.
    */
   messageQueue?: QueuedMessage[]
 }
@@ -2329,15 +2393,13 @@ export interface FileGrepResponse {
   elapsedMs: number
 }
 
-export interface FileStat {
-  path: string
-  kind: 'file' | 'directory'
-  size: number
-  modifiedAt: string
-}
-
 export interface FileText {
   content: string
+  /** The folder the file was read in and what it held. A save sends both back, and is refused when either changed. */
+  folder: string
+  revision: string
+  /** The file is not valid UTF-8, so `content` does not hold all of it: it can be shown, not edited. */
+  notUtf8?: true
   /** Native file spelling, when available from the daemon. */
   canonicalPath?: string
 }
@@ -2401,6 +2463,8 @@ export interface GitStatusSnapshot {
   hasRemote?: boolean
   /** The folder itself does not exist, for example a removed worktree. */
   missing?: boolean
+  /** An agent works in this folder now, so Mousse refuses every Git change there but Push and Fetch (`thread_busy`). */
+  agentWorking?: true
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
   /**
@@ -2442,9 +2506,34 @@ export interface GitHeadsResult {
   threads: Record<string, GitThreadHead>
 }
 
-/** Mousse changed these threads' branches (made a worktree, renamed its branch): their cards read them again. */
-export interface GitHeadsChangedEvent {
-  threadIds: string[]
+/**
+ * What changed in a folder. `files`: its files. `git`: its branch, commits, index or refs, or what the next commit
+ * takes. `folder`: the thread works in another folder now (its worktree was made, rebuilt or renamed). `search`: a
+ * newer file index is there to search.
+ */
+export type FileChangeKind = 'files' | 'git' | 'folder' | 'search'
+
+/**
+ * `files.changed`: something changed in a folder, whoever changed it; whoever shows it reads it again. `threadId` alone
+ * names the thread's own worktree, `projectId` a project's folder (with the thread that works there, when there is one),
+ * `root` a folder the Files panel browses.
+ */
+export interface FilesChangedEvent {
+  threadId?: string
+  projectId?: string
+  root?: string
+  changed: FileChangeKind[]
+}
+
+/** A folder a window shows (`files.follow`): one of a thread's own worktree, a project's folder, a browsed one. */
+export interface FollowedFolder {
+  threadId?: string
+  projectId?: string
+  root?: string
+  /** Its files are on screen too; otherwise only its branch is. */
+  files?: boolean
+  /** Open files and folders in it, relative to it (`.` is the folder itself): followed even where Git ignores them. */
+  paths?: string[]
 }
 
 export interface GitCommit {
@@ -2615,7 +2704,7 @@ export interface GitCommitSuggestion {
 }
 
 export interface GitPushOptions {
-  /** Refuse with `git_branch_changed` when HEAD is on another branch by now. */
+  /** The branch to send, also when HEAD is on another one by now; `git_branch_changed` when it is gone. Unset: the one checked out. */
   expectedBranch?: string
   /** Names the action so its live output reaches the caller and Cancel can find it. */
   operationId?: string
@@ -2649,6 +2738,9 @@ export interface GitScope {
   /** A Retry's own number, on a read: a new one is never answered by a read already in flight, here or in the service. */
   attempt?: number
 }
+
+/** Why a Git change is refused (`thread_busy`), and its button's hint, while an agent works in the folder. */
+export const AGENT_WORKING_MESSAGE = 'Wait until the agent finishes working in this folder.'
 
 /** What the service says (`workspace_changed`) to a read whose thread worktree was rebuilt since the window looked it up. */
 export const WORKSPACE_CHANGED_MESSAGE = "This thread's worktree was rebuilt since it was looked up. Look it up again."
@@ -2706,9 +2798,9 @@ export type GitUpstreamCheck =
   | { state: 'unreachable'; branch: string; head: string; reason: 'signed-out' | 'offline' | 'gone'; checkedAt: number }
   | { state: 'none' }
 
-export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout'
+export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout' | 'clone'
 
-export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'done' | 'failed' | 'cancelled'
+export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'progress' | 'done' | 'failed' | 'cancelled'
 
 /**
  * What a long Git action reports while it runs. Sent only to the client that started it,
@@ -2727,6 +2819,8 @@ export interface GitOperationEvent {
   lines?: string[]
   /** On `hook`: a hook has started, or has ended with `exitCode`. */
   hook?: { name: string; exitCode?: number }
+  /** On `progress`: where a clone is. */
+  progress?: CloneProgress
   /** On `failed`: Git's message, redacted. */
   message?: string
   /** On `failed`: the error code the request rejects with. */
@@ -2767,51 +2861,6 @@ export interface EditorInfo {
   remote?: true
   /** The app's own icon; omitted when unavailable. */
   iconDataUrl?: string
-}
-
-export interface BrowserElementAttachment {
-  id: string
-  url: string
-  tagName: string
-  selector: string
-  text: string
-  ariaLabel?: string
-  role?: string
-  outerHTML?: string
-}
-
-export interface BrowserTabState {
-  id: string
-  /** null means the tab is pinned and visible from every chat thread. */
-  ownerThreadId: string | null
-  url: string
-  title: string
-  zoomFactor: number
-  deviceToolbarOpen: boolean
-  devicePreset: string
-  /**
-   * Opened as this computer's tab in a thread of another computer ("Local browser"): it browses here, with this
-   * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
-   */
-  local?: true
-  /**
-   * A tab of a bot's own browser: `ownerThreadId` is the bot's home thread, and the page loads in the bot's partition
-   * (`botBrowserPartition`), where the sign-ins made for the bot live, never the profile's own.
-   */
-  bot?: true
-  /**
-   * Who has a bot's tab (`bot` set). `bot`: the bot drives it (it opened it, used it, or its owner shared it with the
-   * bot). `user`: its owner took it back, and the bot's runs leave it alone until it is shared again. Unset: the owner
-   * opened it and the bot has not used it; asked to browse, the bot may use it, as every tab of their shared list.
-   */
-  botHolder?: 'bot' | 'user'
-  /**
-   * The window opened it because its thread's agent (or its bot) asked for a tab: the only tabs an agent may close. Kept
-   * with the tab, so a reload of the window or the app still lets that agent close it.
-   */
-  agentOpened?: true
-  /** The tab whose page opened this one as a new tab (`target=_blank`, `window.open(url)`): closing this one shows it. */
-  openerTabId?: string
 }
 
 export interface BrowserState {

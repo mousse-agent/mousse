@@ -19,9 +19,9 @@ const reader = (threadId: string, messageId: string, src: string) => () => windo
 
 /**
  * Whether a picture shown before changed on that computer: one byte asked for, the file read again only when its size
- * or write time differs (or that computer gives no write time). A picture from the web is never checked again.
+ * or write time differs. A picture from the web is never checked again.
  */
-const check = (threadId: string, messageId: string, src: string) => (known?: PictureStamp) =>
+const check = (threadId: string, messageId: string, src: string) => (known: PictureStamp) =>
   window.mousse.threads.replyImage(threadId, messageId, src, known);
 
 /** The picture of `src` in the reply `messageId` of the thread, once read. */

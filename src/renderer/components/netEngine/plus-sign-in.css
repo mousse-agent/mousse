@@ -1,116 +1,546 @@
-/* Mousse Plus sign-in at the top of Settings → Devices. Rows and groups come from settings.css; these cover the
-   signed-out card: a heading, the email field with its button, Continue with Google, and the quiet relay link. */
-
-.plus-signin-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-8);
-  max-width: 420px;
-  margin: 0 auto;
-  padding: var(--space-24) 0 var(--space-16);
-  text-align: center;
-}
-
-.plus-signin-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
+/* The signed-in Mousse ID: a bar on Settings → Devices, and the same card as a window over it. The bar keeps its place
+   while the window is open. */
+.plus-slot {
+  container: plus / inline-size;
+  position: relative;
+  height: 56px;
+  margin-bottom: 10px;
+  font-family: inherit;
   color: var(--text-primary);
 }
 
-.plus-signin-lead {
-  margin: 0 0 var(--space-8);
-  font-size: var(--settings-fs-small, 12.5px);
+.plus-bar {
+  anchor-name: --plus-bar;
 }
 
-.plus-signin-email {
+/* The window took its place. */
+.plus-bar.away {
+  opacity: 0;
+}
+
+.plus-card {
+  position: relative;
+  isolation: isolate;
+  height: 100%;
+}
+
+.plus-whole {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+}
+
+.plus-whole:hover {
+  background-color: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
+}
+
+.plus-id {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
-/* The one large field: room for a whole address. */
-.plus-signin-hero .plus-signin-input {
-  width: 100%;
-  max-width: none;
-  height: 40px;
+  flex: none;
+  align-items: center;
+  gap: 11px;
+  min-height: 56px;
+  padding: 8px 8px 8px 12px;
   box-sizing: border-box;
-  padding: 0 var(--space-12);
-  border: 1px solid var(--ui-line-strong);
-  border-radius: var(--ui-control-radius);
-  background: transparent;
-  font-size: 14px;
+  pointer-events: none;
 }
 
-.plus-signin-hero .plus-signin-btn {
-  justify-content: center;
-  width: 100%;
+.plus-id button {
+  pointer-events: auto;
+}
+
+.plus-picture {
+  flex: none;
+  width: 36px;
   height: 36px;
-  gap: var(--space-8);
-  font-size: 13px;
+  padding: 0;
+  border-radius: 50%;
 }
 
-/* Continue with email is this screen's one accent-filled action. Dark themes have a pale accent, so its label is
-   dark there; light themes have a deep one, so it is white. */
-.plus-signin-hero .plus-signin-btn.primary {
-  border-color: transparent;
-  background: var(--accent);
-  color: #1a1420;
-  font-weight: 500;
+.plus-picture > * {
+  width: 100%;
+  height: 100%;
 }
 
-html[data-theme='light'] .plus-signin-hero .plus-signin-btn.primary {
-  color: #fff;
+button.plus-picture:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-@media (prefers-color-scheme: light) {
-  html[data-theme='system'] .plus-signin-hero .plus-signin-btn.primary {
-    color: #fff;
-  }
+.plus-name {
+  display: grid;
+  flex: 1;
+  justify-items: start;
+  min-width: 0;
 }
 
-.plus-signin-hero .plus-signin-btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover, var(--accent));
-}
-
-.plus-signin-or {
+.plus-name > span {
   display: flex;
   align-items: center;
-  gap: var(--space-12);
-  color: var(--text-secondary);
-  font-size: var(--settings-fs-small, 12.5px);
+  gap: 3px;
+  max-width: 100%;
+  height: 20px;
 }
 
-.plus-signin-or::before,
-.plus-signin-or::after {
-  content: '';
+.plus-name b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.plus-name small {
+  max-width: 100%;
+  font-size: var(--dp-tiny);
+  line-height: 15px;
+  color: var(--text-secondary);
+}
+
+.plus-name small.dp-warn {
+  color: var(--warning);
+}
+
+.plus-figures {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.plus-figures > svg {
+  margin: 0 6px 0 4px;
+  color: var(--text-secondary);
+}
+
+.plus-figure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.plus-figure:hover {
+  background-color: var(--ui-hover);
+}
+
+.plus-figure > span:last-child {
+  display: grid;
+  line-height: 15px;
+}
+
+.plus-figure b {
+  font-size: var(--dp-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.plus-figure small {
+  font-size: var(--dp-tiny);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.plus-ring,
+.plus-tab-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.plus-ring > svg {
+  display: block;
+}
+
+.plus-ring > svg[viewBox='0 0 28 28'] {
+  width: 100%;
+  height: 100%;
+}
+
+.plus-ring circle {
+  fill: none;
+  stroke: var(--ui-line-strong);
+  stroke-width: 3.2;
+}
+
+.plus-ring circle + circle {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dasharray var(--dp-move), stroke var(--dp-move);
+}
+
+.plus-ring.warn circle + circle {
+  stroke: var(--warning);
+}
+
+/* ---------- The window ---------- */
+.plus-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1160;
+  transition: background-color var(--ui-dur-slow) var(--ui-collapse-ease);
+}
+
+.plus-layer.open {
+  background-color: var(--ui-dialog-dim);
+}
+
+/* Closed it lies exactly on the bar; open it is as wide (in a narrow window wider), and as tall as what it shows. */
+.plus-window {
+  position: fixed;
+  position-anchor: --plus-bar;
+  top: anchor(top);
+  right: anchor(right);
+  width: anchor-size(width);
+  height: anchor-size(height);
+  margin: 0;
+}
+
+.plus-window:focus {
+  outline: none;
+}
+
+.plus-layer.open .plus-window {
+  top: max(16px, min(anchor(top), 100vh - 480px));
+  bottom: 16px;
+  align-self: start;
+  min-width: min(340px, 100vw - 64px);
+  height: fit-content;
+  max-height: stretch;
+}
+
+.plus-layer.open :is(.plus-window, .plus-card, .dp-clip) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.plus-window .open > .dp-surface {
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--dp-shade) 45%, transparent), 0 30px 60px -14px var(--dp-shade);
+}
+
+.plus-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin: 2px 10px 7px;
+}
+
+.plus-tab {
+  display: flex;
   flex: 1;
-  border-top: 1px solid var(--ui-line, var(--border));
-}
-
-.plus-signin-result {
-  margin: 0;
-}
-
-.plus-signin-hero .devices-error {
-  margin: 0;
-}
-
-/* Secondary on purpose: a small dotted link, never a button. */
-.plus-signin-alt {
-  align-self: center;
-  margin-top: var(--space-8);
-  padding: 0;
-  border: 0;
-  background: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  border-radius: 8px;
+  font-size: var(--dp-small);
   color: var(--text-secondary);
-  font-size: var(--settings-fs-small, 12.5px);
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
+  transition: background-color var(--dp-move);
+}
+
+.plus-tab:hover:not([aria-selected='true']) {
+  background-color: var(--ui-hover);
+}
+
+.plus-tab[aria-selected='true'] {
+  color: var(--text-primary);
+  background-color: var(--ui-selected-fill);
+}
+
+.plus-scroll {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.plus-page {
+  padding: 0 16px 8px;
+}
+
+.plus-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 5px 0;
+  border-top: 1px solid var(--ui-line);
+  box-sizing: border-box;
+}
+
+.plus-row > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.plus-row-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.plus-row-text b {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plus-row-text small {
+  font-size: var(--dp-tiny);
+  line-height: 15px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.plus-row-text small.dp-ok {
+  color: var(--success);
+}
+
+.plus-row-text small.dp-warn {
+  color: var(--warning);
+}
+
+.plus-row > .settings-input {
+  width: 170px;
+}
+
+/* Many devices scroll in their own list; what can be done with them stays in sight. */
+.plus-list {
+  max-height: min(290px, 40vh);
+  margin: 0 -16px;
+  padding: 0 16px;
+  overflow-y: auto;
+}
+
+.plus-row-foot {
+  justify-content: space-between;
+}
+
+.plus-row-foot > :only-child {
+  margin-left: auto;
+}
+
+.plus-advanced {
+  margin-left: -6px;
+}
+
+.plus-advanced > svg {
+  transition: transform var(--dp-move);
+}
+
+.plus-advanced[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+
+.plus-slot .plus-note {
+  padding: 9px 0 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.plus-slot .plus-note.dp-warn {
+  color: var(--warning);
+}
+
+.plus-note > svg {
+  margin-right: 3px;
+  vertical-align: -1px;
+}
+
+.plus-row + .plus-note {
+  border-top: 1px solid var(--ui-line);
+}
+
+.plus-meter {
+  flex: none;
+  width: 170px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--ui-line-strong);
+}
+
+.plus-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.plus-meter.warn > i {
+  background: var(--warning);
+}
+
+.plus-number {
+  min-width: 34px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.plus-ask .settings-btn {
+  transition: color var(--dp-move), background-color var(--dp-move), border-color var(--dp-move);
+}
+
+/* ---------- The picture ---------- */
+/* A picture is its own colour, so it cannot take the selection fill: the current one takes a ring as a border, and
+   keyboard focus an outline outside it, both of which stay in Windows forced colours (a box-shadow does not). */
+.plus-pictures {
+  align-items: flex-start;
+  padding: 9px 0;
+}
+
+.plus-pictures > .plus-row-text {
+  min-height: 34px;
+  align-content: center;
+}
+
+.plus-picture-set,
+.plus-picture-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.plus-picture-set {
+  flex: none;
+  flex-wrap: nowrap;
+  max-width: 340px;
+}
+
+.plus-picture-option,
+.plus-picture-place,
+.plus-picture-upload {
+  box-sizing: border-box;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.plus-picture-option {
+  display: block;
+  padding: 2px;
+  border: 2px solid transparent;
+  background: none;
   cursor: pointer;
 }
 
-.plus-signin-alt:hover {
+.plus-picture-option img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  transition: transform calc(120ms * var(--ui-motion-scale, 1));
+}
+
+.plus-picture-option:hover:not(:disabled) img {
+  transform: scale(1.08);
+}
+
+.plus-picture-option[aria-checked='true'] {
+  border-color: var(--text-primary);
+  cursor: default;
+}
+
+.plus-picture-option:focus {
+  outline: none;
+}
+
+:is(.plus-picture-option, .plus-picture-upload):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* While one is saved the others wait, dimmed; the one being saved stays as it is. */
+:is(.plus-picture-option, .plus-picture-upload):disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.plus-picture-place,
+.plus-picture-upload {
+  border: 4px solid transparent;
+  background: var(--ui-hover);
+  background-clip: padding-box;
+}
+
+.plus-picture-upload {
+  display: grid;
+  padding: 0;
+  color: var(--text-secondary);
+  place-items: center;
+}
+
+.plus-picture-upload:hover:not(:disabled) {
   color: var(--text-primary);
+}
+
+html[data-theme='high-contrast'] .plus-picture-option[aria-checked='true'] {
+  border-color: Highlight;
+}
+
+@media (forced-colors: active) {
+  .plus-picture-option {
+    border-color: Canvas;
+  }
+
+  .plus-picture-option[aria-checked='true'] {
+    border-color: Highlight;
+  }
+
+  .plus-picture-option:focus-visible {
+    outline-color: CanvasText;
+  }
+}
+
+/* ---------- Narrow ---------- */
+@container plus (max-width: 520px) {
+  .plus-card:not(.open) .plus-id {
+    flex-wrap: wrap;
+    gap: 4px 11px;
+  }
+
+  .plus-figures {
+    width: 100%;
+    margin-left: -9px;
+  }
+
+  .plus-figures > svg {
+    margin-right: -6px;
+    margin-left: auto;
+  }
+}
+
+@container plus (max-width: 460px) {
+  .plus-tab {
+    flex-direction: column;
+    gap: 3px;
+    height: 46px;
+    font-size: var(--dp-tiny);
+  }
+
+  .plus-meter {
+    width: 60px;
+  }
+
+  .plus-pictures {
+    flex-wrap: wrap;
+  }
+
+  .plus-row > .settings-input {
+    width: 130px;
+  }
+}
+
+/* The bar with its figures under the name is taller. */
+@container devices (max-width: 520px) {
+  .plus-slot {
+    height: 97px;
+  }
 }

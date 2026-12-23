@@ -6,7 +6,6 @@
  * - The window gets the transcript as soon as the stream has it, before that answer; the rest of the view follows.
  * - A message that arrives meanwhile is in the view that follows, never lost to it; agents the owner reported after it
  *   read that answer are not replaced by the older ones in it.
- * - A computer that cannot be reached is tried once per opening, and once again for each Retry.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -51,8 +50,6 @@ let holdMetadata: Promise<void> | undefined
 let holdAnswer: Promise<void> | undefined
 /** Told when the owner's held answer has been read. */
 let answerRead: (() => void) | undefined
-/** Attempts to attach a thread's stream. */
-let attaches = 0
 
 beforeAll(async () => {
   t = await linked()
@@ -83,12 +80,6 @@ beforeAll(async () => {
       await holdAnswer
     }
     return answer
-  })
-  const hub = (t.router.attached as unknown as { options: { hub: { attach: (...args: unknown[]) => Promise<unknown> } } }).options.hub
-  const attach = hub.attach.bind(hub)
-  vi.spyOn(hub, 'attach').mockImplementation((...args: unknown[]) => {
-    attaches += 1
-    return attach(...args)
   })
 }, 120_000)
 

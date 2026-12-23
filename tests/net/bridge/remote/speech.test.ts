@@ -14,7 +14,11 @@ import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { NET_LOCAL_CAPABILITY } from '../../../../src/shared/net/local'
 import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
-import { PHONE_SPEECH_MAX_TEXT_BYTES, PHONE_SPEECH_UPLOAD_CHUNK_CHARS } from '../../../../src/shared/speechRelay'
+import {
+  PHONE_SPEECH_MAX_TEXT_BYTES,
+  PHONE_SPEECH_STREAM_IDLE_MS,
+  PHONE_SPEECH_UPLOAD_CHUNK_CHARS
+} from '../../../../src/shared/speechRelay'
 
 /** A clock whose timers run only when the test advances it. */
 class ManualClock implements SpeechRelayClock {
@@ -89,7 +93,8 @@ describe('phone speech methods', () => {
       'speech.configure',
       'speech.upload',
       'speech.transcribe',
-      'speech.speak'
+      'speech.speak',
+      'speech.warm'
     ] as const)
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: true })
     expect(
@@ -127,6 +132,7 @@ describe('phone speech methods', () => {
     ok('speech.delete', { kind: 'dictation', modelId: 'moonshine-base' })
     bad('speech.delete', { kind: 'other', modelId: 'moonshine-base' })
     ok('speech.configure', { speed: 1.25 })
+    ok('speech.configure', { speed: 3 })
     ok('speech.configure', { reduceNoise: false })
     ok('speech.configure', {
       voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: 'bm_george' }
@@ -161,8 +167,30 @@ describe('phone speech methods', () => {
     bad('speech.transcribe', { upload: 'rec_12345678', parts: 1, mimeType: 'video/webm' })
     bad('speech.transcribe', { upload: 'rec_12345678', parts: 0, mimeType: 'audio/webm' })
     ok('speech.speak', { text: 'Hello there' })
-    bad('speech.speak', { text: '   ' })
+    ok('speech.speak', { text: 'Hello there', speed: 2.5 })
+    // A piece of a voice reply with nothing to say is answered with no clips, not refused.
+    ok('speech.speak', { text: '\n\n' })
+    ok('speech.speak', { text: 'Hello there', speed: 3 })
+    bad('speech.speak', { text: 'Hello there', speed: 3.5 })
+    bad('speech.speak', { text: 'Hello there', speed: 'fast' })
+    bad('speech.speak', { text: '' })
     bad('speech.speak', { text: 'é'.repeat(PHONE_SPEECH_MAX_TEXT_BYTES) })
+    ok('speech.warm', { kind: 'dictation' })
+    ok('speech.warm', { kind: 'readAloud' })
+    bad('speech.warm', {})
+    bad('speech.warm', { kind: 'music' })
+    bad('speech.warm', { kind: 'readAloud', modelId: 'kokoro-82m' })
+  })
+
+  it('hands a warm-up to a window as a job of its kind and answers with what the window said', async () => {
+    const relay = new SpeechRelay(new ManualClock())
+    const waiting = nextJobs(relay)
+    const answer = call(relay, 'speech.warm', { kind: 'dictation' })
+    const { jobs } = await waiting
+    expect(jobs).toEqual([{ id: expect.stringMatching(/^sj_/), op: 'warm', kind: 'dictation' }])
+    expect(relay.take('window-a', jobs[0].id)).toMatchObject({ op: 'warm', kind: 'dictation', params: {} })
+    relay.finish('window-a', jobs[0].id, { ok: true })
+    expect(await answer).toEqual({ ok: true })
   })
 
   it('hands a request to a waiting window and carries its progress and answer back', async () => {
@@ -406,6 +434,89 @@ describe('phone recordings', () => {
     relay.finish('window-a', jobs[0].id, { ok: false, code: 'failed', error: 'Decoding failed' })
     expect(await answer).toMatchObject({ code: 'failed' })
     expect(relay.recording(phone.node, 'rec_12345678', 1)).toMatchObject({ ok: false })
+  })
+})
+
+describe('phone recordings transcribed while they arrive', () => {
+  const piece = (bytes: number[]) => Buffer.from(bytes).toString('base64')
+  const upload = 'rec_12345678'
+
+  /** The jobs a waiting window hears of before the test moves on; none when nothing was handed to it. */
+  const heard = (waiting: ReturnType<typeof nextJobs>) =>
+    Promise.race([waiting.then((result) => result.jobs), flush().then(() => [])])
+
+  /** A window waits, the phone sends the first piece, and the window takes the job that piece started. */
+  async function listening(clock = new ManualClock()) {
+    const relay = new SpeechRelay(clock)
+    const waiting = nextJobs(relay)
+    await call(relay, 'speech.upload', { upload, index: 0, data: piece([1, 2, 3]) })
+    const jobs = await heard(waiting)
+    expect(jobs.map((job) => job.op)).toEqual(['listen'])
+    const id = jobs[0].id
+    expect(relay.take('window-a', id)).toMatchObject({ op: 'listen', kind: 'dictation', params: {} })
+    return { relay, clock, id }
+  }
+
+  it('hands the recording to a window piece by piece, so asking for the text waits only for its end', async () => {
+    const { relay, id } = await listening()
+    expect(await relay.audio('window-a', id, 0)).toEqual({ pieces: [piece([1, 2, 3])], end: false })
+    const second = relay.audio('window-a', id, 1)
+    await call(relay, 'speech.upload', { upload, index: 1, data: piece([4, 5]) })
+    expect(await second).toEqual({ pieces: [piece([4, 5])], end: false })
+    // Text the window has before the phone asks for it goes nowhere yet.
+    expect(await relay.progress('window-a', id, { type: 'partial', text: 'early' })).toEqual({ active: true })
+
+    const last = relay.audio('window-a', id, 2)
+    const progress: unknown[] = []
+    const answer = call(
+      relay,
+      'speech.transcribe',
+      { upload, parts: 2, mimeType: 'audio/webm;codecs=opus' },
+      context({ progress: (data) => void progress.push(data) })
+    )
+    expect(await last).toEqual({ pieces: [], end: true })
+    await relay.progress('window-a', id, { type: 'partial', text: 'hello' })
+    const later = nextJobs(relay)
+    relay.finish('window-a', id, { ok: true, text: 'hello world' })
+    expect(await answer).toEqual({ ok: true, text: 'hello world' })
+    expect(progress).toEqual([{ type: 'partial', text: 'hello' }])
+    // No job transcribes the whole recording again, and the recording leaves the computer.
+    expect(await heard(later)).toEqual([])
+    expect(relay.recording(phone.node, upload, 2)).toMatchObject({ ok: false })
+  })
+
+  it('transcribes the whole recording when the window could not transcribe it as it came', async () => {
+    const { relay, id } = await listening()
+    relay.finish('window-a', id, { ok: false, code: 'unavailable', error: 'This model transcribes whole recordings.' })
+    await call(relay, 'speech.upload', { upload, index: 1, data: piece([4, 5]) })
+    const waiting = nextJobs(relay)
+    const answer = call(relay, 'speech.transcribe', { upload, parts: 2, mimeType: 'audio/webm' })
+    const [job] = await heard(waiting)
+    expect(relay.take('window-a', job.id)).toMatchObject({ op: 'transcribe', audioBase64: piece([1, 2, 3, 4, 5]) })
+    relay.finish('window-a', job.id, { ok: true, text: 'hello' })
+    expect(await answer).toEqual({ ok: true, text: 'hello' })
+  })
+
+  it('stops the window when the phone sends nothing more for a while or cancels the text', async () => {
+    const quiet = await listening()
+    quiet.clock.advance(PHONE_SPEECH_STREAM_IDLE_MS - 1)
+    expect(await heard(quiet.relay.wait('window-a'))).toEqual([])
+    const stopped = quiet.relay.wait('window-a')
+    quiet.clock.advance(1)
+    expect(await stopped).toEqual({ jobs: [], cancelled: [quiet.id] })
+
+    const { relay, id } = await listening()
+    const abort = new AbortController()
+    const answer = call(
+      relay,
+      'speech.transcribe',
+      { upload, parts: 1, mimeType: 'audio/webm' },
+      context({ signal: abort.signal })
+    )
+    const cancelled = relay.wait('window-a')
+    abort.abort()
+    expect(await cancelled).toEqual({ jobs: [], cancelled: [id] })
+    expect(await answer).toMatchObject({ ok: false, code: 'failed' })
   })
 })
 
