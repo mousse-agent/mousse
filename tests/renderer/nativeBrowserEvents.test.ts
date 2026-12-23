@@ -138,11 +138,14 @@ it('opens the tab a request is about in its own thread, also from a thread shown
   ;(window as unknown as { mousse: Record<string, unknown> }).mousse.threads = { select: async (id: string) => { opened.push(id) } }
   const select = vi.spyOn(api, 'select')
   useAppStore.setState({ threads: [thread('t1'), thread('sub')] as never, activeThreadId: 't1', mainView: 'git', mainAreaOpen: false })
-  await act(async () => { await showBrowserTab('sub', 'tab-7') })
+  const shown = showBrowserTab('sub', 'tab-7')
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  // Its transcript is still coming: the open thread's own panel is left as it is.
+  expect(useAppStore.getState()).toMatchObject({ openingThreadId: 'sub', activeThreadId: 't1', mainView: 'git', mainAreaOpen: false })
+  await act(async () => { useAppStore.getState().showOpeningThread('sub'); await shown })
   expect(opened).toEqual(['sub'])
   expect(select).toHaveBeenLastCalledWith('sub', 'tab-7')
-  expect(useAppStore.getState()).toMatchObject({ openingThreadId: 'sub', mainView: 'browser', mainAreaOpen: true })
-  act(() => useAppStore.getState().showOpeningThread('sub'))
+  expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'sub', mainView: 'browser', mainAreaOpen: true })
   await act(async () => { await showBrowserTab('sub', 'tab-8') })
   expect(opened).toEqual(['sub'])
   select.mockRestore()
