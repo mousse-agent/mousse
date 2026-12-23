@@ -68,6 +68,8 @@ export function setupFailureFix(detail: string | undefined): SetupFailureFix | u
 export function setupFailureReason(message: string): string {
   // The project's own folder is gone (`ProjectFolderMissingError`): its message already says what to do.
   if (/^This project's folder can't be found: /.test(message)) return message
+  // The folder's disk does not answer (`FolderNotAnsweringError`): the same.
+  if (/^The folder .+ isn't answering\. /.test(message)) return message
   if (/filename too long|file ?name too long|path too long|too big|ENAMETOOLONG|name too long/i.test(message))
     return "Couldn't create the worktree: Git says the folder path is too long."
   if (DUBIOUS_OWNERSHIP.test(message)) return DUBIOUS_OWNERSHIP_REASON

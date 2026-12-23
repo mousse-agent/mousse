@@ -86,6 +86,8 @@ export type ListsThread = Pick<
       | 'runsOn'
       | 'firstSendPending'
       | 'goal'
+      /** Why its last message did not start: the chat and the row there say it, and offer Retry, as here. */
+      | 'setupFailure'
     >
   > & {
     /** Absent for an idle thread. */
