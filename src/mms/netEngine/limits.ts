@@ -48,8 +48,7 @@ export interface EngineLimits {
   /** The least time a result lookup is given, however little of the call's own deadline is left. */
   resultWaitFloorMs: number
   /**
-   * How long the Hub waits for an engine pairing to open a thread's private stream (`bridge.hub.attach`), and for
-   * each page of a large answer it fetches.
+   * How long the Hub waits for an engine pairing to answer a call, and for each page of a large answer it fetches.
    */
   hubRoutedDeadlineMs: number
   /** How often this profile's own delegation is checked for renewal while the engine is on. */

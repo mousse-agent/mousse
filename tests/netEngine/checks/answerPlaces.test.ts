@@ -1,6 +1,6 @@
 /**
  * A person answers a question from another computer while every stream place of the connection other calls may take
- * is held (reads and subscriptions after a wake). The answer has places of its own (`appUserActionReserve`), so it
+ * is held (reads and views after a wake). The answer has places of its own (`appUserActionReserve`), so it
  * goes through at once, while an ordinary call over the same connection ends busy, which shows the places really are
  * full. The same answer sent again with the same `clientRequestId` (a retry after a lost reply) is answered from the
  * owner's request ledger: it is taken once.
@@ -35,21 +35,20 @@ describe('an answer to a question over a connection whose places are full', () =
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
-  /**
-   * Holds every place that is not kept for answers, with ordinary streams. Two computers that just paired both dial, so
-   * more than one connection can be up, and calls use any one of them: each is filled.
-   */
+  /** Holds every place of the caller's connections to the owner that is not kept for answers, with ordinary streams. */
   function holdOrdinaryPlaces(): EngineStream[] {
-    const connections = (caller.engine as unknown as { connections: Map<number, EngineConnection> }).connections
-    const open = [...connections.values()].filter((candidate) => candidate.peer === ownerOnCaller && candidate.isOpen())
-    expect(open).not.toEqual([])
-    const held: EngineStream[] = []
-    // As many as ordinary calls may take; those already open (the thread's subscription, the lists) count too, so a
-    // few of these wait for a place, as a burst of reads after a wake does.
+    const { connections } = caller.engine as unknown as { connections: Map<number, EngineConnection> }
+    // Both computers dialed: the one not in use may still be open, so calls get no place on either.
+    const open = [...connections.values()].filter(
+      (one) => one.peer === ownerOnCaller && one.direction === 'outbound' && one.isOpen()
+    )
+    expect(open.length).toBeGreaterThan(0)
+    // As many as ordinary calls may take; those already open (the thread's view, the lists) count too, so a few of
+    // these wait for a place, as a burst of reads after a wake does.
     const { appStreamsPerConnection: cap, appUserActionReserve: answers } = engineLimits()
-    for (const connection of open)
-      for (let i = 0; i < cap - answers; i += 1) held.push(connection.open('mousse.rpc', 'routed.projects.list'))
-    return held
+    return open.flatMap((connection) =>
+      Array.from({ length: cap - answers }, () => connection.open('mousse.rpc', 'routed.projects.list'))
+    )
   }
 
   it('takes the answer at once, and once, while an ordinary call is told busy', async () => {

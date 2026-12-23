@@ -12,8 +12,6 @@
  *   and projects (`ROUTED_KEY_RULE`), `'bot'` the rule of a bot's results and chat (`BOT_KEY_RULE`). A declaration
  *   that relies on a rule names it; `'none'` means the value carries no reference at all.
  */
-import type { BOT_STREAM_DELTA_TYPES, BOT_STREAM_EVENT_TYPES, BRIDGE_ROUTED_EVENT_TYPES, BRIDGE_THREAD_EVENT_TYPES } from '../net/envelope'
-
 /**
  * A place in a value: dot-separated keys, `[]` after a key for every item of an array, and `{}` after the last key
  * when the keys of that map are the ids. The value found there is a reference, not a field named like one.
@@ -237,47 +235,16 @@ export const THREAD_AND_PROJECT: MethodRefFields = Object.freeze<MethodRefFields
 export const TRANSCRIPT: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', result: { transcript: true } })
 
 /**
- * Results that are not a routed row's: the snapshot of the private lists stream, and the details of a refusal. A
+ * Results that are not a routed row's: the details of a refusal. A
  * routed row's result is declared on its row (`RoutedRow.refs`).
  */
 export const ROUTED_OTHER_RESULT_REFS = Object.freeze({
-  // Another computer's projects, threads, statuses and marks.
-  'lists.snapshot': { keys: 'routed', result: { threads: ['threads[].id', 'status{}', 'marks{}'], projects: ['projects[].id'], computers: ['threads[].runsOn'] } },
   error: KEYS
 } satisfies Record<string, MethodRefs>)
 
 /**
- * The events a thread's stream, a computer's private stream or a bot's stream carries, and those a window here is
- * given for them (`attachedThreads.ts`, `mergedLists.ts`).
- */
-const STREAM_EVENTS = [
-  'questions.updated',
-  'questions.pending',
-  'questions.cleared',
-  'secrets.requests.changed',
-  'subagents.updated',
-  'agents.updated',
-  'tasks.updated',
-  'pullRequests.updated',
-  'actions.updated',
-  'workspace.updated',
-  'files.changed',
-  'thread.title-generation-failed',
-  'thread.backgroundWork',
-  'threads.updated',
-  'threads.row',
-  'projects.updated'
-] as const
-export type RoutedEventType =
-  | (typeof BRIDGE_THREAD_EVENT_TYPES)[number]
-  | (typeof BRIDGE_ROUTED_EVENT_TYPES)[number]
-  | (typeof BOT_STREAM_EVENT_TYPES)[number]
-  | (typeof BOT_STREAM_DELTA_TYPES)[number]
-  | (typeof STREAM_EVENTS)[number]
-
-/**
  * Events whose references are not rewritten by the router (`qualifyRoutedEvent`): a Git action's progress and a
- * terminal's output and end name only their own ids, a bot's stream records are read by the bot rule (`botIds.ts`),
+ * terminal's output and end name only their own ids, what a bot's views carry is read by the bot rule (`botIds.ts`),
  * and a thread's secret cards are given to a window with an id the router named already. Their declarations say what
  * they carry; `qualifyRoutedEvent` does not take them, so none is ever qualified by a rule it was not declared with.
  */
@@ -294,7 +261,10 @@ export const EVENTS_READ_ELSEWHERE = [
 /** The events the router qualifies: each is read by the thread-and-project key rule (`keys: 'routed'`). */
 export type QualifiedEventType = Exclude<RoutedEventType, (typeof EVENTS_READ_ELSEWHERE)[number]>
 
-/** The reference fields of every event that crosses computers. */
+/**
+ * The reference fields of every event that crosses computers: the changes and notices the live views of threads,
+ * terminals and bots carry, and the events a window here is given for them (`attachedThreads.ts`, `mergedLists.ts`).
+ */
 export const ROUTED_EVENT_REFS = Object.freeze({
   'thread.message': { keys: 'routed', transcript: true },
   'thread.message-updated': { keys: 'routed', transcript: true },
@@ -316,7 +286,7 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'bots.changed': BOT_EVENT_REFS['bots.changed'],
   'bots.activity': BOT_EVENT_REFS['bots.activity'],
   'bots.reply': BOT_EVENT_REFS['bots.reply'],
-  // Read from the stream as `questions.pending` and `questions.cleared`.
+  // Read from the view as `questions.pending` and `questions.cleared`.
   'questions.updated': KEYS,
   'questions.pending': KEYS,
   'questions.cleared': KEYS,
@@ -334,7 +304,8 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'threads.updated': { keys: 'routed', threads: ['threads[].id'], ...threadRow('threads[]') },
   'threads.row': { keys: 'routed', threads: ['thread.id', 'removed'], ...threadRow('thread') },
   'projects.updated': { keys: 'routed', projects: ['projects[].id'] }
-} satisfies Record<RoutedEventType, EventRefs>)
+} satisfies Record<string, EventRefs>)
+export type RoutedEventType = keyof typeof ROUTED_EVENT_REFS
 
 /** The params that pick the computer of a routed row's call, by what the row acts on. */
 export function routedTargetRef(

@@ -21,7 +21,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineConnection, type EngineStream } from '../../src/mms/netEngine/session/transport'
-import type { NodeId, StreamId } from '../../src/shared/net'
+import type { NodeId } from '../../src/shared/net'
 
 /** A pipe whose helper side is the test: frames the app wrote, and frames pushed to the app. */
 function pipe() {
@@ -518,7 +518,7 @@ describe('the helper, as the app sees it', () => {
     expect(seen).toEqual(['journal', undefined, 'disk'])
   })
 
-  it('closes both halves on unsubscribe so repeated subscribe/unsubscribe never leaks past the stream cap', async () => {
+  it('closes both halves of a view that ends, so opening and closing one again and again never leaks past the stream cap', async () => {
     const cap = engineLimits().appStreamsPerConnection
     // Wire two real AppChannel/EngineHelper stacks through a strict helper pair that enforces `STREAMS_PER_CONNECTION`
     // across both halves: a stream keeps its slot until BOTH sides send FIN (or either resets).
@@ -541,21 +541,16 @@ describe('the helper, as the app sees it', () => {
     clientPipe.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'host', dir: 'out' }))
     hostPipe.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'client', dir: 'in', grant: 1 }))
 
-    const head = { epoch: 1, seq: 0 }
-    const store = {
-      head: () => head,
-      cursor: () => head,
-      snapshotReason: () => undefined,
-      read: () => ({ records: [] }),
-      openSnapshot: () => ({ target: head, next: () => ({ records: [], done: true }), close: () => undefined })
-    }
     new EngineHost(hostConn, {
       caller: () => ({ node: 'client' as NodeId }) as never,
       name: () => 'Host',
-      assertReadable: () => undefined,
-      store
+      view: async (_caller: unknown, channel: Channel) => {
+        // As a view's stream does: it ends its half when the device ended the other.
+        channel.onEnd(() => channel.end())
+        channel.send({ t: 'batch', run: 'r', seq: 0, full: true }, [Buffer.from('{}')])
+      }
     } as never)
-    const client = new EngineClient(clientConn, { store: store as never, verify: () => undefined })
+    const client = new EngineClient(clientConn, {})
 
     interface RelayStream {
       handle: number
@@ -665,14 +660,15 @@ describe('the helper, as the app sees it', () => {
       await new Promise((resolve) => setImmediate(resolve))
     }
 
-    // Run well past `STREAMS_PER_CONNECTION` (32) subscribe → unsubscribe cycles.
+    // Run well past `STREAMS_PER_CONNECTION` (32) views, one after another.
     for (let i = 0; i < cap + 12; i += 1) {
       let caughtUp = false
-      const sub = client.subscribe(`str_sub_${i}` as StreamId, {
-        onRecord: () => undefined,
-        onCaughtUp: () => void (caughtUp = true),
-        onError: (code) => {
-          throw new Error(`unexpected subscription error: ${code}`)
+      const sub = client.view({ kind: 'thread', threadId: `t${i}` }, {
+        after: () => undefined,
+        batch: () => void (caughtUp = true),
+        notice: () => undefined,
+        ended: (error) => {
+          throw new Error(`unexpected end of the view: ${error.code}`)
         }
       })
       for (let step = 0; step < 8 && !caughtUp; step += 1) {
@@ -809,9 +805,15 @@ describe('the helper, as the app sees it', () => {
       'mousse.botview bulk'
     ])
     // The bot places fill on their own; a thread open still waits for a thread place.
-    for (let i = 3; i <= botCap; i += 1) outbound.open('mousse.botsub')
+    const bots = () => opens().filter((open) => open.label?.startsWith('mousse.bot'))
+    // Chats being read stop short of a quarter of them, so a call to a bot always finds one.
+    const lasting = botCap - botCap / 4
+    for (let i = 2; i <= lasting; i += 1) outbound.open('mousse.botsub')
+    expect(bots()).toHaveLength(lasting + 1)
+    for (let i = 1; i <= botCap / 4; i += 1) outbound.open('mousse.botrpc', 'bots.chat.send')
+    expect(bots().filter((open) => open.label === 'mousse.botrpc')).toHaveLength(botCap / 4)
+    expect(bots()).toHaveLength(botCap)
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(cap)
-    expect(opens().filter((open) => open.label?.startsWith('mousse.bot'))).toHaveLength(botCap)
     channel.close()
   })
 
@@ -924,14 +926,12 @@ describe('the helper, as the app sees it', () => {
         close: () => undefined,
         isOpen: () => true
       }
-      const client = new EngineClient(connection, {
-        store: { cursor: () => ({ epoch: 1, seq: 0 }) } as never,
-        verify: () => undefined
-      })
-      const sub = client.subscribe('str_old_peer' as StreamId, {
-        onRecord: () => undefined,
-        onCaughtUp: () => undefined,
-        onError: () => undefined
+      const client = new EngineClient(connection, {})
+      const sub = client.view({ kind: 'lists' }, {
+        after: () => undefined,
+        batch: () => undefined,
+        notice: () => undefined,
+        ended: () => undefined
       })
       sub.close()
       expect(endsSeen).toHaveLength(1)

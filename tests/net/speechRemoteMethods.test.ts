@@ -39,13 +39,11 @@ function makeClient(overrides: Partial<BridgeClient> = {}): BridgeClient {
     rpc: vi.fn(async () => ({ ok: true })),
     rpcResult: vi.fn(async () => null),
     rpcCancel: vi.fn(async () => undefined),
-    subscribe: vi.fn(() => ({ close: () => undefined })),
     getBlob: vi.fn(async () => new Uint8Array()),
     append: vi.fn(async () => ({ epoch: 1, seq: 1, recvTs: 0 })),
     putBlob: vi.fn(async () => undefined),
     state: vi.fn(() => 'open' as const),
     onClosed: vi.fn(() => () => undefined),
-    onEphemeral: vi.fn(() => () => undefined),
     ...overrides
   }
 }

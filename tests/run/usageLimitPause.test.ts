@@ -12,7 +12,6 @@ import { formatPullRequestNotice } from '../../src/mms/git/pullRequestWatch'
 import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
-import { BRIDGE_THREAD_EVENT_TYPES } from '../../src/shared/net/envelope'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { currentRun } from '../../src/mms/run/delegation/hold'
 import { runStandingOf } from '../../src/mms/run/delegation/subagentView'
@@ -652,11 +651,6 @@ describe('a usage limit pauses the run', () => {
 
       expect(d.engine.getRun(first.runId!)!.status).toBe('interrupted')
       expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT])
-    })
-
-    it('the Bridge is not sent a turn.paused event: older peers reject event types they do not know', () => {
-      expect(BRIDGE_THREAD_EVENT_TYPES).not.toContain('turn.paused')
-      expect(BRIDGE_THREAD_EVENT_TYPES).toContain('turn.state')
     })
   })
 })

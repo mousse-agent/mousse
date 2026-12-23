@@ -4,6 +4,7 @@
  * Stop works at once, and nothing stays locked once the disk answers again.
  */
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -13,7 +14,8 @@ import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/hand
 import type { DelegationToolHost } from '../../src/mms/run/mcp/appTools/delegation'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { PtyManager } from '../../src/mms/terminals/PtyManager'
-import { MmsListsSource } from '../../src/mms/bridge/remote/MmsListsSource'
+import { ListsSource } from '../../src/mms/bridge/live/lists'
+import { newId } from '../../src/shared/net'
 import { PI, phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 import { ScriptedPi } from './subagentWorld'
 
@@ -192,8 +194,11 @@ describe('a turn whose disk does not answer ends as any failed turn does', () =>
     runtimes.on('activity', (event: { threadId: string; state: string }) => { if (event.threadId === w.thread.id) told.push(event.state) })
     // The row and status the person's other computers and phone read.
     const listed = () => {
-      const lists = new MmsListsSource({ projects: w.d.projects, threads: w.d.store, orchestrator: w.d.orch, threadRuntimes: runtimes } as never, undefined, { private: true }).snapshot()
-      return { status: lists.status[w.thread.id], marks: lists.marks?.[w.thread.id], failure: lists.threads.find((row) => row.id === w.thread.id)?.setupFailure }
+      const lists = new ListsSource({ projects: w.d.projects, threads: w.d.store, orchestrator: w.d.orch, threadRuntimes: runtimes, questions: w.d.questions, events: new EventEmitter() } as never)
+      const stop = lists.watch({ change: () => undefined, notice: () => undefined, restart: () => undefined } as never)
+      const row = lists.full(newId('node')).threads.find((each) => each.id === w.thread.id)
+      stop()
+      return { status: row?.status, marks: row?.marks, failure: row?.setupFailure }
     }
     w.steps.breaks = async () => { throw new Error('The provider broke') }
     await w.send('breaks')

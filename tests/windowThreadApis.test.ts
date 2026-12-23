@@ -253,9 +253,8 @@ const router = new ThreadRouter({
   net: { runtime: () => ({ identity: { self: () => ({ node: 'nod_9876543210abcdefghjkmnpqrs' }) } }) } as never,
   peers: { client: () => ({}) as never, computers: () => [], online: () => true, name: () => 'Studio PC', nextChange: async () => undefined },
   enabled: () => true,
-  // The thread's computer, through its client or a stream the hub attaches: every way the router reaches it marks the
-  // call as forwarded.
-  hub: inert({ attach: async () => { forwarded(); throw new Error('This test attaches no streams.') } }) as never,
+  // The thread's computer, through its client: every way the router reaches it marks the call as forwarded.
+  hub: inert({}) as never,
   signal: new AbortController().signal,
   client: {
     call: async (node: string, method: string, params: unknown) => {
@@ -263,7 +262,7 @@ const router = new ThreadRouter({
       peerCalls.push({ node, method, params })
       return {}
     },
-    openStream: async () => { forwarded(); throw new Error('This test opens no streams.') },
+    follow: () => { forwarded(); return { state: 'loading', retry: () => undefined, close: () => undefined } },
     // Asking which rows that computer takes is not reaching it with the call: only a call counts as routed.
     versionsOrRefusal: async () => advertised
   } as never
