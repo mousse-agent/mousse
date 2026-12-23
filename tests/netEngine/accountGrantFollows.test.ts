@@ -79,6 +79,32 @@ describe('access under a Plus account grant', () => {
     expect(reaches(fourth)).toEqual([false, true])
   }, 120_000)
 
+  it('a computer that is away keeps when it was last seen, and its version, when the account gives it a new grant', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    const { owner, laptop, link } = await linked(fabric, 'seen')
+    const node = await link(9340, 'a')
+    const shown = () => owner.mms.netEngine.rows().find((row) => row.node === node)
+    fabric.network.accountGrants.add('9342')
+    fabric.network.computerBindings.set('9342', 'a'.repeat(64))
+    fabric.network.grant(laptop.endpoint, owner.endpoint, 9342, 'work')
+    laptop.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(laptop, owner)?.grant).toBe('9342'))
+    for (const { endpoint } of [owner, laptop]) fabric.network.nearby.add(endpoint)
+    fabric.network.dial(laptop.fake!, owner.endpoint)
+    await eventually(() => expect(shown()).toMatchObject({ connection: 'connected', version: expect.any(String) }))
+    await laptop.mms.netEngine.stop()
+    await eventually(() => expect(shown()?.connection).toBe('disconnected'))
+    const { version, lastSeenAt } = shown()!
+    expect(lastSeenAt).toBeGreaterThan(0)
+
+    // Each start of Mousse gives every computer of the Mousse ID a new grant, those that are away too.
+    expect(await link(9341, 'a')).toBe(node)
+    expect(shown()?.version).toBe(version)
+    await fabric.restartEngine(owner)
+    await eventually(() => expect(shown()).toMatchObject({ connection: 'disconnected', version, lastSeenAt }))
+  }, 60_000)
+
   it('turning automatic computers off disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
