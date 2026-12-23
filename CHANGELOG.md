@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send from your phone while a thread is busy now waits in the queue. Before, it was refused after 12 seconds.
 - A message that waits for Retry because its folder could not be set up is no longer lost when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
 - Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
 - The messages waiting in the queue now run after every turn that ends, also one sent from your phone, one whose phone lost its connection, and a workflow that failed to start.
