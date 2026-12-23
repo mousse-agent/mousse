@@ -3,7 +3,7 @@
  * fake Messages endpoint in this process has the agent run one command, such as `rm -f $S/*.png` with `S` in its
  * environment, which Claude Code's own check stops even while it bypasses permissions. Under Full access Mousse lets it
  * run; Auto-accept edits asks. Under Full access it still asks for what the user or their organization chose (a rule, a
- * hook, blocked reads), and for every command when Claude Code does not bypass permissions at all. Run it on a new
+ * hook, blocked reads, a file a rule refuses), and for every command when Claude Code does not bypass permissions at all. Run it on a new
  * Claude Code version to see whether the shapes in `tests/claudeFullAccessAsk.test.ts` still hold.
  *
  * Everything is in a throwaway folder, with a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, and needs no sign-in. Runs only
@@ -136,38 +136,52 @@ describe.skipIf(!live)('a call the real Claude Code asks about although it bypas
   }
 
   const TOUCH = 'touch made.txt'
+  const UNREAD = 'touch made.txt; if false; then f=${(u)f}; fi'
   const LIMIT = { permissions: { disableBypassPermissionsMode: 'disable' } }
   const RUNS = { cards: [], removed: true, made: false }
   const asks = (prompt: RegExp, cards = 1) => ({ cards: Array.from({ length: cards }, () => expect.stringMatching(prompt)), removed: false, made: false })
   const PLAIN = /^Allow Claude Code to run a command \(Bash\)\?/
 
   it('runs under Full access without a card, whichever words and code Claude Code\'s own check comes with, and asks under Auto-accept edits', async () => {
-    const [full, loop, output, edits] = await Promise.all([
+    const [full, loop, output, unread, unreadEdits, edits] = await Promise.all([
       turns('full', 'full'),
       turns('loop', 'full', { command: 'for d in $S; do rm -f $d/*.png; done' }),
       turns('output', 'full', { command: 'rm -f $(printf %s "$S/a.png")' }),
+      // It removes nothing. The expansion is one only zsh knows, in a branch sh never takes.
+      turns('unread', 'full', { command: UNREAD }),
+      turns('unread-edits', 'accept_edits', { command: UNREAD }),
       turns('edits', 'accept_edits')
     ])
     expect(full).toEqual(RUNS)
     expect(loop).toEqual(RUNS)
     expect(output).toEqual(RUNS)
+    expect(unread).toEqual({ cards: [], removed: false, made: true })
+    expect(unreadEdits).toEqual(asks(PLAIN))
     expect(edits).toEqual(asks(PLAIN))
   }, 120_000)
 
   it('asks under Full access when a rule, a hook or a setting of the user\'s wants it to', async () => {
     const hook = { type: 'command', command: `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"look first"}}'` }
     const blocked = { permissions: { blockReadsOutsideWorkingDirectories: true } }
-    const [rule, hooked, read, readBesideCheck] = await Promise.all([
+    const denied = { permissions: { deny: ['Read(./.env)'] } }
+    const [rule, unreadRule, hooked, read, readBesideCheck, refused, refusedUnread] = await Promise.all([
       turns('rule', 'full', { settings: { permissions: { ask: ['Bash'] } } }),
+      turns('unread-rule', 'full', { settings: { permissions: { ask: ['Bash(touch:*)'] } }, command: `cd . && ${UNREAD}` }),
       turns('hook', 'full', { settings: { hooks: { PreToolUse: [{ matcher: 'Read|Bash', hooks: [hook] }] } } }),
       turns('read', 'full', { settings: blocked, command: 'cat ../secret.txt > made.txt' }),
-      turns('read-check', 'full', { settings: blocked, command: 'cat ../secret.txt > made.txt && rm -f $S/*.png' })
+      turns('read-check', 'full', { settings: blocked, command: 'cat ../secret.txt > made.txt && rm -f $S/*.png' }),
+      turns('refused', 'full', { settings: denied, command: 'cat .env > made.txt' }),
+      turns('refused-unread', 'full', { settings: denied, command: `cat .env > /dev/null; ${UNREAD}` })
     ])
     expect(rule).toEqual(asks(/^One of your own Claude Code rules asks about this/))
+    expect(unreadRule).toEqual(asks(/^One of your own Claude Code rules asks about this/))
     // Claude Code names only its own check here, not the hook.
     expect(hooked).toEqual(asks(/^Claude Code asks about this and does not say whether/))
     expect(read).toEqual(asks(/^One of your Claude Code settings, or your organization's, asks about this/))
     expect(readBesideCheck).toEqual(asks(/^Claude Code asks about this and does not say whether/))
+    // Refused without a question, but its own check hides that: it asks, and a yes would let the command read the file.
+    expect(refused).toEqual({ cards: [], removed: false, made: false })
+    expect(refusedUnread).toEqual(asks(/^Claude Code asks about this and does not say whether/))
   }, 120_000)
 
   it('asks for every command when Claude Code does not bypass permissions, also when Mousse cannot see why', async () => {

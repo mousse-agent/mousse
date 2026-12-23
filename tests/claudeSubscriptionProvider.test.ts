@@ -997,6 +997,22 @@ describe('Claude Subscription native provider', () => {
         }
       })
 
+      it('runs under Full access also when its own check is about something else than a removal, and asks in every other mode', async () => {
+        const unread = { decisionReason: "Claude Code can't be sure it read this command the way the shell will", decisionReasonType: 'safetyCheck', suppressAlwaysAllowRule: true }
+        expect(await call('full', unread)).toEqual({ decision: { behavior: 'allow', updatedInput: command }, cards: [] })
+        for (const mode of ['auto', 'accept_edits', 'ask'] as const) expect((await call(mode, unread)).cards, mode).toHaveLength(1)
+      })
+
+      it('asks when a rule of the user\'s refuses files, which Claude Code\'s own check hides', async () => {
+        const settings = JSON.stringify({ permissions: { deny: ['Read(./.env)'] } })
+        const { decision, cards } = await call('full', ownCheck, { settings })
+        expect(decision).toMatchObject({ behavior: 'deny' })
+        expect(cards).toHaveLength(1)
+        // The launch argument may hold it as well, under either of its names.
+        for (const name of ['disallowedTools', 'disallowed-tools']) expect((await call('full', ownCheck, { settings: '{}', launch: [`--${name}=WebSearch,Read(./.env)`] })).cards, name).toHaveLength(1)
+        expect((await call('full', ownCheck, { settings: '{}', launch: ['--disallowedTools=WebSearch'] })).cards).toEqual([])
+      })
+
       it('still asks a person when the user\'s own rule or hook is behind it, and says so', async () => {
         for (const [facts, says] of [
           [{ decisionReasonType: 'rule' }, 'One of your own Claude Code rules asks about this'],

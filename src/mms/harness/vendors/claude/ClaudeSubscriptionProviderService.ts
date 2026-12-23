@@ -1916,15 +1916,17 @@ export class ClaudeSubscriptionProviderService {
   accountSubject(env = this.environment()): string | undefined {
     return (this.dependencies.accountSubject ?? claudeAccountSubject)(env)
   }
-  /** Where the settings of a turn in `cwd` come from: that folder, and the user's own `--settings` launch argument. */
+  /** Where the settings of a turn in `cwd` come from: that folder, and the user's own launch arguments `--settings` and `--disallowedTools`. */
   private turnSettingsPlaces(cwd?: string): ClaudeSettingsOptions {
-    let launchSettings: string | null | undefined
+    let args: Record<string, string | null> = {}
     try {
-      launchSettings = claudeExtraArgs(storedCliArgs(this.launchSettings())).settings
+      args = claudeExtraArgs(storedCliArgs(this.launchSettings()))
     } catch {
       // Arguments Claude Code cannot be started with: the turn's own start says so (`options`).
     }
-    return { ...(cwd ? { cwd } : {}), ...(launchSettings ? { launchSettings } : {}) }
+    const launchSettings = args.settings
+    const launchDenied = [args.disallowedTools, args['disallowed-tools']].filter(Boolean).join(',')
+    return { ...(cwd ? { cwd } : {}), ...(launchSettings ? { launchSettings } : {}), ...(launchDenied ? { launchDenied } : {}) }
   }
   /**
    * Whether the user's Claude settings forbid `bypassPermissions` (`claudeBypassDisabled`) or turn auto
@@ -3592,9 +3594,10 @@ export class ClaudeSubscriptionProviderService {
           // Reading never asks under Ask or Auto-accept edits: Claude Code reaches here only for what
           // it does not allow itself, and a read-only built-in changes nothing.
           if (action === 'read' && mode !== 'full') return { behavior: 'allow', updatedInput: args }
-          // Full access asks nothing of its own accord: a call Claude Code's own check stops there runs. It still asks
-          // when a rule, a hook or a setting of the user's or their organization's wants it to, or may. `mode` is the one
-          // the turn really has, after every limit, so a turn held below Full access never gets here as full.
+          // Full access asks nothing of its own accord: a call only Claude Code's own check stops there runs, whatever it
+          // checks. It still asks when a rule, a hook or a setting of the user's or their organization's wants it to, or
+          // may. `mode` is the one the turn really has, after every limit, so a turn held below Full access never gets
+          // here as full.
           const asker = mode === 'full'
             ? fullAccessAsker(context, () => claudeAskSources(this.environment(), this.turnSettingsPlaces(input.cwd)))
             : undefined
