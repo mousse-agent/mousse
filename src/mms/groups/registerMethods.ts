@@ -290,7 +290,7 @@ export function registerGroupWatch(
 const hex32 = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
 const toolIds = (v: unknown): v is string[] =>
   Array.isArray(v) && v.length <= 256 && new Set(v).size === v.length &&
-  v.every((id) => id === GROUP_TOOL_WEB || id === GROUP_TOOL_FOLDERS || (typeof id === 'string' && /^memory:(local|[0-9a-f]{32})(:[0-9a-f]{32})?$/.test(id)) || (typeof id === 'string' && id.startsWith(GROUP_TOOL_APP) && id.length <= 512))
+  v.every((id) => id === GROUP_TOOL_WEB || id === GROUP_TOOL_FOLDERS || (typeof id === 'string' && /^memory:((local|[0-9a-f]{32})(:[0-9a-f]{32})?)?$/.test(id)) || (typeof id === 'string' && id.startsWith(GROUP_TOOL_APP) && id.length <= 512))
 function bindingInput(params: unknown): GroupBotBindingRecord {
   const p = params as Record<string, unknown>
   if (
@@ -415,7 +415,7 @@ export function registerGroupBotBindings(
       const { tools: before = [], ...rest } = now
       // Memory switched on gets a mark of its own (`isMemoryChoiceOf`); on already, it stays as it is.
       const added = on.flatMap((id) => !isGroupMemoryChoice(id) ? [id] : before.some((saved) => isMemoryChoiceOf(saved, id)) ? [] : [`${id}:${randomBytes(16).toString('hex')}`])
-      const tools = [...new Set([...before, ...added])].filter((id) => !off.includes(id))
+      const tools = [...new Set([...before, ...added])].filter((id) => !off.includes(id) && !(off.includes(GROUP_TOOL_MEMORY) && isGroupMemoryChoice(id) && !on.some((choice) => isMemoryChoiceOf(id, choice))))
       const binding = { ...rest, ...(tools.length ? { tools } : {}) }
       bindings.set(binding)
       return { binding }
@@ -449,13 +449,19 @@ export function registerGroupBotBindings(
       return { id: GROUP_TOOL_MEMORY + memory.account, notes, ...(memory.keeps ? {} : { unprotected: true as const }) }
     }
   })
-  domains.register<GroupBotMemoryTarget>({
+  domains.register<GroupBotMemoryTarget & { id: string }>({
     ...common,
     method: 'groups.bots.bindings.memory.clear',
-    validate: memoryTarget,
+    validate(params) {
+      const { id, ...target } = (params ?? {}) as Record<string, unknown>
+      if (typeof id !== 'string') throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { ...memoryTarget(target), id }
+    },
     async handle(context, target, bound) {
       const memory = await memoryOf(context, bound?.profileId, target)
       if (!memory) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+      // The notes its owner saw, never those of who signed in since.
+      if (target.id !== GROUP_TOOL_MEMORY + memory.account) throw new DomainRpcError('stale_revision', 'You are signed in as someone else now')
       memory.clear(target.mousseBotId, target.groupId)
       return {}
     }

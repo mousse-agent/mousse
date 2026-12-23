@@ -91,7 +91,7 @@ function server() {
       case 'groups.bots.bindings.tools.set': {
         // The service saves memory under a mark of its own for each time it is switched on.
         const on = (input.on as string[]).map((id) => (id.startsWith('memory:') ? `${id}:first` : id))
-        const tools = [...(bindings[0].tools ?? []), ...on].filter((id) => !(input.off as string[]).includes(id))
+        const tools = [...(bindings[0].tools ?? []), ...on].filter((id) => !(input.off as string[]).some((off) => off === id || (off === 'memory:' && id.startsWith(off) && !on.includes(id))))
         bindings[0] = { ...bindings[0], tools }
         return { binding: bindings[0] }
       }
@@ -726,17 +726,54 @@ it('shares no memory until its owner switches it on and saves, and Cancel shares
   await flush()
   expect(s.bindings[0].tools).toEqual(['memory:mine:first'])
   expect(button('Memory for Helper').textContent).toBe('Memory · On')
-  // Saved again as it is: the choice that is on is not taken back.
+  // Saved again as it is: nothing is sent, so memory switched off in another window meanwhile stays off.
+  const changes = () => s.request.mock.calls.filter(([method]) => method === 'groups.bots.bindings.tools.set')
+  const before = changes().length
   await open()
+  s.bindings[0] = { ...s.bindings[0], tools: [] }
   await click('Save')
   await flush()
-  expect(s.request).toHaveBeenLastCalledWith('groups.bots.bindings.list', {})
-  expect(s.request.mock.calls.filter(([method]) => method === 'groups.bots.bindings.tools.set').at(-1)![1]).toMatchObject({ on: ['memory:mine'], off: [] })
-  s.bindings[0].tools = ['memory:mine:first']
+  expect(changes()).toHaveLength(before)
+  expect(s.bindings[0].tools).toEqual([])
+  expect(button('Memory for Helper').textContent).toBe('Memory')
+  s.bindings[0] = { ...s.bindings[0], tools: ['memory:mine:first'] }
+  act(() => root.render(null))
+  act(() => root.render(createElement(GroupBots, { view, localBots, onChanged: () => {}, request: s.request } as never)))
+  await flush()
   await open()
   expect(memory().getAttribute('aria-checked')).toBe('true')
   await act(async () => memory().click())
+  // Switched on again elsewhere, under a mark this window never saw: off is off all the same.
+  s.bindings[0] = { ...s.bindings[0], tools: ['memory:mine:second', 'app:mail'] }
   await click('Save')
   await flush()
-  expect(s.bindings[0].tools).toEqual([])
+  expect(changes().at(-1)![1]).toMatchObject({ on: [], off: ['memory:'] })
+  expect(s.bindings[0].tools).toEqual(['app:mail'])
+})
+
+it('deletes the notes of the account it showed them for, and says so when that changed', async () => {
+  const s = server()
+  view.group.bots.push({ botId, name: 'Helper', ownerMemberId: me, online: true })
+  s.bindings.push({ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me], tools: ['memory:mine:first'] })
+  const cleared: unknown[] = []
+  let refuses = true
+  const request = async (method: string, input: Record<string, unknown>) => {
+    if (method !== 'groups.bots.bindings.memory.clear') return s.request(method, input)
+    cleared.push(input)
+    if (refuses) throw Object.assign(new Error('changed'), { code: 'stale_revision' })
+    return {}
+  }
+  act(() => root.render(createElement(GroupBots, { view, localBots, onChanged: () => {}, request } as never)))
+  await flush()
+  await click('Memory for Helper')
+  await flush()
+  await click('Delete')
+  await click('Delete 2 notes')
+  await flush()
+  expect(cleared).toEqual([{ groupId, botId, mousseBotId: 'mousse-bot-1', id: 'memory:mine' }])
+  expect(document.body.querySelector('[role="dialog"] [role="alert"]')!.textContent).toContain('nothing was deleted')
+  refuses = false
+  await click('Delete 2 notes')
+  await flush()
+  expect(document.body.querySelector('[role="dialog"]')!.textContent).not.toContain('Group notes')
 })

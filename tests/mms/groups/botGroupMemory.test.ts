@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BOT_MEMORY_TOOLS, GROUP_MEMORY_TOOLS } from '../../../src/shared/bots/personal/memory'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
-import { GROUP_BOT_METHODS, isGroupMemoryChoice } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { GroupNotes, MAX_GROUP_NOTES, type GroupNotesPlace } from '../../../src/mms/bots/memory/GroupNotes'
 import { BotBindings } from '../../../src/mms/groups/bots/bindings'
@@ -82,8 +82,8 @@ const people = (allowed = [owner, member], groupId = here) => call('groups.bots.
 const status = (groupId = here) => call('groups.bots.bindings.memory', target(groupId)) as Promise<{ id?: string; notes: number | null; unprotected?: true }>
 async function switchMemory(on: boolean, groupId = here) {
   const { id } = await status(groupId)
-  const saved = (bindings.list().find((b) => b.groupId === groupId)?.tools ?? []).filter(isGroupMemoryChoice)
-  await call('groups.bots.bindings.tools.set', { ...target(groupId), on: on ? [id] : [], off: on ? [] : saved })
+  // As the window sends it.
+  await call('groups.bots.bindings.tools.set', { ...target(groupId), on: on ? [id] : [], off: ['memory:'] })
 }
 const place = (over: Partial<GroupNotesPlace> = {}): GroupNotesPlace => ({ botId: bot, account: accountA, groupId: here, ...over })
 
@@ -94,7 +94,7 @@ async function running(key: string) {
   const turn = await start(f, row.id)
   const threadId = f.store.lastMainDispatch(row.id)!.threadId
   const { authority } = turn.prepared
-  const tools = groupMemoryTools(() => ({ turn: (id) => f.bots.groupMemoryTurn(id), notes, memory }))
+  const tools = groupMemoryTools(() => ({ turn: (id) => f.bots.groupMemoryTurn(id), notes, memory, now: () => f.clock.now }))
   const use = (name: string, args: Record<string, unknown> = {}) => {
     // The tool's own check stands alone too: what passed the first can still change before the call runs.
     const checked = authority.check({ kind: 'app', tool: name, args }).ok
@@ -151,6 +151,22 @@ describe("a bot's memory in a Group", () => {
     expect(JSON.stringify([memory.allVersions(bot), memory.journal(bot)])).toBe(before)
   })
 
+  it('leaves out what it saved for a time that is over, and does not touch it', async () => {
+    const until = (days: number) => new Date(f.clock.now + days * 86_400_000).toISOString()
+    expect(memory.save(bot, { lane: 'chat', kind: 'owner', text: 'Away in Oslo.', expiresAt: until(1) })).not.toHaveProperty('error')
+    expect(memory.save(bot, { lane: 'chat', kind: 'owner', text: 'Allergic to nuts.', expiresAt: until(30) })).not.toHaveProperty('error')
+    await people()
+    await switchMemory(true)
+    const turn = await mentioned()
+    expect(turn.use('group_memory_read').text).toContain('Oslo')
+    f.clock.now += 2 * 86_400_000
+    const before = JSON.stringify(memory.allVersions(bot))
+    const { text } = turn.use('group_memory_read')
+    expect(text).toContain('Allergic to nuts.')
+    expect(text).not.toContain('Oslo')
+    expect(JSON.stringify(memory.allVersions(bot))).toBe(before)
+  })
+
   it("keeps a Group's notes across a restart, in that Group, for that bot and account only", async () => {
     await people()
     await people([owner, member], elsewhere)
@@ -205,10 +221,36 @@ describe("a bot's memory in a Group", () => {
     notes.save(place({ groupId: elsewhere }), 'Elsewhere.')
     await switchMemory(false)
     expect(await status()).toMatchObject({ notes: 1 })
-    await call('groups.bots.bindings.memory.clear', target())
+    await call('groups.bots.bindings.memory.clear', { ...target(), id: `memory:${accountA}` })
     expect([notes.list(place()).length, notes.list(place({ groupId: elsewhere })).length]).toEqual([0, 1])
     f.host.groupNotes!.purge(bot)
     expect(readdirSync(join(f.profile, 'bots', 'group-notes'))).toEqual([])
+  })
+
+  it('is off once switched off, whatever was switched on since the window was opened, and other tools stay', async () => {
+    await people()
+    await switchMemory(true)
+    account = accountB
+    await switchMemory(true)
+    // Switching it on is that account's alone.
+    expect(bindings.list()[0]!.tools).toEqual([expect.stringMatching(new RegExp(`^memory:${accountB}:`))])
+    bindings.set({ ...bindings.list()[0]!, tools: ['web', `memory:${accountA}:${hex('9')}`, ...bindings.list()[0]!.tools!] })
+    await switchMemory(false)
+    expect(bindings.list()[0]!.tools).toEqual(['web'])
+    await expect(call('groups.bots.bindings.tools.set', { ...target(), on: ['memory:'], off: [] })).rejects.toMatchObject({ code: 'stale_revision' })
+  })
+
+  it('deletes only the notes of the account they were shown for', async () => {
+    await people()
+    notes.save(place(), 'Of A.')
+    notes.save(place({ account: accountB }), 'Of B.')
+    const { id } = await status()
+    account = accountB
+    await expect(call('groups.bots.bindings.memory.clear', { ...target(), id })).rejects.toMatchObject({ code: 'stale_revision' })
+    await expect(call('groups.bots.bindings.memory.clear', target())).rejects.toMatchObject({ code: 'invalid_params' })
+    expect([notes.list(place()).length, notes.list(place({ account: accountB })).length]).toEqual([1, 1])
+    await call('groups.bots.bindings.memory.clear', { ...target(), id: (await status()).id })
+    expect([notes.list(place()).length, notes.list(place({ account: accountB })).length]).toEqual([1, 0])
   })
 
   it('is switched off, and its notes deleted, also when they cannot be read', async () => {
@@ -219,7 +261,7 @@ describe("a bot's memory in a Group", () => {
     expect(await status()).toEqual({ id: `memory:${accountA}`, notes: null })
     await switchMemory(false)
     expect(bindings.list()[0]!.tools).toBeUndefined()
-    await call('groups.bots.bindings.memory.clear', target())
+    await call('groups.bots.bindings.memory.clear', { ...target(), id: `memory:${accountA}` })
     expect((await status()).notes).toBe(0)
   })
 
@@ -246,7 +288,7 @@ describe("a bot's memory in a Group", () => {
     await expect(on(`memory:${accountB}`)).rejects.toMatchObject({ code: 'stale_revision' })
     await expect(on('memory:../../x')).rejects.toMatchObject({ code: 'invalid_params' })
     for (const connection of [{ ...window.connection, clientType: 'bridge' }, { ...window.connection, bridgeCaller: true }])
-      for (const attempt of [on(`memory:${accountA}`, { connection }), call('groups.bots.bindings.memory', target(), { connection }), call('groups.bots.bindings.memory.clear', target(), { connection })])
+      for (const attempt of [on(`memory:${accountA}`, { connection }), call('groups.bots.bindings.memory', target(), { connection }), call('groups.bots.bindings.memory.clear', { ...target(), id: `memory:${accountA}` }, { connection })])
         await expect(attempt).rejects.toMatchObject({ code: 'access_denied' })
     await expect(call('groups.bots.bindings.memory', { ...target(), mousseBotId: 'second' })).rejects.toMatchObject({ code: 'stale_revision' })
     account = undefined
@@ -270,7 +312,7 @@ function bridged(reply: () => unknown) {
   }
   const current = () => bindings.current(here, groupBot, account)
   const bridge = new GroupBotBridge({ call: calls as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] }, engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }), fileBridgeStore(join(dir, 'bridge'), {}, () => vault), current)
-  return { posted, poll: () => bridge.poll(bindings.list()[0]!) }
+  return { posted, bridge, poll: () => bridge.poll(bindings.list()[0]!) }
 }
 
 describe('an answer that rests on its memory', () => {
@@ -345,6 +387,34 @@ describe('what an answer rests on', () => {
     const after = bridged(() => ({}))
     await after.poll()
     await after.poll()
+    expect(after.posted).toEqual(expected)
+  })
+
+  it.each([
+    ['its words were in memory only', true, []], ['its words were in memory only', false, ['From memory.']],
+    ['a password in it was forgotten', true, []], ['a password in it was forgotten', false, ['From [removed].']]
+  ] as const)('holds back a waiting reply that would be made again from the bot’s record, as %s, once memory is off (%s)', async (how, off, expected) => {
+    await people()
+    await switchMemory(true)
+    locked.protects = how !== 'its words were in memory only'
+    const before = bridged(() => {
+      throw Object.assign(new Error('busy'), { code: 'busy' })
+    })
+    const polling = before.poll()
+    const turn = await running('botmsg:group-')
+    turn.use('group_memory_read')
+    await turn.end('From memory.')
+    await polling
+    if (off) await switchMemory(false)
+    await restart(true)
+    const after = bridged(() => ({}))
+    if (locked.protects) {
+      f.store.onGroupWordsCut = (id, cut) => after.bridge.forget(id, cut)
+      f.store.cutGroupWords(bot, (text) => text.replaceAll('memory', '[removed]'))
+    }
+    // The bot is not asked again either: its record still has what it said.
+    for (let n = 0; n < 3; n++) await after.poll()
+    expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
     expect(after.posted).toEqual(expected)
   })
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord } from '../../../shared/groups'
+import { GROUP_TOOL_MEMORY, isMemoryChoiceOf, type GroupBotBindingRecord } from '../../../shared/groups'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 
@@ -25,14 +25,13 @@ export function GroupBotMemoryDialog({
   onClose: () => void
   onSaved: () => void
 }) {
-  const saved = (bound.tools ?? []).filter(isGroupMemoryChoice)
   const [memory, setMemory] = useState<{ id?: string; notes: number | null; unprotected?: true } | null>(null)
   const [chosen, setChosen] = useState<boolean | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { groupId, botId, mousseBotId } = bound
-  const wasOn = saved.some((id) => isMemoryChoiceOf(id, memory?.id))
+  const wasOn = (bound.tools ?? []).some((id) => isMemoryChoiceOf(id, memory?.id))
   const on = chosen ?? wasOn
 
   useEffect(() => {
@@ -46,12 +45,13 @@ export function GroupBotMemoryDialog({
   }, [groupId, botId, mousseBotId, name, request])
 
   async function save() {
+    // Left on as it was: another window may have switched it off since, and this one never switches it on again.
+    if (on && chosen === null) return onSaved()
     setBusy(true)
     setError(null)
     try {
-      // Switching it off takes back every account's choice; switching it on is this account's alone.
-      const next = on && memory?.id ? [memory.id] : []
-      await request('groups.bots.bindings.tools.set', { groupId, botId, mousseBotId, on: next, off: saved.filter((id) => !next.some((choice) => isMemoryChoiceOf(id, choice))) })
+      // Switching it off takes back every choice there is by then, not only those seen here; on is this account's alone.
+      await request('groups.bots.bindings.tools.set', { groupId, botId, mousseBotId, on: on && memory?.id ? [memory.id] : [], off: [GROUP_TOOL_MEMORY] })
       onSaved()
     } catch {
       setError('Couldn’t save. Try again.')
@@ -63,11 +63,11 @@ export function GroupBotMemoryDialog({
     setBusy(true)
     setError(null)
     try {
-      await request('groups.bots.bindings.memory.clear', { groupId, botId, mousseBotId })
+      await request('groups.bots.bindings.memory.clear', { groupId, botId, mousseBotId, id: memory?.id })
       setMemory((now) => now && { ...now, notes: 0 })
       setDeleting(false)
-    } catch {
-      setError('Couldn’t delete the notes. Try again.')
+    } catch (failure) {
+      setError((failure as { code?: string })?.code === 'stale_revision' ? 'Something changed since you opened this, so nothing was deleted. Close it and look again.' : 'Couldn’t delete the notes. Try again.')
     } finally {
       setBusy(false)
     }
