@@ -1,7 +1,7 @@
 /**
  * What a bot said is checked once more right before it leaves: over the real Group service, with only its client process
  * scripted. A post can wait there behind another request, or be sent again by itself after a pass was renewed; what its
- * owner took back meanwhile (the person, the bot, its channel) is never written. The channel is read right before each
+ * owner took back meanwhile (the person, the bot, the memory it rests on, its channel) is never written. The channel is read right before each
  * write; when that read fails the reply never left, so it is kept and goes out later, once.
  */
 import { EventEmitter } from 'node:events'
@@ -14,8 +14,11 @@ import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 
 const hex = (c: string) => c.repeat(32)
 const [groupId, botId, channelId, person] = ['a', 'b', 'c', 'e'].map(hex)
+/** The owner's choice that let the bot use its memory there (`GROUP_TOOL_MEMORY`), as it was when it read it. */
+const MEMORY = 'memory:local:1'
 const waits = {
-  'a reply': { opId: `group-reply-${hex('9')}`, text: 'The offsite is in Porto.' }
+  'a reply': { opId: `group-reply-${hex('9')}`, text: 'The offsite is in Porto.' },
+  'a reply from memory': { opId: `group-reply-${hex('9')}`, text: 'The offsite is in Porto.', needs: [MEMORY] }
 }
 
 type Asked = { id: number; op: string; input: Record<string, unknown> }
@@ -32,7 +35,7 @@ class Child extends EventEmitter {
 function setup(what: keyof typeof waits) {
   const child = new Child()
   const groups = new GroupService('one', 'home', () => {}, () => child as never)
-  let binding: GroupBotBinding | undefined = { groupId, botId, mousseBotId: 'bot-1', allowed: [person] }
+  let binding: GroupBotBinding | undefined = { groupId, botId, mousseBotId: 'bot-1', allowed: [person], tools: [MEMORY] }
   const bound = binding
   const store = memoryBridgeStore()
   store.save(bound, {
@@ -64,9 +67,13 @@ function setup(what: keyof typeof waits) {
 const taken = {
   'the person is taken off': (b: GroupBotBinding) => ({ ...b, allowed: [] }),
   'the bot is unbound': () => undefined,
-  'another bot is bound': (b: GroupBotBinding) => ({ ...b, mousseBotId: 'bot-2' })
+  'another bot is bound': (b: GroupBotBinding) => ({ ...b, mousseBotId: 'bot-2' }),
+  'memory is switched off': (b: GroupBotBinding) => ({ ...b, tools: [] }),
+  'memory is switched off and on again': (b: GroupBotBinding) => ({ ...b, tools: ['memory:local:2'] })
 } as const
-const cases = (Object.keys(waits) as (keyof typeof waits)[]).flatMap((what) => (Object.keys(taken) as (keyof typeof taken)[]).map((why) => [what, why] as const))
+const memoryOnly = (why: keyof typeof taken) => why.startsWith('memory')
+const cases = (Object.keys(waits) as (keyof typeof waits)[]).flatMap((what) => (Object.keys(taken) as (keyof typeof taken)[])
+  .filter((why) => what === 'a reply from memory' || !memoryOnly(why)).map((why) => [what, why] as const))
 
 describe('what waits to leave is not written once it was taken back', () => {
   it.each(cases)('%s behind another request, when %s', async (what, why) => {
@@ -124,6 +131,14 @@ const needsPass = (child: Child, id: number) => {
   child.say({ re: id, error: 'pass_required' })
 }
 
+it('a reply that rests on no memory goes out though memory was switched off', async () => {
+  const { child, groups, bridge, bound, change } = setup('a reply')
+  change(taken['memory is switched off'](bound))
+  await bridge.poll(bound)
+  expect(child.posts()).toHaveLength(1)
+  await groups.close()
+})
+
 describe('the channel is read right before each write', () => {
   it('holds a reply back when the bot left the channel while it waited behind another request', async () => {
     const { child, groups, bridge, bound, store } = setup('a reply')
@@ -152,7 +167,7 @@ describe('the channel is read right before each write', () => {
   })
 
   it.each(Object.keys(taken) as (keyof typeof taken)[])('asks again after that read: %s meanwhile', async (why) => {
-    const { child, groups, bridge, bound, store, change } = setup('a reply')
+    const { child, groups, bridge, bound, store, change } = setup('a reply from memory')
     const answer = child.asked
     child.asked = (r) => {
       if (r.op === 'groups.channels.info') change(taken[why](bound))

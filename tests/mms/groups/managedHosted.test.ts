@@ -1976,6 +1976,40 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.stop()
   })
 
+  it("names whose Groups these are for a bot's notes: the same for one account, never another's, and nobody while unsure", async () => {
+    const world = accountWorld()
+    world.linked = false
+    let run = world.start()
+    expect(run.managed.groupsOwner()).toBe('local')
+    // Signed in, and Mousse ID has not named the account yet.
+    world.linked = true
+    expect(run.managed.groupsOwner()).toBeUndefined()
+    await run.account('account-a')
+    const a = run.managed.groupsOwner()
+    expect(a).toMatch(/^[0-9a-f]{32}$/)
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    expect(run.managed.groupsOwner()).toBe(a)
+    await run.stop()
+    // Known again after a restart, before Mousse ID answers.
+    run = world.start()
+    expect(run.managed.groupsOwner()).toBe(a)
+    let cleared!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (cleared = resolve)))
+    const changed = run.account('account-b')
+    expect(run.managed.groupsOwner()).toBeUndefined()
+    cleared()
+    await changed
+    const b = run.managed.groupsOwner()
+    expect(b).toMatch(/^[0-9a-f]{32}$/)
+    expect(b).not.toBe(a)
+    world.holds.clear()
+    await run.account('account-a')
+    expect(run.managed.groupsOwner()).toBe(a)
+    await run.account(undefined)
+    expect(run.managed.groupsOwner()).toBe('local')
+    await run.stop()
+  })
+
   it('keeps the Groups and their keys while the same account stays signed in across restarts', async () => {
     const world = accountWorld()
     for (let i = 0; i < 2; i++) {

@@ -799,9 +799,15 @@ export interface AppState {
     patch: Partial<Pick<ProjectTerminalTab, 'ownerThreadId' | 'ptyId' | 'cwd' | 'exited' | 'title' | 'quickAction' | 'attached'>>
   ) => void
   openDocument: (title: string, markdown: string) => string
-  /** Shows a thread's applet in the side panel's Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a thread's applet in the open thread's Documents tab, reusing its tab there when it is already open. The applet
+   * may be of a thread shown beside the open one (a side chat, a subagent).
+   */
   openAppletDocument: (threadId: string, reference: AppletReference) => string
-  /** Shows a file a thread's agent wrote as a diff in the Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a file a thread's agent wrote as a diff in the open thread's Documents tab, reusing its tab there when it is
+   * already open. The thread may be a side chat of the open one.
+   */
   openTurnFileDiff: (threadId: string, path: string, title: string) => string
   closeDocumentTab: (tabId: string) => void
   /** Selects a Documents tab in the active thread. */
@@ -988,9 +994,9 @@ const workspaceStorage = createJSONStorage(() =>
 
 const STANDALONE_KEY = '__standalone__'
 
-/** The thread a Documents tab belongs to. */
+/** The thread whose panel holds a Documents tab: the one it was opened in, else the one its content is of. */
 export function documentTabThread(tab: DocumentTab): string | null {
-  return tab.applet?.threadId ?? tab.turnFile?.threadId ?? tab.ownerThreadId ?? null
+  return tab.ownerThreadId ?? tab.applet?.threadId ?? tab.turnFile?.threadId ?? null
 }
 
 /** The Documents tabs a thread's panel shows. */
@@ -1101,6 +1107,7 @@ export function registerComposerDraftFlush(flush: () => void): () => void {
 function saveWorkspaceBeforeLeaving(): void {
   for (const flush of [...composerDraftFlushes]) flush()
   flushPersonalWorkspaceSave()
+  saveWarmDrafts()
 }
 
 function flushPersonalWorkspaceSave(): void {
@@ -1119,6 +1126,38 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
   // what is still waiting (`flushPersonalWorkspaceSave`).
   draftSaveState = state
   if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
+}
+
+// What was typed since the warm view showed, by thread, until it is saved. This window is not bound to a profile yet, so
+// only these drafts are written, into the workspace saved for the profile the view shows (`savePersonalWorkspace` writes
+// all of it once the profile is bound).
+let warmDrafts: { profileId: string; typed: Record<string, string> } | null = null
+let warmDraftTimer: ReturnType<typeof setTimeout> | null = null
+
+function noteWarmDrafts(state: AppState, previous: AppState): void {
+  // The update that shows the view loads the saved drafts; what differs after it was typed here.
+  if (!state.warmView || state.warmView !== previous.warmView || state.composerDrafts === previous.composerDrafts) return
+  warmDrafts ??= { profileId: state.warmView.profileId, typed: {} }
+  for (const key of new Set([...Object.keys(previous.composerDrafts), ...Object.keys(state.composerDrafts)])) {
+    if (state.composerDrafts[key] !== previous.composerDrafts[key]) warmDrafts.typed[key] = state.composerDrafts[key] ?? ''
+  }
+  if (warmDraftTimer === null) warmDraftTimer = setTimeout(saveWarmDrafts, DRAFT_PERSIST_THROTTLE_MS)
+}
+
+function saveWarmDrafts(): void {
+  if (warmDraftTimer !== null) {
+    clearTimeout(warmDraftTimer)
+    warmDraftTimer = null
+  }
+  const typed = warmDrafts
+  warmDrafts = null
+  if (!typed || typeof window === 'undefined') return
+  try {
+    const key = `mousse-profile-${typed.profileId}-workspace`
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { composerDrafts?: Record<string, string> }
+    const composerDrafts = Object.fromEntries(Object.entries({ ...saved.composerDrafts, ...typed.typed }).filter(([, text]) => text))
+    window.localStorage.setItem(key, JSON.stringify({ ...saved, composerDrafts }))
+  } catch { /* quota/private mode */ }
 }
 
 /** The drafts as saved: each thread's own, then the messages of it still waiting to be sent again after a reconnect. */
@@ -1988,7 +2027,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openAppletDocument: (threadId, reference) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.applet?.threadId === threadId &&
       tab.applet.profileId === state.profileId &&
       tab.applet.reference.revisionId === reference.revisionId)
@@ -1996,8 +2037,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title: reference.title, markdown: '', applet: { threadId, profileId: s.profileId, reference } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title: reference.title, markdown: '', ownerThreadId, applet: { threadId, profileId: s.profileId, reference } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -2005,14 +2046,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openTurnFileDiff: (threadId, path, title) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.turnFile?.threadId === threadId && tab.turnFile.profileId === state.profileId && tab.turnFile.path === path)
     const id = open?.id ?? crypto.randomUUID()
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title, markdown: '', turnFile: { threadId, profileId: s.profileId, path } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title, markdown: '', ownerThreadId, turnFile: { threadId, profileId: s.profileId, path } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -2053,6 +2096,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     // lists and transcript replace it as they arrive.
     const keepsWarmView = !profileActivated && state.warmView?.profileId === profileId
     if (profileActivated) savePersonalWorkspace(state)
+    else saveWarmDrafts()
     profileActivated = true
     messageCache.clear()
     messageCacheOrder.splice(0)
@@ -2176,7 +2220,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
 // blocks the main thread with a synchronous JSON.stringify + localStorage.setItem.
 // Clearing a draft (e.g. on send), profile switches, other workspace edits, and window close/hide flush immediately.
 useAppStore.subscribe((state, previous) => {
-  if (!profileActivated) return
+  if (!profileActivated) {
+    noteWarmDrafts(state, previous)
+    return
+  }
   if (state.profileId !== previous.profileId) {
     savePersonalWorkspace(state)
     return

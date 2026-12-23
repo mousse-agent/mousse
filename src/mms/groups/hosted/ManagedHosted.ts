@@ -572,6 +572,21 @@ export class ManagedHosted {
     await this.sync().catch(() => undefined)
   }
 
+  /**
+   * Whose Groups the client holds: a short hash of the account, the same after a restart and while Mousse ID names none
+   * for a moment; `local` on a computer that never signed in. Undefined while an account's Groups are being cleared, or
+   * when it can't be told.
+   */
+  groupsOwner(): string | undefined {
+    try {
+      const { owner = this.account, clearing } = this.load()
+      if (this.clearing || clearing) return undefined
+      return owner ? owner.slice(0, 32) : this.transport.linked() ? undefined : 'local'
+    } catch {
+      return undefined
+    }
+  }
+
   /** Notes who is signed in. Whether the client holds the Groups of another account, also from before a restart. */
   private arrived(account: string): boolean {
     let owner = this.account

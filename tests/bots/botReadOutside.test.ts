@@ -9,14 +9,16 @@ import { createBotJournal } from '../../src/mms/bots/memory/capture'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { botMemoryTools } from '../../src/mms/run/mcp/appTools/botMemory'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
+import { botSetting } from '../../src/shared/bots/personal/mousseSettings'
+import { BOT_ASK_NOT_YET_TEXT } from '../../src/mms/bots/activation/BotEngine'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { appTurn } from '../run/appToolsFixture'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 /**
  * Mousse keeps track of whether something from outside has reached a turn (`bot_activations.read_outside`). While
- * nothing has, a saved password is looked up at once. After it, the lookup waits for one tap and the turn goes on. A
- * send waits for Send either way.
+ * nothing has, a saved password is looked up at once, and a change of Mousse's settings is made at once. After it, each
+ * waits for one tap and the turn goes on. A send waits for Send either way.
  *
  * Inputs:
  * - What a turn reads: a web page, a file, a command's output, a connected tool's answer, a remembered web result, a
@@ -29,7 +31,9 @@ import { botFixture, createBot, finish, flush, start, type BotFixture } from './
  *   (botMemoryTurnRights.test.ts, botOwnerBotMessages.test.ts and botJobs.test.ts have each start).
  * - What it leaves to run later: a wake, work, a schedule, set before and after it read something.
  * - The owner's answer: Allow, Not now; a second lookup of the same entry and of another one; an entry replaced or
- *   forgotten while the card waits, and after Allow.
+ *   forgotten while the card waits, and after Allow. For settings: the same changes in another order, fewer, more, others,
+ *   ones no bot makes, ones too long for the card, and the same once more after they were made. A model by its name
+ *   alone. The first message of a new bot, for both.
  */
 
 let f: BotFixture
@@ -96,17 +100,30 @@ async function setup() {
       toolCallId: 'c', signal: new AbortController().signal, transport: 'mcp'
     })).text
   }
-  /** The owner taps an answer on the one open card, and the turn goes on. */
-  const taps = async (turn: Turn, answer: 'allow' | 'not_now') => {
+  /** The owner taps an answer on the one open card (`shown` looks at it first), and the turn goes on. */
+  const taps = async (turn: Turn, answer: 'allow' | 'not_now', shown?: () => void) => {
     await finish(f, turn.payload, 'interrupted', { text: 'One moment.', outcome: { interruptedBy: 'bot_wall' } })
     const [ask, ...more] = f.store.openAsks(botId)
     expect(more).toEqual([])
+    shown?.()
     await f.bots.service.answer(botId, ask!.id, answer)
     await flush()
     const id = turn.payload.activationId
     return start(f, id, f.store.lastMainDispatch(id)!.n)
   }
-  return { botId, store, sent, says, call, looksUp, reads, taps }
+  /** A run the owner's own words began: one a schedule of theirs starts, or work their message hands out. */
+  const run = async (kind: 'schedule' | 'work') => {
+    if (kind === 'work') {
+      const talk = await says()
+      const { workId } = await f.bots.tools.work.start(botId, talk.payload.activationId, { title: 'Statement', brief: 'Open it', key: 'k' })
+      await finish(f, talk.payload)
+      return start(f, workId)
+    }
+    f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
+    f.clock.now += 61 * 60_000
+    return start(f, (await f.tickSchedules()).inserted[0]!)
+  }
+  return { botId, store, sent, says, call, looksUp, reads, taps, run }
 }
 const mark = (turn: Turn) => f.store.activation(turn.payload.activationId)!.readOutside
 const held = 'This call is held for your owner. End your turn now.'
@@ -218,17 +235,7 @@ describe('a password lookup', () => {
 
   it.each(['schedule', 'work'] as const)('waits and goes on in a %s run too', async (kind) => {
     const t = await setup()
-    let id: string
-    if (kind === 'work') {
-      const talk = await t.says()
-      id = (await f.bots.tools.work.start(t.botId, talk.payload.activationId, { title: 'Statement', brief: 'Open it', key: 'k' })).workId
-      await finish(f, talk.payload)
-    } else {
-      f.bots.addSchedule(t.botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
-      f.clock.now += 61 * 60_000
-      id = (await f.tickSchedules()).inserted[0]!
-    }
-    const run = await start(f, id)
+    const run = await t.run(kind)
     expect(await t.looksUp(run, 'm2')).toContain(PIN)
     run.prepared.authority.check(WEB)
     expect(await t.looksUp(run, 'm1')).toBe('asks')
@@ -279,17 +286,18 @@ describe('a password lookup', () => {
     expect(ran.sort()).toEqual([`wake:${wakeId}`, 'wake:rem_command'].sort())
   })
 
-  it('runs a webhook request\'s chain apart from other notices, and asks before a lookup in its held call\'s result and its question\'s default, which may hand out work', async () => {
+  it('runs a webhook request\'s chain apart from other notices, its held call\'s result and its question\'s default too, which get no password and hand out no work', async () => {
     const t = await setup()
     const told = async (id: string, rooted: boolean) => {
       f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, `botmsg:b1:${id}`, `Look at ${id}.`, id, undefined, rooted ? { webhookRooted: true } : {}) })
       await f.bots.startQueuedChat(t.botId, id)
       await flush()
     }
-    const asks = async (turn: Turn) => {
-      expect((await f.bots.tools.work.start(t.botId, turn.payload.activationId, { title: 'Look', brief: 'Look', key: turn.payload.activationId })).workId).toBeTruthy()
-      expect(await t.looksUp(turn, 'm1')).toBe('asks')
-      return t.taps(turn, 'not_now')
+    const denied = async (turn: Turn) => {
+      expect(f.bots.tools.webhookRun!(turn.payload.runId)).toBe(true)
+      await expect(f.bots.tools.work.start(t.botId, turn.payload.activationId, { title: 'Look', brief: 'Look', key: turn.payload.activationId })).rejects.toThrow("can't hand out work")
+      expect(await t.looksUp(turn, 'm1')).not.toContain(PASSWORD)
+      expect(f.store.openAsks(t.botId)).toEqual([])
     }
     const running = () => f.store.laneActivations(t.botId, 'chat', ['running'])[0]!
     await told('act_a', true)
@@ -311,11 +319,178 @@ describe('a password lookup', () => {
     await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
     await flush()
     expect(running().idempotencyKey).toBe(`action:${action.id}`)
-    await finish(f, (await asks(await start(f, running().id))).payload)
+    const result = await start(f, running().id)
+    await denied(result)
+    await finish(f, result.payload)
     await f.bots.skipQuestion(t.botId, questionIds[0]!)
     await flush()
     expect(running().idempotencyKey).toBe(`question:${questionIds[0]}:default`)
-    await asks(await start(f, running().id))
+    await denied(await start(f, running().id))
+  })
+})
+
+describe('a change of Mousse\'s settings', () => {
+  const change = (changes: unknown) => app('settings_set', { changes })
+  /** What the call gets: it runs, it waits for the owner, or it is refused with these words. */
+  const asked = (turn: Turn, changes: unknown) => {
+    const decided = turn.prepared.authority.check(change(changes))
+    return decided.ok ? 'runs' : decided.wall ? 'asks' : decided.refused!.text
+  }
+  const card = (botId: string) => f.bots.service.chatList(botId).messages.flatMap((message) => (message.ask ? [message.ask] : [])).at(-1)!
+  const FAST = { 'appearance.animationSpeed': 'fast', 'pill.toastSeconds': 5 }
+
+  it('needs no tap in a turn that read nothing from outside, reading them first or not', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    expect(turn.prepared.authority.check(app('settings_read'))).toEqual({ ok: true })
+    expect(asked(turn, FAST)).toBe('runs')
+    expect(mark(turn)).toBe(false)
+    expect(f.store.openAsks(t.botId)).toEqual([])
+  })
+
+  it('waits for one tap after the turn read a web page: the card says what changes, and Allow lets the turn make those changes alone', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    turn.prepared.authority.check(WEB)
+    expect(turn.prepared.authority.check(app('settings_read'))).toEqual({ ok: true })
+    expect(asked(turn, FAST)).toBe('asks')
+    const on = await t.taps(turn, 'allow', () => {
+      expect(f.bots.service.askKind(t.botId, f.store.openAsks(t.botId)[0]!.id)).toBe('permission')
+      expect(card(t.botId)).toMatchObject({
+        title: "change Mousse's settings", kind: 'permission', status: 'open', noteShown: true,
+        note: 'Animation speed: fast. Seconds a reply stays above the pill: 5. It has read something from outside in this turn, so it asks first.'
+      })
+      expect(card(t.botId)).not.toHaveProperty('details')
+    })
+    expect(card(t.botId)).toMatchObject({ status: 'allowed', allowedOnce: true })
+    const { text } = f.store.lastMainDispatch(on.payload.activationId)!.prompt
+    expect(text).toContain('Call settings_set with the same changes again: {"appearance.animationSpeed":"fast","pill.toastSeconds":5}.')
+    // The same changes in another order are the same.
+    expect(asked(on, { 'pill.toastSeconds': 5, 'appearance.animationSpeed': 'fast' })).toBe('runs')
+    expect(asked(on, { ...FAST, 'pill.toastSeconds': 6 })).toBe('asks')
+  })
+
+  it.each([['one of the two', { 'pill.toastSeconds': 5 }], ['one more', { ...FAST, 'appearance.renderMath': false }]])('asks again for %s', async (_name, changes) => {
+    const t = await setup()
+    const turn = await t.says()
+    turn.prepared.authority.check(WEB)
+    asked(turn, FAST)
+    expect(asked(await t.taps(turn, 'allow'), changes)).toBe('asks')
+  })
+
+  it('is not made after Not now, and what was allowed in one turn waits for a tap again in the next one that read something', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    turn.prepared.authority.check(WEB)
+    asked(turn, FAST)
+    const on = await t.taps(turn, 'not_now')
+    expect(asked(on, FAST)).not.toMatch(/^(runs|asks)$/)
+    expect(asked(on, { 'appearance.renderMath': false })).toBe('asks')
+    await finish(f, (await t.taps(on, 'allow')).payload)
+    const next = await t.says('Once more.')
+    next.prepared.authority.check(WEB)
+    expect(asked(next, { 'appearance.renderMath': false })).toBe('asks')
+  })
+
+  it('is one save for one Allow: made, the same changes wait again', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    const id = turn.payload.activationId
+    const line = (turnId = id) => f.bots.tools.settingsChanged!(turnId, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': { from: true, to: false } })
+    // One made before it read anything uses up no Allow.
+    line()
+    f.clock.now += 1000
+    turn.prepared.authority.check(WEB)
+    asked(turn, FAST)
+    const on = await t.taps(turn, 'allow')
+    // Looking twice at a call before it is made, a save that failed, or a change another turn made uses up nothing either.
+    line(f.store.listActivations(t.botId).find((row) => row.id !== id)!.id)
+    expect([asked(on, FAST), asked(on, FAST)]).toEqual(['runs', 'runs'])
+    line()
+    expect(asked(on, FAST)).toBe('asks')
+    f.clock.now += 1000
+    expect(asked(await t.taps(on, 'allow'), FAST)).toBe('runs')
+  })
+
+  it('is looked at again as it is saved: what the turn read, or a save of the same Allow, since the call began', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    const held = (on: Turn, changes: unknown = FAST) => f.bots.tools.settingsHeld!(on.payload.activationId, changes)
+    expect(asked(turn, FAST)).toBe('runs')
+    expect(held(turn)).toBeUndefined()
+    turn.prepared.authority.check(WEB)
+    const again = "Nothing was changed: this needs your owner's OK now. Call settings_set again to ask for it."
+    expect(held(turn)).toBe(again)
+    expect(held(turn, { 'title.model': 'opus' })).toBe('Give the model as {instanceId, model}, by their ids from model_list. Nothing was changed.')
+    expect(f.store.openAsks(t.botId)).toEqual([])
+    asked(turn, FAST)
+    const on = await t.taps(turn, 'allow')
+    // Two calls begun together on one Allow: the second finds it used.
+    expect([asked(on, FAST), asked(on, FAST), held(on)]).toEqual(['runs', 'runs', undefined])
+    f.bots.tools.settingsChanged!(on.payload.activationId, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': { from: true, to: false } })
+    expect(held(on)).toBe(again)
+  })
+
+  it('takes a model by its entry and id, so the card names the account it runs on', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    expect(asked(turn, { 'provider.model': 'opus' })).toBe('runs')
+    turn.prepared.authority.check(WEB)
+    for (const id of ['provider.model', 'title.model', 'botModel.model']) expect(asked(turn, { ...FAST, [id]: 'opus' }), id).toBe('Give the model as {instanceId, model}, by their ids from model_list. Nothing was changed.')
+    expect(f.store.openAsks(t.botId)).toEqual([])
+    expect(asked(turn, { 'title.model': 'first line only', 'botModel.model': 'automatic', 'provider.model': { instanceId: 'claude', model: 'opus' } })).toBe('asks')
+  })
+
+  it('and a password lookup are refused, with no card, in a new bot\'s first message, which starts from no message of the owner\'s', async () => {
+    const t = await setup()
+    const { botId, firstActivation } = await createBot(f)
+    await flush()
+    const first = await start(f, firstActivation)
+    expect(asked(first, FAST)).toBe(BOT_ASK_NOT_YET_TEXT)
+    const saved = t.store.save(botId, { lane: 'chat', kind: 'owner', text: 'Wifi', secret: PASSWORD })
+    expect(first.prepared.authority.check(app('memory_read', { ref: (saved as { ref: string }).ref })).refused?.text).toBe(BOT_ASK_NOT_YET_TEXT)
+    expect(f.store.openAsks(botId)).toEqual([])
+  })
+
+  it('shows a long one cut short, with the whole of it a tap away', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    turn.prepared.authority.check(WEB)
+    const prefix = `${'team-'.repeat(19)}end/`
+    expect(asked(turn, { 'appearance.renderMath': false, 'appearance.replyPacing': false, 'appearance.replyPreviews': false, 'branches.prefix': prefix, 'provider.model': { instanceId: 'claude', model: 'opus', effort: 'high' } })).toBe('asks')
+    await finish(f, turn.payload, 'interrupted', { text: 'One moment.', outcome: { interruptedBy: 'bot_wall' } })
+    const { note, details } = card(t.botId)
+    expect(note).toMatch(/^Render math: off\. Replies by paragraph: off\. Reply previews: off\. Branch prefix: team-.{60,100}It has read something from outside in this turn, so it asks first\.$/)
+    expect(note).not.toContain('end/')
+    expect(details).toEqual({ summary: '5 settings', items: ['Render math: off', 'Replies by paragraph: off', 'Reply previews: off', `Branch prefix: ${prefix}`, expect.stringMatching(/^Default model: .*opus.*, high/i)] })
+  })
+
+  it('makes no card for changes the tool refuses anyway', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    turn.prepared.authority.check(WEB)
+    for (const changes of [{ 'permissions.defaultMode': 'full' }, { 'appearance.acrylic': 'off' }, {}, undefined]) expect(asked(turn, changes)).toBe('runs')
+    expect(f.store.openAsks(t.botId)).toEqual([])
+  })
+
+  it.each(['schedule', 'work'] as const)('waits and goes on in a %s run too', async (kind) => {
+    const t = await setup()
+    const run = await t.run(kind)
+    expect(asked(run, FAST)).toBe('runs')
+    run.prepared.authority.check(WEB)
+    expect(asked(run, FAST)).toBe('asks')
+    expect(asked(await t.taps(run, 'allow'), FAST)).toBe('runs')
+  })
+
+  it('has no card in a run a webhook request started, which the tool refuses (botWebhookRuns.test.ts)', async () => {
+    const t = await setup()
+    const { scheduleId } = f.bots.addSchedule(t.botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner')
+    const begun = f.bots.runScheduledOccurrence({ botId: t.botId, scheduleId, prompt: 'Read the request.', ownerBegan: true, occurrenceAt: f.store.now(), occurrenceKey: 'webhook:delivery-1' })
+    if (begun.kind !== 'started') throw new Error(begun.kind)
+    await flush()
+    const run = await start(f, begun.activationId)
+    expect(asked(run, FAST)).toBe('runs')
+    expect(f.store.openAsks(t.botId)).toEqual([])
   })
 })
 

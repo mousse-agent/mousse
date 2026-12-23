@@ -6,12 +6,13 @@ import { BotLink, KeyValueRows } from './BotFiles'
 import { BotReplyMedia } from './BotReplyMedia'
 import type { ReplyImage } from './botReplyImages'
 import { BotAutomationRow } from './BotStartedCards'
+import { BotHtmlCard } from './BotHtmlCard'
 import { BotOfferRow } from './BotOfferCard'
 import { BotSandboxCardRow } from './BotSandboxSettings'
 
 /**
- * The cards on a bot's message (`show_card`, issue #1123), each drawn from the app's own components: the bot sends text
- * and numbers only, never HTML, style or script. Facts look as a reply's list of bold keys does; a gallery shows its
+ * The cards on a bot's message (`show_card`, issue #1123), each drawn from the app's own components, except a layout of
+ * the bot's own HTML, which a closed-off frame draws (`BotHtmlCard`). Facts look as a reply's list of bold keys does; a gallery shows its
  * pictures, from the bot's files folder or the web, as a reply's pictures, with the same preview. An unknown card is
  * left out.
  */
@@ -98,6 +99,7 @@ export function BotCards({ cards, botId, messageId, seq, at, remote = false }: {
       if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
       if (card.type === 'progress') return <ProgressCard key={index} card={card} />
       if (card.type === 'gallery') return <GalleryCard key={index} card={card} {...(messageId !== undefined ? { messageId } : {})} />
+      if (card.type === 'html') return <BotHtmlCard key={index} card={card} place={index} {...(botId !== undefined ? { botId } : {})} {...(messageId !== undefined ? { messageId } : {})} />
       if (card.type === 'sandbox') return botId ? <BotSandboxCardRow key={index} botId={botId} card={card} {...(messageId !== undefined ? { cardKey: `${messageId}#${index}` } : {})} /> : null
       if (card.type === 'offer') return botId ? <BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} {...(at !== undefined ? { at } : {})} /> : null
       return null

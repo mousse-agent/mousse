@@ -147,7 +147,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       setReadFrom(node ?? '')
       // The rows start from the draft's, else the owner's last bot's picks; a pick no longer offered is empty again.
       useBotsStore.getState().seedNewBotRows(next.last, (pick) => Boolean(offeredListing(next.providers, pick)))
-      // An image model no longer offered is None again (#1088).
+      // An image model no longer offered is Automatic again (#1088).
       const image = useBotsStore.getState().newBotDraft.image
       if (image && !offeredListing(next.imageProviders ?? [], image)) useBotsStore.setState((state) => ({ newBotDraft: { ...state.newBotDraft, image: null } }))
     }, () => {
