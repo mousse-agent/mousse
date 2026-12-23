@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
+- A computer you pair again by address and code connects right away. Before, it could show offline for a minute or more.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.
 - Two of your computers in the same Mousse ID connect through the relay again after their old pairing by hand was removed on only one of them.
@@ -13,7 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
-- A message that waits for Retry because its folder could not be set up is no longer lost when you send a later one with Send now, when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
+- A message that waits for Retry because its folder could not be set up is no longer lost when you send another one, when a subagent finishes or when Retry is refused, and it runs before the messages that wait after it.
 - A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
 - An edited message that cannot be sent is now kept in the composer, with its pictures and files.
 - When another of your computers goes offline, a thread that was working there no longer says "Working" with a running clock. It says it was working when that computer went offline.

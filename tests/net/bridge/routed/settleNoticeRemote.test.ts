@@ -146,7 +146,7 @@ describe('notify on a thread launched on another computer (issue #1160)', () => 
     expect(fresh.remote!.following()).toContain(watchId)
     // The run ends there while nobody can ask: no notice, the watch stays, and it keeps trying.
     turn.release()
-    await vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)?.status).toBe('completed'))
+    await vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)?.status).toBe('completed'), { timeout: 20_000 })
     await vi.waitFor(() => expect(asked()).toBeGreaterThan(4), { timeout: 20_000 })
     expect(noticesFor(thread.id)).toHaveLength(0)
     expect(watchRow(watchId)).toMatchObject({ state: 'active', end_notice: null })

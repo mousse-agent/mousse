@@ -37,7 +37,7 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { atomicWriteJsonSync as writeSetupRetry } from '../data/AtomicFs'
+import { addRetrySent, joinKept, keepTogether, keptAgain, readKeptMessages, sameMessage, SETUP_RETRY_FILE, takeRetrySent, writeKeptMessages, type KeptMessage, type RetrySent } from './keptMessages'
 import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../shared/setupFailure'
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
 import type { UserAction } from '../git/gitPolicy'
@@ -687,6 +687,8 @@ interface TurnExecutionOptions extends TurnSender {
   permissionMode?: PermissionMode
   /** A bound send is refused if it cannot start after setup, never queued. */
   refuseQueue?: boolean
+  /** As `OrchestratorSendOptions.fromComposer`. */
+  fromComposer?: true
   /** A bot dispatch (PR 6 §4): its policy, authority and scratch folder. */
   bot?: PreparedBotTurn
   /** How the turn's binding answers tool approvals, when the caller fixes it. */
@@ -713,6 +715,8 @@ export interface OrchestratorSendOptions extends TurnSender {
    * only a send whose turn never started rejects.
    */
   awaitMode?: 'turn' | 'ack'
+  /** A window's composer sent it and waits for the turn: it has the message back when the turn never starts. */
+  fromComposer?: true
   /** SPEC §16.4: the interrupted run this send continues (the restart note's "Continue"). */
   continuationOfRunId?: string
   /** Required when `continuationOfRunId` names an `uncertain` run. */
@@ -1109,6 +1113,8 @@ export interface TurnStartPayload extends TurnSender {
   permissionMode?: PermissionMode
   /** A bound send (`OrchestratorSendOptions.refuseQueue`): keep its admission through setup instead of queuing it. */
   refuseQueue?: boolean
+  /** As `OrchestratorSendOptions.fromComposer`; no longer so after a restart. */
+  fromComposer?: true
   /** A scheduled turn's model and origin; JSON-safe, so a `turn.start` effect keeps them across a restart. */
   modelOverride?: ModelOverride
   origin?: TurnOrigin
@@ -1439,8 +1445,6 @@ function durableSendInput(input: OrchestratorSendInput): OrchestratorSendInput {
 }
 
 
-/** The thread folder's copy of a message whose worktree could not be set up, for Retry (`OrchestratorService.retrySetup`). */
-const SETUP_RETRY_FILE = 'setup-retry.json'
 /** What Retry sends its message as (`OrchestratorService.retrySetup`): when it must wait, it goes ahead of the queue. */
 const SETUP_RETRY_SOURCE = 'setup-retry'
 /** How long a bot's or agent's `thread_create` / `thread_send` waits for the thread's worktree to be set up. */
@@ -9025,7 +9029,7 @@ export class OrchestratorService extends EventEmitter {
     if (entry) entry.started = true
     // The in-memory payload keeps image data the durable payload omits. Without it the sender is
     // gone (another orchestrator instance), so this executor does not inherit its admission.
-    let payload = entry?.payload ?? { ...stored, admissionHeld: false }
+    let payload = entry?.payload ?? { ...stored, admissionHeld: false, fromComposer: undefined }
     try {
       const session = this.getOrCreateSession(payload.threadId)
       if (payload.inboxIds?.length) {
@@ -9072,6 +9076,7 @@ export class OrchestratorService extends EventEmitter {
           ...(payload.settleNotice?.length ? { settleNotice: payload.settleNotice } : {}),
           ...(payload.permissionMode ? { permissionMode: payload.permissionMode } : {}),
           ...(payload.refuseQueue ? { refuseQueue: true } : {}),
+          ...(payload.fromComposer ? { fromComposer: true as const } : {}),
           modelOverride: payload.modelOverride,
           origin: payload.origin,
           schedule: payload.schedule,
@@ -12606,29 +12611,18 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Setting up the thread's worktree failed before its agent ran: the thread says why in its chat and sidebar row
-   * (`Thread.setupFailure`), and keeps the message (`SETUP_RETRY_FILE`) so Retry sends it again, once. A message kept
-   * from before it goes with it: neither is in the chat, so replacing it would lose it. Best effort: a failure to record
-   * it never hides the setup's own error. True when the message was kept.
+   * (`Thread.setupFailure`), and keeps `messages` (`SETUP_RETRY_FILE`) so Retry sends them again, once. The ones kept
+   * from before stay with them: none is in the chat, so replacing them would lose them. Best effort: a failure to record
+   * it never hides the setup's own error. True when the messages were kept.
    */
-  private recordSetupFailure(threadId: string, threadDir: string, request: OrchestratorSendRequest, error: unknown, options: { runId?: string; retryable: boolean }): boolean {
+  private recordSetupFailure(threadId: string, threadDir: string, messages: readonly KeptMessage[], error: unknown, options: { runId?: string; retryable: boolean }): boolean {
     try {
       const message = error instanceof Error ? error.message : String(error)
       const at = new Date().toISOString()
       let retryable = options.retryable
       if (retryable) {
         try {
-          const file = join(threadDir, SETUP_RETRY_FILE)
-          const before = this.keepsMessageForRetry(threadId, threadDir) ? JSON.parse(readFileSync(file, 'utf8')) as Pick<OrchestratorSendRequest, 'content' | 'images'> : undefined
-          // The window gives a refused message back to the composer: the same one sent from there again is kept once.
-          const images = before?.content === request.content ? request.images ?? [] : [...(before?.images ?? []), ...(request.images ?? [])]
-          writeSetupRetry(file, {
-            schemaVersion: 1,
-            at,
-            ...(options.runId ? { runId: options.runId } : {}),
-            content: !before?.content || before.content === request.content ? request.content : `${before.content}\n\n${request.content}`,
-            ...(request.mode ? { mode: request.mode } : {}),
-            ...(images.length ? { images } : {})
-          })
+          writeKeptMessages(threadDir, keepTogether(this.keptForRetry(threadId, threadDir), messages))
         } catch {
           retryable = false
         }
@@ -12652,6 +12646,18 @@ export class OrchestratorService extends EventEmitter {
     return Boolean(this.threadStore?.getThread(threadId)?.setupFailure?.retryable) && existsSync(join(threadDir, SETUP_RETRY_FILE))
   }
 
+  /** The messages kept for Retry on the thread. */
+  private keptForRetry(threadId: string, threadDir: string): KeptMessage[] {
+    return this.keepsMessageForRetry(threadId, threadDir) ? readKeptMessages(join(threadDir, SETUP_RETRY_FILE)) : []
+  }
+
+  /** What the run sent when it is a Retry (`RetrySent`), taken once; undefined for any other run. */
+  private takeRetried(threadId: string, runId: string | undefined): RetrySent | undefined {
+    if (!runId || this.runEngine.getRun(runId)?.source !== SETUP_RETRY_SOURCE) return undefined
+    const threadDir = this.resolveThreadDir(threadId)
+    return threadDir ? takeRetrySent(threadDir, runId) : undefined
+  }
+
   /** A failure with nothing to retry (a scheduled run's) goes once its setup succeeds; a person's kept message stays. */
   private clearUnretryableSetupFailure(threadId: string): void {
     const threadDir = this.resolveThreadDir(threadId)
@@ -12663,12 +12669,19 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** The thread's worktree is set up: whatever an earlier message's failure said, and the message kept for Retry, go. */
-  private clearSetupFailure(threadId: string, threadDir: string): void {
-    if (!this.threadStore?.getThread(threadId)?.setupFailure) return
+  /**
+   * The thread's folder is set up for the message `sent`: what an earlier message's failure said goes, with the messages
+   * kept for Retry that a composer has back and `sent` itself. One that is only here stays, with its notice, and the
+   * queue no longer waits for it.
+   */
+  private clearSetupFailure(threadId: string, threadDir: string, sent: KeptMessage): void {
+    const failure = this.threadStore?.getThread(threadId)?.setupFailure
+    if (!failure) return
     try {
-      this.threadStore.setThreadSetupFailure(threadId, undefined)
-      rmSync(join(threadDir, SETUP_RETRY_FILE), { force: true })
+      const onlyHere = this.keptForRetry(threadId, threadDir).filter((message) => !message.returned && !sameMessage(message, sent))
+      if (onlyHere.length) writeKeptMessages(threadDir, onlyHere)
+      this.threadStore!.setThreadSetupFailure(threadId, onlyHere.length ? { ...failure, passed: true } : undefined)
+      if (!onlyHere.length) rmSync(join(threadDir, SETUP_RETRY_FILE), { force: true })
     } catch (error) {
       console.warn("a thread's setup failure could not be cleared", { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -12709,13 +12722,8 @@ export class OrchestratorService extends EventEmitter {
     } catch {
       throw new DomainRpcError('nothing_to_retry', 'This message was already sent again.', { threadId })
     }
-    let kept: { content?: unknown; mode?: unknown; images?: unknown }
-    try {
-      kept = JSON.parse(readFileSync(claimed, 'utf8')) as typeof kept
-    } finally {
-      rmSync(claimed, { force: true })
-    }
-    if (typeof kept.content !== 'string' || !kept.content) throw new DomainRpcError('nothing_to_retry', 'The message to send again could not be read.', { threadId })
+    const messages = readKeptMessages(claimed)
+    rmSync(claimed, { force: true })
     // Whoever follows the failed run reads why before it is cleared (a bot's job, when a restart lost its earlier read).
     try {
       this.emit('setup-retry', { threadId })
@@ -12724,18 +12732,27 @@ export class OrchestratorService extends EventEmitter {
     }
     const failure = this.threadStore.getThread(threadId)?.setupFailure
     this.threadStore.setThreadSetupFailure(threadId, undefined)
-    const input: OrchestratorSendRequest = {
-      content: kept.content,
-      ...(typeof kept.mode === 'string' ? { mode: kept.mode as OrchestratorSendRequest['mode'] } : {}),
-      ...(Array.isArray(kept.images) && kept.images.length ? { images: kept.images as OrchestratorSendRequest['images'] } : {})
+    if (!messages.length) {
+      // Nothing is left to send, so what waited behind it goes on.
+      this.scheduleQueueDrain(this.getOrCreateSession(threadId))
+      throw new DomainRpcError('nothing_to_retry', 'The message to send again could not be read.', { threadId })
     }
+    let sent: RetrySent | undefined
     // Pressed by the person: their message now. Answered once the send is committed, not when the reply ends.
     try {
-      return await this.send(input, false, { threadId, source: SETUP_RETRY_SOURCE, awaitMode: 'ack', ...sender })
+      return await this.send(joinKept(messages), false, {
+        threadId, source: SETUP_RETRY_SOURCE, awaitMode: 'ack', ...sender,
+        onAdmitted: (runId) => {
+          if (!failure) return
+          sent = { runId, messages, failure }
+          addRetrySent(threadDir, sent, (earlier) => !TERMINAL_RUN_STATUSES.has(this.runEngine.getRun(earlier)?.status ?? 'cancelled'))
+        }
+      })
     } catch (error) {
+      if (sent) takeRetrySent(threadDir, sent.runId)
       // Refused before it was a turn (its provider is turned off): it stays kept for Retry, with the reason shown before.
       if (failure && !existsSync(file)) {
-        writeSetupRetry(file, kept)
+        writeKeptMessages(threadDir, messages)
         this.threadStore.setThreadSetupFailure(threadId, failure)
       }
       throw error
@@ -17042,7 +17059,8 @@ export class OrchestratorService extends EventEmitter {
         modelOverride: opts?.modelOverride,
         origin: opts?.origin,
         schedule: opts?.schedule,
-        ...(opts?.agent ? { agent: agentOriginOf(opts.agent) } : {})
+        ...(opts?.agent ? { agent: agentOriginOf(opts.agent) } : {}),
+        ...(opts?.fromComposer ? { fromComposer: true as const } : {})
       })
       if (opts?.awaitMode === 'ack') {
         return { message: '', actions: [], ...run, accepted: true }
@@ -17224,6 +17242,8 @@ export class OrchestratorService extends EventEmitter {
         ), threadScope(session.threadId))
       return turnResponse
     } catch (error) {
+      // Cut off by the shutdown alone, its run goes on after the restart.
+      if (!opts?.queueItemId && (session.setupStop?.signal.aborted || !this.lifecycle.signal.aborted)) this.keepRetriedAgain(session.threadId, opts?.runId)
       // A Stop ended the turn's setup (its waits for the repository or the worktree): nothing of the turn runs.
       if (session.setupStop?.signal.aborted && !session.activeTurn) {
         turnResponse = this.endTurnBeforeStart(session, opts?.runId, opts?.queueItemId, opts?.claimOwnerToken)
@@ -17437,6 +17457,19 @@ export class OrchestratorService extends EventEmitter {
     // The run is ended: the same refusal a turn of an ended run always gets.
     this.markRunStarting(runId)
     return { message: '', actions: [] }
+  }
+
+  /** A Retry whose turn ended before its message was in the chat (a Stop): its messages are kept again, with the notice they had. */
+  private keepRetriedAgain(threadId: string, runId: string | undefined): void {
+    const sent = this.takeRetried(threadId, runId)
+    const threadDir = sent && this.resolveThreadDir(threadId)
+    if (!sent || !threadDir) return
+    try {
+      writeKeptMessages(threadDir, keepTogether(sent.messages, this.keptForRetry(threadId, threadDir)))
+      this.threadStore?.setThreadSetupFailure(threadId, sent.failure)
+    } catch (error) {
+      console.warn('the messages of a Retry could not be kept again', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /** Honor a stop that arrived while the turn was admitted but not yet running. */
@@ -17653,10 +17686,18 @@ export class OrchestratorService extends EventEmitter {
     const turnId = opts?.runId ?? uuidv4()
     const setupStep = (step: TurnSetupStep): void => { this.beginSetupStep(session.threadId, turnId, step) }
     const request = normalizeSendRequest(input)
+    const message: KeptMessage = {
+      content: request.content,
+      ...(request.images?.length ? { images: request.images } : {}),
+      ...(request.mode ? { mode: request.mode } : {}),
+      ...(opts?.fromComposer ? { returned: true } : {})
+    }
     const recordSetupFailure = (threadDir: string, error: unknown): void => {
+      const retried = this.takeRetried(session.threadId, opts?.runId)?.messages
+      const messages = retried ? keptAgain(retried, message) : [message]
       // What the queue carries besides a message (a notice, a continuation) goes back there, to go with a later turn.
       const staysQueued = Boolean(queueItemId) && (!displayUserMessage || Boolean(opts?.fromInbox || opts?.settleNotice?.length || opts?.backgroundNotice?.length))
-      const kept = this.recordSetupFailure(session.threadId, threadDir, request, error, {
+      const kept = this.recordSetupFailure(session.threadId, threadDir, messages, error, {
         runId: opts?.runId,
         // A scheduled occurrence keeps no copy for Retry (the job's next run is its retry), nor does a wake: its notices
         // are delivered again.
@@ -17670,6 +17711,10 @@ export class OrchestratorService extends EventEmitter {
     // A turn nobody sent (a schedule, a wake), or of a message from the queue (Send now), that got set up leaves the
     // message kept for Retry alone.
     const leavesKeptMessage = Boolean(queueItemId || opts?.schedule || opts?.source === 'wake')
+    const folderIsSetUp = (threadDir: string | null | undefined): void => {
+      if (leavesKeptMessage) this.clearUnretryableSetupFailure(session.threadId)
+      else if (threadDir) this.clearSetupFailure(session.threadId, threadDir, message)
+    }
     /** Setting up the thread's folder failed: says why on the thread, unless a Stop or a shutdown cut it off. */
     const failSetup: (threadDir: string | null | undefined, error: unknown) => never = (threadDir, error) => {
       if (threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
@@ -17893,8 +17938,7 @@ export class OrchestratorService extends EventEmitter {
       const checkoutDir = this.resolveThreadDir(session.threadId)
       // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
       await assertProjectFolderPresent(session.primaryCheckout.path).catch((error: unknown) => failSetup(checkoutDir, error))
-      if (leavesKeptMessage) this.clearUnretryableSetupFailure(session.threadId)
-      else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
+      folderIsSetUp(checkoutDir)
       let gitBacked = false
       try {
         gitBacked = Boolean(checkoutDir && (await new ThreadWorkspaceManager(checkoutDir).resolveRepositoryAsync(session.primaryCheckout.path)).capability.gitBacked)
@@ -17932,8 +17976,7 @@ export class OrchestratorService extends EventEmitter {
             failSetup(threadDir, error)
           }
           session.projectCwd = session.workspace.projectPath
-          if (leavesKeptMessage) this.clearUnretryableSetupFailure(session.threadId)
-          else this.clearSetupFailure(session.threadId, threadDir)
+          folderIsSetUp(threadDir)
         } else {
           session.workspace = null
           session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : this.automationManagerCwd(session.threadId)
@@ -18127,6 +18170,7 @@ export class OrchestratorService extends EventEmitter {
             ranOn
           )
           admission.accepted = true
+          this.takeRetried(session.threadId, opts?.runId)
           this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
         } catch (err) {
           // Consumed in the run database before the transcript write failed: never released, never sent again. The
@@ -19682,12 +19726,13 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Whether a message kept for Retry holds the thread's queue: what waits was sent after it, and would fail the same
-   * way while its folder can't be set up. Retry or a new message goes first, and its turn's end lets the queue go on. A
-   * message sent with Send now goes past it, and the rest still waits.
+   * way while its folder can't be set up. Retry or a new message goes first, and its turn's end lets the queue go on
+   * (`ThreadSetupFailure.passed` when the kept message stays). A message sent with Send now goes past it, and the rest
+   * still waits.
    */
   private retryHoldsQueue(session: ThreadSession, items: QueuedMessage[]): boolean {
     const threadDir = this.resolveThreadDir(session.threadId)
-    if (!threadDir || !this.keepsMessageForRetry(session.threadId, threadDir)) return false
+    if (!threadDir || !this.keepsMessageForRetry(session.threadId, threadDir) || this.threadStore?.getThread(session.threadId)?.setupFailure?.passed) return false
     return !listTurnMessages(items)[0]?.sentNow
   }
 
@@ -20698,7 +20743,7 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       // The thread shows why; the job's next run is its retry, so it keeps no copy.
       const threadDir = error instanceof ProjectFolderMissingError || error instanceof FolderNotAnsweringError ? this.resolveThreadDir(threadId) : undefined
-      if (threadDir) this.recordSetupFailure(threadId, threadDir, { content: prompt }, error, { retryable: false })
+      if (threadDir) this.recordSetupFailure(threadId, threadDir, [], error, { retryable: false })
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, transcriptWritten: true }
     }
     const runId = `schedule-agent:${ingress.jobId}:${uuidv4()}`
