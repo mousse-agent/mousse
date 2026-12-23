@@ -8,6 +8,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
+- A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.
+- A computer that another one of your Mousse ID turned away too early now tries again by itself. Before, it stayed offline until Mousse restarted.
 - When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
 - Asking to use another computer no longer gets lost now and then, and after Allow the computer connects right away. Before, it could stay offline.
 - Your other computers show as connected again after Mousse restarts. Before, one that connected at just that moment could stay offline.
