@@ -221,7 +221,10 @@ export function Popup({ label, end, form, onClose, children }: { label: string; 
       document.removeEventListener('keydown', key, true)
     }
   }, [])
-  useEffect(() => box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }), [])
+  // In braces: the scroll answers with a promise, which an effect must not return.
+  useEffect(() => {
+    void box.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  }, [])
   return (
     <div ref={box} className={`dp-pop${end ? ' end' : ''}${form || end ? ' form' : ''}`} role="dialog" aria-label={label} data-move="pop" data-move-as="pop">
       <div className="dp-pop-in">{children}</div>

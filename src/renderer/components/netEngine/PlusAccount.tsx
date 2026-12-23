@@ -82,7 +82,7 @@ function PlusWindow({
   useDialogFocus(panel, open, onClose)
   const at = { '--plus-left': `${place.left}px`, '--plus-top': `${place.top}px`, '--plus-width': `${place.width}px` } as CSSProperties
   return (
-    <div ref={coverMotion} className={`plus-layer${open ? ' open' : ''}`} {...modalBackdrop}>
+    <div ref={coverMotion} className={`plus-layer settings-scope${open ? ' open' : ''}`} {...modalBackdrop}>
       <div ref={layer} className="plus-stage" style={at}>
         <div
           ref={panel}
