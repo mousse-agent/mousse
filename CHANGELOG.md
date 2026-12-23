@@ -20,7 +20,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
 - A message you send from your phone after a Stop now runs right away, and what waited in the queue follows. Before, it only joined the waiting messages, and nothing ran.
 - When you stop a thread, work it started on another computer that is offline is still stopped once that computer is back, also when a message sent there in the meantime was refused.
-- A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
 - A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
 - When you stop a bot in a Group, it no longer answers that same message again after Mousse restarts.
 - On Linux, a Mousse you start from another app's terminal now opens itself. Before, when that app was an AppImage, that app could open instead.
