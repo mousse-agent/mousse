@@ -1,8 +1,9 @@
 /** A thread that keeps no words (`Thread.unwritten`): what is said on it is in no file, while it runs and after a restart. */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import type { ChatMessage, ThreadData } from '../src/shared/types'
@@ -134,6 +135,25 @@ describe('an execution thread whose meta.json is damaged', () => {
     expect(refused!.code).toBe(archived ? 'execution_thread_archived' : undefined)
     expect(files(home).filter((path) => path.endsWith('.damaged'))).toHaveLength(archived ? 1 : 0)
     expect(readFileSync(metaPath, 'utf8')).toBe('{"id":')
+  })
+
+  it.each([['can’t be read', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) }], ['is another thread’s', () => '{"id":"other-thread"}']] as const)('is not brought back from the archive from an older copy when its file %s at that moment', (_what, read) => {
+    const { id } = store.ensureExecutionThread('other', 'Other', undefined, undefined, { botOwned: true })
+    store.setThreadArchived(id, true)
+    const metaPath = join(store.getThreadDir(id), 'meta.json')
+    const before = JSON.stringify({ ...JSON.parse(readFileSync(metaPath, 'utf8')), settingsRevision: 7 })
+    writeFileSync(metaPath, before)
+    const real = fs.readFileSync
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((path: string, ...rest: []) => (path === metaPath ? read() : real(path, ...rest))) as never)
+    syncBuiltinESMExports()
+    try {
+      expect(() => store.setThreadArchived(id, false, true)).toThrow()
+    } finally {
+      spy.mockRestore()
+      syncBuiltinESMExports()
+    }
+    expect(readFileSync(metaPath, 'utf8')).toBe(before)
+    expect(store.setThreadArchived(id, false, true)).toMatchObject({ settingsRevision: 7 })
   })
 
   it('writes nothing when the file only can’t be read now', () => {

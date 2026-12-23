@@ -956,8 +956,9 @@ export class ThreadDataStore extends EventEmitter {
    * its project's list lock: from `known` while this store's list of the project is trusted, else from its `meta.json`
    * read again under the lock, so a change another process made since `known` was read (a mode, a rename) is kept and
    * the settings revision moves on from the one on disk. A standalone thread is written from `known`, as before.
+   * `strict`: always from its `meta.json`, and nothing is written when that can't be read (`metaOnDisk`).
    */
-  private writeThreadMeta<T extends Thread>(known: T, change: (base: T, cacheTrusted: boolean) => T): T {
+  private writeThreadMeta<T extends Thread>(known: T, change: (base: T, cacheTrusted: boolean) => T, strict = false): T {
     const threadDir = this.getThreadDir(known.id)
     const path = join(threadDir, 'meta.json')
     // A save's `updatedAt` that `touchAfterSave` held back from the file is newer than the file's: this write keeps it,
@@ -968,12 +969,12 @@ export class ThreadDataStore extends EventEmitter {
     }
     const projectId = known.projectId
     if (!projectId) {
-      const updated = keepHeldTime(change(this.metaOnDisk(path, known), false))
+      const updated = keepHeldTime(change(this.metaOnDisk(path, known, strict), false))
       this.writeJsonAtomic(path, updated)
       return updated
     }
     return this.withPathGates([path], () => this.projectListWrite(projectId, (cacheTrusted) => {
-      const updated = keepHeldTime(change(cacheTrusted ? known : this.metaOnDisk(path, known), cacheTrusted))
+      const updated = keepHeldTime(change(cacheTrusted && !strict ? known : this.metaOnDisk(path, known, strict), cacheTrusted))
       atomicWriteJsonSync(path, updated)
       return updated
     }))
@@ -1001,8 +1002,18 @@ export class ThreadDataStore extends EventEmitter {
     return false
   }
 
-  /** A thread's `meta.json` as it is now, or `known` when it cannot be read as that thread. */
-  private metaOnDisk<T extends Thread>(path: string, known: T): T {
+  /**
+   * A thread's `meta.json` as it is now, or `known` when it cannot be read as that thread. `strict`: `known` only for
+   * damaged contents; a file that can't be read now, or is another thread's, throws.
+   */
+  private metaOnDisk<T extends Thread>(path: string, known: T, strict = false): T {
+    if (strict) {
+      const text = readFileSync(path, 'utf-8')
+      let meta: T | undefined
+      try { meta = threadMetaOf<T>(text) } catch { /* damaged */ }
+      if (meta?.id && meta.id !== known.id) throw new Error('These are the details of another thread')
+      return meta?.id ? meta : known
+    }
     try {
       const meta = readThreadMeta<T>(path)
       return meta.id === known.id ? meta : known
@@ -1882,9 +1893,9 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * Archives (`archived`) or unarchives a thread; an archived thread is unpinned, and an archive its agent asked for that
-   * was kept no longer stands (`Thread.archiveKept`).
+   * was kept no longer stands (`Thread.archiveKept`). `strict`: refused while its details can't be read (`writeThreadMeta`).
    */
-  setThreadArchived(id: string, archived: boolean): Thread {
+  setThreadArchived(id: string, archived: boolean, strict = false): Thread {
     const thread = this.getThread(id)
     if (!thread) {
       throw new Error(`Thread not found: ${id}`)
@@ -1901,7 +1912,7 @@ export class ThreadDataStore extends EventEmitter {
         delete next.archivedAt
       }
       return next
-    })
+    }, strict)
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     this.patchListCache(updated)
     this.emit('list-changed', { id })
