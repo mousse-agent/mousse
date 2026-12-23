@@ -25,7 +25,7 @@ export function createProfileBotMemory(options: {
     store: memory,
     ...(activations ? { groupTurn: ({ runId, activationId }) => inGroup((runId && activations.dispatchByRun(runId)?.activationId) || activationId) } : {})
   })
-  const answeredElsewhere = activations ? { answeredElsewhere: (_botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, readerId, row) } : {}
+  const answeredElsewhere = activations ? { answeredElsewhere: (botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, botId, readerId, row) } : {}
   const rowsHanded = activations ? { rowsHanded: (readerId: string, rows: readonly BotJournalRow[]) => { if (rows.some((row) => chatRowFromOutside(activations, row))) activations.markReadOutside(readerId) } } : {}
   // A Group mention's turn runs in an isolated context (issue #3287, D5).
   const scoped = activations

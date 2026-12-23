@@ -40,7 +40,7 @@ function turn(thread: string, index: number): UIMessage[] {
 }
 
 /** A thread of `count` turns whose last turn is still running: its prompt and the start of its reply. */
-function thread(name: string, count: number, prompt?: string): UIMessage[] {
+function thread(name: string, count: number, prompt?: string, fromAgent = false): UIMessage[] {
   const finished = Array.from({ length: count - 1 }, (_, index) => turn(name, index)).flat()
   return [
     ...finished,
@@ -48,7 +48,7 @@ function thread(name: string, count: number, prompt?: string): UIMessage[] {
       id: `${name}-u-live`,
       role: 'user',
       parts: [{ type: 'text', text: prompt ?? 'Keep going' }],
-      ...(prompt && { metadata: { origin: { kind: 'agent', threadId: 'parent' } } }),
+      ...(fromAgent && { metadata: { origin: { kind: 'agent', threadId: 'parent' } } }),
     },
     { id: `${name}-a-live`, role: 'assistant', parts: [{ type: 'text', text: 'Working on it: live-reply-sentinel' }] },
   ] as UIMessage[]
@@ -78,7 +78,9 @@ function view() {
     if (node.textContent?.includes('live-reply-sentinel')) live = node.parentElement!.getBoundingClientRect().bottom - box.top
   }
   const promptFolded = [...container().querySelectorAll('button')].some((button) => button.textContent === 'Show full message')
-  return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded }
+  // An agent's prompt is one small row: its words are in the page, hidden until the row is opened.
+  const promptInNote = container().querySelector('.agent-message .subagent-notice-words')?.hasAttribute('hidden') === true
+  return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded, promptInNote }
 }
 
 /** A queue holding one long message, as the composer queues a follow-up while the turn runs. */
@@ -185,13 +187,13 @@ async function sampleFrames(frames: number) {
     render(name, messages, finalWidth, undefined, false, queue)
     return sampleFrames(20)
   },
-  openSubagent: async () => {
-    const name = 'subagent'
+  /** Opens a thread whose one prompt is long, before its messages arrive: the person's own, or a subagent's from its parent. */
+  openLongPrompt: async (name: string, fromAgent: boolean) => {
     render(name, [], 440)
     await frame()
     await frame()
     const prompt = 'Check how the running subagent transcript opens.\n'.repeat(80)
-    render(name, thread(name, 1, prompt), 440)
+    render(name, thread(name, 1, prompt, fromAgent), 440)
     return sampleFrames(8)
   },
   /**

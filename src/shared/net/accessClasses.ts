@@ -378,6 +378,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',
     'sourceControl.clone': 'work',
+    'sourceControl.cancelClone': 'work',
     'scheduled.create': 'work',
     'scheduled.update': 'work',
     'scheduled.run': 'work',

@@ -4,7 +4,8 @@ import {
   isId,
   newId
 } from '../../../shared/net'
-import { busyError, logBusy } from '../../../shared/net/busy'
+import { busyError } from '../../../shared/net/busy'
+import { logBusy } from '../../log/busy'
 import type {
   NetErrorCode,
   NodeDelegation,

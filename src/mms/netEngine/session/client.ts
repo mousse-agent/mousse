@@ -1,10 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { ROUTED_PAGES_CALLER_BYTES } from '../../../shared/bridge/routed'
 import type { LiveSubject } from '../../../shared/bridge/live'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { NetError } from '../../../shared/net/errors'
-import { busyError, logBusy } from '../../../shared/net/busy'
+import { busyError } from '../../../shared/net/busy'
 import type { BlobId, EventId, RpcId, StreamId } from '../../../shared/net'
 import type { SessionState, SyncSession } from '../../net/contracts'
+import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
+import { logBusy } from '../../log/busy'
 import { engineLimits } from '../limits'
 import type { HelloAbout } from './about'
 import {
@@ -651,6 +654,9 @@ export class EngineClient implements BridgeClient {
       // Who refused the last open: this computer had no place for it (`REFUSED_HERE`), or the other one refused it.
       let refusedHere = false
       let reopen: ReturnType<typeof setTimeout> | undefined
+      // The connection's events run outside the call that made this exchange; its waits are counted inside it.
+      const inCall = AsyncLocalStorage.snapshot()
+      let retried: (() => void) | undefined
       const lost = (reason: string): void => finish(linkLost(reason))
       const running = this.running.get(on) ?? new Set<(reason: string) => void>()
       running.add(lost)
@@ -664,6 +670,7 @@ export class EngineClient implements BridgeClient {
         this.wake()
         clearTimeout(timer)
         clearTimeout(reopen)
+        retried?.()
         options.signal?.removeEventListener('abort', abort)
         if (error) {
           channel?.reset(error.code)
@@ -702,6 +709,7 @@ export class EngineClient implements BridgeClient {
         finish(error instanceof NetError ? error : new NetError('internal'))
       const open = (): void => {
         waitingToReopen = false
+        retried?.()
         const openedAt = Date.now()
         const opened = new Channel(on.open(label, method))
         channel = opened
@@ -720,13 +728,15 @@ export class EngineClient implements BridgeClient {
             refusedHere = reason === REFUSED_HERE
             const left =
               Math.min(firstRefusal + limits.busyRetryMs, startedAt + options.deadlineMs - limits.refusedStreamWaitMs) - now
+            // Until it asks again; the wait for a place on this side is counted where it happens (`HelperConnection.open`).
+            retried = inCall(() => remoteCallWait(refusedHere ? 'placeHere' : 'placeThere'))
             if (left <= 0) return finish(busy())
             waitingToReopen = true
             const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)
             reopen = setTimeout(() => {
               if (settled) return
               try {
-                open()
+                inCall(open)
               } catch (error) {
                 failed(error)
               }

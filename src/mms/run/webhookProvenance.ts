@@ -113,6 +113,14 @@ function safe<T>(read: () => T): T | undefined {
   }
 }
 
+/** The inbox rows `runId`'s turn was started to deliver; not those that joined it while it ran, which say nothing about who started it. */
+export function startingRows(engine: RunEngine, runId: string): string[] {
+  return engine.outbox.listForRun(runId)
+    .filter((effect) => effect.kind === 'turn.start')
+    .flatMap((effect) => (effect.payload as { inboxIds?: unknown }).inboxIds)
+    .filter((id): id is string => typeof id === 'string')
+}
+
 /** The runs behind the inbox rows `inboxIds`: the parent of the subagent one is about, the sender's, or the one that set it. */
 export function inboxCauses(engine: RunEngine, inboxIds: string[]): string[] {
   return engine.inbox.getMany(inboxIds).flatMap((row) => {
@@ -147,11 +155,7 @@ export function runEngineTreeFacts(engine: RunEngine, botWebhook: RunTreeFacts['
     parentRunOf: (childRunId) => engine.delegations.getByChildRun(childRunId)?.parentRunId,
     delegationsOf: (runId) => engine.delegations.listForParentRun(runId).map((delegation) => delegation.status),
     wakeCauses: (wakeRunId) => {
-      const inboxIds = engine.outbox.listForRun(wakeRunId)
-        .filter((effect) => effect.kind === 'turn.start')
-        .flatMap((effect) => (effect.payload as { inboxIds?: unknown }).inboxIds)
-        .filter((id): id is string => typeof id === 'string')
-      return inboxCauses(engine, inboxIds)
+      return inboxCauses(engine, startingRows(engine, wakeRunId))
     },
     threadBusy: (threadId) => engine.store.hasNonTerminalRun(threadId)
   }
