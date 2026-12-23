@@ -4817,3 +4817,26 @@ it('leaves what is being written alone while MMS keeps saying it cannot tell who
     vi.useRealTimers()
   }
 })
+
+it.each([
+  ['named', accountIs('kim')],
+  ['still being cleared', accountIs(null, 'away')]
+])('takes no late answer for an earlier account while the Groups are first being found, with the next one %s', async (_what, second) => {
+  const first = Promise.withResolvers<HostedGroupsState>()
+  const answers = [first.promise as never, second]
+  const { accountChanged } = profileClient(undefined, [], { hosted: () => answers.shift() ?? accountIs('kim') })
+  vi.useFakeTimers()
+  try {
+    await mount('profile')
+    await accountChanged()
+    await act(async () => first.resolve(accountIs('mina')))
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    await click('Expand Atlas')
+    await click('Open #design')
+    await typeMessage('Kim writes')
+    await accountChanged()
+    expect(document.body.querySelector('textarea')?.value).toBe('Kim writes')
+  } finally {
+    vi.useRealTimers()
+  }
+})

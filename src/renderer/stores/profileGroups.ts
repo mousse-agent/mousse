@@ -959,7 +959,8 @@ export function profileGroups(profile: string) {
       } else if (!state().connected && next) void discover()
     } finally {
       rereading = false
-      if (again) void rehost()
+      // A discovery that still runs reads it again when it ends: asking until then would never pause.
+      if (again && !probing) void rehost()
     }
   }
   function connection(up: boolean) {
