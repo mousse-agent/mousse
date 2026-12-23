@@ -1126,7 +1126,7 @@ describe('a question in a Group', () => {
     expect(told).toContain('A3')
   })
 
-  it('never says it in a result again whose answer was gone while that was made again, and came back', async () => {
+  it.each([['and something is forgotten', true], ['and nothing is forgotten', false]] as const)('tells a result whose answer was gone while that was made again, without it for good, when it came back %s', async (_name, forgets) => {
     vault.answers = false
     await askColour()
     stuckResults()
@@ -1136,15 +1136,18 @@ describe('a question in a Group', () => {
     // Made again without the answer, and still waiting.
     bridge = restart()
     await bridge.poll(binding)
-    forgetCode()
+    if (forgets) forgetCode()
     back()
-    during = undefined
     for (let i = 0; i < 2; i++) {
       bridge = restart()
       await bridge.poll(binding)
     }
+    during = undefined
+    bridge = restart()
+    for (let i = 0; i < 2; i++) await bridge.poll(binding)
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: (removed)'])
     expect(said()).not.toContain('hunter2')
-    expect(stands().pending).toEqual([])
+    expect(stands()).toMatchObject({ pending: [], questions: [], answered: [] })
   })
 
   it('leaves all else as it is when something is forgotten', async () => {

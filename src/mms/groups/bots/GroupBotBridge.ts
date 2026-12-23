@@ -94,7 +94,7 @@ export interface PendingGroupReply {
   /** What to take up again should its words be lost for good before it was posted. */
   from?: { asking: AskingMention } | { answered: AnsweredGroupQuestion }
   /** Of a settlement: what it tells of, so its words can be made again from the channel when they are lost here. */
-  settles?: { question: AskedGroupQuestion; answer?: { memberId: string; messageId: string; sequence: string } }
+  settles?: { question: AskedGroupQuestion; answer?: { memberId: string; messageId: string; sequence: string; /** It was gone once: its words are not read again. */ missing?: true } }
 }
 
 /**
@@ -778,7 +778,7 @@ export class GroupBotBridge {
   private async settlement(binding: GroupBotBinding, { question, answer }: NonNullable<PendingGroupReply['settles']>): Promise<{ text: string; missing: boolean } | undefined> {
     const found = await this.posted(binding, question)
     if (!found || !answer) return found && { text: groupSettlementText({ question: found.asks.question }), missing: false }
-    const said = await this.messageAt(binding.groupId, question.channelId, answer.sequence)
+    const said = answer.missing ? undefined : await this.messageAt(binding.groupId, question.channelId, answer.sequence)
     const read = said?.messageId === answer.messageId ? readGroupAnswer(said.text) : undefined
     const { members } = await this.groups.call('groups.info', { groupId: binding.groupId })
     const name = members.find((member) => member.memberId === answer.memberId)?.name
@@ -1000,7 +1000,7 @@ export class GroupBotBridge {
         }
         if (made === undefined) return drop(reply.opId)
         // Never posted so far. The client may hold the first words under the first ID, so these get their own.
-        const again: PendingGroupReply = { opId: settledOp(randomUUID().replaceAll('-', '')), channelId: reply.channelId, text: made.text, ...(made.missing ? {} : { settles }), dispatched: false }
+        const again: PendingGroupReply = { opId: settledOp(randomUUID().replaceAll('-', '')), channelId: reply.channelId, text: made.text, settles: made.missing && settles.answer ? { ...settles, answer: { ...settles.answer, missing: true } } : settles, dispatched: false }
         state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? again : p)) }
         save()
         return send(again)
