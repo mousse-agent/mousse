@@ -72,7 +72,7 @@ export interface PtySession {
   /** Its width now, where long lines wrap. */
   columns: number
   rows: number
-  /** The size each screen that shows it has for it, by device (`HERE`: this computer's windows), the one used last at the end. */
+  /** The size each screen that shows it has for it, by device (`HERE`: this computer's windows), the one in use at the end. */
   sizes: Map<string, { cols: number; rows: number }>
   /** The screen in use: the last of `sizes`. */
   used?: string
@@ -80,6 +80,17 @@ export interface PtySession {
 
 /** This computer's windows, as a screen of a terminal; any other screen is a device's id. */
 const HERE = ''
+
+/** Another screen of a terminal is in use from now on, or none (`used` absent). */
+export interface PtyUse {
+  ptyId: string
+  agentId: string
+  threadId: string
+  used?: string
+}
+
+/** Whether `screen` is the one in use; nothing when none is. */
+export const isUsed = (used: string | undefined, screen = HERE): boolean | undefined => used === undefined ? undefined : used === screen
 
 export interface PtyCreateOptions {
   threadId?: string
@@ -388,13 +399,18 @@ export class PtyManager extends EventEmitter {
     }
   }
 
-  /** `screen` shows the terminal at this size and is the one in use: the shell has its size until another is used. */
-  resize(ptyId: string, cols: number, rows: number, screen = HERE): void {
+  /**
+   * `screen` shows the terminal at this size. The shell has the size of the screen in use: this one from now on when a
+   * person uses it there (`use`), or when no other is in use. A size alone never takes the shell from another screen.
+   */
+  resize(ptyId: string, cols: number, rows: number, screen = HERE, use = false): void {
     this.lifecycle.assertAdmits('resize')
     const session = this.sessions.get(ptyId)
     if (!session) return
-    session.sizes.delete(screen)
-    session.sizes.set(screen, { cols, rows })
+    const takes = use || session.used === undefined
+    if (takes) session.sizes.delete(screen)
+    if (takes || session.sizes.has(screen)) session.sizes.set(screen, { cols, rows })
+    else session.sizes = new Map([[screen, { cols, rows }], ...session.sizes])
     this.followLast(session)
   }
 
@@ -407,8 +423,7 @@ export class PtyManager extends EventEmitter {
 
   /** Whether `screen` is the one in use; nothing when none is known to be. */
   usedOn(ptyId: string, screen = HERE): boolean | undefined {
-    const used = this.sessions.get(ptyId)?.used
-    return used === undefined ? undefined : used === screen
+    return isUsed(this.sessions.get(ptyId)?.used, screen)
   }
 
   private followLast(session: PtySession): void {
@@ -420,7 +435,7 @@ export class PtyManager extends EventEmitter {
     }
     if (used === session.used) return
     session.used = used
-    this.emit('used', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId })
+    this.emit('used', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId, used } satisfies PtyUse)
   }
 
   kill(ptyId: string): void {

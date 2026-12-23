@@ -720,8 +720,9 @@ const api = {
     /** `threadId` names the terminal's thread; a terminal on another computer needs it. */
     write: (ptyId: string, data: string, threadId?: string): Promise<void> =>
       invoke('pty:write', ptyId, data, threadId),
-    resize: (ptyId: string, cols: number, rows: number, threadId?: string): Promise<void> =>
-      invoke('pty:resize', ptyId, cols, rows, threadId),
+    /** `use`: the person uses the terminal here, so it has this size and not that of another device's screen. */
+    resize: (ptyId: string, cols: number, rows: number, use: boolean, threadId?: string): Promise<void> =>
+      invoke('pty:resize', ptyId, cols, rows, use, threadId),
     /**
      * The terminals of `threadId` (absent: the thread the window shows). `heldBy` is set on a terminal another of the
      * user's computers opened on this thread.
@@ -773,8 +774,8 @@ const api = {
       outputSince: (ref: BotTerminalRef, ptyId: string, afterSequence: number): Promise<PtyOutput> =>
         invoke('pty:bot:outputSince', ref, ptyId, afterSequence),
       write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
-      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
-        invoke('pty:bot:resize', ref, ptyId, cols, rows),
+      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number, use: boolean): Promise<void> =>
+        invoke('pty:bot:resize', ref, ptyId, cols, rows, use),
       kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId)
     }
   },

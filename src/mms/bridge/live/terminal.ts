@@ -1,31 +1,31 @@
 import { NetError, type NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import type { LiveSink, LiveSource, LiveViewLimits } from './LiveView'
+import { isUsed, type PtyUse } from '../../terminals/PtyManager'
+import { ForReader, type LiveSink, type LiveSource, type LiveViewLimits } from './LiveView'
 
 /** Output kept for a reader that is behind; past it, the reader gets the scrollback again. */
 export const TERMINAL_LIMITS: Partial<LiveViewLimits> = { maxChanges: 8192 }
 
 /**
- * One terminal: its scrollback once, then every chunk of output in order, none replaced by another. `here` says whether
- * its reader's screen is the one in use, so each reader has a view of its own.
+ * One terminal: its scrollback once, then every chunk of output in order, none replaced by another, and in between
+ * whether the reader's screen is the one in use (`here`): it answers what programs ask in the output from there on.
  */
 export class TerminalSource implements LiveSource {
   constructor(
     private readonly services: Pick<MmsProfileServices, 'ptyManager'>,
     /** What the terminal belongs to: a thread, or a bot (`botTerminalOwner`). */
     private readonly owner: string,
-    private readonly ptyId: string,
-    private readonly reader: NodeId
+    private readonly ptyId: string
   ) {}
 
-  full(): unknown {
+  full(reader: NodeId): unknown {
     const { ptyId, owner } = this
     const { ptyManager } = this.services
     const found = ptyManager.lookup(ptyId)
     if (found.alive && found.threadId !== owner) throw new NetError('stream_unknown')
     if (found.alive) {
       // By the lengths of the chunks the scrollback ends with, a reader tells what is new to it.
-      return { ptyId, alive: true, sequence: found.sequence, scrollback: ptyManager.getScrollback(ptyId), chunks: ptyManager.keptChunkLengths(ptyId), here: ptyManager.usedOn(ptyId, this.reader) }
+      return { ptyId, alive: true, sequence: found.sequence, scrollback: ptyManager.getScrollback(ptyId), chunks: ptyManager.keptChunkLengths(ptyId), here: ptyManager.usedOn(ptyId, reader) }
     }
     // One that ended says what it printed last while that is kept, and only to who may read its owner.
     const kept = ptyManager.terminalsOf(owner).some((one) => one.ptyId === ptyId)
@@ -44,8 +44,9 @@ export class TerminalSource implements LiveSource {
       if (payload.ptyId !== this.ptyId) return
       sink.change('exit', 'pty.exit', { ptyId: payload.ptyId, exitCode: payload.exitCode, signal: payload.signal ?? null })
     }
-    const used = ({ ptyId }: { ptyId: string }): void => {
-      if (ptyId === this.ptyId) sink.change('used', 'pty.used', { ptyId, here: ptyManager.usedOn(ptyId, this.reader) })
+    let uses = 0
+    const used = ({ ptyId, used }: PtyUse): void => {
+      if (ptyId === this.ptyId) sink.change(`used\n${++uses}`, 'pty.used', new ForReader((reader) => ({ ptyId, here: isUsed(used, reader) })))
     }
     ptyManager.on('data', data)
     ptyManager.on('exit', exit)

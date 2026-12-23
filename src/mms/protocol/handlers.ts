@@ -4676,7 +4676,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       const { cols, rows } = asTerminalSize(p)
-      ctx.mms.ptyManager.resize(ptyId, cols, rows, ctx.connection?.bridgeCaller?.node)
+      ctx.mms.ptyManager.resize(ptyId, cols, rows, ctx.connection?.bridgeCaller?.node, p.use === true)
       return { ok: true }
     }
     case 'pty.kill': {
@@ -4770,7 +4770,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       if (method === 'pty.bot.resize') {
         const { cols, rows } = asTerminalSize(p)
-        ctx.mms.ptyManager.resize(ptyId, cols, rows, screen)
+        ctx.mms.ptyManager.resize(ptyId, cols, rows, screen, p.use === true)
         return { ok: true }
       }
       // Stopped by a person here (not by the device that opened it): the audit says so.

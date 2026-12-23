@@ -162,6 +162,7 @@ function setup(devices: number) {
     refused,
     left,
     readers,
+    leaves: (node: NodeId) => world.views.leaves({ kind: 'lists' }, node),
     recheck: () => world.views.recheck(true),
     /** The computer noticed that `node` is gone: it writes nothing for it any more. */
     gone: (node: NodeId) => !world.views.readBy(node).length,
@@ -348,6 +349,16 @@ describe('live views', () => {
     const dropped = performance.now()
     await vi.waitFor(() => expect(world.left).toEqual([device!.node]), { interval: 1 })
     expect(performance.now() - dropped).toBeGreaterThan(0.9 * BACK_MS)
+  })
+
+  it('takes a device to have left what it acted on and does not read, unless it soon does', async () => {
+    const world = setup(2)
+    const [reads, late] = world.readers
+    for (const { node } of world.readers) world.leaves(node)
+    reads!.reader.start()
+    await vi.waitFor(() => expect(world.left).toEqual([late!.node]))
+    await new Promise((resolve) => setTimeout(resolve, BACK_MS))
+    expect(world.left).toEqual([late!.node])
   })
 
   it('says nothing of a row that came and went while the device was away', async () => {

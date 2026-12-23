@@ -191,19 +191,26 @@ export class AttachedTerminals {
 
   private take(term: Terminal, batch: LiveBatch): void {
     if ('full' in batch) return this.takeAll(term, batch.full)
-    const chunks: string[] = []
+    let chunks: string[] = []
     let sequence = term.last
     let end: Json | undefined
+    const deliver = (): void => {
+      this.deliver(term, sequence, chunks.join(''), chunks.map((chunk) => chunk.length))
+      chunks = []
+    }
     for (const { type, data } of batch.changes) {
       if (!isRecord(data)) continue
       if (type === 'pty.data' && typeof data.data === 'string' && typeof data.sequence === 'number') {
         if (data.sequence <= sequence) continue
         sequence = data.sequence
         chunks.push(data.data)
-      } else if (type === 'pty.used') this.push(term, 'pty.used', { here: data.here })
-      else if (type === 'pty.exit') end = data
+      } else if (type === 'pty.used') {
+        // In its place in the output: the screen in use answers what programs ask from there on.
+        deliver()
+        this.push(term, 'pty.used', { here: data.here })
+      } else if (type === 'pty.exit') end = data
     }
-    this.deliver(term, sequence, chunks.join(''), chunks.map((chunk) => chunk.length))
+    deliver()
     if (end) this.ended(term, typeof end.exitCode === 'number' ? end.exitCode : null, typeof end.signal === 'string' ? end.signal : null)
   }
 
@@ -213,6 +220,8 @@ export class AttachedTerminals {
       throw new NetError('internal', 'The other computer sent an unreadable terminal.')
     const { sequence, scrollback } = value
     const missing = sequence - term.last
+    // What was asked while this computer was away is the other screen's to answer.
+    if (value.here === false) this.push(term, 'pty.used', { here: false })
     if (missing > 0) {
       const lengths = Array.isArray(value.chunks) ? (value.chunks as number[]).slice(-missing) : []
       const at = scrollback.length - lengths.reduce((sum, length) => sum + length, 0)
@@ -220,7 +229,7 @@ export class AttachedTerminals {
       else this.output(term, { data: scrollback, sequence, replay: true })
     }
     if (value.alive === false) this.ended(term, null, null)
-    else if (value.here !== undefined) this.push(term, 'pty.used', { here: value.here })
+    else if (value.here !== false) this.push(term, 'pty.used', { here: value.here })
   }
 
   /** The chunks after the last one windows were given, up to number `sequence`: `data` is all of them, `pieces` the length of each. */

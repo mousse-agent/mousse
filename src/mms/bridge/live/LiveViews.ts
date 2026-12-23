@@ -8,7 +8,7 @@ import { ViewStream } from './ViewStream'
 const IDLE_MS = 10 * 60_000
 /** How long a device whose connection dropped may take to read a view again before it counts as having left it. */
 const BACK_MS = 10_000
-/** The same for one that let go of a view: a call it made just before may still arrive. */
+/** The same for one that let go of a view: it may open it again at once, as over another path. */
 const LEFT_MS = 300
 /** Views nobody reads kept at most; the one let go longest ago goes first. */
 const IDLE_MAX = 32
@@ -78,7 +78,7 @@ export class LiveViews {
       gone: (dropped) => {
         this.streams.delete(stream)
         this.letGo(key, held)
-        if (this.options.left) this.leaves(subject, reader, dropped ? this.options.backMs ?? BACK_MS : LEFT_MS)
+        if (this.options.left) this.leaves(subject, reader, dropped ? undefined : LEFT_MS)
       }
     })
     this.streams.set(stream, { subject, reader })
@@ -93,8 +93,8 @@ export class LiveViews {
     for (const stream of [...this.streams.keys()]) stream.recheck(narrowed)
   }
 
-  /** `reader` left `subject` unless it reads it again within `ms`. */
-  private leaves(subject: LiveSubject, reader: NodeId, ms: number): void {
+  /** `reader` left `subject` unless it reads it within `ms`. */
+  leaves(subject: LiveSubject, reader: NodeId, ms = this.options.backMs ?? BACK_MS): void {
     const key = `${reader}\n${subjectKey(subject)}`
     clearTimeout(this.leaving.get(key))
     const timer = setTimeout(() => {

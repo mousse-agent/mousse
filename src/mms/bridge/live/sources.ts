@@ -49,8 +49,7 @@ export function liveSources(
         return { source: new ThreadSource(services, threads, subject.threadId!, limits) }
       case 'terminal':
         return {
-          source: new TerminalSource(services, subject.botId ? botTerminalOwner(subject.botId) : subject.threadId!, subject.ptyId!, reader),
-          key: `terminal\n${subject.ptyId}\n${reader}`,
+          source: new TerminalSource(services, subject.botId ? botTerminalOwner(subject.botId) : subject.threadId!, subject.ptyId!),
           limits: TERMINAL_LIMITS
         }
       case 'bots':

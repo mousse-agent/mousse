@@ -36,7 +36,7 @@ export class Terminal {
   reset() { this.record.written.length = 0 }
   /** Draws at once, and answers a program that asks where the cursor is or uses the clipboard, as xterm does. */
   write(data: string, drawn?: () => void) {
-    this.record.written.push(data)
+    if (data) this.record.written.push(data)
     if (data.includes('\u001b[6n')) this.record.input?.('\u001b[1;1R')
     for (const [, request] of data.matchAll(/\u001b\]52;(.*?)\u0007/gu)) this.osc.get(52)?.(request!)
     drawn?.()

@@ -50,6 +50,8 @@ import { routedNetMethod } from '../../shared/bridge/routed'
 import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
 import type { Channel } from '../netEngine/session/transport'
 import { LiveViews } from './live/LiveViews'
+import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
+import type { PtyUse } from '../terminals/PtyManager'
 import { liveSources } from './live/sources'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
 import { DeviceRegistry } from '../netEngine/store'
@@ -515,6 +517,12 @@ export class BridgeProfileService {
       }
     })
     this.views = views
+    // A device's call may arrive after it let go of the terminal: it has the terminal only as long as it reads it.
+    const terminalUsed = ({ ptyId, threadId, used }: PtyUse): void => {
+      const botId = terminalOwnerBot(threadId)
+      if (used) views.leaves({ kind: 'terminal', ...(botId === undefined ? { threadId } : { botId }), ptyId }, used as NodeId)
+    }
+    services.ptyManager.on('used', terminalUsed)
     this.admitLiveView = (caller, subject) => {
       if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(caller, subject)
       const { node } = caller
@@ -540,6 +548,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       for (const off of offViews) off()
       services.personalBots?.events.off('changed', recheckViews)
+      services.ptyManager.off('used', terminalUsed)
       views.close()
     })
     this.hub = new BridgeHub({

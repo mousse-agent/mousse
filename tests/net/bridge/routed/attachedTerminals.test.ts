@@ -13,7 +13,8 @@ import {
   ROUTED_PTY_INPUT_MAX_CHARS,
   ROUTED_PTY_PASTE_MAX_BYTES
 } from '../../../../src/shared/bridge/routed'
-import { NetError } from '../../../../src/shared/net'
+import { isUsed } from '../../../../src/mms/terminals/PtyManager'
+import { NetError, type NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { otherComputer } from '../live/otherComputer'
@@ -42,12 +43,12 @@ class Shell extends EventEmitter {
   terminalOutput = () => ({ scrollback: this.scrollback, sequence: this.sequence })
   getScrollback = () => this.scrollback
   keptChunkLengths = () => this.chunks.map((chunk) => chunk.data.length)
-  /** Whether the reader's screen is the one in use. */
-  here?: boolean
-  usedOn = () => this.here
-  use(here: boolean): void {
-    this.here = here
-    this.emit('used', { ptyId })
+  /** The screen in use, `reader` for this computer's. */
+  used?: string
+  usedOn = (_ptyId: string, screen: string) => isUsed(this.used, screen)
+  use(used?: string): void {
+    this.used = used
+    this.emit('used', { ptyId, used })
   }
   print(...chunks: string[]): void {
     for (const data of chunks) {
@@ -76,13 +77,15 @@ function harness(
   options: { limits?: Partial<LiveViewLimits> } = {}
 ) {
   const events: Pushed[] = []
+  /** The events, with those that say where the terminal is used. */
+  const all: Pushed[] = []
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
   const shell = new Shell()
   /** Why the terminal may not be read there now. */
   const refuse: { with?: NetError } = {}
   const there = otherComputer({
     source: () => ({
-      source: new TerminalSource({ ptyManager: shell as never }, threadId, ptyId, 'n1' as NodeId),
+      source: new TerminalSource({ ptyManager: shell as never }, threadId, ptyId),
       limits: { ...TERMINAL_LIMITS, ...options.limits }
     }),
     may: () => {
@@ -91,7 +94,7 @@ function harness(
   })
   const { node } = there
   const terminals = new AttachedTerminals({
-    services: { events: { emit: (event: { data: Pushed }) => events.push(event.data) } } as never,
+    services: { events: { emit: ({ data }: { data: Pushed }) => { all.push(data); if (data.type !== 'pty.used') events.push(data) } } } as never,
     client: {
       call: async (_node: unknown, method: string, params: Record<string, unknown>) => {
         calls.push({ method, params })
@@ -115,6 +118,7 @@ function harness(
     there,
     terminals,
     events,
+    all,
     types: () => events.map((event) => event.type),
     calls,
     shell,
@@ -176,20 +180,31 @@ describe('output', () => {
     expect(h.types()).not.toContain('pty.exit')
   })
 
-  it('says on which computer the terminal is used, also after this one was away for long', async () => {
-    const h = harness(undefined, { limits: { maxChanges: 1 } })
-    const used = () => h.events.filter(({ type }) => type === 'pty.used').map(({ data }) => data)
-    h.shell.here = true
+  it('says in its place in the output whether the terminal is used on this computer, also after a long absence', async () => {
+    const h = harness(undefined, { limits: { maxChanges: 5 } })
+    const said = () => h.all.splice(0).map(({ type, data }) => type === 'pty.used' ? data.here : data.data)
+    const missed = async (used?: string) => {
+      h.there.drop()
+      h.shell.use(used)
+      h.shell.print('1', '2', '3', '4', '5', '6')
+      await h.there.connect()
+      await vi.waitFor(() => expect(h.all).toHaveLength(2))
+      return said()
+    }
+    h.shell.use('reader')
     await h.attached()
-    h.shell.use(false)
-    await vi.waitFor(() => expect(used()).toHaveLength(2))
-    h.there.drop()
-    h.shell.use(true)
-    h.shell.print('one', 'two', 'three')
-    await h.there.connect()
-    await h.printed('onetwothree')
-    expect(used().map(({ here }) => here)).toEqual([true, false, true])
-    expect(used()[0]).toMatchObject({ ptyId, threadId: qualifyId(h.node, threadId) })
+    expect(h.all[0]).toMatchObject({ type: 'pty.used', data: { ptyId, threadId: qualifyId(h.node, threadId) } })
+    expect(said()).toEqual([true])
+    h.shell.print('one')
+    h.shell.use('phone')
+    h.shell.print('two', 'three')
+    h.shell.use('reader')
+    await vi.waitFor(() => expect(h.all).toHaveLength(4))
+    expect(said()).toEqual(['one', false, 'twothree', true])
+    // What was asked meanwhile is the phone's to answer, and not this computer's when it has the terminal again.
+    expect(await missed('phone')).toEqual([false, '123456'])
+    expect(await missed('reader')).toEqual(['123456', true])
+    expect(await missed()).toEqual(['123456', undefined])
   })
 
   it('fills in what it missed from the whole terminal when that is more than was kept of the changes', async () => {
@@ -298,7 +313,7 @@ describe('the end', () => {
     expect(h.output()).toBe('aabye')
     expect(h.events[1]!.data).toMatchObject({ data: 'abye', replay: true })
     // Only through its own thread: whoever may read another one is told no more than that it is over.
-    expect(new TerminalSource({ ptyManager: h.shell as never }, 'thread-2', ptyId, 'n1' as NodeId).full()).toEqual({ ptyId, alive: false, sequence: 0, scrollback: '' })
+    expect(new TerminalSource({ ptyManager: h.shell as never }, 'thread-2', ptyId).full('reader' as NodeId)).toEqual({ ptyId, alive: false, sequence: 0, scrollback: '' })
   })
 
   it('reports a terminal that was already over when it is first read', async () => {
