@@ -1,0 +1,120 @@
+import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { MovedCommandEvent } from '../../driver'
+
+/** A command that started in the foreground and went on in the background. */
+interface Moved {
+  /** Its end was reported; `runId` names that end in the result of the turn Claude Code starts for it. */
+  end?: { status: string; runId?: string }
+  /** The run whose next request holds the end (`carry`). */
+  carrier?: object
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+
+/**
+ * The commands of one Claude process that were moved to the background while the agent waited for them, whoever moved
+ * them (Claude Code does it itself at a command's time limit), until the agent was told how each ended.
+ *
+ * Claude Code tells it (measured on 2.1.357): it adds an end to the turn's next request after a tool result; one that
+ * comes later gets a turn of its own, whose result names the end's run; a command that was stopped gets no turn, and goes
+ * in with the next prompt. Told counts only once the model answers that request. Everything else (the process ended, a
+ * cancel dropped the notice, no turn came for it) is handed to Mousse (`left`), which tells the agent with its next
+ * prompt. So an agent may be told twice, and never not at all.
+ */
+export class MovedCommands {
+  private readonly commands = new Map<string, Moved>()
+  private timer: ReturnType<typeof setTimeout> | undefined
+
+  constructor(
+    private readonly report: (event: MovedCommandEvent) => void,
+    /** A turn runs on the process now: it may still tell the agent. */
+    private readonly busy: () => boolean,
+    /** How long Claude Code may take to start its own turn for an end. */
+    private readonly deadlineMs: number
+  ) {}
+
+  /** The result of a main-turn call: the command it answers went on in the background, unless it was started there. */
+  observe(message: SDKMessage, commandOf: (callId: string) => { command?: string; background: boolean } | undefined): void {
+    if (message.type !== 'user' || message.parent_tool_use_id != null || !Array.isArray(message.message.content)) return
+    const result = (message as { tool_use_result?: unknown }).tool_use_result
+    if (!isRecord(result) || typeof result.backgroundTaskId !== 'string' || typeof result.backgroundOutputPath !== 'string') return
+    const calls = message.message.content.flatMap((block) => (block.type === 'tool_result' ? [block.tool_use_id] : []))
+    // `tool_use_result` belongs to one call: with several results in the message nothing says which.
+    if (calls.length !== 1 || this.commands.has(result.backgroundTaskId)) return
+    const call = commandOf(calls[0]!)
+    if (!call || call.background) return
+    this.commands.set(result.backgroundTaskId, {})
+    this.report({ kind: 'moved', taskId: result.backgroundTaskId, callId: calls[0]!, command: call.command ?? '', outputFile: result.backgroundOutputPath })
+  }
+
+  ended(taskId: string, status: string, runId?: string): void {
+    const moved = this.commands.get(taskId)
+    if (!moved || moved.end) return
+    moved.end = { status, ...(runId ? { runId } : {}) }
+    if (status !== 'stopped') this.arm()
+  }
+
+  /** `run`'s next request holds every end that came so far; `only: 'stopped'` for a prompt, which brings just those. */
+  carry(run: object, only?: 'stopped'): void {
+    for (const moved of this.commands.values())
+      if (moved.end && !moved.carrier && (!only || moved.end.status === 'stopped')) moved.carrier = run
+  }
+
+  /** The model started to answer `run`'s request. */
+  answered(run: object): void {
+    this.told((moved) => moved.carrier === run)
+  }
+
+  /** `run` was cancelled: whether its last request went out is unknown, so the ends it held are not told. */
+  dropped(run: object): void {
+    for (const moved of this.commands.values()) if (moved.carrier === run) moved.carrier = undefined
+  }
+
+  /** A turn Claude Code started for an end finished: its result names that end's run, and the model answered. */
+  turnEnded(result: SDKResultMessage): void {
+    if (result.subtype !== 'success' || result.is_error || !(result.num_turns > 0)) return
+    const origin = (result as { origin?: unknown }).origin
+    const runId = isRecord(origin) && origin.kind === 'task-notification' ? origin.runId : undefined
+    if (typeof runId === 'string') this.told((moved) => moved.end?.runId === runId)
+  }
+
+  /** A cancel dropped every notice Claude Code still had queued. */
+  noticesLost(): void {
+    this.leave((moved) => moved.end !== undefined)
+  }
+
+  /** The process ended. `closed`: on purpose, which stops the commands it ran; one that died may have left them running. */
+  processEnded(closed: boolean): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = undefined
+    this.leave(() => true, closed)
+  }
+
+  private told(which: (moved: Moved) => boolean): void {
+    for (const [taskId, moved] of this.commands)
+      if (which(moved)) {
+        this.commands.delete(taskId)
+        this.report({ kind: 'told', taskId })
+      }
+  }
+
+  private leave(which: (moved: Moved) => boolean, stopped = false): void {
+    for (const [taskId, moved] of this.commands)
+      if (which(moved)) {
+        this.commands.delete(taskId)
+        this.report({ kind: 'left', taskId, ...(stopped && !moved.end ? { stopped: true as const } : {}) })
+      }
+  }
+
+  private arm(): void {
+    if (this.timer) return
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      const waits = (moved: Moved): boolean => moved.end !== undefined && moved.end.status !== 'stopped'
+      if (![...this.commands.values()].some(waits)) return
+      if (this.busy()) this.arm()
+      else this.leave(waits)
+    }, this.deadlineMs)
+    this.timer.unref?.()
+  }
+}

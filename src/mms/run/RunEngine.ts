@@ -10,6 +10,7 @@ import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreErro
 import { reservedAddressTitle } from './addressing'
 import { inheritedAgentChain, inheritedAgentHops } from './agentHops'
 import { ProviderBackgroundWork } from './ProviderBackgroundWork'
+import { MovedCommands } from './MovedCommands'
 import { chainAllowsContinuation, continuationPrompt, RESTART_CONTINUATION_CAP, RESTART_SOURCE, restartContinuesWork, type NotContinuedReason } from './restartContinuation'
 import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
@@ -617,6 +618,8 @@ un_time_limits). */
   readonly approvals: ThreadApprovals
   /** The provider's background work per thread, which a restart cuts off (SPEC §12.9). */
   readonly backgroundWork: ProviderBackgroundWork
+  /** Commands moved to the background, until the agent was told how each ended (SPEC §12.9). */
+  readonly movedCommands: MovedCommands
   /** The chains of agent messages and the messages held at their budget (issues #1442, #1443). */
   readonly chains: AgentChains
   /** Questions agents asked without waiting (`question_ask` with `wait: false`). */
@@ -662,6 +665,7 @@ un_time_limits). */
     this.remoteLaunches = new RemoteLaunchRecords(opts.store)
     this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox })
     this.backgroundWork = new ProviderBackgroundWork(opts.store)
+    this.movedCommands = new MovedCommands(opts.store)
     this.chains = new AgentChains(opts.store)
     this.openQuestions = new OpenQuestions(opts.store)
     this.transfers = new ContextTransfers(opts.store)
@@ -1215,8 +1219,12 @@ un_time_limits). */
       }
       // The provider's background work died with its process: each thread is told what stopped, and a thread whose work
       // the restart carries on is woken for it when nothing else carries it on already.
+      // A moved command is left out: its own record says how it really ended (`formatMovedCommandNote`).
+      this.movedCommands.oweAll()
       for (const { threadId, tasks } of this.backgroundWork.takeAll()) {
-        noteFor(threadId).backgroundTasks = tasks
+        const note = noteFor(threadId)
+        const cut = tasks.filter((task) => !this.movedCommands.has(threadId, task.id))
+        if (cut.length || !tasks.length) note.backgroundTasks = cut
         if (continues && !continuations.has(threadId) && !notContinued.has(threadId) && !elsewhere(threadId) && this.takesBackgroundContinuation(threadId))
           continuations.set(threadId, this.startRestartContinuation(threadId, null, cause, epoch))
       }

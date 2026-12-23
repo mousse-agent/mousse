@@ -6,6 +6,8 @@ import { claudeReportedMode } from './fullAccessAsk'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
 import { providerTaskCommand, providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
+import type { MovedCommandEvent, ProviderTaskEnd } from '../../driver'
+import { MovedCommands } from './movedCommands'
 
 /**
  * Claude threads run on a long-lived query (issue #142): the prompt is a queue-backed iterable that
@@ -783,7 +785,9 @@ export interface LiveSessionHooks {
    * A task Claude started from a tool call (a background agent or shell) reported its end. Sent for every
    * such report, also one whose call's turn has settled: the owner updates that call's row.
    */
-  taskEnded?(info: { toolUseId: string; taskId: string; status: string; summary?: string; durationMs?: number }): void
+  taskEnded?(info: ProviderTaskEnd): void
+  /** A command the agent waited for went on in the background, or its end was told or is left to Mousse. */
+  movedCommand?(event: MovedCommandEvent): void
   /** Something the thread's user should know about the process (a helper's result that may be lost). */
   notice?(text: string): void
   /** The process ended or was released. */
@@ -838,6 +842,15 @@ function mainTurnToolResult(message: SDKMessage): boolean {
   if (message.type !== 'user' || message.parent_tool_use_id != null) return false
   const content: unknown = message.message.content
   return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === 'tool_result')
+}
+
+/**
+ * The model starts to answer a request of the main turn. Only the start says so: Claude Code runs a call while the model
+ * still writes the message that made it, so later frames of that message can follow the call's result.
+ */
+function requestAnswered(message: SDKMessage): boolean {
+  if (message.type !== 'stream_event' || message.parent_tool_use_id != null) return false
+  return (message.event as { type?: unknown }).type === 'message_start'
 }
 
 export function echoedIds(message: SDKMessage): string[] {
@@ -936,7 +949,7 @@ export class LiveSession<Turn = unknown> {
   /** The task list last reported to `hooks.backgroundTasks`, as JSON; empty when none was. */
   private reportedTasks = '[]'
   /** The latest tool calls that carry a command (Bash, Monitor), by call id, with when Claude asked for them; bounded. */
-  private readonly callCommands = new Map<string, { command: string | undefined; at: number }>()
+  private readonly callCommands = new Map<string, { command: string | undefined; at: number; background: boolean }>()
   /**
    * What started each task (`task_started` names its call): the call's command and when it began. Every task's, a
    * foreground one's too, since Claude may move a running command to the background later. Bounded, keeping the tasks
@@ -947,13 +960,17 @@ export class LiveSession<Turn = unknown> {
   private readonly helperCommands = new Set<string>()
   /** The helper that started each task, as Claude Code last said it, until the task ends (`helperOwned`). */
   private readonly parents = new Map<string, string>()
+  /** The commands moved to the background while the agent waited for them, until it was told how each ended. */
+  private readonly moved: MovedCommands
   lastUsed = Date.now()
 
   constructor(
     readonly threadId: string,
     private readonly hooks: LiveSessionHooks,
     private readonly timings: LiveTimings = DEFAULT_LIVE_TIMINGS
-  ) {}
+  ) {
+    this.moved = new MovedCommands((event) => this.hooks.movedCommand?.(event), () => this.busy, timings.wakeDeadlineMs)
+  }
 
   /** Starts reading the query. Called once, right after it is created. */
   attach(query: Query): void {
@@ -1102,6 +1119,8 @@ export class LiveSession<Turn = unknown> {
       run.ids.delete(uuid)
       throw new Error('Claude Code ended before completing the turn')
     }
+    // A prompt brings the ends of stopped commands, which get no turn of their own.
+    if (run.kind === 'prompt' && run.ids.size === 1) this.moved.carry(run, 'stopped')
     this.clearIdle()
     return uuid
   }
@@ -1263,6 +1282,7 @@ export class LiveSession<Turn = unknown> {
   abandon(run: LiveRun): void {
     if (run.settled || run.abandoned) return
     run.abandoned = true
+    this.moved.dropped(run)
     run.buffered.length = 0
     run.consumer = undefined
     // A run held at its result for a late steer is cancelled like any other: the steer, unread, is swept below.
@@ -1402,6 +1422,7 @@ export class LiveSession<Turn = unknown> {
       return
     }
     // The cancel was honored, so it swept the whole queue, task notifications included.
+    this.moved.noticesLost()
     if (this.obligations.loseCarried() > 0)
       this.noticeLater('A background helper finished while a message was being cancelled, and its result may not have been delivered. The thread stays waiting until the four-hour limit; Stop releases it now.')
     // Every cancelled id is reconciled against the run that owns it: the cancel swept the whole queue.
@@ -1778,6 +1799,8 @@ export class LiveSession<Turn = unknown> {
     if (message.type !== 'stream_event' && message.type !== 'assistant' && message.type !== 'user') return
     // Any agent's call, a background agent's too: its task may outlive the turn that asked for it.
     if (message.type === 'assistant') this.noteCalls(message)
+    // Whoever owns the frame: a command that goes on after its turn was cut off is owed all the same.
+    this.moved.observe(message, (callId) => this.callCommands.get(callId))
     const echoed = echoedIds(message)
     const owner = echoed.length ? this.ownerOf(echoed) : undefined
     // A frame that names a message of ours belongs to its run, or to no one once that run is over. Then so does the rest
@@ -1799,8 +1822,12 @@ export class LiveSession<Turn = unknown> {
     if (!target) return
     // Before the frame reaches its run too: a steer folded into this turn is answered by it, though it does not name it.
     this.answerTaken(target, message)
+    if (requestAnswered(message)) this.moved.answered(target)
     // The turn's next request carries the tasks' ends that came before this result.
-    if (mainTurnToolResult(message)) this.obligations.read(target)
+    if (mainTurnToolResult(message)) {
+      this.obligations.read(target)
+      if (!target.abandoned) this.moved.carry(target)
+    }
     // A turn Claude started on its own begins at its first root frame: a background agent's frames (they
     // name a parent tool call) and tool results say nothing about whether the wake began.
     const root = (message as { parent_tool_use_id?: unknown }).parent_tool_use_id == null && message.type !== 'user'
@@ -1939,7 +1966,7 @@ export class LiveSession<Turn = unknown> {
     for (const block of content) {
       if (!isRecord(block) || block.type !== 'tool_use' || typeof block.id !== 'string' || !isRecord(block.input)) continue
       if (typeof block.input.command !== 'string' || this.callCommands.has(block.id)) continue
-      this.callCommands.set(block.id, { command: providerTaskCommand(block.input.command), at: Date.now() })
+      this.callCommands.set(block.id, { command: providerTaskCommand(block.input.command), at: Date.now(), background: block.input.run_in_background === true })
       for (const id of this.callCommands.keys()) {
         if (this.callCommands.size <= LAUNCH_MEMORY) break
         this.callCommands.delete(id)
@@ -1992,6 +2019,7 @@ export class LiveSession<Turn = unknown> {
         this.helpersToStop.delete(frame.tool_use_id)
         this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
       }
+      this.moved.ended(frame.task_id, typeof frame.status === 'string' ? frame.status : '', typeof frame.run_id === 'string' ? frame.run_id : undefined)
       this.obligations.ended(frame.task_id)
       const helpers = this.helperOwned(frame, frame.task_id)
       this.helperCommands.delete(frame.task_id)
@@ -2046,7 +2074,8 @@ export class LiveSession<Turn = unknown> {
         taskId,
         status: typeof frame.status === 'string' ? frame.status : '',
         ...(summary ? { summary } : {}),
-        ...(durationMs !== undefined ? { durationMs } : {})
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(typeof frame.output_file === 'string' && frame.output_file ? { outputFile: frame.output_file } : {})
       })
     } catch (error) {
       console.warn('[claude-live] task end could not be reported', error instanceof Error ? error.message : String(error))
@@ -2136,6 +2165,7 @@ export class LiveSession<Turn = unknown> {
    * then to the turn in flight.
    */
   private routeResult(message: SDKResultMessage): void {
+    this.moved.turnEnded(message)
     const echoed = echoedIds(message)
     // A result ends the turn in flight. One that names nothing, of a turn no run owns, is that turn's too.
     const stray = this.strayTurn
@@ -2627,6 +2657,7 @@ export class LiveSession<Turn = unknown> {
       this.hooks.backgroundWork(false)
     }
     this.reportTasks([])
+    this.moved.processEnded(reason !== 'died')
     this.hooks.ended(reason)
   }
 

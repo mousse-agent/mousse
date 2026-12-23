@@ -88,7 +88,7 @@ import { providerApiError, providerReportedError, providerStatusError, readUsage
 import type { ProviderRetries } from '../../../../shared/providerRetry'
 import { USAGE_LIMIT_HOLD_MS, usageLimitFromResult, usageLimitFromWindows, type RejectedWindows } from './usageLimit'
 import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, TurnDeliveryPort } from '../../adapter'
-import type { ContinuationInfo, OneShotSpec, ProviderTaskEnd } from '../../driver'
+import type { ContinuationInfo, MovedCommandEvent, OneShotSpec, ProviderTaskEnd } from '../../driver'
 import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type SessionTurn } from './sessionCuts'
 import { claudeMaskedToolOutput } from './secretOutput'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
@@ -394,6 +394,8 @@ export interface ClaudeLiveHost {
   notice?(threadId: string, text: string): void
   /** A task a tool call started (a background agent or shell) ended, possibly after the call's turn settled. */
   taskEnded?(threadId: string, info: ProviderTaskEnd): void
+  /** A command the agent waited for went on in the background, or its end was told or is left to Mousse. */
+  movedCommand?(threadId: string, event: MovedCommandEvent): void
 }
 /** What a turn's permission hooks and callback read: the turn running now, not the one that created the query. */
 type TurnContext = {
@@ -3263,6 +3265,7 @@ export class ClaudeSubscriptionProviderService {
         continuationStarted: (run, info) => this.continuationStarted(created, run, info),
         notice: (text) => this.notifyHost(() => this.liveHost?.notice?.(threadId, text)),
         taskEnded: (info) => this.notifyHost(() => this.liveHost?.taskEnded?.(threadId, info)),
+        movedCommand: (event) => this.notifyHost(() => this.liveHost?.movedCommand?.(threadId, event)),
         ended: () => {
           if (this.live.get(threadId) === created) this.live.delete(threadId)
           const cleanup = created.meta.cleanup as (() => void) | undefined

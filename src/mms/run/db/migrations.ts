@@ -745,5 +745,24 @@ CREATE TABLE provider_background_work(
   updated_at  TEXT NOT NULL
 ) STRICT;
 `
+  },
+  {
+    // Commands that went on in the background while the agent waited for them (SPEC §12.9, `MovedCommands.ts`), until the
+    // agent was told how each ended.
+    // - `ended`: the exit code, or `killed`; NULL while the command has no recorded end.
+    // - `owed`: 0 while the provider will tell the agent, 1 once Mousse must (its next prompt does).
+    version: 41,
+    sql: `
+CREATE TABLE moved_commands(
+  thread_id    TEXT NOT NULL,
+  task_id      TEXT NOT NULL,
+  call_id      TEXT NOT NULL,
+  command      TEXT NOT NULL,
+  output_file  TEXT NOT NULL,
+  ended        TEXT,
+  owed         INTEGER NOT NULL CHECK(owed IN (0, 1)),
+  PRIMARY KEY(thread_id, task_id)
+) STRICT;
+`
   }
 ]

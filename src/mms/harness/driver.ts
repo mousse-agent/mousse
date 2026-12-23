@@ -185,7 +185,19 @@ export interface LiveProcessHost {
   notice?(threadId: string, text: string): void
   /** A task a tool call started (a background agent or shell) ended, possibly after the call's turn settled. */
   taskEnded?(threadId: string, info: ProviderTaskEnd): void
+  /** A command the agent waited for went on in the background, and what became of telling the agent how it ended. */
+  movedCommand?(threadId: string, event: MovedCommandEvent): void
 }
+
+/**
+ * - `moved`: the command goes on in the background; its whole output goes to `outputFile`.
+ * - `told`: the agent answered with the command's end in front of it.
+ * - `left`: the runtime will not tell the agent any more, so Mousse must. `stopped`: it still ran, and was stopped.
+ */
+export type MovedCommandEvent =
+  | { kind: 'moved'; taskId: string; callId: string; command: string; outputFile: string }
+  | { kind: 'told'; taskId: string }
+  | { kind: 'left'; taskId: string; stopped?: true }
 
 /** A turn the runtime started on its own because background tasks finished: the tasks, and what they said. */
 export interface ContinuationInfo {
@@ -204,6 +216,8 @@ export interface ProviderTaskEnd {
   status: string
   summary?: string
   durationMs?: number
+  /** Where a background command's output went (`readCommandOutput`). */
+  outputFile?: string
 }
 
 export type NamingOrigin = 'new_thread' | 'send' | 'regenerate'

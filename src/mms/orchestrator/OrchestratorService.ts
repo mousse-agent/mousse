@@ -167,8 +167,10 @@ import { closeStaleActivity, cutOffActivityOf, formatRestartNote, isOpenActivity
 import { continuingLine, RESTART_SOURCE } from '../run/restartContinuation'
 import { ThreadResidency } from './ThreadResidency'
 import { isDeepStrictEqual } from 'node:util'
-import type { ContinuationInfo, NamingOrigin, OneShotTask, ProviderTaskEnd } from '../harness/driver'
-import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type AgentActivityItem } from '../../shared/agentActivity'
+import type { ContinuationInfo, MovedCommandEvent, NamingOrigin, OneShotTask, ProviderTaskEnd } from '../harness/driver'
+import { readCommandOutput, type CommandEnd } from '../harness/commandOutput'
+import { formatMovedCommandNote } from '../run/MovedCommands'
+import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, INTERRUPTED_SUMMARY, taskEndSummary, type AgentActivityItem } from '../../shared/agentActivity'
 import type { AgentWorkflowProgress } from '../../shared/agentWorkflow'
 import { AgentWorkflowRuns, orphanedWorkflowProgress } from '../run/agentWorkflowRuns'
 import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
@@ -1296,19 +1298,29 @@ function settledBackgroundEnd(activity: AgentActivityItem, end: ProviderTaskEnd)
   if (activity.nativeId && activity.nativeId !== end.taskId) return undefined
   const summary = taskEndSummary(end.summary, activity.kind)
   const { summary: _summary, interruptedBy: _by, ...rest } = activity as AgentActivityItem & { interruptedBy?: unknown }
+  const written = activity.kind === 'command' && end.outputFile ? readCommandOutput(end.outputFile) : undefined
   const outcome =
     end.status === 'failed'
       ? { status: 'failed' as const }
       : end.status === 'stopped'
         ? { status: 'interrupted' as const, interruptedBy: 'stop' as const }
-        : { status: 'done' as const }
+        : end.status === 'unknown'
+          ? { status: 'interrupted' as const, interruptedBy: 'no_result' as const }
+          : { status: 'done' as const }
   return {
     ...rest,
     ...outcome,
-    summary: summary ?? (outcome.status === 'interrupted' ? 'Stopped' : outcome.status === 'failed' ? 'Failed' : 'Finished'),
+    ...(written ? { output: written.text, outputTruncated: written.truncated, outputBytes: written.bytes } : {}),
+    ...(written?.end && 'exitCode' in written.end ? { exitCode: written.end.exitCode } : {}),
+    summary: summary ?? (outcome.status === 'interrupted' ? INTERRUPTED_SUMMARY[outcome.interruptedBy] : outcome.status === 'failed' ? 'Failed' : 'Finished'),
     ...(end.durationMs !== undefined ? { durationMs: end.durationMs } : {}),
     endedAt: new Date().toISOString()
   } as AgentActivityItem
+}
+
+/** The runtime's word for an outcome read from a command's output file; `unknown` when the file has no end. */
+function commandEndStatus(end: CommandEnd | undefined): string {
+  return !end ? 'unknown' : 'killed' in end ? 'stopped' : end.exitCode === 0 ? 'completed' : 'failed'
 }
 
 function isContinuationTurnPayload(payload: unknown): payload is ContinuationTurnPayload {
@@ -2853,7 +2865,11 @@ export class OrchestratorService extends EventEmitter {
       backgroundTasks: (threadId, tasks) => this.setProviderBackgroundTasks(threadId, tasks),
       continuationStarted: (threadId, info) => this.startProviderContinuation(threadId, info),
       notice: (threadId, text) => this.noteProviderNotice(threadId, text),
-      taskEnded: (threadId, info) => this.noteProviderTaskEnded(threadId, info)
+      taskEnded: (threadId, info) => {
+        this.recordMovedCommandEnd(threadId, info)
+        this.noteProviderTaskEnded(threadId, info)
+      },
+      movedCommand: (threadId, event) => this.noteMovedCommand(threadId, event)
     })
   }
   private readonly questions: UserQuestionService
@@ -4334,6 +4350,55 @@ export class OrchestratorService extends EventEmitter {
       this.runEngine.backgroundWork.record(threadId, this.providerBackground.has(threadId) ? this.providerBackgroundTasks.get(threadId) ?? [] : null)
     } catch (error) {
       console.warn('background work could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /** Keeps the record of a command that went on in the background until its agent is told how it ended (SPEC §12.9). */
+  private noteMovedCommand(threadId: string, event: MovedCommandEvent): void {
+    try {
+      const commands = this.runEngine.movedCommands
+      if (event.kind === 'moved') return commands.record(threadId, event)
+      if (event.kind === 'told') return commands.told(threadId, [event.taskId])
+      commands.owe(threadId, event.taskId)
+      const command = commands.get(threadId, event.taskId)
+      // Its process ended with it: the row says so now. After a shutdown the next turn's note does.
+      if (!command || !event.stopped || this.lifecycle.stopping) return
+      const end = readCommandOutput(command.outputFile)?.end ?? { killed: true as const }
+      commands.ended(threadId, event.taskId, end)
+      this.noteProviderTaskEnded(threadId, { toolUseId: command.callId, taskId: command.taskId, status: commandEndStatus(end), outputFile: command.outputFile })
+    } catch (error) {
+      console.warn('a moved command could not be recorded', { threadId, event: event.kind, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  private recordMovedCommandEnd(threadId: string, info: ProviderTaskEnd): void {
+    try {
+      const command = this.runEngine.movedCommands.get(threadId, info.taskId)
+      const end = command && (readCommandOutput(command.outputFile)?.end ?? (info.status === 'stopped' ? { killed: true as const } : undefined))
+      if (end) this.runEngine.movedCommands.ended(threadId, info.taskId, end)
+    } catch (error) {
+      console.warn('the end of a moved command could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /**
+   * The ends the provider could not tell the agent (it closed, crashed or restarted, or its notice was dropped), for the
+   * turn's prompt. Each is read from the command's output file again: a command that outlived its provider may have ended
+   * since. The rows learn it too. The records go once the model answers (`taskIds`).
+   */
+  private movedCommandNote(threadId: string): { text: string; taskIds: string[] } | undefined {
+    try {
+      const commands = this.runEngine.movedCommands.owed(threadId).map((command) => {
+        const end = readCommandOutput(command.outputFile)?.end ?? command.end
+        return { ...command, end }
+      })
+      if (!commands.length) return undefined
+      for (const { callId, taskId, end, outputFile } of commands)
+        this.noteProviderTaskEnded(threadId, { toolUseId: callId, taskId, status: commandEndStatus(end), outputFile })
+      return { text: formatMovedCommandNote(commands), taskIds: commands.map((command) => command.taskId) }
+    } catch (error) {
+      console.warn('the ends of moved commands could not be read', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return undefined
     }
   }
 
@@ -18708,7 +18773,9 @@ export class OrchestratorService extends EventEmitter {
       session.workspaceNoteGiven = folderNote ?? null
       // Approval decisions made while the agent could not be asked (SPEC §17.4) go in with the message that delivers
       // them: the hidden transcript row alone never reaches a runtime, whether it resumes its session or starts cold.
-      const prompted = [modelNote, goalText, workspaceNote, restartNote, approvalNote, userContent].filter(Boolean).join('\n\n')
+      // Commands that ended while the provider could not tell the agent. A turn the provider started itself gets no prompt.
+      let movedNote = opts?.source === 'provider-continuation' ? undefined : this.movedCommandNote(session.threadId)
+      const prompted = [modelNote, goalText, workspaceNote, restartNote, movedNote?.text, approvalNote, userContent].filter(Boolean).join('\n\n')
       const priorMessages = session.messages.slice(0, turnPresentationStart)
       const turnStartHeadEntryId = latestModelHeadEntryId(priorMessages)
       const latestCp = this.runEngine.latestCheckpoint(session.threadId, instance.instanceId)
@@ -18854,6 +18921,9 @@ export class OrchestratorService extends EventEmitter {
         },
         progress: () => {
           providerProgress = true
+          // The model answers a prompt that held them: now the agent knows.
+          for (const taskId of movedNote?.taskIds ?? []) this.noteMovedCommand(session.threadId, { kind: 'told', taskId })
+          movedNote = undefined
           answeredAt = Date.now()
           runtimeRetried = false
           this.setTurnStep(session.threadId, undefined)

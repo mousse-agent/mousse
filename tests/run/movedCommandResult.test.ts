@@ -1,0 +1,156 @@
+/**
+ * A command that went on in the background while the agent waited for it, as Claude Code does itself at a command's time
+ * limit (SPEC §12.9): its row gets the real exit code and output, and the agent is told how it ended also when Claude Code
+ * cannot (a Stop, a crash, a restart). A real orchestrator, run engine, run database and Claude adapter; only the Claude
+ * Code process is replaced (`FakeClaudeCli`), writing what the real one writes.
+ */
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
+import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
+import { FakeClaudeCli, messageStart, notification, resultFrame, roster, taskStarted, textDelta, toolResult, toolStart, toolUse } from './fakeClaudeCli'
+import { CLAUDE, phase6Daemon, waitFor } from './phase6Fixture'
+
+describe('a command that went on in the background', () => {
+  let home: string | undefined
+  let previousHome: string | undefined
+  const stops: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    for (const stop of stops.splice(0).reverse()) await stop().catch(() => undefined)
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
+    if (home) rmSync(home, { recursive: true, force: true })
+    home = undefined
+  })
+
+  /** A daemon whose Claude answers every prompt but the first: that one runs `npm test`, which moves, and the reply ends. */
+  const daemon = (dir: string, pid: number) => {
+    const binary = join(dir, 'claude')
+    const cli = new FakeClaudeCli()
+    const output = join(dir, 'task.output')
+    cli.reply = (message, claude) => {
+      const uuid = String(message.uuid)
+      if (!claude.text(claude.inputs.length - 1).includes('run the tests')) return claude.emit(messageStart(uuid), textDelta('Answered.'), resultFrame({ uuids: [uuid] }))
+      claude.emit(
+        messageStart(uuid),
+        toolStart('c1', 'Bash'),
+        toolUse('c1', 'Bash', { command: 'npm test' }),
+        taskStarted('c1', 't1'),
+        roster({ id: 't1' }),
+        { ...toolResult('c1'), tool_use_result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 't1', backgroundOutputPath: output, timedOutAfterMs: 120000 } },
+        messageStart(),
+        textDelta('The tests still run.'),
+        resultFrame({ uuids: [uuid] })
+      )
+    }
+    const service = new ClaudeSubscriptionProviderService(dir, new UserQuestionService(), {
+      launchConfig: () => ({ binaryPath: binary }),
+      query: cli.query,
+      // A native session is resumed only when the account the turn runs as is known: a fake key set here.
+      baseEnv: () => ({ ...process.env, ANTHROPIC_API_KEY: 'sk-ant-api03-fake-local' }),
+      reap: async () => 'ended',
+      runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })
+    })
+    // The `claude` instance runs on this service through the real driver, live host included.
+    const instances = new ProviderInstanceService()
+    instances.setEntry('claude', { driver: 'claude', enabled: true, config: { binaryPath: binary } })
+    const d = phase6Daemon(dir, [], { pid, drivers: [claudeCodeDriver({ builtIn: () => service })], instances })
+    stops.push(async () => service.stop(), d.stop)
+    return { ...d, cli, service }
+  }
+
+  const start = async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-moved-command-'))
+    previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    writeFileSync(join(home, 'claude'), 'fixture')
+    chmodSync(join(home, 'claude'), 0o755)
+    mkdirSync(join(home, 'providers', 'claude-subscription'), { recursive: true })
+    writeFileSync(join(home, 'providers', 'claude-subscription', 'settings.json'), JSON.stringify({ loginPolicy: 'cli', binaryPath: join(home, 'claude'), models: [{ id: 'sonnet', label: 'Sonnet' }] }))
+    const output = join(home, 'task.output')
+    writeFileSync(output, 'test 1 ok\n')
+    const d = daemon(home, 1)
+    const thread = d.store.createThread('Tests')
+    d.orch.setThreadModelOverride(thread.id, CLAUDE)
+    await d.orch.send('run the tests', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    return { d, id: thread.id, output, write: (text: string) => appendFileSync(output, text) }
+  }
+  type Daemon = ReturnType<typeof daemon>
+  const row = (d: Daemon, id: string) => {
+    const { status, summary, exitCode, output, interruptedBy } = d.orch.getMessages(id).find((message) => message.activity?.callId === 'c1')!.activity as unknown as Record<string, unknown>
+    return { status, summary, exitCode, output, interruptedBy }
+  }
+  let sends = 0
+  /** Sends "next" and returns the prompt Claude Code got. */
+  const next = async (d: Daemon, id: string): Promise<string> => {
+    await d.orch.send('next', false, { threadId: id, clientRequestId: `next-${++sends}` })
+    const content = d.cli.last.inputs.at(-1)!.message.content
+    return typeof content === 'string' ? content : content.map((block) => (block.type === 'text' ? block.text : '')).join('')
+  }
+  const line = (how: string, output: string) => `- npm test: ${how}. Output: ${output}`
+
+  it('ends after the reply: the row shows its exit code and output without secrets, and once Claude Code told the agent, Mousse does not', async () => {
+    const w = await start()
+    w.d.orch.setSecrets({ tools: {} as never, masker: () => (text) => text.replaceAll('hunter2', '[secret]') })
+    expect(row(w.d, w.id)).toMatchObject({ status: 'done', summary: 'Running in the background', exitCode: undefined })
+    w.write('password hunter2 refused\n\n[exited with code 1]\n')
+    w.d.cli.last.emit(
+      roster(),
+      { ...notification('t1', 'failed'), summary: 'Background command "npm test" failed with exit code 1', tool_use_id: 'c1', run_id: 'r1', output_file: w.output },
+      messageStart(),
+      textDelta('One test failed.'),
+      { ...resultFrame(), origin: { kind: 'task-notification', runId: 'r1' } }
+    )
+    await waitFor(() => w.d.orch.getMessages(w.id).some((message) => message.content === 'One test failed.') && !w.d.orch.isActiveTurnRunning(w.id), 'the reply to the end')
+    expect(row(w.d, w.id)).toEqual({ status: 'failed', summary: 'Background command "npm test" failed with exit code 1', exitCode: 1, output: 'test 1 ok\npassword [secret] refused\n', interruptedBy: undefined })
+    expect(await next(w.d, w.id)).toBe('next')
+  })
+
+  it.each([
+    ['still ran', '', 'was stopped before it finished', { status: 'interrupted', summary: 'Stopped', interruptedBy: 'stop' }],
+    // Seen on the real Claude Code: resumed, it told its model that this command "didn't finish".
+    ['had just finished', '\n[exited with code 0]\n', 'finished with exit code 0', { status: 'done', exitCode: 0, output: 'test 1 ok\n' }]
+  ])('Stop closes Claude Code while the command %s: the next prompt says how it ended, once', async (_name, written, how, shown) => {
+    const w = await start()
+    w.write(written)
+    await w.d.orch.stopThread(w.id, 'user')
+    await waitFor(() => w.d.cli.last.closed, 'Claude Code to close')
+    expect(row(w.d, w.id)).toMatchObject(shown)
+    const prompt = await next(w.d, w.id)
+    expect(prompt).toContain(line(how, w.output))
+    expect(prompt.endsWith('next')).toBe(true)
+    expect(await next(w.d, w.id)).toBe('next')
+  })
+
+  it.each([
+    ['ran on to its end', 'test 2 ok\n\n[exited with code 0]\n', 'finished with exit code 0', { status: 'done', exitCode: 0, output: 'test 1 ok\ntest 2 ok\n' }],
+    ['left no end', '', 'no end was recorded, so it may have been cut off or still run', { status: 'interrupted', summary: 'No result reported' }]
+  ])('Mousse crashes and the command %s: the next prompt says so, and nothing says it was cut off', async (_name, written, how, shown) => {
+    const w = await start()
+    // The profile's save of the transcript.
+    w.d.store.saveThreadData(w.id, { messages: w.d.orch.getMessages(w.id), agents: [], tasks: [], contextState: w.d.orch.getContextStateForSave(w.id) })
+    await w.d.crash()
+    w.write(written)
+    const second = daemon(home!, 2)
+    const prompt = await next(second, w.id)
+    expect(prompt).toContain(line(how, w.output))
+    expect(prompt).not.toMatch(/This work was cut off|Background work you started stopped/)
+    expect(row(second, w.id)).toMatchObject(shown)
+    expect(await next(second, w.id)).toBe('next')
+  })
+
+  it('a prompt the model never answered does not count: the next one tells it again', async () => {
+    const w = await start()
+    await w.d.orch.stopThread(w.id, 'user')
+    const reply = w.d.cli.reply
+    w.d.cli.reply = (message, claude) => claude.emit(resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
+    await w.d.orch.send('next', false, { threadId: w.id, clientRequestId: 'refused' }).catch(() => undefined)
+    w.d.cli.reply = reply
+    expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
+  })
+})
