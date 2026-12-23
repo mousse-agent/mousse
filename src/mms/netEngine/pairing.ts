@@ -566,12 +566,13 @@ export class EnginePairing {
     try {
       await this.helper().dial(row.endpoint, row.localId)
     } catch (error) {
-      if (!isRefusal(error)) return
+      const refused = isRefusal(error)
+      if (!refused && !isAwaitingAllow(error)) return
       // A computer of the Mousse ID is not paired again: it is used again once it lets this one in (`EngineAccess`). It
       // is not called until then, as each call asks its owner.
       for (const other of refusedRows())
         if (letInByAccount(other)) this.endedThere(other.localId)
-        else this.refused(other.localId)
+        else if (refused) this.refused(other.localId)
       this.port.changed()
     } finally {
       this.checking.delete(row.endpoint)
@@ -2850,7 +2851,8 @@ export class EnginePairing {
           }
           // A closed connection says nothing yet: a grant also goes when a new pairing takes its place, or the account's
           // does. The helper dials again by itself, and that dial is let in or refused.
-          if (event.ev === 'dial.failed' && (reason === 'not_authorized' || reason === 'grant_revoked')) void this.checkRefusal(row)
+          const asks = reason === AWAITING_ALLOW && letInByAccount(row)
+          if (event.ev === 'dial.failed' && (reason === 'not_authorized' || reason === 'grant_revoked' || asks)) void this.checkRefusal(row)
           return
         }
       }
@@ -3611,9 +3613,18 @@ function joinWays(
  * `unreachable` to the helper like any other that failed, and only its `why` tells it apart.
  */
 export function isRefusal(error: unknown): boolean {
-  const named = helperCode(error)
-  const code = named === 'unreachable' ? helperWhy(error) : named
+  const code = refusalCode(error)
   return code === 'not_authorized' || code === 'grant_revoked' || code === 'pairing_declined'
+}
+
+/** The other computer is of the same Mousse ID and has not let this one in: its owner was asked there, by the call itself. */
+export const isAwaitingAllow = (error: unknown): boolean => refusalCode(error) === AWAITING_ALLOW
+
+const AWAITING_ALLOW = 'awaiting_approval'
+
+function refusalCode(error: unknown): string | undefined {
+  const named = helperCode(error)
+  return named === 'unreachable' ? helperWhy(error) : named
 }
 
 /**

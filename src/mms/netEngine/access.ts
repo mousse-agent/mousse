@@ -6,7 +6,7 @@ import type { NetEngineAccessAsk, NetEngineOtherWay } from '../../shared/netEngi
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
-import { isRefusal, type PairingStep } from './pairing'
+import { isAwaitingAllow, isRefusal, type PairingStep } from './pairing'
 import type { EngineSessions } from './sessions'
 import type { EngineMessage } from './session/frame'
 import {
@@ -604,6 +604,8 @@ export class EngineAccess {
   private gained(node: NodeId, asked?: boolean): void {
     if (!this.mayGain(node, asked)) return
     this.port.peers.advance(node, ['connected'], { ways: null, stoppedUsing: null, outEnded: null, notAccepted: null })
+    // Turned off and on again a moment later, it asks nobody anything: it is let in.
+    this.lastAsk.delete(node)
     this.port.changed()
     void this.port.dial(node).catch(() => undefined)
   }
@@ -690,11 +692,16 @@ export class EngineAccess {
    */
   private async call(node: NodeId, ask: Ask): Promise<void> {
     const waiting = (): boolean => !this.stopped && this.asks.get(node) === ask && ask.state === 'waiting'
+    let answered = false
+    let failed = 0
     while (waiting()) {
       try {
         await this.port.dial(node)
+        answered = true
       } catch (error) {
-        if (waiting() && !isRefusal(error)) {
+        answered ||= isAwaitingAllow(error) || isRefusal(error)
+        // One call can fail while the network finds that computer, or while its Mousse starts.
+        if (waiting() && !answered && ++failed === 2) {
           clearTimeout(ask.timer)
           ask.state = 'away'
           this.port.changed()

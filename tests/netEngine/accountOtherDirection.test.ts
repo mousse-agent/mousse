@@ -13,7 +13,7 @@ vi.hoisted(() => {
   Object.assign(process.env, {
     MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '150',
     MOUSSE_NET_ENGINE_ACCESS_ASK_MS: '2500',
-    MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS: '100'
+    MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS: '20000'
   })
 })
 
@@ -28,7 +28,7 @@ const questions = (on: Computer) => {
 const fabric = fabricOf()
 fabric.network.features.push('account-computers', 'account-access')
 afterAll(() => fabric.close(), 60_000)
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => { fabric.network.asksOwner = undefined })
 
 let grants = 9600
 
@@ -71,17 +71,15 @@ function asksHere(host: Computer, peer: Computer): { dials: () => number; allow:
   const request = `account-${peer.endpoint}-${peer.endpoint}`
   const card = { kind: 'account', request, identity: peer.endpoint, device: 'abcd', name: 'Attic', platform: 'linux', endpoint: peer.endpoint, since: 1 }
   let dials = 0
-  const dial = fabric.network.dial.bind(fabric.network)
-  vi.spyOn(fabric.network, 'dial').mockImplementation((from, identity, candidates) => {
-    if (from === peer.fake && identity === host.endpoint && !fabric.network.holds(host.endpoint, peer.endpoint)) {
-      dials++
-      if (!account.pending.length) {
-        account.pending.push(card)
-        host.fake!.emit({ ev: 'approval', ...card })
-      } else host.fake!.emit({ ev: 'approval.asked_again', kind: 'account', request, asked_at: 2 })
-    }
-    return dial(from, identity, candidates)
-  })
+  fabric.network.asksOwner = (from, identity) => {
+    if (from !== peer.fake || identity !== host.endpoint) return false
+    dials++
+    if (!account.pending.length) {
+      account.pending.push(card)
+      host.fake!.emit({ ev: 'approval', ...card })
+    } else host.fake!.emit({ ev: 'approval.asked_again', kind: 'account', request, asked_at: 2 })
+    return true
+  }
   return {
     dials: () => dials,
     allow: () => {
@@ -300,7 +298,7 @@ describe('its account', () => {
     const there = asksHere(studio, attic)
     fabric.network.revoke(studio.endpoint, inStudio)
     fabric.network.cut(attic.endpoint, studio.endpoint)
-    attic.fake!.emit({ ev: 'dial.failed', identity: studio.endpoint, why: 'not_authorized', reason: 'closed by the peer', retry_ms: null })
+    attic.fake!.emit({ ev: 'dial.failed', identity: studio.endpoint, why: 'awaiting_approval', reason: 'closed by the peer', retry_ms: 12_000 })
     await notUsed(attic, node)
     expect(device(attic, node)).toMatchObject({ outEnded: 'there', other: { offer: 'ask' } })
     expect(device(attic, node)?.notAccepted).toBeUndefined()
