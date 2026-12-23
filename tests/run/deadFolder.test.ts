@@ -235,6 +235,24 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(w.failure()).toBeUndefined()
   })
 
+  it('a wake that fails too is not mixed into the message kept for Retry, and its notice still arrives', async () => {
+    const w = world(worktree)
+    w.die()
+    await w.send('first')
+    await waitFor(() => w.runs()[0] === 'failed', 'the failure')
+    const failure = w.failure()
+    w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'the subagent is done' } })
+    const reconciler = new Reconciler({ store: w.d.engine.store, outbox: w.d.engine.outbox, tools: w.d.engine.tools, capabilitiesFor: (id) => w.d.orch.capabilitiesForThread(id) })
+    reconciler.runOnce()
+    await waitFor(() => w.runs()[1] === 'failed', 'the wake')
+    expect(w.failure()).toEqual(failure)
+    w.back()
+    await w.call('orchestrator.retrySetup', { threadId: w.thread.id })
+    await waitFor(() => w.runs()[2] === 'completed', 'the retry')
+    await waitFor(() => { reconciler.runOnce(); return w.d.engine.inbox.listForThread(w.thread.id).every((row) => row.status === 'acknowledged') }, 'the notice')
+    expect(w.prompts().join('\n').split('the subagent is done')).toHaveLength(2)
+  })
+
   it('a Retry that is refused keeps the message for the next one', async () => {
     const w = world(worktree)
     w.die()

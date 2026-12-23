@@ -17498,8 +17498,9 @@ export class OrchestratorService extends EventEmitter {
       const staysQueued = Boolean(queueItemId) && (!displayUserMessage || Boolean(opts?.fromInbox || opts?.settleNotice?.length || opts?.backgroundNotice?.length))
       const kept = this.recordSetupFailure(session.threadId, threadDir, request, error, {
         runId: opts?.runId,
-        // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
-        retryable: !staysQueued && !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId)
+        // A scheduled occurrence keeps no copy for Retry (the job's next run is its retry), nor does a wake: its notices
+        // are delivered again.
+        retryable: !staysQueued && !opts?.schedule && opts?.source !== 'wake' && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId)
       })
       // A message that came from the queue is Retry's now and leaves it, so it is sent once and its run ends as failed.
       if (kept && queueItemId) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
