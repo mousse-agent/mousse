@@ -341,6 +341,13 @@ describe('what a view shows of its shell', () => {
     usedOn(true)
     await emit('p', ASKS)
     expect(sent()).toEqual([ANSWER])
+    // Drawn only after another screen took the shell.
+    xterm.waiting = []
+    await emit('p', ASKS)
+    usedOn(false)
+    await emit('p', ASKS)
+    for (const draw of xterm.waiting) draw()
+    expect(sent()).toEqual([ANSWER])
     made.dispose()
   })
 

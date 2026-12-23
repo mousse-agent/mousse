@@ -10,6 +10,8 @@ export interface StubTerminal {
   wrapper?: HTMLElement
   /** What the person types, or the terminal answers. */
   input?: (data: string) => void
+  /** Set by a test: what the terminal still has to draw, which waits here until the test runs it. */
+  waiting?: Array<() => void>
 }
 export const xterms: StubTerminal[] = []
 /** What `FitAddon` proposes; a view laid out at no size proposes nothing, or nonsense. */
@@ -34,8 +36,12 @@ export class Terminal {
   focus() { this.record.focused++ }
   refresh() {}
   reset() { this.record.written.length = 0 }
-  /** Draws at once, and answers a program that asks where the cursor is or uses the clipboard, as xterm does. */
+  /** Draws, and answers a program that asks where the cursor is or uses the clipboard, as xterm does. */
   write(data: string, drawn?: () => void) {
+    if (this.record.waiting) this.record.waiting.push(() => this.draw(data, drawn))
+    else this.draw(data, drawn)
+  }
+  private draw(data: string, drawn?: () => void) {
     if (data) this.record.written.push(data)
     if (data.includes('\u001b[6n')) this.record.input?.('\u001b[1;1R')
     for (const [, request] of data.matchAll(/\u001b\]52;(.*?)\u0007/gu)) this.osc.get(52)?.(request!)

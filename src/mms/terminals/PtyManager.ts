@@ -407,9 +407,8 @@ export class PtyManager extends EventEmitter {
     this.lifecycle.assertAdmits('resize')
     const session = this.sessions.get(ptyId)
     if (!session) return
-    const takes = use || session.used === undefined
-    if (takes) session.sizes.delete(screen)
-    if (takes || session.sizes.has(screen)) session.sizes.set(screen, { cols, rows })
+    if (use) session.sizes.delete(screen)
+    if (use || session.sizes.has(screen)) session.sizes.set(screen, { cols, rows })
     else session.sizes = new Map([[screen, { cols, rows }], ...session.sizes])
     this.followLast(session)
   }
