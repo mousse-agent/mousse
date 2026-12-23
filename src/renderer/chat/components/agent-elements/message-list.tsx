@@ -19,7 +19,7 @@ import { inferModelBrand } from "../../../../shared/modelVariants";
 import { useProviderSnapshotsStore } from "../../../lib/providerSnapshots";
 import { resolveModelChoice } from "../../../lib/modelChoice";
 import { modelLabel, reasoningChange } from "../../../../shared/modelChoice";
-import type { TurnEnd } from "../../../../shared/types";
+import { isTurnActivePhase, type TurnEnd } from "../../../../shared/types";
 import { providerRetryText, type ProviderRetryState } from "../../../../shared/providerRetry";
 
 import { agentOriginOfMessage } from "../../adapters/agentOrigin";
@@ -605,17 +605,20 @@ function LastTurnFinishedLabel(props: { durationMs: number | null; continued?: b
  * finished one does not render again as it changes.
  */
 function LiveWorkLabel({ startedAt, waits, waitingLabel }: { startedAt: number | null; waits: readonly WaitSpan[]; waitingLabel?: string }) {
-  const phase = useTurnProgressState()?.phase;
+  const state = useTurnProgressState();
+  const phase = state?.phase;
+  const offline = state?.offlineComputer;
   const fallbackStartRef = useRef<number | null>(null);
   if (startedAt == null && fallbackStartRef.current == null) fallbackStartRef.current = Date.now();
   const origin = startedAt ?? fallbackStartRef.current!;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (offline) return;
     const tick = () => setNow(Date.now());
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [offline]);
   const waiting = phase === "awaiting_input" || Boolean(waitingLabel);
   const seen = useRef<{ open: number | null; spans: WaitSpan[] }>({ open: null, spans: [] }).current;
   if (waiting && seen.open == null) seen.open = Date.now();
@@ -625,6 +628,9 @@ function LiveWorkLabel({ startedAt, waits, waitingLabel }: { startedAt: number |
   }
   if (waitingLabel) return <div className="turn-work-label">{waitingLabel}</div>;
   if (phase === "awaiting_input") return <div className="turn-work-label">Waiting for your answer</div>;
+  // Its last state came before the connection was lost: it may have finished since, so no time counts up. A message
+  // still on its way has no turn there yet, as far as this computer knows.
+  if (offline) return <div className="turn-work-label">{phase && isTurnActivePhase(phase) ? `Was working when ${offline} went offline` : `${offline} is offline`}</div>;
   const elapsed = activeMs(origin, Math.max(origin, now), [...waits, ...seen.spans]);
   return <div className="turn-work-label" title={`Working for ${formatDurationLong(elapsed)}`}>{formatWorkingFor(elapsed)}</div>;
 }

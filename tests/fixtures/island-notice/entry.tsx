@@ -74,7 +74,7 @@ function Bottom({ entry }: { entry: Case }) {
               {entry.notices.map((notice, index) => <ComposerNoticeSource key={index} notice={notice} />)}
               <BackgroundWorkRow threadId="p" subagents={entry.subagents} work={undefined} onStopAll={() => undefined} />
               <ComposerNoticeSlot />
-              <div data-mousse="composer" className="composer" style={{ minHeight: 96, padding: '12px 14px', boxSizing: 'border-box' }}>Steer the reply · Ctrl+Enter queues</div>
+              <div data-mousse="composer" className="composer" style={{ minHeight: 96, padding: '12px 14px', boxSizing: 'border-box' }}>Sends into this reply now · Ctrl+Enter sends it after</div>
             </ComposerNoticeProvider>
           </div>
         </div>

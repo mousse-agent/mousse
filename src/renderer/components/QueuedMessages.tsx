@@ -26,7 +26,8 @@ export function skipCompactionLabel(historyTokens?: number): string {
 }
 
 /** Threads whose long queue is shown in full. A thread is forgotten when its queue empties. */
-/** What sends a message a Stop held: the reply to the person's next message ends, or they send it now. */
+/** A message a Stop held, and what sends it: the reply to the person's next message ends, or they send it now. */
+export const HELD_AFTER_STOP_LABEL = 'Not sent: the reply was stopped'
 export const HELD_AFTER_STOP_TITLE = 'Sends after the reply to your next message, or send it now'
 /** Why the queue waits while no reply runs (`QueuedMessage.waitsFor`): the row's label and its title. */
 export const QUEUE_WAIT_LABELS = {
@@ -168,7 +169,13 @@ function QueuedEditor({ draft, width, saving, canBeEmpty, changed, label, onDraf
             </button>
           </span>
         )}
-        <span className="queued-message-actions">
+        {/* Cancel is where the pencil was: the second click of a double click on it must not close the editor again, nor
+            take the focus from the text. */}
+        <span
+          className="queued-message-actions"
+          onMouseDown={(event) => { if (event.detail > 1) event.preventDefault() }}
+          onClickCapture={(event) => { if (event.detail > 1) event.stopPropagation() }}
+        >
           <button type="button" className="queued-message-btn" title="Cancel (Esc)" aria-label="Cancel" onClick={onCancel}>
             <X size={14} strokeWidth={1.8} />
           </button>
@@ -184,8 +191,8 @@ function QueuedEditor({ draft, width, saving, canBeEmpty, changed, label, onDraf
 
 /**
  * The thread's queued messages at the end of the conversation, after the last turn: each one dimmed in
- * the place it will land, with its full text. Under each bubble, like under a sent prompt, a line whose
- * buttons show on hover: reorder (drag the grip, or Alt+Up/Down on it), send now, edit in place, remove.
+ * the place it will land, with its full text. Under each bubble, like under a sent prompt, a line with its
+ * buttons: send now, edit in place, remove, and on hover its time and reorder (drag the grip, or Alt+Up/Down on it).
  * One quiet "Queued" on the last line shown speaks for the group.
  *
  * A long queue folds: past a share of the transcript's visible height it shows only the whole messages that fit
@@ -416,7 +423,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         items={fromAgents}
         queue={queue}
         sendLabel={(item) => hold !== null && item.id === firstHeldId ? skipCompactionLabel(hold.historyTokens) : item.intent === 'steer' ? 'Sent into the running reply' : 'Send now'}
-        state={shown.length > 0 ? null : <span className="queued-message-state">{fromAgents[0]?.heldAfterStop ? 'Held after Stop' : wait ? QUEUE_WAIT_LABELS[wait].label : 'Queued'}</span>}
+        state={shown.length > 0 ? null : <span className="queued-message-state">{fromAgents[0]?.heldAfterStop ? HELD_AFTER_STOP_LABEL : wait ? QUEUE_WAIT_LABELS[wait].label : 'Queued'}</span>}
       />
       <div className={pinnedHeight !== null ? 'queued-messages-fold is-pinned' : 'queued-messages-fold'} style={pinnedHeight !== null ? { height: pinnedHeight } : undefined}>
       <div ref={listRefCallback} id={listId} className="queued-messages-list" role="list" aria-label="Queued messages" onFocus={onListFocus}>
@@ -434,13 +441,13 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const queuedAt = formatMessageTime(item.enqueuedAt)
         const sendLabel = fixed
           ? 'Sent into the running reply'
-          : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : `Steer: send now (${steerKey})`
+          : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : `Send now (${steerKey})`
         // After a Stop nothing drains the queue: the next turn the person starts lifts the hold, and it sends after that.
         const label = unanswered
           ? <span className="queued-message-state" title={`${unanswered.computer} hasn’t said whether it got this message. Mousse keeps asking.`}>No answer from {unanswered.computer} yet</span>
           : optimistic ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
           : !last ? null : item.heldAfterStop
-          ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>Held after Stop</span>
+          ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>{HELD_AFTER_STOP_LABEL}</span>
           : hold
           ? <span className="queued-message-state is-held" title="Sends after compacting"><Loader2 size={12} className="animate-spin" aria-hidden="true" />Queued</span>
           : wait
@@ -510,7 +517,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                     )}
                     <button
                       type="button"
-                      className="queued-message-btn queued-message-send"
+                      className={`${item.heldAfterStop ? 'queued-message-text-btn' : 'queued-message-btn'} queued-message-send`}
                       title={sendLabel}
                       aria-label={fixed || skipsCompaction ? sendLabel : 'Send the queued message now'}
                       disabled={busy || fixed}
@@ -518,7 +525,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                       // the second click of a double click must not send that one too.
                       onClick={(event) => { if (event.detail <= 1) void queue.steer(item.id) }}
                     >
-                      <ArrowTurnForward size={14} strokeWidth={1.8} />
+                      {item.heldAfterStop ? 'Send now' : <ArrowTurnForward size={14} strokeWidth={1.8} />}
                     </button>
                     {(unanswered || canEditQueued(item)) && (
                       <button

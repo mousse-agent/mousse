@@ -16,6 +16,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message that waits for Retry because its folder could not be set up is no longer lost when you send a later one with Send now, when a subagent finishes or when Retry is refused, and it runs before the messages sent after it.
 - A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
 - An edited message that cannot be sent is now kept in the composer, with its pictures and files.
+- When another of your computers goes offline, a thread that was working there no longer says "Working" with a running clock. It says it was working when that computer went offline.
+- When a message to another computer gets no answer, Mousse now says one clear thing: first that it is checking, then that the message did not arrive and is back in the message box.
+- Double-clicking the pencil on a waiting message now opens it for editing. Before, the second click closed it again.
+- The buttons of a waiting message now always show. After a Stop it says "Not sent: the reply was stopped", with a Send now button, and the message box says plainly what Enter and Ctrl+Enter do.
+- Messages in the corner no longer cover the Stop and Send buttons, where they could stay for good under your pointer. One that only says a computer is offline no longer offers a report.
 - A long chat no longer crashes its window when you scroll up after a panel opens beside it.
 - When Mousse restarts or closes just as it stops an agent, that agent no longer stays behind on your computer, frozen and using memory.
 - Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.

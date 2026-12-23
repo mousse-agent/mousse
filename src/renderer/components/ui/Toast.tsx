@@ -27,8 +27,10 @@ const EDGE = 12
 const TOASTER_WIDTH = 336
 /** Space between the stack and bottom UI it stays above. */
 const OBSTRUCTION_GAP = 8
+/** The height a toast of a line or two takes: UI that ends above it (a new chat's composer mid-page) is not in the way. */
+const TOAST_ROOM = 64
 
-/** Bottom UI the stack stays above while it is on screen, such as the Changes tab's footer. */
+/** Bottom UI the stack stays above while it is on screen, such as the composer or the Changes tab's footer. */
 const useToastObstructions = create<{ elements: HTMLElement[] }>(() => ({ elements: [] }))
 
 /**
@@ -54,8 +56,11 @@ export function useToastObstruction(ref: RefObject<HTMLElement | null>): void {
   }, [])
 }
 
-/** How far up the stack sits so it clears every registered obstruction under its column; undefined at its usual place. */
-function useToastBottom(): number | undefined {
+/**
+ * How far up the stack sits so it clears every registered obstruction under its column; undefined at its usual place.
+ * `front`: the newest toast, as an element that only moved since the last one is read again for it.
+ */
+function useToastBottom(front?: number): number | undefined {
   const elements = useToastObstructions((state) => state.elements)
   const [bottom, setBottom] = useState<number | undefined>(undefined)
   useLayoutEffect(() => {
@@ -67,8 +72,9 @@ function useToastBottom(): number | undefined {
       for (const element of elements) {
         if (!element.isConnected) continue
         const rect = element.getBoundingClientRect()
-        if (rect.width <= 0 || rect.height <= 0 || rect.right <= left || rect.left >= right) continue
-        lift = Math.max(lift, window.innerHeight - rect.top + OBSTRUCTION_GAP)
+        if (rect.width <= 0 || rect.height <= 0 || rect.right <= left || rect.left >= right || rect.bottom <= window.innerHeight - EDGE - TOAST_ROOM) continue
+        // Never so high that a toast leaves the window.
+        lift = Math.max(lift, Math.min(window.innerHeight - rect.top + OBSTRUCTION_GAP, window.innerHeight - EDGE - TOAST_ROOM))
       }
       setBottom(lift > EDGE ? Math.round(lift) : undefined)
     }
@@ -81,7 +87,7 @@ function useToastBottom(): number | undefined {
       window.removeEventListener('resize', read)
       observer?.disconnect()
     }
-  }, [elements])
+  }, [elements, front])
   return bottom
 }
 
@@ -539,7 +545,7 @@ export function ToastHost() {
   }, [toasts.length])
   const now = useNow(toasts.length > 0)
   const paused = expanded || !windowFocused
-  const bottom = useToastBottom()
+  const bottom = useToastBottom(toasts[0]?.id)
 
   // Each toast's measured height, so the open stack can lay them out as a list.
   const observers = useRef(new Map<number, ResizeObserver>())
