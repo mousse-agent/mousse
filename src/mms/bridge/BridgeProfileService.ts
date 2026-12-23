@@ -621,6 +621,7 @@ export class BridgeProfileService {
       computers: () => (this.router.enabled() ? this.router.pairedComputers({ notUsed: true }) : undefined),
       status: (node) => this.router.statusOf(node),
       self: () => rt.identity.self()?.node,
+      outgoing: (node) => this.router.outgoing(node),
       about: (node) => this.peers.about(node)
     })
     services.orchestrator.setRemoteComputers(computersPort)
@@ -736,6 +737,7 @@ export class BridgeProfileService {
       online: (node) => this.router.isOnline(node),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,
+      outgoing: (node) => this.router.outgoing(node),
       computerOf: (key) => services.netEngine?.nodeOfEndpoint(key),
       enabled: () => this.bridgeOn(),
       emit: (type, data) => services.events.emit({ channel: 'protocol:event', data: { type, data } }),

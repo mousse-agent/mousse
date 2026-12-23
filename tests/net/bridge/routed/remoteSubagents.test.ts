@@ -49,7 +49,8 @@ describe('remote subagents over Bridge (issue #469)', () => {
         title: 'Remote tester',
         remote: {
           node: t.node,
-          prompt: 'Run the tests there',
+          // It links the parent, a thread of this computer: there it is named with this computer.
+          prompt: `Run the tests there, as mousse://thread/${parentThread.id} asks`,
           // Wider than the limit the owner set for this computer (Auto-accept edits by default).
           permissionMode: 'auto',
           worktree: false,
@@ -79,7 +80,8 @@ describe('remote subagents over Bridge (issue #469)', () => {
         sentFrom: { node: t.callerNode },
         agent: { threadId: parentThread.id, runId: parent.runId, remote: { node: t.callerNode, title: 'Parent', mode: 'accept_edits' } }
       })
-      expect(t.caller.threads.getThread(accepted.childThreadId)!.runsOn).toMatchObject({ node: t.node, ref: t.qualified(far.id) })
+      expect(t.caller.threads.getThread(accepted.childThreadId)!.runsOn).toMatchObject({ node: t.node, ref: t.qualified(far.id), modeLimit: { asked: 'auto', mode: 'accept_edits' } })
+      expect(JSON.stringify(ownerSend.mock.calls[0][0])).toContain(`mousse://thread/${t.caller.computer.id()}:${parentThread.id}`)
 
       // Still running there: the task stays open and its row says it is working.
       t.owner.runEngine.markStarting(launched.remoteRunId)
@@ -122,47 +124,6 @@ describe('remote subagents over Bridge (issue #469)', () => {
       const computer = t.caller.threads.getThread(accepted.childThreadId)!.runsOn!.computerName
       expect(where).toContain(`Worked on ${computer}`)
       expect(where).not.toMatch(/your own folder|Snapshots:/)
-    } finally {
-      vi.restoreAllMocks()
-    }
-  }, 120_000)
-
-  it('a link to a thread of this computer arrives in the task, naming this computer by an id only this one knows (#3808)', async () => {
-    const service = serviceOf(t.caller)
-    service.pause()
-    const ownerSend = vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (_input, _reuse, opts) => {
-      const sent = await t.owner.runEngine.dispatch({ kind: 'send', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
-      if (sent.status !== 'accepted') throw new Error('not accepted')
-      return { message: '', actions: [], runId: sent.runId, sequence: sent.sequence, accepted: true } as never
-    })
-    try {
-      const parentThread = t.caller.threads.createThread('Linked parent')
-      const parent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: parentThread.id, clientRequestId: 'linked-parent-send', source: 'gui' })
-      if (parent.status !== 'accepted') throw new Error('parent not accepted')
-      t.caller.runEngine.markStarting(parent.runId)
-      t.caller.runEngine.markRunning(parent.runId)
-      const prompt = `Do as mousse://thread/${parentThread.id} asks`
-      const accepted = await t.caller.runEngine.requestDelegation({
-        parentThreadId: parentThread.id,
-        parentRunId: parent.runId,
-        clientRequestId: 'delegation:linked',
-        prompt,
-        workspace: 'shared',
-        role: 'research',
-        wake: 'always',
-        title: 'Linked tester',
-        remote: { node: t.node, prompt, permissionMode: 'accept_edits', worktree: false, projectId: null, instanceId: null, model: null, deadlineAt: null }
-      })
-      const launched = await service.launch(accepted.delegationId)
-      expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true })
-      // The task arrived, its link whole and naming a computer.
-      expect(ownerSend).toHaveBeenCalledOnce()
-      const task = String(ownerSend.mock.calls[0]![0].content)
-      expect(task).toMatch(new RegExp(`Do as mousse://thread/[^:\\s]+:${parentThread.id} asks`))
-      const named = /mousse:\/\/thread\/([^:\s]+):\S+ asks/.exec(task)![1]!
-      // Only this is wrong still, until #3808: the other computer gave this one an id of its own and does not know this one,
-      // so the link does not open there. Then: expect([t.callerNode, t.caller.computer.id()]).toContain(named)
-      expect(named).toBe(t.callerSelf)
     } finally {
       vi.restoreAllMocks()
     }
