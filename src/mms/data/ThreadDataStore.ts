@@ -3,6 +3,7 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import { createErrorProvider } from '../../shared/errors'
 import type { AgentAccessLevel } from '../../shared/settings'
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   statSync,
   writeFileSync
 } from 'fs'
-import { basename, join, resolve } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { cacheSignature } from './FileSignature'
 import { EventEmitter } from 'events'
 import { v4 as uuidv4, v5 as uuidv5, validate as uuidValidate, version as uuidVersion } from 'uuid'
@@ -40,7 +41,7 @@ import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
 import { sweepOrphanQueueImages } from '../queue/queueImageFiles'
 import type { ConsumedWrite, MessageQueue } from '../run/MessageQueue'
-import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
+import { withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
 import { backgroundSaveAt, finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
 import { getMousseHomeDir } from './paths'
@@ -423,11 +424,18 @@ export interface ThreadSearchOptions {
  * A thread's metadata and its settings revision.
  */
 function readThreadMeta<T extends { settingsRevision?: number }>(path: string): T {
-  const meta = JSON.parse(readFileSync(path, 'utf-8')) as T
+  return threadMetaOf<T>(readFileSync(path, 'utf-8'))
+}
+
+function threadMetaOf<T extends { settingsRevision?: number }>(text: string): T {
+  const meta = JSON.parse(text) as T
   if (!meta || typeof meta !== 'object') return meta
   // A thread saved before the settings revision existed is at 0: said, so no reader has to guess it.
   return typeof meta.settingsRevision === 'number' ? meta : { ...meta, settingsRevision: 0 }
 }
+
+/** Why `ensureExecutionThread` refuses a thread that is as asked for, but archived. */
+export const EXECUTION_THREAD_ARCHIVED = 'execution_thread_archived'
 
 export class ThreadDataStore extends EventEmitter {
   /**
@@ -948,8 +956,9 @@ export class ThreadDataStore extends EventEmitter {
    * its project's list lock: from `known` while this store's list of the project is trusted, else from its `meta.json`
    * read again under the lock, so a change another process made since `known` was read (a mode, a rename) is kept and
    * the settings revision moves on from the one on disk. A standalone thread is written from `known`, as before.
+   * `strict`: always from its `meta.json`, and nothing is written when that can't be read (`metaOnDisk`).
    */
-  private writeThreadMeta<T extends Thread>(known: T, change: (base: T, cacheTrusted: boolean) => T): T {
+  private writeThreadMeta<T extends Thread>(known: T, change: (base: T, cacheTrusted: boolean) => T, strict = false): T {
     const threadDir = this.getThreadDir(known.id)
     const path = join(threadDir, 'meta.json')
     // A save's `updatedAt` that `touchAfterSave` held back from the file is newer than the file's: this write keeps it,
@@ -960,12 +969,12 @@ export class ThreadDataStore extends EventEmitter {
     }
     const projectId = known.projectId
     if (!projectId) {
-      const updated = keepHeldTime(change(this.metaOnDisk(path, known), false))
+      const updated = keepHeldTime(change(this.metaOnDisk(path, known, strict), false))
       this.writeJsonAtomic(path, updated)
       return updated
     }
     return this.withPathGates([path], () => this.projectListWrite(projectId, (cacheTrusted) => {
-      const updated = keepHeldTime(change(cacheTrusted ? known : this.metaOnDisk(path, known), cacheTrusted))
+      const updated = keepHeldTime(change(cacheTrusted && !strict ? known : this.metaOnDisk(path, known, strict), cacheTrusted))
       atomicWriteJsonSync(path, updated)
       return updated
     }))
@@ -993,8 +1002,18 @@ export class ThreadDataStore extends EventEmitter {
     return false
   }
 
-  /** A thread's `meta.json` as it is now, or `known` when it cannot be read as that thread. */
-  private metaOnDisk<T extends Thread>(path: string, known: T): T {
+  /**
+   * A thread's `meta.json` as it is now, or `known` when it cannot be read as that thread. `strict`: `known` only for
+   * damaged contents; a file that can't be read now, or is another thread's, throws.
+   */
+  private metaOnDisk<T extends Thread>(path: string, known: T, strict = false): T {
+    if (strict) {
+      const text = readFileSync(path, 'utf-8')
+      let meta: T | undefined
+      try { meta = threadMetaOf<T>(text) } catch { /* damaged */ }
+      if (meta?.id && meta.id !== known.id) throw new Error('These are the details of another thread')
+      return meta?.id ? meta : known
+    }
     try {
       const meta = readThreadMeta<T>(path)
       return meta.id === known.id ? meta : known
@@ -1415,8 +1434,9 @@ export class ThreadDataStore extends EventEmitter {
     this.ensureThreadDir(threadDir)
     return withThreadLifecyclePath(threadDir, 'write', () => withFileLock(join(threadDir, '.execution-init.lock'), () => {
       const metaPath = join(threadDir, 'meta.json')
-      let meta = existsSync(metaPath) ? readThreadMeta<ThreadMeta>(metaPath) : initial
-      if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt) throw new Error('Execution thread identity or state changed')
+      let meta = existsSync(metaPath) ? this.executionMeta(metaPath, initial) : initial
+      if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt)
+        throw Object.assign(new Error('Execution thread identity or state changed'), meta.id === id && meta.projectId === projectId ? { code: EXECUTION_THREAD_ARCHIVED } : {})
       // Never a thread that keeps what is said on it, for one that must not.
       if (opts?.unwritten === true && meta.unwritten !== true) throw new Error('This thread keeps what is said on it')
       if (opts?.unwritten === true) this.unwrittenDirs.set(threadDir, true)
@@ -1444,6 +1464,46 @@ export class ThreadDataStore extends EventEmitter {
       }
       return meta
     }))
+  }
+
+  /**
+   * The details of an execution thread. A bot's thread whose file is damaged gets it made again, else every later turn
+   * there would fail: from its place in the list of threads, or as for a thread whose file is gone. Only a bot's: what a
+   * bot runs on comes from the bot at each turn, and one archived with its bot is brought back when that needs it
+   * (`BotEngine.ensureBotThread`), so a list that is behind the file does no harm. Any other thread still fails.
+   * A file that can't be read is not damaged: that throws, and nothing is written. `thread.db` is not touched.
+   */
+  private executionMeta(metaPath: string, initial: ThreadMeta): ThreadMeta {
+    const text = readFileSync(metaPath, 'utf-8')
+    const known = this.unwrittenDirs.get(dirname(metaPath)) === true
+    let meta: ThreadMeta | undefined
+    let failure: unknown = new Error('This thread has no details')
+    try {
+      meta = threadMetaOf<ThreadMeta>(text)
+    } catch (error) {
+      failure = error
+    }
+    if (meta?.id) {
+      // A Group's thread by the bots' own records (`keepNoWords`), whose file lost the mark: it gets it back.
+      if (!known || meta.unwritten === true || meta.id !== initial.id) return meta
+      meta = { ...meta, unwritten: true }
+    } else {
+      if (!initial.botOwned || initial.projectId) throw failure
+      const listed = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
+      const unwritten = known || (listed ? listed.unwritten === true : initial.unwritten === true)
+      meta = { ...(listed ?? initial), ...(unwritten ? { unwritten: true as const } : {}) }
+      // Not known as a Group's thread though one is asked for: refused as it was, with the file as it is.
+      if (initial.unwritten === true && !unwritten) return meta
+      // No copy of a Group's: nothing may be readable there.
+      if (!unwritten) copyFileSync(metaPath, `${metaPath}.damaged`)
+      // Refused too, and written by who brings it back.
+      if (meta.archivedAt) return meta
+      console.warn('[threads] damaged thread details were made again', { threadId: initial.id })
+    }
+    this.writeJsonAtomic(metaPath, meta)
+    const entry = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
+    if (entry && meta.unwritten === true && entry.unwritten !== true) this.updateStandaloneIndexEntry({ ...entry, unwritten: true })
+    return meta
   }
 
   /** Projects owning grouped threads, in the same order as the desktop sidebar. */
@@ -1833,9 +1893,9 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * Archives (`archived`) or unarchives a thread; an archived thread is unpinned, and an archive its agent asked for that
-   * was kept no longer stands (`Thread.archiveKept`).
+   * was kept no longer stands (`Thread.archiveKept`). `strict`: refused while its details can't be read (`writeThreadMeta`).
    */
-  setThreadArchived(id: string, archived: boolean): Thread {
+  setThreadArchived(id: string, archived: boolean, strict = false): Thread {
     const thread = this.getThread(id)
     if (!thread) {
       throw new Error(`Thread not found: ${id}`)
@@ -1852,7 +1912,7 @@ export class ThreadDataStore extends EventEmitter {
         delete next.archivedAt
       }
       return next
-    })
+    }, strict)
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     this.patchListCache(updated)
     this.emit('list-changed', { id })
@@ -2277,12 +2337,10 @@ export class ThreadDataStore extends EventEmitter {
       if (options.skip?.()) return settle()
       stage = 'own'
       let sent: Promise<SaveStats>
-      let release: () => void = () => undefined
       let messagesSaved = false
       let hasMessages = false
       try {
         withThreadLifecyclePath(threadDir, 'write', () => {
-          release = holdThreadDataMutationLock(threadDir)
           const stored = this.threadDb().loadLazy(threadDir, { checked: true })
           const queue = this.queuedMessages(id)
           const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
@@ -2298,36 +2356,27 @@ export class ThreadDataStore extends EventEmitter {
           sent = this.threadDb().saveInBackground(threadDir, change)
         })
       } catch (error) {
-        release()
         return settle(error)
       }
       // Takes the worker's answer (waiting for it when it has not come), does what the synchronous save does after
-      // writing, then gives the lock back, all before anything that waited on this save runs.
+      // writing, all before anything that waited on this save runs.
       finishSent = () => {
         if (stage === 'done') return
         // Its own steps below take the gate and find the save here; they go on.
         stage = 'own'
-        let saved: SaveStats | Error | undefined
-        try {
-          saved = this.threadDb().settleBackgroundSave(threadDir)
-          if (!(saved instanceof Error)) {
-            if (messagesSaved) this.noteIndexChange(id, threadDir)
-            // `meta.json` is read and written again: under the thread's lifecycle gate and still under its data lock,
-            // as in the synchronous save, so a rename by another process never lands between the read and the write.
-            // A thread fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
-            try {
-              withThreadLifecyclePath(threadDir, 'write', () => {
-                // The save just left the thread in memory: its count needs no worker call (which would wait for
-                // other threads' writes still on their way).
-                const count = messagesSaved ? undefined : this.threadDb().cachedMessageCount(threadDir)
-                this.touchAfterSave(threadDir, messagesSaved ? hasMessages : (count ?? this.threadDb().messageCount(threadDir)) > 0)
-              })
-            } catch { /* see above */ }
-          }
-        } finally {
-          release()
-        }
+        const saved = this.threadDb().settleBackgroundSave(threadDir)
         if (saved instanceof Error) return settle(saved)
+        if (messagesSaved) this.noteIndexChange(id, threadDir)
+        // `meta.json` is read and written again under the thread's lifecycle gate, as in the synchronous save. A thread
+        // fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
+        try {
+          withThreadLifecyclePath(threadDir, 'write', () => {
+            // The save just left the thread in memory: its count needs no worker call (which would wait for
+            // other threads' writes still on their way).
+            const count = messagesSaved ? undefined : this.threadDb().cachedMessageCount(threadDir)
+            this.touchAfterSave(threadDir, messagesSaved ? hasMessages : (count ?? this.threadDb().messageCount(threadDir)) > 0)
+          })
+        } catch { /* see above */ }
         settle()
       }
       stage = 'sent'

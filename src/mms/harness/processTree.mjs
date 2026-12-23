@@ -140,7 +140,8 @@ const through = (end) => { if (underWay.delete(end) && !underWay.size) process.o
  * Whatever this kill froze is killed in the end unless it provably went meanwhile (its start time
  * changed, or its handle shows it exited with nothing left in its group); a group nothing can tell
  * about any more is resumed. Nothing is left stopped, also when Mousse exits before the kill is through: what it froze
- * so far is ended as the process exits. (A Mousse that is itself killed runs nothing any more.)
+ * so far is ended (or, by the same rule, resumed) as the process exits. (A Mousse that is itself killed runs nothing
+ * any more.)
  * The last step goes by the latest table that could be read, and no table is read after the kills.
  *
  * A group with the child's pid as its id is never Mousse's own: a pid is not handed out while it is

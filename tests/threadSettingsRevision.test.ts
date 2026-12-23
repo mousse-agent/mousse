@@ -120,7 +120,7 @@ describe('a send bound to what was shown (expect)', () => {
     const wait = executionLease.waitAcquireExecutionLease
     vi.spyOn(executionLease, 'waitAcquireExecutionLease').mockImplementation((dir, opts) => {
       startedWaiting()
-      return wait(dir, reason === 'lease timeout' ? { ...opts, tryOnce: true } : opts)
+      return wait(dir, reason === 'lease timeout' ? { ...opts, waitMs: 0 } : opts)
     })
     const sending = call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: { permissionMode: 'ask' } })
     void sending.catch(() => undefined)

@@ -28,7 +28,7 @@ export interface GroupTurnEngine {
 }
 export interface GroupTurnStore {
   activationByKey(key: string): { id: string; trigger: unknown; endedAt: string | null } | undefined
-  activation(id: string): { id: string; trigger: unknown; endedAt: string | null } | undefined
+  activation(id: string): { id: string; trigger: unknown; endedAt: string | null; status: string; endReason?: string | null } | undefined
   /** What the turn asked its channel. */
   groupQuestion(activationId: string): BotGroupQuestion | undefined
   /** What the turn said, for one that ended before anyone listened (a restart). */
@@ -54,6 +54,8 @@ const answeredInput = (input: MentionInput, { question, asker, asked }: NonNulla
 
 /** How long a mention waits for the bot's answer before the bridge moves on without one. */
 const ANSWER_WAIT_MS = 10 * 60_000
+/** Not `waiting_grant`: a turn with an open card keeps the bot's one place for such turns, so a new mention would wait there. */
+const HALTED: ReadonlySet<string> = new Set(['paused', 'blocked'])
 /** How long an ended turn's answer may still come: the engine posts it up to `CHAT_REPLY_WAIT_MS` after the end. */
 const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS + 1_000
 
@@ -65,8 +67,8 @@ const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS + 1_000
  * mode (`ask`) on this computer (no other device). Its key is the mention's message ID, so a repeat is `replayed`,
  * never a second turn. The answer is what the bot writes in that turn, collected until the turn ends. Past the time
  * limit it fails with `TurnRunning`: nothing is taken from a turn that goes on, and the bridge looks again later.
- * A turn that ended without one (silent, failed, stopped) resolves with none soon after, so it never holds up the next
- * mention. Only that turn's own public answer is taken: never another
+ * A turn that ended without one (silent, failed, stopped) resolves with none soon after, and one paused until its owner decides
+ * fails at once with `TurnRunning`, so neither holds up the next mention. Only that turn's own public answer is taken: never another
  * channel's turn, a batched one (Group turns are never batched), a question to the owner or a service line.
  */
 export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTurnStore; timeoutMs?: number; replyWaitMs?: number }): GroupBotTurns {
@@ -140,10 +142,16 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         // The answer may be posted before the turn ends or after it, and an end after it may come with no further event.
-        /** Whether the turn has ended. Nothing when that can't be read: it is read again later. */
-        const ended = (): boolean | undefined => {
+        /**
+         * Where the turn stands. Nothing when that can't be read: it is read again later. `halted`: it stopped until its
+         * owner decides, which may never be, so no later mention waits for that. It stays as it is, and is looked at again
+         * later. One the owner's own Pause cut off goes on with Resume, as nothing new does.
+         */
+        const stands = (): 'ended' | 'halted' | 'running' | undefined => {
           try {
-            return original !== undefined && !!store.activation(original.id)?.endedAt
+            const turn = original && store.activation(original.id)
+            if (turn?.endedAt) return 'ended'
+            return turn && HALTED.has(turn.status) && turn.endReason !== 'owner_paused' ? 'halted' : 'running'
           } catch (error) {
             stop()
             reject(new TurnUnread(error))
@@ -151,7 +159,12 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           }
         }
         const settle = () => {
-          if (!ended()) return
+          const now = stands()
+          if (now === 'halted') {
+            stop()
+            reject(new TurnRunning())
+          }
+          if (now !== 'ended') return
           if (answers.length) finish()
           else late ??= setTimeout(finish, deps.replyWaitMs ?? REPLY_WAIT_MS)
         }
@@ -160,9 +173,9 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         const timer = setTimeout(() => {
-          const over = ended()
-          if (over) return finish()
-          if (over === undefined) return
+          const now = stands()
+          if (now === 'ended') return finish()
+          if (now === undefined) return
           stop()
           reject(new TurnRunning())
         }, deps.timeoutMs ?? ANSWER_WAIT_MS)

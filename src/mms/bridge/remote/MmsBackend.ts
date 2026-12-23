@@ -880,7 +880,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   steer(threadId: string, text: string, options: { caller: NodeId; spoken?: true }): boolean {
     if (!this.remoteThread(threadId) || !text.trim()) return false
     try {
-      const result = this.services.orchestrator.steerThreadOrEnqueueExternal(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
+      const result = this.services.orchestrator.steerThreadOrEnqueue(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
       return result.steered || result.queued
     } catch (error) {
       console.warn('a remote steer could not reach its turn', { threadId, error: error instanceof Error ? error.message : String(error) })

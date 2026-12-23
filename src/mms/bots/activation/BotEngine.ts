@@ -188,6 +188,7 @@ import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, GROUP_
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkStarted } from '../seams'
 import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, GROUP_WORDS_LOST, NOTICES_THREAD_KEY } from '../store/BotStore'
+import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
 import { BotCounterScope, BotSpendScope, type ActivationLimits } from '../store/scopes'
 import { couldBeOffline, type BotInternet } from './connectivity'
@@ -3256,7 +3257,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try {
       return this.host.threads.ensureExecutionThread(key, name, projectId, ownership)
     } catch (error) {
-      if (!this.host.threads.restoreArchived?.(key)) throw error
+      // For no other failure: bringing a thread back writes its details, also over a file that only can't be read now.
+      if ((error as { code?: unknown } | null)?.code !== EXECUTION_THREAD_ARCHIVED || !this.host.threads.restoreArchived?.(key)) throw error
       return this.host.threads.ensureExecutionThread(key, name, projectId, ownership)
     }
   }
@@ -8584,8 +8586,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const previousRun = previous?.runId ? runs.getRun(previous.runId) : undefined
     const uncertain = previousRun?.status === 'uncertain'
     const effective = definition && grant ? this.effectiveManifest(row, definition.permissions, grant.manifest) : undefined
-    // Never on without what it was asked: the Group's mention is taken again (`receiveBotMessage`).
-    if (row.wordsUnreadable?.input || previous?.wordsUnreadable) {
+    // Never on without what it was asked: the Group's mention is taken again (`receiveBotMessage`). Not when its owner just
+    // refused it more room: that ends it below, as any such turn, and nothing is asked again.
+    const refused = input.answers?.some((answer) => answer.status === 'denied' && 'budget' in answer.permission)
+    if (!refused && (row.wordsUnreadable?.input || previous?.wordsUnreadable)) {
       // Ended, so that its Group does not wait for a turn that never goes on.
       if (this.store.moveActivation(row.id, [row.status], 'failed', { endReason: GROUP_WORDS_LOST })) this.afterEnd(this.store.activation(row.id) ?? row)
       return 'none'

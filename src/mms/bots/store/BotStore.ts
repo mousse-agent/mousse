@@ -3031,12 +3031,13 @@ export class BotStore {
   /**
    * Whether a Group turn can go no further with what is kept of it: it had not ended and what it was asked can't be read,
    * or it ended and a restart without a vault lost what it said. The Group still has the message, so it is asked again:
-   * once (`markGroupTurnAgain`), and never a turn of an earlier version.
+   * once (`markGroupTurnAgain`), and never a turn of an earlier version. One that stopped until its owner decides is not
+   * lost: it stays as it is, and when the owner has it go on, it ends for its lost words (`GROUP_WORDS_LOST`).
    */
   groupTurnLost(row: BotActivationRow): boolean {
     if (!isGroupTurnKey(row.idempotencyKey) || !isApart(row.trigger) || this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, againPlace(row.id))) return false
     if (row.endReason === GROUP_WORDS_LOST) return true
-    if (!row.endedAt) return row.wordsUnreadable?.input !== undefined
+    if (!row.endedAt) return (row.status === 'queued' || row.status === 'running') && row.wordsUnreadable?.input !== undefined
     // What it asked its Group, however it ended and whatever else it said.
     const asked = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `group-question:${row.id}`)
     const words = asked && (JSON.parse(String(asked.value)) as { words?: unknown }).words

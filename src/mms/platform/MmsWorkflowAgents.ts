@@ -646,7 +646,7 @@ export class MmsWorkflowAgents {
       })
       let workspaceRevision = await writer?.complete(result.status === 'completed' ? 'completed' : result.status === 'cancelled' ? 'stopped' : 'failed')
       checkpointed = true
-      if (writer && !writer.release()) throw new Error('Workflow workspace writer ownership was lost')
+      writer?.release()
       // A completed worker's result is pinned and reported with its output; nothing is merged into the parent.
       if (result.status === 'completed' && !signal.aborted) {
         const output = parseOutput(result.text, Boolean(request.outputSchema))

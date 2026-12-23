@@ -1051,7 +1051,7 @@ export class MmsProfileServices {
         restoreArchived: (key) => {
           const id = executionThreadId(key)
           if (!this.threads.getThread(id)?.archivedAt) return false
-          this.threads.setThreadArchived(id, false)
+          this.threads.setThreadArchived(id, false, true)
           return true
         },
         threadState: (threadId) => {
@@ -4088,7 +4088,7 @@ export class MmsProfileServices {
     if (!this.deferStartupWork) void this.checkWorktreeList(() => this.startupWorkStopped)
 
     // Headless-safe: reclaim abandoned claims and drain pending normal work without the GUI.
-    // Non-blocking; live peer ownership is never stolen.
+    // Non-blocking.
     // The daemon does this after ready, once the lifecycle pass is done (`startAfterReadyWork`).
     if (!this.deferStartupWork) startupPhase('start.queueRecovery', () => this.orchestrator.scheduleStartupQueueRecovery())
 

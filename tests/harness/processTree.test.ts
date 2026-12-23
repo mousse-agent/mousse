@@ -262,6 +262,34 @@ describe.skipIf(process.platform === 'win32')('the tree kill with a slow process
     expect(frozenTree(true).slice(4)).toEqual(['SIGKILL -300', 'SIGKILL -320', 'SIGCONT -200', 'SIGKILL 400'])
   })
 
+  it.each([
+    ['frozen alone', { noGroup: true, reaped: false }, ['SIGSTOP 200', 'SIGKILL 200']],
+    ['reaped before the kill, its group its own', { noGroup: false, reaped: true }, ['SIGSTOP -200', 'SIGKILL -200']]
+  ])('ends a child %s when Mousse exits', (_how, { noGroup, reaped }, signals) => {
+    const said = runMousse(`
+      let reads = 0
+      const table = () => {
+        reads += 1
+        if (reads === 1) return ${JSON.stringify(reaped ? [{ pid: 100, ppid: 1, pgid: 100 }, { pid: 210, ppid: 1, pgid: 200 }] : [{ pid: 100, ppid: 1, pgid: 100 }, { pid: 200, ppid: 100, pgid: 100 }])}
+        return new Promise(() => {})
+      }
+      setTimeout(() => process.exit(0), 50)
+      const kill = (target, name) => {
+        if (${noGroup} && target === -200) throw Object.assign(new Error('none'), { code: 'ESRCH' })
+        if (name) say(name + ' ' + target)
+      }
+      void killProcessTree(200, { self: 100, exited: () => ${reaped}, table, starts: () => new Promise(() => {}), kill })`)
+    expect(said.trim().split('\n')).toEqual(signals)
+  })
+
+  it('signals nothing at exit once every kill is through', async () => {
+    const before = process.listenerCount('exit')
+    const kills = [200, 300].map((pid) => killProcessTree(pid, { ...recorded, table: async () => TABLE, exited: () => false, kill: () => undefined }))
+    expect(process.listenerCount('exit')).toBe(before + 1)
+    await Promise.all(kills)
+    expect(process.listenerCount('exit')).toBe(before)
+  })
+
   // Without a handle the child is known by its start time. `ps` prints it from the boot time and the clock, so a clock change
   // moves every one; `/proc`'s start ticks do not move.
   it.skipIf(process.platform !== 'linux')('without a handle, kills the child it froze though every start time ps prints moved', async () => {
