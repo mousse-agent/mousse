@@ -415,12 +415,13 @@ export function useSelfComputerKnown(): void {
 }
 
 /**
- * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until the
- * devices are read, and while threads of other computers are not routed. A view re-renders only when the node changes.
+ * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until it is
+ * read. The new networking lists no device for this computer, so it is the one `net.status` names. A view re-renders only
+ * when the node changes.
  */
 export function useSelfNode(enabled: boolean): string | undefined {
   useComputersKeptCurrent(enabled)
-  return useComputersStore((state) => state.devices.find((device) => device.self)?.node)
+  return useComputersStore((state) => state.selfNode ?? state.devices.find((device) => device.self)?.node)
 }
 
 /**
