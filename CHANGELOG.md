@@ -22,6 +22,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
 - A thread linked to a pull request of another repository shows that pull request, with its repository's name, instead of an error or this repository's pull request with the same number.
 - Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
+- A message to a thread whose folder is on a disk that stopped answering now fails within half a minute instead of hanging. It says which folder on which computer, and keeps your message for Retry. Fork says the same.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Threads, lists and terminals of your other computers now update sooner and catch up by themselves after a lost connection, and Mousse writes far less to your disk while they are connected.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.

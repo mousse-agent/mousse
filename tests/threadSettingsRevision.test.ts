@@ -31,15 +31,10 @@ afterEach(async () => {
   delete process.env.MOUSSE_HOME
 })
 
-/**
- * Replaces the turn's own wait for its thread's folders (the second wait of a send: the handler waits first) with
- * `turnWait`. Returns whether the turn's wait was reached.
- */
+/** Replaces the turn's wait for its thread's folders with `turnWait`. Returns whether the turn's wait was reached. */
 function turnFolderWait(turnWait: () => Promise<'ready' | 'stopped' | 'aborted'>): () => boolean {
-  const original = mms.orchestrator.waitForThreadFolders.bind(mms.orchestrator)
-  let calls = 0
-  vi.spyOn(mms.orchestrator, 'waitForThreadFolders').mockImplementation((...args) => (calls++ === 0 ? original(...args) : turnWait()))
-  return () => calls >= 2
+  const waits = vi.spyOn(mms.orchestrator, 'waitForThreadFolders').mockImplementation(turnWait)
+  return () => waits.mock.calls.length > 0
 }
 
 /** The profile's run engine. */
@@ -133,7 +128,7 @@ describe('a send bound to what was shown (expect)', () => {
       await waiting
       if (reason === 'Stop') {
         await call('orchestrator.abort', { threadId: thread.id })
-        await expect(sending).rejects.toThrow('cannot start (cancelled)')
+        await expect(sending).rejects.toThrow('The thread was stopped before this message started.')
       } else {
         await expect(sending).rejects.toMatchObject({ code: 'thread_busy' })
       }

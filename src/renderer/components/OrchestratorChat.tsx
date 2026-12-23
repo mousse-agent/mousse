@@ -1685,7 +1685,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
           return false
         }
-        if (!reportUnsent && !cancelled && stillVisible()) setSendError(refusal, error)
+        // Said already: the thread's own notice has the reason and Retry (`SetupFailureNotice`), and a Stop was the person's.
+        const known = ['folder_not_answering', 'thread_stopped'].includes(String(errorCodeOf(error)))
+        if (!reportUnsent && !cancelled && !known && stillVisible()) setSendError(refusal, error)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
         // another computer that computer's default mode and this device's limit too, which the thread may run in.
         const refusedCode = errorCodeOf(error)

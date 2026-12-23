@@ -388,6 +388,7 @@ export class ListsSource implements LiveSource {
       runsOn: thread.runsOn,
       firstSendPending: thread.firstSendPending || undefined,
       goal: thread.goal,
+      setupFailure: thread.setupFailure,
       titleSource: thread.titleSource === 'provisional' ? 'provisional' : undefined,
       status,
       marks
