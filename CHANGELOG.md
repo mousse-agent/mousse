@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.

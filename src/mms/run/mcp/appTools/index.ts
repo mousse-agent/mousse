@@ -8,6 +8,7 @@ import { rootedInWebhook, runEngineTreeFacts } from '../../webhookProvenance'
 import type { ThreadAddresses } from './addressedCall'
 import type { ThreadHomes } from './threadHomes'
 import { appearanceTools } from './appearance'
+import { settingsTools } from './settings'
 import { voiceTools } from './voice'
 import { appletTools } from './applets'
 import { handedFileTools } from './handedFiles'
@@ -66,6 +67,7 @@ export type { BotAppToolDeps } from './bots'
 export { AUTOMATION_TOOL_NAMES, type AutomationToolHost } from './automations'
 export { THEME_READ_TOOL, THEME_SET_TOOL, type AppearanceToolHost } from './appearance'
 export { VOICE_CHAT_END_TOOL, VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES, type VoiceSettings, type VoiceSettingsToolHost } from './voice'
+export type { SettingsToolHost } from './settings'
 export type { BotMemoryToolHost } from './botMemory'
 export type { GroupMemoryToolHost } from './groupMemory'
 export { TERMINAL_READ_TOOL } from './terminals'
@@ -274,7 +276,7 @@ export function createAppToolRegistry(input: {
   add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : []), ...(input.groupMemory ? groupMemoryTools(input.groupMemory) : [])])
   add('projectGit', projectGitTools(host))
   add('profiler', profilerTools(host, engine))
-  add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots)])
+  add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots), ...settingsTools(host, input.bots)])
   add('terminals', terminalTools(host))
   const extensions = typeof input.extensions === 'function' ? input.extensions : () => input.extensions as ExtensionToolHost | undefined
   add('extensions', extensionPanelTools(extensions, () => registry))
