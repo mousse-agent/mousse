@@ -7,6 +7,8 @@ export interface VoiceSendOptions {
   spoken?: true
   /** The utterance's id: the same for every try to send it, so it is saved once. */
   requestId?: string
+  /** The words go once this settles. The replies written before them are held back at once all the same. */
+  after?: Promise<unknown>
 }
 
 /** Why an answer will not come soon: a usage limit paused it, it waits in the queue, or its computer is offline. */

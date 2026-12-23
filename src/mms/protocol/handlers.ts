@@ -3206,7 +3206,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      await localActionRun(ctx, threadId, 'clear', async () => ctx.mms.orchestrator.clearConversationContext(threadId))
+      await localActionRun(ctx, threadId, 'clear', async () => {
+        ctx.mms.orchestrator.clearConversationContext(threadId)
+        ctx.mms.orchestrator.heardReplies.forget(threadId)
+      })
       return { ok: true }
     }
     case 'threads.compact': {

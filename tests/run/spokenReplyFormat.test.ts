@@ -273,6 +273,32 @@ describe('voice mode turns: the read-aloud instruction, the reasoning level and 
     })
 
     it.each([
+      ['some text', (sink: TurnSink) => sink.text({ phase: 'delta', content: 'Half a', contentIndex: 0 }), [true, false]],
+      ['nothing', () => undefined, [true, true]]
+    ])('after a Stop that came once the agent had written %s', async (_what, write, expected) => {
+      const open = deferred()
+      const { adapter, guiCtx, thread } = await setup(async (turn, index) => {
+        if (index > 0) return 'Reply.'
+        write(turn.sink)
+        open.resolve()
+        await new Promise<void>((resolve) => turn.input.signal.addEventListener('abort', () => resolve(), { once: true }))
+        throw new DOMException('Stopped', 'AbortError')
+      })
+      const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+      const send = async (content: string) => api.methods().find((entry) => entry.method === 'orchestrator.send')!.handle(
+        { threadId: thread.id, content, spoken: true },
+        { id: newId('rpc'), caller: { node: 'phone-1' as NodeId, user: 'owner' }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
+      )
+      await dispatchMethod(guiCtx, 'threads.noteHeard', { threadId: thread.id, parts: PARTS })
+      const stopped = send('First').catch(() => undefined)
+      await open.promise
+      await dispatchMethod(guiCtx, 'orchestrator.abort', { threadId: thread.id })
+      await stopped
+      await send('Second')
+      expect(adapter.turns.map((turn) => turn.bridge.turnPreamble.includes('Never voiced.'))).toEqual(expected)
+    })
+
+    it.each([
       ['no parts', { parts: [] }],
       ['too many parts', { parts: Array.from({ length: 5 }, () => ({ missed: 'x' })) }],
       ['a part with nothing unheard', { parts: [{ heard: 'x' }] }],

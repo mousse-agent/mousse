@@ -97,6 +97,13 @@ export function isBareStop(text: string): boolean {
   return BARE_STOP.test(normalizedWords(text))
 }
 
+/** Settles with `work`, or after `ms`. */
+async function atMost(work: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([work, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms) })])
+  clearTimeout(timer)
+}
+
 /** One voice chat. Its owner calls end on Esc, the shortcut or when its conversation is left. */
 export class VoiceSession {
   private readonly lifetime = new AbortController()
@@ -122,8 +129,6 @@ export class VoiceSession {
   private spoken: Reply[] = []
   /** The agent is told that the reply it writes now is not read aloud, whatever it still adds. */
   private toldRest = false
-  /** The notes of what was not heard, on their way to the conversation's computer. */
-  private noting: Promise<void> = Promise.resolve()
   private audible: StreamingSpeaker | undefined
   private readonly paused = new WeakSet<StreamingSpeaker>()
   /** Where the conversation stands. Every change goes through its table (`VOICE_TURN_TABLE`). */
@@ -354,7 +359,7 @@ export class VoiceSession {
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
     for (const speaker of this.draining) speaker.abort()
     this.draining.clear()
-    this.noteUnheard()
+    void this.noteUnheard()
     this.reply = undefined
     this.audible = undefined
     this.microphone?.stop()
@@ -459,21 +464,21 @@ export class VoiceSession {
     if (this.reply) this.reply.suppressed = true
     this.turn.apply({ type: 'stop' })
     this.silence()
-    this.noteUnheard()
+    void this.noteUnheard()
   }
 
   /**
    * Tells the agent what was not heard of the replies that stopped now, once for each. `next`: words are about to be
    * sent. Whatever the reply still writes before the agent reads them is not read aloud either, even if nothing of it
-   * is known here.
+   * is known here. Returns the note on its way, if there was anything to tell.
    */
-  private noteUnheard(next = false): void {
+  private noteUnheard(next = false): Promise<void> | undefined {
     const replies = this.spoken
     this.spoken = []
     const writing = this.reply !== undefined && replies.includes(this.reply)
     const rest = !this.toldRest && (writing || (next && this.target.status().awaiting))
     if (rest) this.toldRest = true
-    this.tellHeard(replies, rest)
+    return this.tellHeard(replies, rest)
   }
 
   /** A reply that is over by itself: nothing to tell when it was heard to its end. */
@@ -482,23 +487,16 @@ export class VoiceSession {
     const ended = this.spoken.filter(over)
     if (!ended.length) return
     this.spoken = this.spoken.filter((reply) => !over(reply))
-    this.tellHeard(ended)
+    void this.tellHeard(ended)
   }
 
-  private tellHeard(replies: readonly Reply[], more = false): void {
+  private tellHeard(replies: readonly Reply[], more = false): Promise<void> | undefined {
     const parts = heardNote(replies.map((reply) => reply.stretches.flatMap((speaker) => speaker.heard())), more)
-    if (!parts.length) return
+    if (!parts.length) return undefined
     // A note that does not arrive costs only itself: the words go without it.
-    const told = this.target.noteHeard(parts).catch((error: unknown) => {
+    return this.target.noteHeard(parts).catch((error: unknown) => {
       console.warn('[voice chat] what was heard of the reply could not be told', error)
     })
-    this.noting = Promise.all([this.noting, told]).then(() => undefined)
-  }
-
-  private async noted(): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([this.noting, new Promise<void>((resolve) => { timer = setTimeout(resolve, NOTE_HEARD_WAIT_MS) })])
-    clearTimeout(timer)
   }
 
   /** Ends every reply's sound. */
@@ -749,7 +747,7 @@ export class VoiceSession {
         if (this.reply) this.reply.suppressed = true
         this.turn.apply({ type: 'stop', id })
         this.silence()
-        this.noteUnheard()
+        void this.noteUnheard()
         return
       }
       // A new message: the reply it was said over is over, and cues may speak again while it waits.
@@ -757,11 +755,11 @@ export class VoiceSession {
       this.turn.apply({ type: 'words', id })
       this.cuesSilenced = false
       this.silence()
-      this.noteUnheard(true)
+      const note = this.noteUnheard(true)
+      this.toldRest = false
       try {
-        await this.noted()
-        this.toldRest = false
-        await this.target.send(words, { spoken: true, requestId: id })
+        // The words wait for their own note alone, and the replies before them are held back meanwhile.
+        await this.target.send(words, { spoken: true, requestId: id, ...(note ? { after: atMost(note, NOTE_HEARD_WAIT_MS) } : {}) })
         this.turn.apply({ type: 'saved', id })
         // A Quick chat has its thread once its first spoken message was taken.
         if (!this.closed) this.tellConversation()

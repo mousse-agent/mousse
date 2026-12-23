@@ -18399,6 +18399,8 @@ export class OrchestratorService extends EventEmitter {
     this.deliverContinuationNote(engineRunId)
     let conversationToolsUsed = false
     let providerProgress = false
+    // The model wrote text, a thought or a tool call: it has read what this turn was told.
+    let modelWrote = false
     const conversationDirectory = !checkpointEnabled && !reuseLastUser && displayUserMessage && session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
     if (conversationDirectory && session.executionLease) {
       new ConversationActionService(conversationDirectory).begin(turnId, conversationBranchId, turnPresentationStart, turnStartBoundary, session.executionLease)
@@ -18787,6 +18789,7 @@ export class OrchestratorService extends EventEmitter {
       // got through. A tool's result or progress is made on this computer and never does.
       const botReceived = opts?.bot?.received
       const heardFromProvider = (): void => {
+        modelWrote = true
         if (!botReceived) return
         try { botReceived() } catch { /* the monitor never fails a turn */ }
       }
@@ -19108,7 +19111,7 @@ export class OrchestratorService extends EventEmitter {
           this.runEngine.transfers.releaseClaimsForAttempt(activeAttemptId)
         }
       }
-      if (!result.aborted && !turn.abort.signal.aborted) this.heardReplies.delivered(session.threadId, engineRunId)
+      if (!result.aborted && !turn.abort.signal.aborted) modelWrote = true
       assistantText = result.text
       aborted = Boolean(result.aborted)
       noReply = Boolean(result.noReply)
@@ -19168,7 +19171,9 @@ export class OrchestratorService extends EventEmitter {
       // The provider's turn is over: a batch it never settled is uncertain, and a steer still queued for the run is an
       // unread one, which the turn's end handles like any other (a follow-up turn, or held after a Stop).
       turnDelivery?.close()
-      this.heardReplies.release(session.threadId, engineRunId)
+      // Told once: a turn stopped or failed after the model wrote had read the note; before that, the next turn gets it.
+      if (modelWrote || conversationToolsUsed) this.heardReplies.delivered(session.threadId, engineRunId)
+      else this.heardReplies.release(session.threadId, engineRunId)
       if (turn.delivery === turnDelivery) turn.delivery = undefined
       appTurn.drop()
       // A helper whose end the runtime never reported reads unknown, never done.
@@ -20539,7 +20544,6 @@ export class OrchestratorService extends EventEmitter {
     this.sessionAls.run(session, () => {
       this.clearLastTurnUsage()
       session.cacheObservation = { kind: 'unknown' }
-      this.heardReplies.forget(threadId)
       const marker: ChatMessage = { id: uuidv4(), role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() }
       session.messages.push(marker)
       this.emitMessageAdded(marker)

@@ -33,7 +33,7 @@ export class HeardReplies {
     for (const note of this.notes.get(threadId) ?? []) if (note.claimedBy === token) delete note.claimedBy
   }
 
-  /** The thread's agent no longer has the replies the notes are about. */
+  /** The person cleared the replies the notes are about. */
   forget(threadId: string): void {
     this.notes.delete(threadId)
   }
