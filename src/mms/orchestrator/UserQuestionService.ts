@@ -75,7 +75,7 @@ export interface ApprovalTag {
    * input that has no stable shape, the request has no fingerprint and no grant.
    */
   tool?: { name: string; input: unknown; cwd?: string }
-  /** Why the provider asks, when that is not obvious (Claude Code's own safety check under Full access). */
+  /** Why the provider asks, when that is not obvious (Claude Code's own safety check, one of the user's own ask rules). */
   reason?: string
   /**
    * The native helper whose action this is (docs/plans/tool-api.md §2.7): the request is the hosting run's own, and is

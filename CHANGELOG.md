@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A thread linked to a pull request of another repository shows that pull request, with its repository's name, instead of an error or this repository's pull request with the same number.
+- Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
 - Archiving or removing a profile no longer fails because another of your computers waits on one of its agents. When it is refused because work there did not end in time, the profile opens again by itself once that work ends.
@@ -39,6 +40,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
+- Full access no longer stops to ask about a command Claude Code itself finds risky: it runs. You are still asked when your own or your organization's Claude Code settings say so.
 - Changing the pause that ends your turn now works at once in a voice chat that is already open.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.

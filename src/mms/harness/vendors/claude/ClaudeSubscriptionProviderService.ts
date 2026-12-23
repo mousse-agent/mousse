@@ -60,7 +60,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveEnvironment, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAskSources, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveEnvironment, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable, type ClaudeSettingsOptions } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -78,6 +78,7 @@ import {
   type ClaudeMcpLeftOut, type ClaudeMcpServers, type ClaudeStartupChannel
 } from './mcpRegistration'
 import { claudeActionOf, claudeChildToolDenial, claudePermissionKey } from './childPolicy'
+import { claudeReportedMode, describeFullAccessAsker, FULL_ACCESS_REFUSED, fullAccessAsker, type ClaudeAskFacts } from './fullAccessAsk'
 import { CancelInProgress, claudeQueryProcess, DEFAULT_LIVE_TIMINGS, lifecycleOf, LiveSession, mainTurnModelOutput, noteClaudeQuerySpawn, type ClaudeProcess, type LiveRun, type LiveTimings } from './liveSession'
 import { spawnProviderProcess, windowsProviderTree, type WindowsProviderTree } from '../../windowsProviderProcess'
 import { reapProcessTree, type SpawnedRoot } from '../../stopProcesses'
@@ -1915,6 +1916,16 @@ export class ClaudeSubscriptionProviderService {
   accountSubject(env = this.environment()): string | undefined {
     return (this.dependencies.accountSubject ?? claudeAccountSubject)(env)
   }
+  /** Where the settings of a turn in `cwd` come from: that folder, and the user's own `--settings` launch argument. */
+  private turnSettingsPlaces(cwd?: string): ClaudeSettingsOptions {
+    let launchSettings: string | null | undefined
+    try {
+      launchSettings = claudeExtraArgs(storedCliArgs(this.launchSettings())).settings
+    } catch {
+      // Arguments Claude Code cannot be started with: the turn's own start says so (`options`).
+    }
+    return { ...(cwd ? { cwd } : {}), ...(launchSettings ? { launchSettings } : {}) }
+  }
   /**
    * Whether the user's Claude settings forbid `bypassPermissions` (`claudeBypassDisabled`) or turn auto
    * mode off (`claudeAutoModeDisabled`) for a turn in `cwd`, read again every time: nothing is cached,
@@ -1922,7 +1933,7 @@ export class ClaudeSubscriptionProviderService {
    */
   permissionLimits(cwd?: string): PermissionLimits | undefined {
     const env = this.environment()
-    const options = cwd ? { cwd } : {}
+    const options = this.turnSettingsPlaces(cwd)
     const bypassDisabled = claudeBypassDisabled(env, options)
     const autoDisabled = claudeAutoModeDisabled(env, options)
     if (!bypassDisabled && !autoDisabled) return undefined
@@ -3376,8 +3387,15 @@ export class ClaudeSubscriptionProviderService {
     }
     for (let run = live.claimContinuation(); run; run = live.claimContinuation()) live.discardContinuation(run)
   }
-  /** Mousse's side of one turn's permission decisions; a live query reads the current turn's, not the first's. */
-  private permissionCallbacks(turnOf: () => TurnContext): Pick<Options, 'hooks' | 'canUseTool'> {
+  /**
+   * Mousse's side of one turn's permission decisions; a live query reads the current turn's, not the first's.
+   * `reportedMode` is the mode Claude Code last said it runs in (`claudeReportedMode`), undefined until it says one.
+   */
+  private permissionCallbacks(turnOf: () => TurnContext, reportedMode: () => string | undefined): Pick<Options, 'hooks' | 'canUseTool'> {
+    /** Claude Code does not bypass permissions in a turn that asked for it: a setting Mousse did not see forbids it. */
+    const refusedFullAccess = (turn: TurnContext) => turn.permissionMode === 'full' && (reportedMode() ?? 'bypassPermissions') !== 'bypassPermissions'
+    /** The mode the turn really has: what a limit Mousse does see would have made it. */
+    const modeOf = (turn: TurnContext): ThreadPermissionMode => (refusedFullAccess(turn) ? 'accept_edits' : turn.permissionMode)
     return {
       hooks: {
         PreToolUse: [
@@ -3438,7 +3456,7 @@ export class ClaudeSubscriptionProviderService {
                 // does not allow without asking: the user's own allow rules must not skip Mousse's
                 // check. Other tools (MCP tools, reads) follow Claude Code's own rules.
                 const action = event.hook_event_name === 'PreToolUse' ? claudeActionOf(event.tool_name) : 'read'
-                const modeAsks = claudeModeAsks(turn.permissionMode, action)
+                const modeAsks = claudeModeAsks(modeOf(turn), action)
                 if (turn.restricted || modeAsks)
                   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', ...stamp } }
                 return stamp ? { hookSpecificOutput: { hookEventName: 'PreToolUse', ...stamp } } : {}
@@ -3567,30 +3585,39 @@ export class ClaudeSubscriptionProviderService {
             }
           }
           if (turn.restricted) return { behavior: 'allow', updatedInput: args }
-          // Only calls Claude Code refuses to auto-approve even in bypass mode arrive here.
+          // The run refuses what needs approval, and nobody would answer a card.
           if (input.approvals === 'never') return { behavior: 'deny', message: APPROVALS_REFUSED_MESSAGE }
           const action = claudeActionOf(toolName)
+          const mode = modeOf(turn)
           // Reading never asks under Ask or Auto-accept edits: Claude Code reaches here only for what
           // it does not allow itself, and a read-only built-in changes nothing.
-          if (action === 'read' && turn.permissionMode !== 'full') return { behavior: 'allow', updatedInput: args }
-          // Under Full access a call that reaches here is Claude Code's own refusal to auto-approve
-          // (its safety check), which Mousse cannot skip; the prompt says so. The full command text is
-          // kept up to the cap: the card wraps and scrolls.
+          if (action === 'read' && mode !== 'full') return { behavior: 'allow', updatedInput: args }
+          // Full access asks nothing of its own accord: a call Claude Code's own check stops there runs. It still asks
+          // when a rule, a hook or a setting of the user's or their organization's wants it to, or may. `mode` is the one
+          // the turn really has, after every limit, so a turn held below Full access never gets here as full.
+          const asker = mode === 'full'
+            ? fullAccessAsker(context, () => claudeAskSources(this.environment(), this.turnSettingsPlaces(input.cwd)))
+            : undefined
+          if (mode === 'full' && !asker) return { behavior: 'allow', updatedInput: args }
+          if (asker === 'unknown') {
+            const { decisionReasonType: type, decisionReasonCode: code } = context as ClaudeAskFacts
+            console.warn('[claude-subscription] Claude Code asks under Full access for a reason Mousse does not know', { threadId: input.threadId, tool: toolName, type: String(type), code: String(code) })
+          }
+          // The full command text is kept up to the cap: the card wraps and scrolls.
           const what = action === 'command' ? `run a command (${toolName})` : action === 'edit' ? `edit files (${toolName})` : `use ${toolName}`
-          const own = turn.permissionMode === 'full' ? 'Claude Code asks even in Full access: its own safety check.\n' : ''
+          const own = asker ? describeFullAccessAsker(asker) : refusedFullAccess(turn) ? FULL_ACCESS_REFUSED : ''
           // Claude Code says when an ask must not be remembered (a safety check, a path outside the allowed folders, a
           // rule that forces a person's answer): that holds in every mode, so there is no "always" and no rule for it.
           const unskippable = context.suppressAlwaysAllowRule === true || Boolean(context.blockedPath) || Boolean(context.decisionReason) || context.matchedAskRule !== undefined
           const reason = own
-            ? 'Claude Code asks even in Full access: its own safety check.'
-            : unskippable
+            || (unskippable
               ? `Claude Code asks for this itself and does not allow it to be remembered${context.decisionReason ? `: ${context.decisionReason.slice(0, 300)}` : '.'}`
-              : ''
+              : '')
           const answer = await asking(() => this.questions.requestAnswers(
             [
               {
                 id: 'permission',
-                prompt: `${own}Allow Claude Code to ${what}?\n${JSON.stringify(args).slice(0, 4000)}`,
+                prompt: `${own ? `${own}\n` : ''}Allow Claude Code to ${what}?\n${JSON.stringify(args).slice(0, 4000)}`,
                 options: [
                   { id: 'allow', label: 'Allow once' },
                   { id: 'reject', label: 'Reject' }
@@ -4057,11 +4084,12 @@ export class ClaudeSubscriptionProviderService {
     // Full access needs Claude Code to allow bypassing permissions. The gateway already lowers the
     // mode when the user's settings forbid it; reading them again here keeps a settings edit made
     // since then from ever starting a bypass Claude Code would refuse.
-    const bypassDisabled = claudeBypassDisabled(this.environment(), { cwd: input.cwd })
+    const settingsPlaces = this.turnSettingsPlaces(input.cwd)
+    const bypassDisabled = claudeBypassDisabled(this.environment(), settingsPlaces)
     // A bot turn asks about every call, whatever the input says: its grant gate answers.
     const requestedMode = locked ? 'ask' : normalizePermissionMode(input.permissionMode)
     // The same for auto mode: settings that turned it off since admission make the turn Auto-accept edits.
-    const threadMode: ThreadPermissionMode = (requestedMode === 'full' && bypassDisabled) || (requestedMode === 'auto' && claudeAutoModeDisabled(this.environment(), { cwd: input.cwd }))
+    const threadMode: ThreadPermissionMode = (requestedMode === 'full' && bypassDisabled) || (requestedMode === 'auto' && claudeAutoModeDisabled(this.environment(), settingsPlaces))
       ? 'accept_edits'
       : requestedMode
     const turn: TurnContext = { input, controller, integrations, editCounter, restricted, permissionMode: threadMode, ...(lockedTurn ? { locked: new ClaudeBotGate(lockedTurn, Boolean(input.mcp), () => { if (live?.meta.bot) live.meta.closeAfterTurn = true }) } : {}) }
@@ -4274,7 +4302,9 @@ export class ClaudeSubscriptionProviderService {
         }
         frames.observe(message, measure)
       }
-      const buildOptions = (sdkController: AbortController, turnOf: () => TurnContext, isLive: boolean): Options => {
+      /** The mode the turn's one-shot query says it runs in; a kept process keeps its own (`LiveSession.reportedMode`). */
+      let oneShotMode: string | undefined
+      const buildOptions = (sdkController: AbortController, turnOf: () => TurnContext, isLive: boolean, reportedMode: () => string | undefined): Options => {
         // Mousse's instructions first, then the user's own append text.
         const base = this.options(input.cwd, sdkController, env, appendTexts, turnSettings)
         return {
@@ -4294,12 +4324,12 @@ export class ClaudeSubscriptionProviderService {
           ...(permissionMode === 'bypassPermissions' || (isLive && !readOnlyChild && !bypassDisabled) ? { allowDangerouslySkipPermissions: true } : {}),
           // The skills enabled in Mousse reach Claude as a local plugin, next to the user's own.
           ...(integrations?.pluginPath ? { plugins: [{ type: 'local' as const, path: integrations.pluginPath }] } : {}),
-          ...this.permissionCallbacks(turnOf)
+          ...this.permissionCallbacks(turnOf, reportedMode)
         }
       }
       // A bot turn: its options over everything above, and nothing that would widen it.
       const lockedOptions = (settingsFolder: string, sdkController: AbortController, turnOf: () => TurnContext): Options => {
-        const base = buildOptions(sdkController, turnOf, false)
+        const base = buildOptions(sdkController, turnOf, false, () => undefined)
         const own = claudeBotOptions(lockedTurn!, {
           env,
           mousseTools: Boolean(input.mcp)
@@ -4369,7 +4399,7 @@ export class ClaudeSubscriptionProviderService {
           live = fresh || (locked && !botWarm) || !signIn.identity || !credentialKey ? undefined : await this.acquireLive(input.threadId, key, resume, (created) => {
             assertSignIn('live')
             created.current = turn
-            if (!botWarm) return buildOptions(created.lifetime, () => created.current ?? turn, true)
+            if (!botWarm) return buildOptions(created.lifetime, () => created.current ?? turn, true, () => created.reportedMode)
             const folder = mkdtempSync(join(tmpdir(), 'mousse-claude-settings-'))
             created.meta.cleanup = () => removeSettingsFolder(folder)
             return lockedOptions(folder, created.lifetime, () => created.current ?? turn)
@@ -4511,7 +4541,7 @@ export class ClaudeSubscriptionProviderService {
         /** The last query ran on a steer and ended with no words of the model's after it (`onSteerUnanswered`). */
         let steerUnanswered = false
         // Made before the options: a sandbox that closes Mousse's entries in the temporary folder closes this one too.
-        const options = locked ? lockedOptions(lockedSettingsFolder ??= mkdtempSync(join(tmpdir(), 'mousse-claude-settings-')), controller, () => turn) : buildOptions(controller, () => turn, false)
+        const options = locked ? lockedOptions(lockedSettingsFolder ??= mkdtempSync(join(tmpdir(), 'mousse-claude-settings-')), controller, () => turn) : buildOptions(controller, () => turn, false, () => oneShotMode)
         /**
          * Stop ended a query whose prompt carries steers it had not been seen reading, and sent its process SIGTERM
          * (`endOneShot`). What the process wrote before it died is still read, until its output ends or
@@ -4559,6 +4589,7 @@ export class ClaudeSubscriptionProviderService {
               if (next.done) break
               const message = next.value
               metrics.observe(message)
+              oneShotMode = claudeReportedMode(message) ?? oneShotMode
               const routed = turnOutput.take(message)
               // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
               if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
