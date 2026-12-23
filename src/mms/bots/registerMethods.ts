@@ -180,6 +180,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       // One emoji (a flag or a family is several code points), or null to remove it.
       if (p.emoji !== null && !isReaction(p.emoji)) throw new DomainRpcError('invalid_params', 'The reaction is one emoji, or null')
       break
+    case 'bots.settings.undo':
+      if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
+      break
     case 'bots.asks.answer':
       if (typeof p.askId !== 'string' || !ASK_ID.test(p.askId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
       if (!BOT_ASK_ANSWERS.includes(p.answer as BotAskAnswer)) throw new DomainRpcError('invalid_params', 'The answer must be allow, allow_once or not_now')
@@ -324,6 +327,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.typing': return bots.typing(botId)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
+    case 'bots.settings.undo': return bots.undoSettings(botId, p.messageId as string)
     case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES, p.width as number | undefined)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
     case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')

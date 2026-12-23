@@ -8,6 +8,7 @@ import { PromptUndoProvider } from '../../components/PromptUndoControls'
 import { useSubagentCardModels } from '../../hooks/useSubagentCards'
 import { AgentChat } from './agent-elements/agent-chat'
 import { watchComposerStackHeight } from './agent-elements/composer-stack-height'
+import { PillRoomProvider, useNewPillRoom } from './agent-elements/composer-pill-room'
 import { WorkspaceRecoveryBanner } from './WorkspaceRecoveryBanner'
 import { ForkedReviewsContext, SubagentCardsContext, SubagentInheritedProviderContext } from './agent-elements/tools/subagent-cards-context'
 import { useSubagents } from '../../hooks/useSubagents'
@@ -233,7 +234,9 @@ export function MousseAgentChatShell({
   onStopRef.current = onStop
   const stableOnSend = useCallback((message: { role: 'user'; content: string }) => onSendRef.current(message), [])
   const stableOnStop = useCallback(() => onStopRef.current(), [])
+  const pillRoom = useNewPillRoom()
   return (
+    <PillRoomProvider value={pillRoom}>
     <MousseComposerContext.Provider value={composer}>
       {/* A thread's undo starts over in another profile. Without a thread (the warm start's chat) there is none, and the
           window learning its profile does not mount the transcript again (which would scroll it back to its end). */}
@@ -276,5 +279,6 @@ export function MousseAgentChatShell({
       </QuickActionApprovalContext.Provider>
       </PromptUndoProvider>
     </MousseComposerContext.Provider>
+    </PillRoomProvider>
   )
 }
