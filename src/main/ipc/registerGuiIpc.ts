@@ -3690,8 +3690,9 @@ export function registerGuiIpc(
   registerHandler('pty:write', async (_e, ptyId: string, data: string, threadId?: unknown) => {
     await guiMms.request('pty.write', withThreadId({ ptyId, data }, threadId))
   })
-  registerHandler('pty:resize', async (_e, ptyId: string, cols: number, rows: number, threadId?: unknown) => {
-    await guiMms.request('pty.resize', withThreadId({ ptyId, cols, rows }, threadId))
+  // Without `use` where it is not so: a computer from before it still takes the size.
+  registerHandler('pty:resize', async (_e, ptyId: string, cols: number, rows: number, use: boolean, threadId?: unknown) => {
+    await guiMms.request('pty.resize', withThreadId({ ptyId, cols, rows, ...(use ? { use } : {}) }, threadId))
   })
   registerHandler('pty:list', async (_e, named?: unknown) => {
     // The thread the panel lists for, so a list answered after the window moved on still names its own thread.
@@ -3749,8 +3750,8 @@ export function registerGuiIpc(
   registerHandler('pty:bot:write', async (_e, ref: unknown, ptyId: string, data: string) => {
     await guiMms.request('pty.bot.write', { ...botTerminalRef(ref), ptyId, data })
   })
-  registerHandler('pty:bot:resize', async (_e, ref: unknown, ptyId: string, cols: number, rows: number) => {
-    await guiMms.request('pty.bot.resize', { ...botTerminalRef(ref), ptyId, cols, rows })
+  registerHandler('pty:bot:resize', async (_e, ref: unknown, ptyId: string, cols: number, rows: number, use: boolean) => {
+    await guiMms.request('pty.bot.resize', { ...botTerminalRef(ref), ptyId, cols, rows, ...(use ? { use } : {}) })
   })
   registerHandler('pty:bot:kill', async (_e, ref: unknown, ptyId: string) => {
     await guiMms.request('pty.bot.kill', { ...botTerminalRef(ref), ptyId })

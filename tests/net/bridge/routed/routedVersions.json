@@ -700,8 +700,8 @@
     "security": "fcd749226b70cb0e"
   },
   "pty.bot.resize": {
-    "version": 1,
-    "digest": "b38a82e1cb20b6da",
+    "version": 2,
+    "digest": "6d1053ad657ef97a",
     "security": "dc475c20d8902270"
   },
   "pty.bot.write": {
@@ -740,8 +740,8 @@
     "security": "bc60125b4460c3cf"
   },
   "pty.resize": {
-    "version": 1,
-    "digest": "a6c60ee2107860ec",
+    "version": 2,
+    "digest": "2c29258e2d7237b6",
     "security": "617419c11aa4eab0"
   },
   "pty.write": {

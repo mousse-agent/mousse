@@ -19,7 +19,8 @@ export interface TerminalShell {
   /** The size it was started with; none for one found running, which is told the view's. */
   size?: TerminalSize
   write(data: string): Promise<void>
-  resize(cols: number, rows: number): Promise<void>
+  /** `use`: the person uses the shell on this screen, which it then has the size of. */
+  resize(cols: number, rows: number, use: boolean): Promise<void>
   outputSince(afterSequence: number): Promise<PtyOutput>
   /** Its first output reached the view. */
   onOutput?(): void
@@ -67,6 +68,10 @@ export interface TerminalViewOptions {
 
 /** What a shell gets when its view is not laid out yet. */
 const DEFAULT_SIZE: TerminalSize = { cols: 120, rows: 30 }
+/** What a terminal sends without a person's doing: answers to a program, that it has the focus, and where the mouse is. */
+const BY_ITSELF = /^\u001b(\[[?>]?[\d;]*(\$y|[cnRtIO])|\[<35;|[\]P][\d>])/u
+/** The start of what a program is told of the mouse. */
+const MOUSE = '\u001b[<'
 /** How many lines a terminal keeps to scroll back to. */
 const SCROLLBACK_LINES = 10_000
 
@@ -127,8 +132,12 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   let disposed = false
   let shell: TerminalShell | undefined
   let unroute: (() => void) | undefined
-  /** The size the shell has. */
+  /** The size this view last gave the shell. */
   let told: TerminalSize | undefined
+  /** The shell is in use on this computer, not on another screen of it (a phone), as of the output drawn so far. */
+  let inUse = true
+  /** The click going on only takes the shell back: its program hears of neither half. */
+  let ignored = false
   /** How many writes of old output are still being drawn. */
   let replaying = 0
   live++
@@ -136,8 +145,10 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   // Old output holds what programs asked the terminal then (its colours, where the cursor is) and what they put on the
   // clipboard. Shown again, it answers and copies nothing: an answer now would be typed into the shell.
   terminal.onData((data) => {
+    // While another screen is in use, that one answers programs: a second answer would be taken for typing.
+    if (replaying || (!inUse && BY_ITSELF.test(data)) || (ignored && data.startsWith(MOUSE))) return
     // Typing into a terminal that has exited fails on every key; that is expected, not an error.
-    if (!replaying) void shell?.write(data).catch(() => {})
+    void shell?.write(data).catch(() => {})
   })
   terminal.attachCustomKeyEventHandler((event) => handleTerminalKey(event, terminal, window.mousse.platform))
   terminal.parser.registerOscHandler(52, (data) => {
@@ -154,6 +165,26 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
     fitAddon.fit()
     return size
   }
+
+  /** The shell has one size, that of the screen in use: this one's from now on with `use`, and else when it is the one. */
+  const tellSize = (use: boolean): void => {
+    const size = propose()
+    // The shell already has this size: telling it again is needless work on both ends.
+    if (!size || !shell || (!use && told?.cols === size.cols && told.rows === size.rows)) return
+    told = size
+    // The terminal may already have exited; a failed resize needs no report.
+    void shell.resize(size.cols, size.rows, use).catch(() => {})
+  }
+
+  // A click counts once it is over: a program told of the button before the new size and of its release after it reads
+  // the two as a drag.
+  const use = (): void => { if (!inUse) tellSize(true) }
+  for (const event of ['click', 'wheel', 'keydown', 'beforeinput', 'paste', 'drop']) wrapper.addEventListener(event, use, true)
+  wrapper.addEventListener('mousedown', () => {
+    ignored = !inUse
+    // After the terminal has told its program of the release.
+    window.addEventListener('mouseup', () => setTimeout(() => { ignored = false }), { capture: true, once: true })
+  }, true)
 
   const view: TerminalView = {
     wrapper,
@@ -174,22 +205,16 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       } catch { /* drawn with page elements */ }
       followXtermAppearance(terminal, () => { if (options.refitOnAppearance?.() ?? true) view.fit() }, themeOf)
     },
-    fit() {
-      const size = propose()
-      // The shell already has this size: telling it again is needless work on both ends.
-      if (!size || !shell || (told && told.cols === size.cols && told.rows === size.rows)) return
-      told = size
-      // The terminal may already have exited; a failed resize needs no report.
-      void shell.resize(size.cols, size.rows).catch(() => {})
-    },
+    fit: () => tellSize(false),
     size: () => propose() ?? DEFAULT_SIZE,
     connect(next) {
       view.disconnect()
       if (disposed) return
       shell = next
       told = next.size
+      inUse = true
       /** What arrived before the output so far was read; none once it is shown. */
-      let early: PtyChunk[] | undefined = []
+      let early: Array<() => void> | undefined = []
       let ended = false
       let printed = false
       /** The newest chunk that is shown. Another computer may send older ones again. */
@@ -212,22 +237,32 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
         if (chunk.replay) replay(`\x1bc${chunk.data}`)
         else show(chunk.data.slice(chunk.data.length - fresh))
       }
+      // Drawn in its place in the output: what programs asked before is for the screen used then to answer.
+      const used = (here: boolean | undefined) => terminal.write('', () => { if (shell === next) inUse = here !== false })
+      const inOrder = (step: () => void) => { if (early) early.push(step); else step() }
       unroute = routePty(next.ptyId, {
-        data: (chunk) => { if (early) early.push(chunk); else showChunk(chunk) },
-        exit: () => { if (early) ended = true; else next.onExit() }
+        data: (chunk) => inOrder(() => showChunk(chunk)),
+        exit: () => { if (early) ended = true; else next.onExit() },
+        used: (here) => {
+          inOrder(() => used(here))
+          // The shell's computer may have forgotten this screen, as after a long absence.
+          if (!here) told = undefined
+          view.fit()
+        }
       })
       void next.outputSince(0).catch(() => undefined).then((past) => {
         if (shell !== next || !early) return
         const data = past?.scrollback ?? past?.chunks.map((chunk) => chunk.data).join('') ?? ''
         if (data && next.size) show(data)
         else if (data) replay(data)
+        used(past?.here)
         shown = past?.sequence ?? 0
         const waiting = early
         early = undefined
-        waiting.forEach(showChunk)
+        for (const step of waiting) step()
         if (ended) next.onExit()
       })
-      view.fit()
+      tellSize(!next.size)
     },
     disconnect() {
       unroute?.()
@@ -263,6 +298,7 @@ interface PtyChunk {
 interface PtySink {
   data(chunk: PtyChunk): void
   exit(): void
+  used(here: boolean | undefined): void
 }
 
 const sinks = new Map<string, PtySink>()
@@ -274,7 +310,8 @@ function routePty(ptyId: string, sink: PtySink): () => void {
   if (!unlisten) {
     const offData = window.mousse.pty.onData((chunk) => sinks.get(chunk.ptyId)?.data(chunk))
     const offExit = window.mousse.pty.onExit(({ ptyId: id }) => sinks.get(id)?.exit())
-    unlisten = () => { offData(); offExit(); unlisten = undefined }
+    const offUsed = window.mousse.pty.onUsed(({ ptyId: id, here }) => sinks.get(id)?.used(here))
+    unlisten = () => { offData(); offExit(); offUsed(); unlisten = undefined }
   }
   return () => {
     if (sinks.get(ptyId) !== sink) return

@@ -163,6 +163,47 @@ describe('input and resizes', () => {
     })
   }, 180_000)
 
+  it('give a terminal the size of the screen in use, and that of the one before once a device leaves it', async () => {
+    const o = await routedOwner()
+    const { spawned, t, ptyId } = await opened(o)
+    const { ptyManager } = o.f.mms
+    const sizes = () => spawned[0].pty.resizes.splice(0)
+    const { callerNode } = o.f
+    const used: unknown[] = []
+    ptyManager.on('used', () => used.push([ptyManager.usedOn(ptyId), ptyManager.usedOn(ptyId, callerNode)]))
+    let seq = 0
+    const phone = (cols: number, rows: number, use = false) => o.call('pty.resize', { threadId: t.id, ptyId, seq: ++seq, cols, rows, use })
+    // No other screen has shown it: a size is enough, and it stays as it is without one.
+    await phone(45, 40)
+    ptyManager.left(ptyId, callerNode)
+    expect(sizes()).toEqual([[45, 40]])
+    expect(used.splice(0)).toEqual([[false, true], [undefined, undefined]])
+    ptyManager.resize(ptyId, 120, 30)
+    // Laid out there, also anew, it is still used here.
+    await phone(45, 40)
+    await phone(45, 41)
+    ptyManager.resize(ptyId, 110, 30)
+    expect(sizes()).toEqual([[120, 30], [110, 30]])
+    await phone(45, 40, true)
+    await phone(45, 20)
+    ptyManager.resize(ptyId, 100, 30)
+    expect(sizes()).toEqual([[45, 40], [45, 20]])
+    ptyManager.left(ptyId, callerNode)
+    expect(sizes()).toEqual([[100, 30]])
+    expect(used.splice(0)).toEqual([[true, false], [false, true], [true, false]])
+    // Used here again while the device still shows it: its leaving changes nothing then.
+    await phone(45, 40, true)
+    ptyManager.resize(ptyId, 100, 30, undefined, true)
+    ptyManager.left(ptyId, callerNode)
+    expect(sizes()).toEqual([[45, 40], [100, 30]])
+    // Two screens of one size: which is used is told all the same.
+    used.length = 0
+    await phone(100, 30, true)
+    expect(sizes()).toEqual([])
+    expect(used).toEqual([[false, true]])
+    expect(await o.call('pty.outputSince', { threadId: t.id, ptyId, afterSequence: 0 })).toMatchObject({ result: { here: true } })
+  }, 180_000)
+
   it('applies each number once: a resend is answered and not typed again, and an older one is a resend', async () => {
     const o = await routedOwner()
     const { spawned, t, ptyId } = await opened(o)

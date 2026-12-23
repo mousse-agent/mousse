@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { accessPreset, type AccessPresetFields } from '../../src/shared/net/accessPresets'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
+import type { EngineSessions } from '../../src/mms/netEngine/sessions'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { computer, device, fabricOf, sleep } from './linkStateKit'
 
@@ -88,6 +89,7 @@ async function pairByAddress(host: Computer, joiner: Computer, access: AccessPre
 const nodeOf = (on: Computer, other: Computer) => rowFor(on, other)!.localId
 const opens = (from: Computer, on: Computer) => from.dispatch('projects.open', { node: nodeOf(from, on), path: fabric.folder() })
 const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
+const sessionsOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { sessions: EngineSessions } }).started.sessions
 const levelOf = (on: Computer, other: Computer) => on.mms.net.runtime().policy.get(nodeOf(on, other))
 
 /** Each uses the other: one entry on each side, both ways, and real calls work in both directions. */
@@ -205,6 +207,56 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     expect(nodeOf(desk, attic)).not.toBe(old)
     await eventually(() => expect(desk.mms.netEngine.online(nodeOf(desk, attic))).toBe(true))
     expect(await opens(desk, attic)).toBeTruthy()
+  })
+
+  describe('over a connection the other computer dialled, which stays up', () => {
+    /** The desk uses the attic over the attic's own connection alone. */
+    async function overTheirs(desk: Computer, attic: Computer): Promise<void> {
+      await bothWork(desk, attic)
+      fabric.network.dial(attic.fake!, desk.endpoint)
+      await onlyTheirs(desk, attic)
+      await bothWork(desk, attic)
+    }
+
+    async function onlyTheirs(desk: Computer, attic: Computer): Promise<void> {
+      fabric.network.cutFrom(desk.endpoint, attic.endpoint)
+      await eventually(() => {
+        const used = sessionsOf(desk).inUse(nodeOf(desk, attic), 'outbound')
+        expect(used).toMatchObject({ reversed: true })
+      })
+    }
+
+    it.each([['the only one', false], ['beside its own', true]] as const)(
+      'a call works at once after pairing again, with the access of the new pairing: %s',
+      async (_which, beside) => {
+        const { desk, attic } = await linked(beside ? 'beside' : 'only')
+        await pairByAddress(attic, desk)
+        await overTheirs(desk, attic)
+        if (beside) {
+          fabric.network.dial(desk.fake!, attic.endpoint)
+          await eventually(() => expect(sessionsOf(desk).inUse(nodeOf(desk, attic), 'outbound')?.reversed).toBeFalsy())
+        }
+        const before = nodeOf(attic, desk)
+        await pairByAddress(attic, desk, VIEW)
+        await eventually(() => expect(nodeOf(attic, desk)).not.toBe(before))
+        await onlyTheirs(desk, attic)
+        const from = Date.now()
+        await expect(opens(desk, attic)).rejects.toMatchObject({ code: 'computer_forbidden' })
+        await attic.dispatch('bridge.policy', { node: nodeOf(attic, desk), ...WORK, blocked: false }, true)
+        expect(await opens(desk, attic)).toBeTruthy()
+        expect(Date.now() - from).toBeLessThan(10_000)
+      }
+    )
+
+    it('one that is let in no more is refused, and not called connected', async () => {
+      const { desk, attic } = await linked('let-out')
+      await pairByAddress(desk, attic)
+      await overTheirs(desk, attic)
+      signOut(attic, desk)
+      await eventually(() => expect(desk.mms.netEngine.online(nodeOf(desk, attic))).toBe(false))
+      await expect(opens(desk, attic)).rejects.toBeDefined()
+      expect(await opens(attic, desk)).toBeTruthy()
+    })
   })
 
   it('signing out here still ends what only the Mousse ID let in, and the computer paired by hand stays', async () => {

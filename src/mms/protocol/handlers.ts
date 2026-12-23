@@ -4583,7 +4583,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
       // Linux: a shell started now belongs to the desktop as it is now, so what runs in it finds the clipboard and windows.
       await syncProcessGraphicalSession()
-      const options = { threadId, ...(p.cols === undefined ? {} : asTerminalSize(p)), ...(label ? { label } : {}) }
+      const options = { threadId, screen: ctx.connection?.bridgeCaller?.node, ...(p.cols === undefined ? {} : asTerminalSize(p)), ...(label ? { label } : {}) }
       const task = threadId !== '__unbound__' ? ctx.mms.threads.getThread(threadId) : undefined
       if (threadId !== '__unbound__' && !task) throw new DomainRpcError('thread_not_found', 'Task not found for terminal', { threadId })
       const directory = task ? ctx.mms.threads.getThreadDir(threadId) : undefined
@@ -4676,7 +4676,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       const { cols, rows } = asTerminalSize(p)
-      ctx.mms.ptyManager.resize(ptyId, cols, rows)
+      ctx.mms.ptyManager.resize(ptyId, cols, rows, ctx.connection?.bridgeCaller?.node, p.use === true)
       return { ok: true }
     }
     case 'pty.kill': {
@@ -4724,7 +4724,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       const afterSequence = asAfterSequence(p.afterSequence)
-      return ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence)
+      return { ...ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence), here: ctx.mms.ptyManager.usedOn(ptyId, ctx.connection?.bridgeCaller?.node) }
     }
     // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, made if it is
     // missing. The call names the bot and nothing about where or how the shell runs, so neither a window here nor another
@@ -4742,7 +4742,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const folder = ctx.mms.botFilesFolder(botId)
       mkdirSync(folder, { recursive: true })
       await syncProcessGraphicalSession()
-      const ptyId = ctx.mms.ptyManager.create(agentId, folder, { threadId: botTerminalOwner(botId), ...(p.cols === undefined ? {} : asTerminalSize(p)) })
+      const ptyId = ctx.mms.ptyManager.create(agentId, folder, { threadId: botTerminalOwner(botId), screen: routed?.node, ...(p.cols === undefined ? {} : asTerminalSize(p)) })
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       return { ptyId, folder } satisfies BotTerminalCreated
@@ -4760,7 +4760,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const mine = found.alive && found.threadId === botTerminalOwner(botId)
       if (method === 'pty.bot.isAlive') return { alive: mine, ptyId }
       if (!mine) throw new DomainRpcError('pty_not_found', 'That terminal has ended.', { ptyId })
-      if (method === 'pty.bot.outputSince') return ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence))
+      const screen = ctx.connection?.bridgeCaller?.node
+      if (method === 'pty.bot.outputSince') return { ...ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence)), here: ctx.mms.ptyManager.usedOn(ptyId, screen) }
       if (method === 'pty.bot.write') {
         if (typeof p.data !== 'string') throw new Error('data must be a string')
         if (p.data.length > 256_000) throw new Error('data exceeds max size')
@@ -4769,7 +4770,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       if (method === 'pty.bot.resize') {
         const { cols, rows } = asTerminalSize(p)
-        ctx.mms.ptyManager.resize(ptyId, cols, rows)
+        ctx.mms.ptyManager.resize(ptyId, cols, rows, screen, p.use === true)
         return { ok: true }
       }
       // Stopped by a person here (not by the device that opened it): the audit says so.
