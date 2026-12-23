@@ -537,6 +537,9 @@ export type ChatPort = Pick<
     botLook?: boolean
   }
 
+/** The Group client or the service can't answer now. Any other failure of `groups.capabilities` is an older service's. */
+const PASSING = new Set<unknown>(['unavailable', 'busy', 'offline'])
+
 /** What each profile left behind still held when this window left it, for when it comes back. */
 const parked = new Map<string, ParkedMessages>()
 function park(profile: string, messages: ParkedMessages) {
@@ -870,12 +873,25 @@ export function profileGroups(profile: string) {
       if (token !== generation || !current() || state().connected) return
       if (ask === hostedAsks) whose(hosted)
       attachCreation(hosted)
-      const advertised = await call('groups.capabilities', {}).catch(() => undefined)
-      if (token !== generation || !current() || state().connected) return
+      // Not known is not none: a window that took it so would send a bot's tag as plain text until it reconnects.
+      let advertised: GroupCapabilities | undefined
+      let waited = false
+      for (let ms = 1000; ; ms = Math.min(ms * 2, 30_000)) {
+        let passing = false
+        advertised = await call('groups.capabilities', {}).catch((error: unknown) => {
+          passing = PASSING.has((error as { code?: unknown } | null)?.code)
+          return undefined
+        })
+        if (token !== generation || !current() || state().connected) return
+        if (!passing) break
+        waited = true
+        await new Promise((resolve) => setTimeout(resolve, ms))
+        if (token !== generation || !current() || state().connected) return
+      }
       const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
       attachCapabilities(listed)
       watchable = listed.includes('groups.watch')
-      first = page
+      first = waited ? undefined : page
       await state().connect(profile, port)
     } catch {
       /* No provisioned chat capability. */
