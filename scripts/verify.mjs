@@ -30,7 +30,8 @@ Rerunning with the same fingerprint replaces the entry for the same command; any
 const TYPECHECKS = { web: 'tsconfig.web.json', node: 'tsconfig.node.json' };
 const KNOWN_FAILURES = 'tests/known-failures.json';
 // How vitest itself says it, at the start of a line: a test may well log the words "unhandled rejection" on purpose.
-const UNHANDLED = /^Vitest caught \d+ unhandled errors? during the test run\./m;
+// A rejection in vitest's own process ends the run at once, with only the ruled heading.
+const UNHANDLED = /^(?:Vitest caught \d+ unhandled errors? during the test run\.|⎯+ Unhandled Rejection ⎯+$)/m;
 
 // ---------- pure digesting ----------
 
@@ -130,9 +131,9 @@ export function unhandledError(output) {
   const found = UNHANDLED.exec(text);
   if (!found) return null;
   // The block goes on with a warning, then each error under a ruled heading, up to a rule with nothing in it.
-  const lines = text.slice(found.index).split(/\r?\n/).slice(2);
+  const lines = text.slice(found.index).split(/\r?\n/).slice(1);
   const end = lines.findIndex((line) => /^⎯+$/.test(line.trim()));
-  const thrown = lines.slice(0, end === -1 ? undefined : end).filter((line) => !line.startsWith('⎯') && !/^This error originated|^The latest test|^- /.test(line)).join('\n');
+  const thrown = lines.slice(0, end === -1 ? undefined : end).filter((line) => !line.startsWith('⎯') && !/^This (?:might cause|error originated)|^The latest test|^- /.test(line)).join('\n');
   return `  x thrown outside a test:\n${indent(trimText(thrown, { maxLines: 6, maxLineChars: 160 }), '      ')}`;
 }
 
