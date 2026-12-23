@@ -7,7 +7,7 @@ import { PlusAvatar } from '../profiles/PlusAvatar'
 import { useDialogFocus } from '../ui/Modal'
 import { followMoves, movesMs } from './page/moves'
 import { Fade, IconButton } from './page/parts'
-import { closestUse, planLine, plusDevices, plusUse, usePercent, USAGE_WARN_SHARE, type plusStateWord } from './plusRows'
+import { closestUse, planLine, plusDevices, plusUse, percentUsed, USAGE_WARN_SHARE, type plusStateWord } from './plusRows'
 import { AccountPage, DevicesPage, ProfilePage, UsagePage, type PlusApi, type PlusTab } from './PlusTabs'
 import { plusAccountName } from './usePlusAccount'
 
@@ -142,7 +142,7 @@ function Card({ tab, onTab, onClose, state, ...api }: Props & { tab?: PlusTab; o
           ) : (
             <span className="plus-figures">
               {use && (
-                <Figure title="Usage" value={usePercent(use.share)} text="of relay data used" onClick={() => onTab('usage')}>
+                <Figure title="Usage" value={percentUsed(use.share)} text="of relay data used" onClick={() => onTab('usage')}>
                   <Ring share={use.share} size={28} />
                 </Figure>
               )}

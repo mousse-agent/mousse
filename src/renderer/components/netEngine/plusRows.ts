@@ -110,7 +110,7 @@ export const closestUse = (use: readonly PlusUse[]): PlusUse | undefined =>
   use.length ? use.reduce((a, b) => (b.share > a.share ? b : a)) : undefined
 
 /** "6%". Never 0% for a little, nor 100% while some is left. */
-export const usePercent = (share: number): string =>
+export const percentUsed = (share: number): string =>
   share > 0 && share < 0.01 ? '<1%' : `${share < 1 ? Math.min(99, Math.round(share * 100)) : 100}%`
 
 /** "Starts again on 1 Jan.", when Plus said when. */
@@ -132,9 +132,9 @@ export function plusDevices(status: NetEngineStatus): PlusDevice[] {
   const known = linked.map((device): PlusDevice => ({ id: device.node, name: device.name, phone: device.deviceKind === 'phone', online: device.online }))
   const ids = new Set(linked.map((device) => device.shortId.toLowerCase()))
   const names = new Set(known.map((device) => device.name))
-  // A computer of the account this one isn't linked to.
+  // A computer of the account this one isn't linked to. Only one that sent no id is told apart by its name: two can have the same.
   const others = (status.account?.computers ?? [])
-    .filter((computer) => !ids.has(computer.device.toLowerCase()) && !names.has(computer.name))
+    .filter((computer) => (computer.device ? !ids.has(computer.device.toLowerCase()) : !names.has(computer.name)))
     .map((computer): PlusDevice => ({ id: computer.endpoint, name: computer.name, phone: false }))
   return [...known, ...others].sort((a, b) => Number(a.phone) - Number(b.phone))
 }

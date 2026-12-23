@@ -9,7 +9,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
 - A message you steer in now takes its place in the reply as soon as the agent has it, with what the agent does next below it. While it still waits, it always says for what.
 - Two of your computers in the same Mousse ID connect through the relay again after their old pairing by hand was removed on only one of them.
-- On the Devices page, "You can use it" now works for a computer from your own Mousse ID. If that computer already lets you in it just turns on, and if the switch can't be used the page says why.
+- The Devices page has a new look. Each device has its own card, a phone looks like a phone, every way the two connect has its own row, and changes move smoothly.
+- The Mousse relay now shows in Devices whether it runs directly (QUIC) or over TCP, and how fast it is. Diagnostics explains a poor connection in plain words, with a report you can copy for your agent.
+- Your Mousse ID now opens in a window of its own, with how much relay data you used, your devices, your picture and username, which you can now change there, and Sign out.
+- "You can use it" is gone from Devices. The other computer decides what you may do on it, and when it gives you no access an Ask button asks for it.
+- Add a device now ends the links and codes it made by itself when you leave the page, so they no longer pile up.
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.

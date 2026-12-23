@@ -10,7 +10,7 @@ import type { NetEnginePlus } from '../../src/shared/netEngine/local'
 import { button, click, daemon, flush, mount, part, render, text, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { closestUse, planLine, plusUse, usePercent } = await import('../../src/renderer/components/netEngine/plusRows')
+const { closestUse, planLine, plusDevices, plusUse, percentUsed } = await import('../../src/renderer/components/netEngine/plusRows')
 
 const page = () => createElement(EngineDevicesSection)
 const card = () => part('Mousse ID')!
@@ -34,6 +34,18 @@ const PENDING: NetEnginePlus = {
 }
 
 afterEach(unmount)
+
+it('lists every computer of the account once, also two with the same name', () => {
+  const linked = { node: 'a', shortId: 'AA11', name: 'Windows PC', automaticComputer: true, online: true }
+  const status = {
+    devices: [linked],
+    account: { state: 'active', phones: [], computers: [{ endpoint: 'e1', name: 'Windows PC', device: 'aa11' }, { endpoint: 'e2', name: 'Windows PC', device: 'bb22' }] }
+  }
+  expect(plusDevices(status as never).map((device) => [device.id, device.online])).toEqual([
+    ['a', true],
+    ['e2', undefined]
+  ])
+})
 
 describe('signing in', () => {
   // The page's address holds the sign-in's secret: it opens exactly as Plus gave it, and nothing but a web page opens.
@@ -145,7 +157,7 @@ describe('how much of the Mousse relay is used', () => {
     ['nearly all', { bulk: { allowance: 10 * GB, used: 9.999 * GB, available: 0.001 * GB } }, 'File copies', '99%']
   ])('%s', (_name, pools, name, percent) => {
     const use = closestUse(plusUse({ ...SIGNED_IN, ...pools } as NetEnginePlus))!
-    expect([use.name, usePercent(use.share)]).toEqual([name, percent])
+    expect([use.name, percentUsed(use.share)]).toEqual([name, percent])
   })
 
   it('a free account never reads as Plus or as renewing, although its period is active', () => {
