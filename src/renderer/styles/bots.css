@@ -222,7 +222,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-message:not(.is-menu-open) .bot-message-line:has(> .bot-message-tools[data-inside] :is(.is-open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused'])) > .bot-bubble .bot-bubble-time { opacity: 0; }
 .bot-message { --bot-bubble-fill: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
 .bot-message.is-from-bot { --bot-bubble-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
-.bot-bubble { position: relative; min-width: 0; max-width: 100%; padding: 9px 12px 7px; border-radius: 16px 16px 16px 5px; color: var(--text-primary); background: var(--bot-bubble-fill); }
+.bot-bubble { position: relative; min-width: 0; max-width: 100%; padding: 8px 12px; border-radius: 16px 16px 16px 5px; color: var(--text-primary); background: var(--bot-bubble-fill); }
 .bot-message:not(.is-group-start) .bot-bubble { border-top-left-radius: 6px; }
 /* A message from another of the owner's bots, as in a group chat: that bot's face at the foot of its bubble, its name on
    the bubble's first line in its colour, and the bubble lightly tinted with it (--from-colour, set on the message). */
@@ -263,6 +263,11 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-markdown .an-md-code.is-whole { white-space: nowrap; }
 .bot-bubble-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 2px; }
 .bot-bubble-time { margin-left: auto; font-size: 11px; line-height: 16px; color: var(--text-secondary); opacity: .8; font-variant-numeric: tabular-nums; white-space: nowrap; transition: opacity .12s; }
+/* The time on the bubble's last line, at its lower right, where that line has room (bubbleTime.ts): its last block of
+   words ends in an unseen space as wide as the time, which wraps to a line of its own when the line is full. */
+.bot-bubble[data-time-inline] > .bot-bubble-foot { position: absolute; right: 12px; bottom: 8px; margin: 0; }
+.bot-you-bubble[data-time-inline] > .bot-bubble-time { position: absolute; right: 13px; bottom: 5px; margin: 0; }
+:is(.bot-bubble, .bot-you-bubble) [data-time-room]::after { content: ''; display: inline-block; width: var(--bot-time-room, 0px); height: 1px; }
 @media (prefers-reduced-motion: reduce) { .bot-bubble-time { transition: none; } }
 /* A reply its turn stopped before finishing: muted, with "Stopped" where a time would be (this window only). */
 .bot-cut-reply .bot-bubble .bot-markdown { opacity: .7; }
