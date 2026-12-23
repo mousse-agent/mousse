@@ -24,9 +24,10 @@ describe('chatRowAnsweredElsewhere', () => {
     dispatch: (id: string, n: number) => (id === 'reader' && n === 1 ? { prompt: { text: '', merged: ['merged'] } } as unknown as BotDispatchRow : undefined),
     lastMainDispatch: () => ({ n: 1 }) as BotDispatchRow,
     message: (id: string) => (id === 'bm_replied_d1' ? {} as BotMessageRow : undefined),
-    now: () => at(0)
+    now: () => at(0),
+    spokenWaitsFor: (_botId: string, id: string) => id === 'said'
   }
-  const of = (activationId: string | null, sourceKey = `bm:bm_${activationId}_x`) => chatRowAnsweredElsewhere(store, 'reader', { activationId, sourceKey })
+  const of = (activationId: string | null, sourceKey = `bm:bm_${activationId}_x`) => chatRowAnsweredElsewhere(store, 'bot', 'reader', { activationId, sourceKey })
 
   it("is true for another chat turn that is running or queued, or done while its reply waits for its final message", () => {
     expect(of('owner')).toBe(true)
@@ -41,8 +42,12 @@ describe('chatRowAnsweredElsewhere', () => {
     expect(of(null, `bm:${botMessageRowId('nod_1:bot-mouskey', 'f441d1cb-049d-5ad2-9427-67c88f7e623c')}`)).toBe(false)
   })
 
+  it('is true for words said while a question is open, whose turn is not queued yet', () => {
+    expect(of('said')).toBe(true)
+  })
+
   it('is false for the reader itself, a notice it took in, a posted or given-up reply, a parked turn, work, and rows of no turn', () => {
-    expect(chatRowAnsweredElsewhere(store, 'owner', { activationId: 'owner', sourceKey: 'bm:x' })).toBe(false)
+    expect(chatRowAnsweredElsewhere(store, 'bot', 'owner', { activationId: 'owner', sourceKey: 'bm:x' })).toBe(false)
     expect(of('merged')).toBe(false)
     expect(of('replied')).toBe(false)
     expect(of('gaveUp')).toBe(false)

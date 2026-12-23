@@ -53,6 +53,15 @@ function services(overrides: Partial<CloneHereServices> = {}): CloneHereServices
   }
 }
 
+describe('a clone for a window of this computer', () => {
+  it('goes into a hidden folder, which another computer may not name', async () => {
+    const path = join(root, '.hidden', 'web-app')
+    const input = { repository: 'acme/web-app', path }
+    await expect(cloneHere(input, services(), action)).rejects.toMatchObject({ code: 'project_refused' })
+    expect((await cloneHere(input, services({ local: true }), action)).project.path).toBe(path)
+  })
+})
+
 describe('a clone for another computer', () => {
   it.each([
     ['a branch the repository has', 'feature', 'feature', 'feature'],
@@ -87,7 +96,7 @@ describe('a clone for another computer', () => {
     } })
     const input = { repository: 'acme/web-app', path }
     await expect(cloneHere(input, failing, action)).rejects.toMatchObject({
-      code: 'clone_failed', message: expect.stringContaining('external filter')
+      code: 'clone_failed', details: { reason: 'checkout', gitOutput: expect.arrayContaining([expect.stringContaining('external filter')]) }
     })
     expect(readdirSync(parent)).toEqual(['web-app'])
     expect(readdirSync(path)).toEqual([])

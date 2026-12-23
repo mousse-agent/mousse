@@ -1100,13 +1100,15 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'sourceControl.repositories': read('computer', ['provider', 'refresh'], KEYS, { via: 'domain', required: ['provider'] }),
   'sourceControl.connect': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
   'sourceControl.cancel': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
-  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink'], THREAD_AND_PROJECT, {
+  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink', 'operationId'], THREAD_AND_PROJECT, {
     via: 'domain',
     required: ['provider', 'repository', 'path'],
     absolutePath: true,
-    version: 2,
-    since: { checkoutLink: 2 }
+    // `operationId` (3): the clone reports where it is, and `sourceControl.cancelClone` stops it.
+    version: 3,
+    since: { checkoutLink: 2, operationId: 3 }
   }),
+  'sourceControl.cancelClone': write('computer', ['operationId'], KEYS, { via: 'domain', required: ['operationId'] }),
   // The folders of the owner by name, to pick where a clone goes by browsing: never files, hidden folders, the Mousse
   // data folder or folders that hold credentials (`folderBrowse.ts`).
   'folders.browse': read('computer', ['path'], KEYS, { via: 'domain', absolutePath: true }),

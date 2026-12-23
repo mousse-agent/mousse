@@ -8,3 +8,10 @@ const isolation = createIsolatedMousseHome(process.env)
 if (process.platform !== 'win32') Object.assign(process.env, { SHELL: '/bin/sh', HISTFILE: '/dev/null' })
 beforeEach(() => isolation.ensureDefault())
 afterAll(() => isolation.cleanup())
+
+// Vitest ends a worker with SIGTERM, which runs no exit handlers. Run them, as when Mousse exits: a kill of a process tree
+// that a test did not wait for ends what it froze, instead of leaving it stopped for good.
+process.once('SIGTERM', () => {
+  process.emit('exit', 143)
+  process.kill(process.pid, 'SIGTERM')
+})

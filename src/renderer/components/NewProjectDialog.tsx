@@ -9,6 +9,8 @@ import { useComputers, UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { openRemoteProject, remoteErrorMessage, remoteReason } from '../lib/remoteComputers'
 import { withProjectReplyOrigin } from '../lib/projectGroups'
 import { noteGitHub, refreshGitHubRepositories, sourceControlClient, useComputerSourceControl, type BrowsedFolders } from '../lib/sourceControl'
+import { CloneFailure, cloneKey, cloneOn, useRunningClone } from '../lib/clone'
+import { cancelGitOperation } from '../stores/gitOperationStore'
 import { openSettingsSection } from '../lib/settingsNavigation'
 import { listProjectAndStartThread } from '../lib/threadActions'
 import { runWithToast } from '../lib/actionToast'
@@ -21,6 +23,7 @@ import { Select, type SelectOption } from './ui/Select'
 import { Spinner } from './ui/Spinner'
 import { browseRows, joinFolder, newProjectRows, projectFolders, sameFolder, usualParent, withExisting, withRepositories, type NewProjectRow } from './newProjectLogic'
 import { GitHubCode } from './GitHubCode'
+import { CloneError, CloneProgress } from './CloneProgress'
 import { shortPath } from './newThreadPickerLogic'
 import './newProjectDialog.css'
 
@@ -28,9 +31,10 @@ const THIS_COMPUTER = 'self'
 
 /**
  * What New project is doing, kept outside the dialog: a clone goes on after Esc hides the dialog, and opening it again
- * shows it still running. `error` is the last failure while the dialog was open.
+ * shows it still running. `error` is the last failure while the dialog was open, and `output` what Git printed for it.
+ * `clone` is the computer a clone runs on (`''` for this one) and its name, when it is another.
  */
-const useProjectTask = create<{ label: string | null; error: string }>(() => ({ label: null, error: '' }))
+const useProjectTask = create<{ label: string | null; error: string; output: readonly string[]; clone: { on: string; name?: string } | null }>(() => ({ label: null, error: '', output: [], clone: null }))
 
 /** Where clones on another computer go, by computer: the folder last picked there by browsing. */
 const useRemoteParents = create<Record<string, string>>(() => ({}))
@@ -73,24 +77,25 @@ async function finish(project: Project): Promise<void> {
 }
 
 function fail(error: unknown): void {
+  if (error instanceof CloneFailure && error.cancelled) return
   const message = readableError(error, 'Something went wrong')
-  if (useAppStore.getState().newProjectOpen) useProjectTask.setState({ error: message })
+  if (useAppStore.getState().newProjectOpen) useProjectTask.setState({ error: message, output: error instanceof CloneFailure ? error.output : [] })
   else showToast({ title: 'Could not add the project', message, tone: 'error' })
 }
 
 /** Runs one add at a time; `label` shows in the dialog while it runs, or none for the system's folder picker. */
-async function runTask(label: string | null, work: () => Promise<Project | null>): Promise<void> {
+async function runTask(label: string | null, work: () => Promise<Project | null>, clone: { on: string; name?: string } | null = null): Promise<void> {
   if (useProjectTask.getState().label) return
-  useProjectTask.setState({ label, error: '' })
+  useProjectTask.setState({ label, clone, error: '', output: [] })
   let project: Project | null
   try {
     project = await work()
   } catch (error) {
-    useProjectTask.setState({ label: null })
+    useProjectTask.setState({ label: null, clone: null })
     fail(error)
     return
   }
-  useProjectTask.setState({ label: null })
+  useProjectTask.setState({ label: null, clone: null })
   if (project) await finish(project)
 }
 
@@ -119,6 +124,7 @@ function NewProjectPanel() {
   const close = () => useAppStore.getState().setNewProjectOpen(false)
   const { byNode } = useComputers()
   const task = useProjectTask()
+  const clone = useRunningClone(task.clone?.on ?? null)
   const [query, setQuery] = useState('')
   const [computer, setComputer] = useState(THIS_COMPUTER)
   const [hint, setHint] = useState<'clone' | 'new' | null>(initialHint)
@@ -259,20 +265,17 @@ function NewProjectPanel() {
     return was
   }
 
-  /** A clone on the computer picked, into a folder there, that becomes a project there. */
+  /** A clone on the computer picked, this one or another, into a folder there, that becomes a project there. */
+  const cloneInto = (repository: string, path: string) =>
+    runTask(remote ? `Cloning ${repository} on ${computerName}…` : `Cloning ${repository}…`, async () => {
+      const { project } = await cloneOn(account, computerName, { repository, path })
+      return remote ? { ...project, id: ensureQualified(computer, project.id), node: computer } : listedProject(project)
+    }, { on: account, ...(remote ? { name: computerName } : {}) })
+
   const cloneThere = async (row: CloneRow) => {
     if (github && github.state !== 'connected') return connectThere()
     if (!row.destination) return openBrowser(row)
-    const destination = row.destination
-    return runTask(`Cloning ${row.repository} on ${computerName}…`, async () => {
-      let cloned: Awaited<ReturnType<typeof sourceControlClient.clone>>
-      try {
-        cloned = await sourceControlClient.clone(computer, { repository: row.repository, path: destination })
-      } catch (error) {
-        throw new Error(remoteReason(error, computerName))
-      }
-      return { ...cloned.project, id: ensureQualified(computer, cloned.project.id), node: computer }
-    })
+    return cloneInto(row.repository, row.destination)
   }
 
   /** Adds a folder of the computer picked as a project there. */
@@ -330,10 +333,7 @@ function NewProjectPanel() {
         if (remote) return cloneThere(row)
         const destination = await destinationFor(row)
         if (!destination) return
-        return runTask(`Cloning ${row.repository}…`, async () => {
-          const { project } = await window.mousse.github.cloneRepository({ repository: row.repository, destination })
-          return listedProject(project)
-        })
+        return cloneInto(row.repository, destination)
       }
       case 'create': {
         const destination = await destinationFor(row)
@@ -428,17 +428,25 @@ function NewProjectPanel() {
           </button>
         </div>
 
-        {(task.error || browser?.error) && <div className="new-project-error" role="alert">{task.error || browser?.error}</div>}
+        {(task.error || browser?.error) && <div className="new-project-error"><CloneError failure={task.error ? { message: task.error, output: task.output } : { message: browser!.error, output: [] }} /></div>}
 
         <div className="thread-search-results new-project-results" id={listId} role="listbox" aria-label="New project">
           {task.label ? (
-            <div className="new-project-busy" role="status">
-              <span className="new-project-row-icon"><Spinner size={15} /></span>
-              <span className="palette-result-text">
-                <span className="thread-search-result-title">{task.label}</span>
-                <span className="thread-search-result-meta">Esc keeps it going in the background</span>
-              </span>
-            </div>
+            <>
+              <div className="new-project-busy" role="status">
+                <span className="new-project-row-icon">{clone ? <GitFork size={15} strokeWidth={2} /> : <Spinner size={15} />}</span>
+                <span className="palette-result-text">
+                  <span className="thread-search-result-title">{task.label}</span>
+                  <span className="thread-search-result-meta">Esc keeps it going in the background</span>
+                </span>
+                {clone && (
+                  <button type="button" className="new-project-cancel" disabled={!clone.cancellable || clone.cancelling} onClick={() => void cancelGitOperation(cloneKey(clone.computer ?? ''))}>
+                    Cancel
+                  </button>
+                )}
+              </div>
+              {clone && <div className="new-project-clone"><CloneProgress clone={clone} computer={task.clone?.name} /></div>}
+            </>
           ) : remote && github?.operation ? (
             <ConnectingThere operation={github.operation} computer={computerName} onCancel={() => void cancelConnect()} />
           ) : browser && !browser.view ? (

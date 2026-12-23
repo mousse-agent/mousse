@@ -113,6 +113,14 @@ function mockBridge() {
   const turn = channel<TurnState>()
   let threadCount = 0
   const bots = fakeBots({ bots: [MOUSSE] })
+  // As the service saves it: each message carries the turn it starts.
+  let runs = 0
+  const send = vi.mocked(bots.client.send).getMockImplementation()!
+  vi.mocked(bots.client.send).mockImplementation(async (...args) => {
+    const saved = Object.assign(await send(...args), { activationId: `run-${++runs}` })
+    bots.chats[MOUSSE.id] = (bots.chats[MOUSSE.id] ?? []).map((row) => row.id === saved.id ? saved : row)
+    return saved
+  })
   setBotsClient(bots.client)
   const pill = {
     // Main's fixed frame, with the bead at a screen's bottom edge: Quick chat and menus open above it.
@@ -360,7 +368,7 @@ describe('a spoken turn', () => {
     expect(spoken.join('')).not.toMatch(/Dear Sam|chat-only/)
   })
 
-  it('answers a turn spoken while the last reply still runs once that reply ends', async () => {
+  it('shows and reads only the answer to what was said last when words come while a reply runs', async () => {
     await mount()
     await startVoice()
     await say()
@@ -372,15 +380,16 @@ describe('a spoken turn', () => {
     mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
     await say()
     await vi.waitFor(() => expect(spokenSends()).toHaveLength(2))
-    expect(question()).toBe('What is on tomorrow?')
-    expect(reply()).toBe('The dentist at nine.')
+    expect(question()).toBe('And the day after?')
+    expect(reply()).toBeUndefined()
 
-    await bridge.botPost('The dentist at nine.', 'run-1')
+    await bridge.botPost('The dentist at nine, and lunch with Sam.', 'run-1')
     await bridge.botTurn('run-2')
     expect(question()).toBe('And the day after?')
     expect(reply()).toBeUndefined()
     await bridge.botReply('Rain all day.', 'run-2')
     await vi.waitFor(() => expect(reply()).toBe('Rain all day.'))
+    expect(spoken.join('')).not.toContain('lunch with Sam')
   })
 })
 
@@ -427,10 +436,10 @@ describe('ending voice chat', () => {
     await startVoice()
     await say()
     await vi.waitFor(() => expect(bridge.bots.client.send).toHaveBeenCalledOnce())
-    await bridge.botTurn('run-close')
+    await bridge.botTurn('run-1')
     await bridge.voiceEnd({ botId: MOUSSE.id })
-    await bridge.botReply('Closing voice mode.', 'run-close')
-    await bridge.botPost('Closing voice mode.', 'run-close')
+    await bridge.botReply('Closing voice mode.', 'run-1')
+    await bridge.botPost('Closing voice mode.', 'run-1')
     await bridge.botTurn(null)
     await vi.waitFor(() => expect(bar()).toBeNull())
     expect(usePillStore.getState().mode).toBe('rest')

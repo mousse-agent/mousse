@@ -1039,9 +1039,14 @@
     "digest": "a4b10ec84d73c4fe",
     "security": "f6de1278fc74cc34"
   },
+  "sourceControl.cancelClone": {
+    "version": 1,
+    "digest": "08bb84fe4d7736d0",
+    "security": "f6de1278fc74cc34"
+  },
   "sourceControl.clone": {
-    "version": 2,
-    "digest": "d253773489266cc1",
+    "version": 3,
+    "digest": "61f16d6db4a4f0bd",
     "security": "d75e0295e334e6db"
   },
   "sourceControl.connect": {

@@ -79,8 +79,27 @@
 
 .new-project-error {
   padding: 8px 14px 0;
+}
+
+/* A running clone's stage and bar, under its row and in line with its text. */
+.new-project-clone {
+  padding: 8px var(--ui-menu-row-x) 4px calc(var(--ui-menu-row-x) + 38px);
+}
+
+.new-project-cancel {
+  flex-shrink: 0;
+  height: 28px;
+  margin-left: auto;
+  padding: 0 10px;
+  border-radius: var(--ui-control-radius);
   font-size: 12px;
-  color: var(--danger);
+  color: var(--text-secondary);
+  transition: background 0.12s, color 0.12s;
+}
+
+.new-project-cancel:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 /* GitHub connecting on another computer: where it is, with Cancel, and its one-time code under it. */

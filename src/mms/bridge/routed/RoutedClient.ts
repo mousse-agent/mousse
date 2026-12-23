@@ -21,11 +21,13 @@ import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
+import { CLONE_TIMEOUT_MS } from '../../../shared/sourceControl'
 import { engineLimits } from '../../netEngine/limits'
 import type { LiveSubject } from '../../../shared/bridge/live'
 import { LiveReader, type LiveReaderOptions } from '../../../shared/bridge/liveReader'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 import type { BridgeClient } from '../peers'
+import { remoteCallWait, remoteCallWaiting, timeRemoteCall } from '../../diagnostics/remoteCallTiming'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import {
   computerConnecting,
@@ -73,9 +75,7 @@ const LONG_METHODS = new Set([
   'actions.redo',
   'actions.revertCode',
   'workspace.restore',
-  'workspace.discardPendingChanges',
-  // A clone downloads the repository.
-  'sourceControl.clone'
+  'workspace.discardPendingChanges'
 ])
 
 export interface RoutedClientDeps {
@@ -147,6 +147,9 @@ const deadlineOf = (method: string): number =>
       ? QUEUE_DEADLINE_MS
     : method === 'runs.wait'
       ? ROUTED_RUN_WAIT_DEADLINE_MS
+    // A clone takes as long as its download; the computer that clones stops one that goes silent.
+    : method === 'sourceControl.clone'
+      ? CLONE_TIMEOUT_MS
     : LONG_METHODS.has(method)
       ? LONG_DEADLINE_MS
       : DEFAULT_DEADLINE_MS
@@ -228,7 +231,8 @@ export class RoutedClient {
    * before it said them, which has none of the methods added since.
    */
   async botVersions(node: NodeId, session?: BridgeClient): Promise<Record<string, number> | undefined> {
-    return (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.bots
+    return timeRemoteCall({ to: node, method: 'net.info' }, async () =>
+      (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.bots)
   }
 
   /**
@@ -271,7 +275,7 @@ export class RoutedClient {
       this.infoCache.set(session, held)
       held.catch(() => this.infoCache.delete(session))
     }
-    return held
+    return remoteCallWaiting('versions', () => held)
   }
 
   /** The keys of a call that the owner's version of the row accepts; the first it does not know, or undefined. */
@@ -302,9 +306,11 @@ export class RoutedClient {
    * session: a later read answers what the first one learned. `signal` ends only this caller's wait for the computer.
    */
   async versionsOrRefusal(node: NodeId, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
-    const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer, signal)
-    return this.guard(node, session, computer, () => this.versions(node, session))
+    return timeRemoteCall({ to: node, method: 'net.info' }, async () => {
+      const computer = this.deps.computer(node)
+      const session = await this.sessionFor(node, computer, signal)
+      return this.guard(node, session, computer, () => this.versions(node, session))
+    })
   }
 
   /** Whether a call to `node` goes out now: its status is not a refusal and a session is open. Asks nothing of it. */
@@ -335,6 +341,19 @@ export class RoutedClient {
   ): Promise<unknown> {
     const row = ROUTED_METHODS[method]
     if (!row) throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
+    // A wait for a run is as long as the run, whatever its deadline.
+    const long = method === 'runs.wait' || deadlineOf(method) > DEFAULT_DEADLINE_MS
+    return timeRemoteCall({ to: node, method, threadId: given.threadId, botId: given.botId, write: !!row.durable, long }, () =>
+      this.callRow(node, method, row, given, options))
+  }
+
+  private async callRow(
+    node: NodeId,
+    method: string,
+    row: RoutedRow,
+    given: Record<string, unknown>,
+    options: RoutedCallOptions
+  ): Promise<unknown> {
     const computer = this.deps.computer(node)
     const session = await this.sessionFor(node, computer, options.signal)
     const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
@@ -351,7 +370,7 @@ export class RoutedClient {
         return this.sendWithValues(node, computer, method, row, params, big, options, asked)
       }
       // Without a bulk lane, upload each value in parts over routed RPCs.
-      const sent = big.length ? await this.stageLarge(node, session, computer, method, row, params, big, asked) : params
+      const sent = big.length ? await remoteCallWaiting('upload', () => this.stageLarge(node, session, computer, method, row, params, big, asked)) : params
       return this.callOnce(node, computer, method, row, sent, options, asked)
     })
     // The ids in a refusal's details are the owner's own; they are named as the results are.
@@ -374,7 +393,7 @@ export class RoutedClient {
     asked: AbortSignal
   ): Promise<RoutedReply> {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
-    const release = ROUTED_LARGE_READS.includes(method) ? await this.enterLargeRead(node, signal, computer) : undefined
+    const release = ROUTED_LARGE_READS.includes(method) ? await remoteCallWaiting('largeRead', () => this.enterLargeRead(node, signal, computer)) : undefined
     try {
       const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true, ...(options.noRetry ? { noRetry: true } : {}) }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
@@ -402,7 +421,7 @@ export class RoutedClient {
     const tail = before.then(() => mine)
     this.lastSend.set(key, tail)
     try {
-      await new Promise<void>((resolve, reject) => {
+      await remoteCallWaiting('order', () => new Promise<void>((resolve, reject) => {
         const give = (): void =>
           reject(
             this.deps.signal.aborted
@@ -415,7 +434,7 @@ export class RoutedClient {
           signal.removeEventListener('abort', give)
           resolve()
         })
-      })
+      }))
       return await work()
     } finally {
       done()
@@ -451,6 +470,7 @@ export class RoutedClient {
     for (const key of big) delete rest[key]
     const send = sendIdOf(method, options.idem)
     const openWire: Wire = { net: routedNetMethod('send.open'), durable: true, deadlineMs: DEFAULT_DEADLINE_MS, enveloped: true }
+    const uploaded = remoteCallWait('upload')
     return sendWithValues(
       big.map((key) => valueOfBytes(Buffer.from(JSON.stringify(params[key])))),
       { send, method },
@@ -459,11 +479,13 @@ export class RoutedClient {
         // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
         open: (manifest, signal) =>
           this.invoke(node, computer, 'send.open', openWire, manifest, { idem: `${send}:open:${newId('rpc')}`, signal }),
-        call: (stages, signal) =>
-          this.callOnce(node, computer, method, row, { ...rest, [ROUTED_STAGED_KEY]: Object.fromEntries(big.map((key, index) => [key, stages[index]!])) }, options, signal)
+        call: (stages, signal) => {
+          uploaded()
+          return this.callOnce(node, computer, method, row, { ...rest, [ROUTED_STAGED_KEY]: Object.fromEntries(big.map((key, index) => [key, stages[index]!])) }, options, signal)
+        }
       },
       asked
-    )
+    ).finally(uploaded)
   }
 
   /** What every send to `node` does the same way, whatever its call: the bulk lane, the wait for a lost link, the stall. */
@@ -517,7 +539,7 @@ export class RoutedClient {
    * files go ahead of the message (`bots.stage`).
    */
   async takesBotSends(node: NodeId): Promise<boolean> {
-    const session = await this.sessionFor(node, this.deps.computer(node))
+    const session = await timeRemoteCall({ to: node, method: 'net.info' }, () => this.sessionFor(node, this.deps.computer(node)))
     if (typeof session.putStaged !== 'function') return false
     const versions = await this.botVersions(node, session)
     return versions?.['bots.send.open'] !== undefined && (versions['bots.chat.send'] ?? 1) >= 2
@@ -538,30 +560,36 @@ export class RoutedClient {
     const asked = AbortSignal.any([this.deps.signal, ...(signal ? [signal] : [])])
     const request = message.params.clientRequestId
     const send = sendIdOf('bots.chat.send', request)
-    const reply = await sendWithValues(
-      message.files.map((file) => file.value),
-      { send, method: 'bots.chat.send' },
-      {
-        ...this.sendLane(node, computer, 'bots.chat.send'),
-        // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
-        open: async (manifest, signal) => ({
-          ok: true,
-          result: await this.callBot(node, 'bots.send.open', { botId: message.botId, send, items: manifest.items }, { write: true, idem: `${send}:open:${newId('rpc')}`, signal })
-        }),
-        call: async (stages, signal) => ({
-          ok: true,
-          result: await this.callBot(
-            node,
-            'bots.chat.send',
-            { ...message.params, sent: message.files.map((file, index) => ({ stage: stages[index]!, name: file.name })) },
-            { write: true, idem: request, signal }
-          )
-        })
-      },
-      asked,
-      // As large as a file attached there; the router sends a file over 25 MiB only to a computer that takes it.
-      { item: REMOTE_BOT_LARGE_FILE_BYTES }
-    )
+    const reply = await timeRemoteCall({ to: node, method: 'bots.chat.send', botId: message.botId, write: true }, () => {
+      const uploaded = remoteCallWait('upload')
+      return sendWithValues(
+        message.files.map((file) => file.value),
+        { send, method: 'bots.chat.send' },
+        {
+          ...this.sendLane(node, computer, 'bots.chat.send'),
+          // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
+          open: async (manifest, signal) => ({
+            ok: true,
+            result: await this.runBot(node, 'bots.send.open', { botId: message.botId, send, items: manifest.items }, { write: true, idem: `${send}:open:${newId('rpc')}`, signal })
+          }),
+          call: async (stages, signal) => {
+            uploaded()
+            return {
+              ok: true,
+              result: await this.runBot(
+                node,
+                'bots.chat.send',
+                { ...message.params, sent: message.files.map((file, index) => ({ stage: stages[index]!, name: file.name })) },
+                { write: true, idem: request, signal }
+              )
+            }
+          }
+        },
+        asked,
+        // As large as a file attached there; the router sends a file over 25 MiB only to a computer that takes it.
+        { item: REMOTE_BOT_LARGE_FILE_BYTES }
+      ).finally(uploaded)
+    })
     return reply.ok ? reply.result : undefined
   }
 
@@ -572,6 +600,11 @@ export class RoutedClient {
    * It takes none of the slots of large routed reads and asks no row versions: a bot call never waits behind a thread's.
    */
   async callBot(node: NodeId, method: string, params: Record<string, unknown>, options: BotCallOptions): Promise<unknown> {
+    const long = (options.deadlineMs ?? 0) > DEFAULT_DEADLINE_MS
+    return timeRemoteCall({ to: node, method, botId: params.botId, write: options.write, long }, () => this.runBot(node, method, params, options))
+  }
+
+  private async runBot(node: NodeId, method: string, params: Record<string, unknown>, options: BotCallOptions): Promise<unknown> {
     const computer = this.deps.computer(node)
     // A request over one message would be refused there anyway; the bot's own rows keep every value well below it.
     if (sizeOf(params) > ROUTED_INLINE_MAX_BYTES)
@@ -655,7 +688,7 @@ export class RoutedClient {
       }
       if (wait.aborted) throw new DomainRpcError('cancelled', 'The request was cancelled.')
       if (Date.now() >= giveUpAt) throw computerConnecting(computer)
-      await this.nextChange(node, giveUpAt, wait)
+      await remoteCallWaiting('connect', () => this.nextChange(node, giveUpAt, wait))
     }
   }
 
@@ -887,7 +920,7 @@ export class RoutedClient {
             busySince ??= Date.now() - (typeof waited === 'number' && waited > 0 ? waited : 0)
             const left = Math.min(busySince + engineLimits().busyRetryMs, deadlineAt) - Date.now()
             if (left > 0) {
-              await this.sleep(Math.min(BUSY_RETRY_FIRST_MS * 2 ** Math.min(busyTries++, 4), left), signal)
+              await remoteCallWaiting('busy', () => this.sleep(Math.min(BUSY_RETRY_FIRST_MS * 2 ** Math.min(busyTries++, 4), left), signal))
               // A new request id: the refusal may be kept as the first one's answer there.
               id = newId('rpc') as RpcId
               continue
@@ -946,7 +979,7 @@ export class RoutedClient {
                 { node: computer.node, name: computer.name, offline: true }
               )
             : computerOffline(computer)
-        await this.nextChange(node, giveUpAt, signal)
+        await remoteCallWaiting('reconnect', () => this.nextChange(node, giveUpAt, signal))
       }
     }
   }
