@@ -24,6 +24,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
 - When files are in the way of a thread's worktree, the thread names them. Sending again shows the same reason, not "Something went wrong".
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
+- A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
+- After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
 - After you pair two computers again, opening something on the other one works right away. Before, it could hang for up to a minute although the computer showed as connected.
@@ -393,6 +395,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Create a Group on your own server: connect it with its setup link and code, and see your devices in Group info.
 - A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
+- Reminders under a bot's reply are compact rows with a live countdown, Pause, and Cancel with Undo. Asking a bot for its reminders shows the same rows.
+- A bot chat message's time sits at the end of its last line when there is room.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
 - Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
@@ -519,6 +523,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
+- Deleting a thread now also removes the copy of the chat that Claude Code, Codex and Pi keep themselves.
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
@@ -531,6 +536,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 - When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
+- Typing, streaming replies and switching chats are smoother.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

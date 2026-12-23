@@ -9361,6 +9361,14 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * Whether a message is accepted for the thread and may not have started: one being sent, one whose run is committed or
+   * whose turn is setting up, or one in its queue (held after a Stop, or left there by a restart).
+   */
+  hasAcceptedMessage(threadId: string): boolean {
+    return this.sendsInFlight.has(threadId) || this.hasLocalTurn(threadId) || this.runEngine.getActiveRun(threadId) !== null || this.queuedCount(threadId) > 0
+  }
+
+  /**
    * `turn.steer`: delivers to the live turn; a steer that missed it becomes a new turn (SPEC §5).
    * A steer that carries notices owns only the rows it still delivers: it is rebuilt now from those
    * (a row read since, or taken over by another delivery, is dropped), and with none left nothing is

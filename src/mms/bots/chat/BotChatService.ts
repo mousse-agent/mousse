@@ -1626,7 +1626,18 @@ export class BotChatService {
   reminderCancel(botId: string, reminderId: string): BotDetail {
     this.engine.definitionOf(botId)
     if (this.store.reminder(reminderId)?.botId !== botId) throw new BotEngineError('reminder_not_found', 'This bot has no such reminder.')
-    this.engine.tools.reminders.cancel(botId, reminderId)
+    this.engine.cancelReminderForOwner(botId, reminderId)
+    return this.detailOf(botId)
+  }
+
+  /**
+   * `bots.reminders.restore`: Undo on a reminder's row. A reminder the owner cancelled a moment ago waits again
+   * (`BotEngine.restoreReminder`); one that can't come back (too late, said, or not a row's kind) is an error.
+   */
+  reminderRestore(botId: string, reminderId: string): BotDetail {
+    this.engine.definitionOf(botId)
+    if (this.store.reminder(reminderId)?.botId !== botId) throw new BotEngineError('reminder_not_found', 'This bot has no such reminder.')
+    if (!this.engine.restoreReminder(botId, reminderId)) throw new BotEngineError('reminder_not_restored', 'This reminder can no longer be brought back.')
     return this.detailOf(botId)
   }
 
