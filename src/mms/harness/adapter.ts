@@ -411,8 +411,9 @@ export interface TurnResult {
    */
   drain?: { mousseCalls?: number; toolCalls?: number; toolsSettled?: boolean }
   /**
-   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), so a turn with no
-   * text has no reply to show: the thread gets no "Done." placeholder.
+   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), or was opened for a
+   * finished background task the runtime then never answered, so a turn with no text has no reply to show: the thread
+   * gets no "Done." placeholder.
    */
   noReply?: boolean
   /**
