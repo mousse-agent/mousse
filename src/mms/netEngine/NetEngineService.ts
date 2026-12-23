@@ -50,6 +50,7 @@ import {
   ticketDestinations,
   type RouteClass, QUIC_ROUTE, storedRoute, storedRoutes
 } from '../../shared/netEngine/routes'
+import type { PairingGone } from '../bridge/routed/computerErrors'
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
 import { askAccessThere } from '../net/askAccessThere'
@@ -4125,6 +4126,13 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   serving(node: NodeId): boolean {
     return !!this.started?.peers.serving(node)
+  }
+  /** Why the pairing `node` can never serve again, while the engine runs; undefined while it may. */
+  gone(node: NodeId): PairingGone | undefined {
+    const { peers, ending } = this.started ?? {}
+    const row = ending ? undefined : peers?.get(node)
+    if (!row || isServingState(row.state)) return undefined
+    return peers!.byEndpoint(row.endpoint) ? 'paired_again' : 'ended'
   }
   accepted(node: NodeId): boolean {
     const started = this.started
