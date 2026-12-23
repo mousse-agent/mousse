@@ -10,7 +10,7 @@ import { mousseToUIMessages } from '../chat/adapters/mousseToUI'
 import { UserMessage } from '../chat/components/agent-elements/user-message'
 import { isAgentItem, QueuedAgentMessages, queueOrderWith } from './QueuedAgentMessages'
 import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
-import { canEditQueued, queuedContentWithText, queuedWords, splitQueuedContent } from '../lib/queuedContent'
+import { canEditQueued, queuedContentWithText, queuedWords, splitQueuedContent, unansweredSendOf } from '../lib/queuedContent'
 import { formatBinding } from '../../shared/commands'
 import { useAppStore } from '../stores/appStore'
 import { formatMessageTime } from '../chat/components/agent-elements/utils/message-time'
@@ -422,6 +422,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
       <div ref={listRefCallback} id={listId} className="queued-messages-list" role="list" aria-label="Queued messages" onFocus={onListFocus}>
       {shown.map((item, index) => {
         const optimistic = isOptimisticQueueItem(item)
+        const unanswered = unansweredSendOf(item)
         const busy = optimistic || Boolean(busyIds[item.id])
         const last = index === lastShown
         const canDrag = ids.length > 1 && !optimistic && !busy
@@ -435,7 +436,9 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
           ? 'Sent into the running reply'
           : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : `Steer: send now (${steerKey})`
         // After a Stop nothing drains the queue: the next turn the person starts lifts the hold, and it sends after that.
-        const label = optimistic ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
+        const label = unanswered
+          ? <span className="queued-message-state" title={`${unanswered.computer} hasn’t said whether it got this message. Mousse keeps asking.`}>No answer from {unanswered.computer} yet</span>
+          : optimistic ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
           : !last ? null : item.heldAfterStop
           ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>Held after Stop</span>
           : hold
@@ -451,7 +454,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             data-queued-id={item.id}
             // Focusable, so the steer chord can send it now (from the item or one of its buttons).
             tabIndex={edit ? undefined : 0}
-            aria-label={edit ? undefined : optimistic ? 'Sending queued message' : `Queued message. ${steerKey} sends it now.`}
+            aria-label={edit ? undefined : unanswered ? `Queued message. No answer from ${unanswered.computer} yet.` : optimistic ? 'Sending queued message' : `Queued message. ${steerKey} sends it now.`}
             onKeyDown={(event) => {
               if (edit || busy || fixed || !isSteerKey(event, platform)) return
               event.preventDefault()
@@ -517,14 +520,14 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                     >
                       <ArrowTurnForward size={14} strokeWidth={1.8} />
                     </button>
-                    {canEditQueued(item) && (
+                    {(unanswered || canEditQueued(item)) && (
                       <button
                         type="button"
                         className="queued-message-btn"
-                        title="Edit"
-                        aria-label="Edit queued message"
-                        disabled={busy}
-                        onClick={() => startEdit(item)}
+                        title={unanswered ? 'Put back in the composer' : 'Edit'}
+                        aria-label={unanswered ? 'Put the message back in the composer' : 'Edit queued message'}
+                        disabled={!unanswered && busy}
+                        onClick={() => (unanswered ? unanswered.takeBack() : startEdit(item))}
                       >
                         <Pencil size={14} strokeWidth={1.8} />
                       </button>
@@ -534,8 +537,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                       className="queued-message-btn"
                       title="Remove"
                       aria-label="Remove queued message"
-                      disabled={busy}
-                      onClick={() => void queue.remove(item.id)}
+                      disabled={!unanswered && busy}
+                      onClick={() => (unanswered ? unanswered.remove() : void queue.remove(item.id))}
                     >
                       <Trash2 size={14} strokeWidth={1.8} />
                     </button>
