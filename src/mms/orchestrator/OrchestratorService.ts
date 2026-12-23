@@ -9330,9 +9330,17 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** The thread has a turn in this process: running or admitted (setting up). */
-  hasLocalTurn(threadId: string): boolean {
+  private hasLocalTurn(threadId: string): boolean {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     return Boolean(session?.activeTurn || session?.turnAdmitted)
+  }
+
+  /**
+   * Whether a message is accepted for the thread and may not have started: one being sent, one whose run is committed or
+   * whose turn is setting up, or one in its queue (held after a Stop, or left there by a restart).
+   */
+  hasAcceptedMessage(threadId: string): boolean {
+    return this.sendsInFlight.has(threadId) || this.hasLocalTurn(threadId) || this.runEngine.getActiveRun(threadId) !== null || this.queuedCount(threadId) > 0
   }
 
   /**

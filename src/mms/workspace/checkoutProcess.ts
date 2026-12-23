@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstatSync } from 'node:fs'
+import { lstatSync, type Stats } from 'node:fs'
 import { lstat, readFile, readlink, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
@@ -99,7 +99,7 @@ export async function clearUnindexedCheckoutFiles(worktreePath: string, adminDir
     }
     return real
   }
-  const written: Array<{ path: string; oid: string; empty: boolean }> = []
+  const written: Array<{ path: string; oid: string; file: Stats }> = []
   for (const entry of (await git(['ls-tree', '-r', '-z', '--full-tree', 'HEAD'])).split('\0')) {
     const match = /^(\d+) blob (\w+)\t([^\n]+)$/.exec(entry)
     if (!match) continue
@@ -111,13 +111,17 @@ export async function clearUnindexedCheckoutFiles(worktreePath: string, adminDir
     if (mode === '120000') {
       const target = file?.isSymbolicLink() ? await readlink(full, 'buffer') : file?.isFile() ? await readFile(full) : undefined
       if (target && blobId(target, oid) === oid) await unlink(full)
-    } else if (file?.isFile()) written.push({ path, oid, empty: file.size === 0 })
+    } else if (file?.isFile()) written.push({ path, oid, file })
   }
   if (!written.length) return
   const oids = (await git(['hash-object', '--stdin-paths'], written.map((file) => file.path).join('\n') + '\n')).split(/\r?\n/)
-  for (const [i, file] of written.entries()) {
+  for (const [i, { path, oid, file }] of written.entries()) {
     // Git creates a file before it writes it: a Stop in between leaves it empty, and it holds nothing to keep.
-    if (file.empty || oids[i] === file.oid) await unlink(join(worktreePath, file.path))
+    if (file.size !== 0 && oids[i] !== oid) continue
+    // Reading them all takes a while. A file written meanwhile stays, and the checkout refuses because of it.
+    const full = join(worktreePath, path)
+    const now = await lstat(full).catch(() => undefined)
+    if (now?.isFile() && now.ino === file.ino && now.size === file.size && now.mtimeMs === file.mtimeMs) await unlink(full)
   }
 }
 
