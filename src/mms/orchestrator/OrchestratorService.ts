@@ -386,9 +386,8 @@ import {
   editRefusal,
   enqueueMessage,
   holdQueueAfterStop,
-  isQueueHeldByStop,
   liftStopHold,
-  markWaitingForLease,
+  orderAfterStop,
   listClaimedQueue,
   listPendingQueue,
   listTurnMessages,
@@ -1353,16 +1352,13 @@ const QUEUED_ROW_RELEASE_RETRY_MS = 2_000
 const SETUP_STEP_SHOWN_MS = 1_000
 /** How long a remote turn waits for the thread to be free. */
 const REMOTE_WAIT_MS = 12_000
-/** How many deleted threads remember what their lease wait waited for, for a restore; the oldest is forgotten first. */
+/** How many deleted threads remember that they waited for the lease, for a restore; the oldest is forgotten first. */
 const LEASE_WAITS_OF_DELETED_MAX = 256
 
 /** Messages queued behind the thread's execution lease, waiting for it to be free (`waitForThreadLease`). */
 type LeaseWait = {
   threadDir: string
-  itemIds: Set<string>
   wakeQueued: boolean
-  /** Every message it waits for came from startup recovery: its drain goes through the startup drain queue and its concurrency limit. */
-  startup: boolean
 }
 
 /** Tool access of a read-only delegated child (`delegate_task` `readOnly`) in its parent's workspace. */
@@ -12737,30 +12733,23 @@ export class OrchestratorService extends EventEmitter {
    * Messages queued because the thread's execution lease was held by something that drains nothing when it lets go
    * (a git operation, a workspace restore, a sweep). The thread waits for the lease here: its release, and the end of
    * a turn that never took it (`endAdmission`), wake it at once. The wait ends with one drain once the lease is free and
-   * no turn of the thread runs. Deleting the thread ends the wait; restoring it waits again for what is still queued.
+   * no turn of the thread runs. Deleting the thread ends the wait; restoring it waits again if messages are still queued.
    */
   private readonly leaseWaits = new Map<string, LeaseWait>()
   /**
-   * What a delete ended a lease wait for, by thread: a restore waits again for those that are still queued. A permanent
-   * delete forgets it, and only the latest LEASE_WAITS_OF_DELETED_MAX deletes are kept.
+   * Threads whose delete ended a lease wait: a restore waits again. A permanent delete forgets it, and only the latest
+   * LEASE_WAITS_OF_DELETED_MAX deletes are kept.
    */
-  private readonly leaseWaitsOfDeleted = new Map<string, Set<string>>()
+  private readonly leaseWaitsOfDeleted = new Set<string>()
   private stopLeaseReleaseWatch: (() => void) | null = null
 
-  private waitForThreadLease(threadId: string, itemId: string, opts?: { startup?: boolean }): void {
+  private waitForThreadLease(threadId: string): void {
     if (this.lifecycle.stopping) return
     const threadDir = this.resolveThreadDir(threadId)
     if (!threadDir) return
-    let wait = this.leaseWaits.get(threadId)
-    const started = !wait
-    if (!wait) {
-      wait = { threadDir: resolve(threadDir), itemIds: new Set(), wakeQueued: false, startup: false }
-      this.leaseWaits.set(threadId, wait)
-    }
-    // Only a wait for nothing but what startup recovery found drains through the startup drain queue. A message sent
-    // since joins it as the person's own and is not put behind other threads' startup turns.
-    wait.startup = opts?.startup === true && (started || wait.startup)
-    wait.itemIds.add(itemId)
+    if (this.leaseWaits.has(threadId)) return
+    const wait: LeaseWait = { threadDir: resolve(threadDir), wakeQueued: false }
+    this.leaseWaits.set(threadId, wait)
     this.stopLeaseReleaseWatch ??= onExecutionLeaseReleased((released) => {
       const dir = resolve(released)
       for (const [id, entry] of this.leaseWaits) {
@@ -12768,7 +12757,7 @@ export class OrchestratorService extends EventEmitter {
       }
     })
     // The lease may have been let go between the look that queued the message and now.
-    if (started) this.queueLeaseWake(threadId, wait)
+    this.queueLeaseWake(threadId, wait)
   }
 
   /** Wake a lease wait on the next turn of the event loop: a releaser is still in its own cleanup. */
@@ -12789,34 +12778,29 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private endLeaseWait(threadId: string, opts?: { deleted?: boolean }): void {
-    const wait = this.leaseWaits.get(threadId)
-    if (!wait) return
-    this.leaseWaits.delete(threadId)
-    if (!opts?.deleted || wait.itemIds.size === 0) return
+    if (!this.leaseWaits.delete(threadId)) return
+    const session = this.loadedSession(threadId)
+    if (session) this.noteQueueWait(session)
+    if (!opts?.deleted) return
     this.leaseWaitsOfDeleted.delete(threadId)
-    this.leaseWaitsOfDeleted.set(threadId, new Set(wait.itemIds))
+    this.leaseWaitsOfDeleted.add(threadId)
     while (this.leaseWaitsOfDeleted.size > LEASE_WAITS_OF_DELETED_MAX) {
-      this.leaseWaitsOfDeleted.delete(this.leaseWaitsOfDeleted.keys().next().value!)
+      this.leaseWaitsOfDeleted.delete(this.leaseWaitsOfDeleted.values().next().value!)
     }
   }
 
-  /** A restored thread waits again for the lease for the messages its delete stopped waiting, if they are still queued. */
+  /** A restored thread whose delete ended its lease wait waits again, if messages are still queued. */
   private resumeLeaseWaitAfterRestore(threadId: string): void {
-    const ids = this.leaseWaitsOfDeleted.get(threadId)
-    this.leaseWaitsOfDeleted.delete(threadId)
-    if (!ids || this.lifecycle.stopping) return
-    for (const id of this.stillWaitingForLease(threadId, ids)) this.waitForThreadLease(threadId, id)
+    if (this.leaseWaitsOfDeleted.delete(threadId) && this.hasTurnMessages(threadId)) this.waitForThreadLease(threadId)
   }
 
-  /** Of `ids`, those still waiting in the thread's queue, read without loading the thread. */
-  private stillWaitingForLease(threadId: string, ids: Set<string>): string[] {
-    let items: QueuedMessage[]
+  /** Whether messages wait in the thread's queue to start a turn, read without loading the thread. */
+  private hasTurnMessages(threadId: string): boolean {
     try {
-      items = this.threadStore && !this.threadStore.getThread(threadId) ? [] : this.readQueue(threadId)
+      return !(this.threadStore && !this.threadStore.getThread(threadId)) && listTurnMessages(this.readQueue(threadId)).length > 0
     } catch {
-      return [...ids]
+      return true
     }
-    return listPendingQueue(items).filter((item) => item.state === 'pending' && !item.heldAfterStop && ids.has(item.id)).map((item) => item.id)
   }
 
   private wakeLeaseWait(threadId: string): void {
@@ -12830,15 +12814,10 @@ export class OrchestratorService extends EventEmitter {
       this.endLeaseWait(threadId, { deleted: true })
       return
     }
-    // While the lease is held the thread is not loaded or touched, so a wait does not keep it resident. A message
-    // removed, sent with Send now, or held by a Stop meanwhile no longer waits.
+    // While the lease is held the thread is not loaded or touched, so a wait does not keep it resident. It ends once
+    // every message was removed or is held by a Stop.
     if (isExecutionLeaseHeld(wait.threadDir)) {
-      const still = this.stillWaitingForLease(threadId, wait.itemIds)
-      if (still.length === 0) {
-        this.endLeaseWait(threadId)
-        return
-      }
-      wait.itemIds = new Set(still)
+      if (!this.hasTurnMessages(threadId)) this.endLeaseWait(threadId)
       return
     }
     const loaded = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
@@ -12850,32 +12829,8 @@ export class OrchestratorService extends EventEmitter {
     // A turn of the thread is set up here: it takes the lease, and its end drains the queue. Its end wakes this wait
     // again all the same, for a turn that drains nothing after it.
     if (session.isTurnRunning()) return
-    this.refreshSessionQueueFromDisk(session)
-    const pending = listPendingQueue(session.queue)
-    // A Stop since the message was queued holds it with the rest: it waits for Send now, like everything the Stop held.
-    const waiting = pending.filter((item) => item.state === 'pending' && !item.heldAfterStop && wait.itemIds.has(item.id)).map((item) => item.id)
     this.endLeaseWait(threadId)
-    // Already run, removed, or held by a Stop.
-    if (waiting.length === 0) return
-    // What only waited for the lease was never held: it goes first, as it would have run had the lease been free.
-    if (isQueueHeldByStop(session.queue)) this.queueAfterStop(session, waiting)
-    // A wait startup recovery began drains as every startup drain does, a few threads at a time.
-    if (wait.startup) {
-      this.queueStartupDrain(threadId)
-      return
-    }
     this.scheduleQueueDrain(session)
-  }
-
-  /** Marks a pending message as queued behind the thread's lease (`waitsForLease`); best effort. */
-  private markWaitingForLease(session: ThreadSession, itemId: string): void {
-    const mark = (items: QueuedMessage[]): QueuedMessage[] => markWaitingForLease(items, new Set([itemId]))
-    try {
-      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, mark) : mark(session.queue)
-    } catch (error) {
-      // Unmarked, it still waits for the lease here; only a restart into a queue a Stop holds leaves it for Send now.
-      console.warn('a message queued behind the thread lease could not be marked as waiting for it', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) })
-    }
   }
 
   /**
@@ -13480,7 +13435,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Why the thread's pending messages wait now (`QueuedMessage.waitsFor`): its last turn's reply shows complete but the
-   * turn is still finishing (its end checkpoint), or its next turn is being set up. Undefined otherwise.
+   * turn is still finishing (its end checkpoint), its next turn is being set up, or it waits for the thread's lease.
+   * Undefined otherwise.
    */
   private queueWaitOf(session: ThreadSession | undefined): QueuedMessageWait | undefined {
     if (!session) return undefined
@@ -13488,7 +13444,7 @@ export class OrchestratorService extends EventEmitter {
       const phase = this.turnStates.get(session.threadId)?.phase
       return phase === 'completed' || phase === 'failed' ? 'finish' : undefined
     }
-    return session.setupStop ? 'setup' : undefined
+    return session.setupStop ? 'setup' : this.leaseWaits.has(session.threadId) ? 'lease' : undefined
   }
 
   /** The listed `items` with why they wait now. */
@@ -13557,8 +13513,7 @@ export class OrchestratorService extends EventEmitter {
    */
   enqueueAndDrain(threadId: string, input: OrchestratorSendInput, source: string, sentFrom?: Thread['sentFrom']): QueuedMessage {
     this.assertQueueOpen(threadId)
-    // It asks to run, so a restart into a queue a Stop holds runs it too.
-    const item = this.enqueueForThread(threadId, input, { source, sentFrom, waitsForLease: true })
+    const item = this.enqueueForThread(threadId, input, { source, sentFrom })
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
@@ -13579,8 +13534,6 @@ export class OrchestratorService extends EventEmitter {
       continuationOfRunId?: string
       /** Runs once the queue holding the item is saved, before the queue lock is released; the item is the saved one, an existing one included. */
       afterSave?: (item: QueuedMessage, saved: QueuedMessage[]) => void
-      /** Queued because the thread's lease is held (`QueuedMessage.waitsForLease`). */
-      waitsForLease?: boolean
       steerRunId?: string
     }
   ): QueuedMessage {
@@ -13634,7 +13587,6 @@ export class OrchestratorService extends EventEmitter {
           id: opts?.id,
           atFront: opts?.atFront,
           continuationOfRunId: opts?.continuationOfRunId,
-          waitsForLease: opts?.waitsForLease,
           // Bound to a run: a steer that run's turn takes once it runs.
           ...(opts?.steerRunId ? { intent: 'steer' as const, steerRunId: opts.steerRunId } : {})
         })
@@ -13668,7 +13620,6 @@ export class OrchestratorService extends EventEmitter {
       id: opts?.id,
       atFront: opts?.atFront,
       continuationOfRunId: opts?.continuationOfRunId,
-      waitsForLease: opts?.waitsForLease,
       ...(opts?.steerRunId ? { intent: 'steer' as const, steerRunId: opts.steerRunId } : {})
     })
     session.queue = result.items
@@ -14012,17 +13963,11 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A person's message sent while their stopped turn still ends: the messages sent since the Stop (the ones the Stop did
    * not hold) go ahead of what was queued before it, in the order they were sent. They run once the turn has ended;
-   * what the Stop held waits until a turn of the thread starts again. `first` go ahead of them all. Best effort: out of
-   * order, a held one still waits.
+   * what the Stop held waits until a turn of the thread starts again, which orders the rest so too. Best effort.
    */
-  private queueAfterStop(session: ThreadSession, first: string[] = []): void {
-    const order = (items: QueuedMessage[]): QueuedMessage[] => {
-      const pending = listPendingQueue(items).filter((entry) => !entry.internal)
-      const rank = (entry: QueuedMessage): number => entry.heldAfterStop ? 2 : first.includes(entry.id) ? 0 : 1
-      return reorderQueuedMessages(items, pending.sort((a, b) => rank(a) - rank(b)).map((entry) => entry.id))
-    }
+  private queueAfterStop(session: ThreadSession): void {
     try {
-      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, order) : order(session.queue)
+      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, orderAfterStop) : orderAfterStop(session.queue)
       this.emitQueueUpdated(session.threadId, session.queue)
     } catch (error) {
       logDebug('OrchestratorService', 'a message sent after a Stop could not go first', error, { threadId: session.threadId })
@@ -16022,9 +15967,7 @@ export class OrchestratorService extends EventEmitter {
    * A personal bot stopped the thread's turn: the messages that bot queued there are not held for the person. They go
    * first, in the order they were queued, and run once the stopped turn has ended, as a message a person sends after
    * their own Stop does; that turn then lifts the hold on the rest, as any turn that starts does. Messages anyone else
-   * queued stay held until then. Each is marked as waiting for the thread to be free (`waitsForLease`), so a restart
-   * before it runs still runs it first, as startup does for a message that waited for the lease, while the rest stays
-   * held. Best effort: a queue that cannot be saved stays held.
+   * queued stay held until then, also after a restart. Best effort: a queue that cannot be saved stays held.
    */
   private releaseOwnQueuedAfterStop(threadId: string, botId: string): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
@@ -16793,8 +16736,6 @@ export class OrchestratorService extends EventEmitter {
       }
       // The same for a compaction that ended in between: its drain may have run before the item was saved.
       if (heldByCompaction) this.drainQueueAfterCompaction(threadId)
-      // Sent since the Stop, which never held it: a restart before the stopped turn has ended runs it too.
-      if (this.isStopping(threadId)) this.markWaitingForLease(session, item.id)
       // A person's message sent once their Stop showed the thread stopped, while the stopped turn still ends (its
       // checkpoint): it is what they want next, so it runs as soon as that turn has ended, after what they sent since the
       // Stop and ahead of what they queued before it, which a Stop always kept.
@@ -17046,11 +16987,6 @@ export class OrchestratorService extends EventEmitter {
       let drain = !requeued || session.drainAfterSettle
       session.drainAfterSettle = false
       try {
-        // The Stop could not hold a message its turn had claimed: put back unread, it waits with the rest.
-        if (requeued && stoppedAtSettle && opts?.queueItemId && opts.claimOwnerToken && this.queueStore?.hold(opts.queueItemId, opts.claimOwnerToken)) {
-          this.refreshSessionQueueFromDisk(session)
-          this.emitQueueUpdated(session.threadId, session.queue)
-        }
         // Its claim may be given back only after this.
         const back = opts?.queueItemId
         if (back) drain ||= listTurnMessages(session.queue.map((item) => item.id === back && item.state === 'claimed' ? { ...item, state: 'pending' as const } : item))[0]?.id !== back
@@ -17477,8 +17413,7 @@ export class OrchestratorService extends EventEmitter {
         origin,
         ...(approvalContinuation ? { atFront: true, continuationOfRunId: continued } : {}),
         ...(internal ? { internal: true } : {}),
-        ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {}),
-        waitsForLease: true
+        ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {})
       })
       this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
       return { message: '', actions: [], queued: true, queueItem: item }
@@ -17557,7 +17492,7 @@ export class OrchestratorService extends EventEmitter {
         // If the lease is still held, queue ordinary messages or refuse bound ones.
         if (!lease) {
           const queued = requeueUnstarted()
-          if (queued.queueItem) this.waitForThreadLease(session.threadId, queued.queueItem.id)
+          if (queued.queueItem) this.waitForThreadLease(session.threadId)
           return queued
         }
         session.executionLease = lease
@@ -19182,16 +19117,11 @@ export class OrchestratorService extends EventEmitter {
       return
     }
     this.refreshSessionQueueFromDisk(session)
-    // The next message waits for the thread's lease already: claiming it again would only lose the lease again. What was
-    // queued since goes on with it.
+    // The thread waits for its lease already: claiming a message again would only lose the lease again.
     const wait = this.leaseWaits.get(session.threadId)
-    if (wait && isExecutionLeaseHeld(wait.threadDir)) {
-      const pending = listTurnMessages(session.queue)
-      if (pending.length > 0 && wait.itemIds.has(pending[0]!.id)) {
-        for (const item of pending) wait.itemIds.add(item.id)
-        settle()
-        return
-      }
+    if (wait && isExecutionLeaseHeld(wait.threadDir) && listTurnMessages(session.queue).length > 0) {
+      settle()
+      return
     }
     // No turn of the thread runs: a steer still `steering` was never reported read by the turn that ended (the provider
     // took it and the turn ended first). It runs once, first, as a turn of its own, and its copy inside the ended turn is
@@ -19572,46 +19502,18 @@ export class OrchestratorService extends EventEmitter {
     this.emitQueueUpdated(session.threadId, session.queue)
   }
 
-  /**
-   * As this process starts, in a queue a Stop holds: what was queued behind the lease (`waitsForLease`) was never held.
-   * The lease wait's drain puts it first, and its turn lifts the hold. Everything else waits for the person, as it did
-   * before the restart.
-   */
-  private waitForLeaseAtStartup(threadId: string, session: ThreadSession): void {
-    for (const item of listTurnMessages(session.queue)) {
-      if (!item.waitsForLease) continue
-      this.waitForThreadLease(threadId, item.id, { startup: true })
-    }
-  }
-
-  /** Puts the thread on the startup drain queue, which drains a few threads at a time. */
-  private queueStartupDrain(threadId: string): void {
-    if (!this.startupDrainScheduled.has(threadId)) {
-      this.startupDrainScheduled.add(threadId)
-      this.startupDrainPending.push(threadId)
-    }
-    this.pumpStartupDrainQueue()
-  }
-
   /** Loads one thread's session and schedules its drain when it still has pending normal work. */
   private considerStartupDrain(threadId: string): void {
     try {
       const session = this.getOrCreateSession(threadId)
       if (session.deleted || session.isTurnRunning()) return
-      // Only enqueue threads that still have pending normal work.
+      // Only enqueue threads that still have pending normal work: what a Stop held waits for the person, as before.
       this.refreshSessionQueueFromDisk(session)
       this.returnOrphanedSteers(session)
       const hasPendingNormal = listTurnMessages(session.queue).length > 0
       // A compaction a restart cut short holds nothing (its row was
       // settled as interrupted when the session loaded, and its saved hold is removed here).
       if (!hasPendingNormal || this.pausedHoldsQueue(threadId, session.queue) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId)) return
-      // A queue a Stop held waits for the person, as it did before the restart (`heldAfterStop`). A message that only
-      // waited for the lease (`waitsForLease`, held then by work in the process that stopped) was never held: it runs
-      // first, as it would have once the lease was free, through the lease wait.
-      if (isQueueHeldByStop(session.queue)) {
-        this.waitForLeaseAtStartup(threadId, session)
-        return
-      }
       this.startupDrainScheduled.add(threadId)
       this.startupDrainPending.push(threadId)
     } catch (err) {

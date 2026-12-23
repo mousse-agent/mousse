@@ -16,6 +16,7 @@ import type { RpcContext } from '../../src/mms/net/contracts'
 import type { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { newId, type NodeId } from '../../src/shared/net/ids'
 import type { WorkflowChatRun } from '../../src/shared/workflowChat'
+import { queueWaitOf } from '../../src/renderer/components/QueuedMessages'
 import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
 import { createOrchestrator } from './testOrchestrator'
 
@@ -264,6 +265,9 @@ describe('the queue once a turn has ended', () => {
     await ended(running)
     expect(ran).toEqual([])
     expect(waiting()).toEqual([[WORKFLOW, false], ['typed', false]])
+    // Nothing holds the thread: the queue does not say that it waits for something.
+    expect(orch.listQueue(threadId).map((item) => item.waitsFor)).toEqual([undefined, undefined])
+    expect(queueWaitOf(orch.listQueue(threadId))).toBeNull()
 
     await phone('queue.enqueue', { content: 'added' })
     await quiet()
@@ -346,5 +350,39 @@ describe('the queue once a turn has ended', () => {
 
     await restart()
     await drained(['new', 'typed'])
+  })
+
+  it('a message sent after a Stop and stopped too while its turn is set up is held, also when Mousse shuts down first', async () => {
+    await stopped('a turn from a window', ['typed'], 'the window')
+    // The drive's answer comes only once the shutdown has begun: until then the message stays claimed.
+    let answer = () => {}
+    vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async () => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return 'aborted'
+    })
+    expect(await phone('queue.enqueue', { content: 'new' })).toMatchObject({ ok: true })
+    await waitFor(() => !idle(), 'the turn to be set up')
+    await orch.stopThread(threadId, 'user')
+    const down = orch.shutdown(5_000)
+    answer()
+    await down
+
+    await restart()
+    await quiet()
+    expect(ran).toEqual([])
+    expect(waiting()).toEqual([['typed', true], ['new', true]])
+  })
+
+  it('messages sent or added after a Stop run in that order after a restart, then what the Stop held', async () => {
+    slowToEnd = true
+    const running = await runningWithQueue('a turn from a window', ['typed'])
+    await orch.stopThread(threadId, 'user')
+    for (const content of ['one', 'two', 'three']) expect(await phone('queue.enqueue', { content })).toMatchObject({ ok: true })
+    const down = orch.shutdown(5_000)
+    finish!.resolve()
+    await down
+    await ended(running)
+    await restart()
+    await drained(['one', 'two', 'three', 'typed'])
   })
 })

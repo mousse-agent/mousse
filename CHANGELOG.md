@@ -9,7 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
 - The messages waiting in the queue now run after every turn that ends, also one sent from your phone, one whose phone lost its connection, and a workflow that failed to start.
 - After a Stop, the messages waiting in the queue always stay there until you send one of them or a new message, also when your phone added one or a workflow was still starting.
-- A message you send after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
+- A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
 - Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.

@@ -11,13 +11,11 @@ import {
   dropSteerItems,
   enqueueMessage,
   holdQueueAfterStop,
-  isQueueHeldByStop,
   listClaimedQueue,
   listPendingQueue,
   listVisibleQueue,
   listTurnMessages,
   mergeSettleNotice,
-  markWaitingForLease,
   normalizeQueuedMessages,
   promoteQueuedMessageToSteer,
   QueueConflictError,
@@ -71,31 +69,6 @@ describe('ThreadMessageQueue domain', () => {
     expect(normalizeQueuedMessages(items, 't1').find((item) => item.id === internal.id)?.internal).toBe(true)
   })
 
-  it('keeps the lease-wait mark on a pending message through a save, and drops it once claimed or held by a Stop', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'behind the lease', waitsForLease: true }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'queued later' }).items
-    const [behind, later] = listPendingQueue(items)
-    expect(behind?.waitsForLease).toBe(true)
-    expect(later).not.toHaveProperty('waitsForLease')
-    const saved = normalizeQueuedMessages(JSON.parse(JSON.stringify(items)), 't1')
-    expect(saved.map((item) => item.waitsForLease)).toEqual([true, undefined])
-    // A steer never waits for the lease, and a malformed mark is dropped.
-    expect(enqueueMessage([], { threadId: 't1', content: 'steer', intent: 'steer', waitsForLease: true }).item).not.toHaveProperty('waitsForLease')
-    expect(normalizeQueuedMessages([{ ...behind!, waitsForLease: 'yes' as unknown as true }], 't1')[0]).not.toHaveProperty('waitsForLease')
-
-    const claimed = claimNextNormal(saved, { ownerPid: 1, ownerToken: 'tok' })
-    expect(claimed.claimed?.content).toBe('behind the lease')
-    expect(claimed.claimed).not.toHaveProperty('waitsForLease')
-    expect(normalizeQueuedMessages([{ ...behind!, state: 'claimed', claim: { ownerPid: 1, ownerToken: 'tok', claimedAt: new Date().toISOString() } }], 't1')[0]).not.toHaveProperty('waitsForLease')
-
-    const held = holdQueueAfterStop(saved)
-    expect(held.map((item) => [item.heldAfterStop, item.waitsForLease])).toEqual([[true, undefined], [true, undefined]])
-    // Marking later: only a pending normal message the Stop did not hold.
-    const marked = markWaitingForLease(saved, new Set([later!.id]))
-    expect(marked.map((item) => item.waitsForLease)).toEqual([true, true])
-    expect(markWaitingForLease(held, new Set([later!.id]))).toBe(held)
-  })
-
   it('validates reorder and remove', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'a' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'b' }).items
@@ -103,6 +76,10 @@ describe('ThreadMessageQueue domain', () => {
     const ids = listPendingQueue(items).map((i) => i.id)
     items = reorderQueuedMessages(items, [ids[2], ids[0], ids[1]])
     expect(listPendingQueue(items).map((i) => i.content)).toEqual(['c', 'a', 'b'])
+
+    // Two that share a place, as a steer and a waiting message can, still take the given order.
+    const shared = items.map((item) => ({ ...item, order: item.id === ids[1] ? 1 : 0 }))
+    for (const order of [ids, [...ids].reverse()]) expect(listPendingQueue(reorderQueuedMessages(shared, order)).map((i) => i.id)).toEqual(order)
 
     expect(() => reorderQueuedMessages(items, [ids[0]])).toThrow(QueueValidationError)
     expect(() => reorderQueuedMessages(items, [...ids, 'nope'])).toThrow(QueueValidationError)
@@ -474,21 +451,32 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       const steering = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a' }).items
       const held = holdQueueAfterStop(steering)
       expect(listPendingQueue(held).map((item) => item.heldAfterStop)).toEqual([true, true])
-      expect(isQueueHeldByStop(held)).toBe(true)
       // Nothing else changes, so a client's revision still matches.
       expect(queueRevision(held)).toBe(queueRevision(steering))
       const loaded = normalizeQueuedMessages(JSON.parse(JSON.stringify(held)), 't1')
-      expect(isQueueHeldByStop(loaded)).toBe(true)
+      expect(listPendingQueue(loaded).map((item) => item.heldAfterStop)).toEqual([true, true])
       // A steer the Stop hands back stays held.
       const demoted = demoteSteerItems(loaded, [first.id], { toFront: true }).find((item) => item.id === first.id)
       expect(demoted).toMatchObject({ state: 'pending', heldAfterStop: true })
       const released = releaseStopHold(loaded)
-      expect(isQueueHeldByStop(released)).toBe(false)
       expect(released.some((item) => 'heldAfterStop' in item)).toBe(false)
-      expect(isQueueHeldByStop(normalizeQueuedMessages(JSON.parse(JSON.stringify(steering)), 't1'))).toBe(false)
       // Unchanged queues are returned as they are.
       expect(holdQueueAfterStop(held)).toBe(held)
       expect(releaseStopHold(steering)).toBe(steering)
+    })
+
+    it('marks the message a turn has claimed too, which keeps it as it is given back, and runs what it held last once lifted', () => {
+      const { items, first } = seed()
+      const { items: claimed } = claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' })
+      const held = holdQueueAfterStop(claimed)
+      expect(held.find((item) => item.id === first.id)).toMatchObject({ state: 'claimed', heldAfterStop: true })
+      const { released } = releaseClaim(held, first.id, { ownerToken: 'tok' })
+      expect(released).toMatchObject({ state: 'pending', heldAfterStop: true })
+
+      const since = enqueueMessage(releaseClaim(held, first.id).items, { threadId: 't1', content: 'since' }).items
+      expect(listTurnMessages(since).map((item) => item.content)).toEqual(['since'])
+      expect(listTurnMessages(releaseStopHold(since))[0]!.content).toBe('since')
+      expect(listTurnMessages(releaseStopHold(since))).toHaveLength(3)
     })
   })
 

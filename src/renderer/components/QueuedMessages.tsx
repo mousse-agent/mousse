@@ -27,7 +27,7 @@ export function skipCompactionLabel(historyTokens?: number): string {
 /** Threads whose long queue is shown in full. A thread is forgotten when its queue empties. */
 /** What sends a message a Stop held: the reply to the person's next message ends, or they send it now. */
 export const HELD_AFTER_STOP_TITLE = 'Sends after the reply to your next message, or send it now'
-/** Why the queue waits while no reply runs (`QueuedMessage.waitsFor`, `waitsForLease`): the row's label and its title. */
+/** Why the queue waits while no reply runs (`QueuedMessage.waitsFor`): the row's label and its title. */
 export const QUEUE_WAIT_LABELS = {
   finish: { label: 'Waits for the last turn to finish', title: 'The reply is complete; the turn is still saving its checkpoint' },
   setup: { label: 'Next turn is starting', title: 'The next turn is being set up' },
@@ -36,7 +36,7 @@ export const QUEUE_WAIT_LABELS = {
 
 /** What the queue waits for now, if anything beyond its turn. */
 export function queueWaitOf(items: readonly QueuedMessage[]): keyof typeof QUEUE_WAIT_LABELS | null {
-  return items.find((item) => item.waitsFor)?.waitsFor ?? (items.some((item) => item.waitsForLease) ? 'lease' : null)
+  return items.find((item) => item.waitsFor)?.waitsFor ?? null
 }
 
 const openQueueFolds = new Set<string>()

@@ -1272,7 +1272,7 @@ export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'uncertain
  * Sufficient to identify the owner and claim time; not a broad workflow state machine.
  */
 /** What a pending message waits for (`QueuedMessage.waitsFor`). */
-export type QueuedMessageWait = 'finish' | 'setup'
+export type QueuedMessageWait = 'finish' | 'setup' | 'lease'
 
 export interface QueuedMessageClaim {
   ownerPid: number
@@ -1352,17 +1352,10 @@ export interface QueuedMessage {
    */
   heldAfterStop?: true
   /**
-   * The item only waits for the thread to be free: for its execution lease (a git operation, a workspace restore), or
-   * for a stopped turn to end. Saved so that a restart into a queue a Stop held runs it first, as the running app would
-   * have, and leaves what was only added after the Stop, asking for nothing, waiting for the person. Set on what lost
-   * the lease, was sent after a Stop, was let go of its hold (`liftStopHold`), or was handed back before it ran. Kept on
-   * a pending item only: claiming it, or a Stop holding it, clears it.
-   */
-  waitsForLease?: true
-  /**
    * Why a pending message waits right now, beyond its place in the queue: the last turn's reply is shown complete but
-   * the turn is still finishing (its end checkpoint), or the next turn is being set up. Set only on the lists the
-   * service sends (never saved), and sent again whenever it changes.
+   * the turn is still finishing (its end checkpoint), the next turn is being set up, or other work holds the thread's
+   * execution lease (a git operation, a workspace restore). Set only on the lists the service sends (never saved), and
+   * sent again whenever it changes.
    */
   waitsFor?: QueuedMessageWait
   /** A mode this turn must not exceed, set by a daemon-side sender (a scheduled job); it only tightens. */

@@ -53,8 +53,6 @@ export interface EnqueueMessageInput {
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
   localSender?: true
-  /** It only waits for the thread to be free (`QueuedMessage.waitsForLease`). */
-  waitsForLease?: boolean
 }
 
 export interface ClaimOwnerInput {
@@ -362,7 +360,6 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
-      ...(item.waitsForLease === true && state === 'pending' && intent === 'normal' ? { waitsForLease: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
@@ -464,8 +461,7 @@ export function enqueueMessage(
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
     ...(input.localSender === true ? { localSender: true as const } : {}),
     ...(input.spoken === true ? { spoken: true as const } : {}),
-    ...(input.origin ? { origin: input.origin } : {}),
-    ...(input.waitsForLease && (input.intent ?? 'normal') === 'normal' ? { waitsForLease: true as const } : {})
+    ...(input.origin ? { origin: input.origin } : {})
   }
 
   return input.atFront ? insertAtFront(items, item) : insertQueuedMessage(items, item)
@@ -495,6 +491,12 @@ export function removeQueuedMessage(
   }
 }
 
+/** The order slots of `pending`, each its own: a steer offered to a turn can share one with a waiting message. */
+function slotsOf(pending: QueuedMessage[]): number[] {
+  let last = -Infinity
+  return pending.map((item) => (last = Math.max(item.order, last + 1)))
+}
+
 /**
  * Reorder pending queue items. `orderedIds` must be a permutation of the current
  * pending item ids. Claimed items keep their original order values.
@@ -519,8 +521,8 @@ export function reorderQueuedMessages(
     }
   }
 
-  // Preserve the multiset of pending order slots; only the id→slot assignment changes.
-  const orderSlots = pending.map((item) => item.order)
+  // Only the id→slot assignment changes.
+  const orderSlots = slotsOf(pending)
   const byId = new Map(pending.map((item) => [item.id, item]))
   const reordered = orderedIds.map((id, index) => ({
     ...byId.get(id)!,
@@ -652,10 +654,8 @@ export function claimNextNormal(
     claimedAt: owner.claimedAt ?? new Date().toISOString(),
     source: owner.source
   }
-  // Claimed, it waits for the lease no longer.
-  const { waitsForLease: _waits, ...rest } = next
   const claimed: QueuedMessage = {
-    ...rest,
+    ...next,
     state: 'claimed',
     claim
   }
@@ -732,7 +732,7 @@ export function dropSteerItems(items: QueuedMessage[], ids: readonly string[]): 
 /**
  * Recover steer intents that arrived after the active turn's final steer boundary: they become pending
  * messages again and run as turns of their own. `ids` limits it to those items; a demoted item keeps its
- * origin and mode but is no longer bound to a run. One no Stop holds still runs after a restart (`waitsForLease`).
+ * origin and mode but is no longer bound to a run.
  *
  * `toFront`: the steers were sent now (Send now, a typed steer) and the turn ended before it read them, so they
  * go next: ahead of every other pending item, in their own order, behind only a paused run's continue message.
@@ -747,7 +747,7 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
       if (item.intent !== 'steer' || (item.state !== 'pending' && item.state !== 'steering') || (only && !only.has(item.id))) return item
       const { steerRunId: _steerRunId, inboxEffectId: _inboxEffectId, ...rest } = item
       demotedIds.add(item.id)
-      return { ...rest, intent: 'normal' as const, state: 'pending' as const, claim: undefined, ...(item.heldAfterStop ? {} : { waitsForLease: true as const }) }
+      return { ...rest, intent: 'normal' as const, state: 'pending' as const, claim: undefined }
     })
   )
   if (!opts?.toFront || demotedIds.size === 0) return demoted
@@ -761,55 +761,39 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
     ...front,
     ...pending.filter((item) => !front.includes(item) && !continuations.includes(item))
   ]
-  const slots = pending.map((item) => item.order)
+  const slots = slotsOf(pending)
   const placed = new Map(sequence.map((item, index) => [item.id, { ...item, order: slots[index]! }]))
   return sortQueue(demoted.map((item) => placed.get(item.id) ?? item))
 }
 
 /**
  * A Stop holds the queue: every item still waiting (pending, or steering into the stopped turn and about to be
- * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too. `only` limits it to the
- * items it accepts.
+ * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too. So is the message the stopped
+ * turn has claimed and not read yet: given back, it waits with the rest. `only` limits it to the items it accepts.
  */
 export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedMessage) => boolean): QueuedMessage[] {
-  const holds = (item: QueuedMessage): boolean => (item.state === 'pending' || item.state === 'steering') && (!only || only(item))
-  if (!items.some((item) => holds(item) && (!item.heldAfterStop || item.waitsForLease))) return items
-  return items.map((item) => {
-    if (!holds(item)) return item
-    if (item.heldAfterStop && !item.waitsForLease) return item
-    // Held, it waits for the person, not for the lease.
-    const { waitsForLease: _waits, ...rest } = item
-    return { ...rest, heldAfterStop: true as const }
-  })
+  const holds = (item: QueuedMessage): boolean => !item.heldAfterStop && (!only || only(item)) &&
+    (item.state === 'pending' || item.state === 'steering' || (item.state === 'claimed' && item.intent === 'normal'))
+  return items.some(holds) ? items.map((item) => (holds(item) ? { ...item, heldAfterStop: true as const } : item)) : items
 }
 
-/** Marks the pending items `ids` as waiting only for the thread to be free (`QueuedMessage.waitsForLease`). */
-export function markWaitingForLease(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
-  if (!items.some((item) => ids.has(item.id) && item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop && !item.waitsForLease)) return items
-  return items.map((item) =>
-    ids.has(item.id) && item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop && !item.waitsForLease ? { ...item, waitsForLease: true as const } : item
-  )
+/** What a Stop holds goes behind what it does not, each in its own order. */
+export function orderAfterStop(items: QueuedMessage[]): QueuedMessage[] {
+  const pending = listPendingQueue(items).filter((item) => !item.internal)
+  return reorderQueuedMessages(items, [...pending.filter((item) => !item.heldAfterStop), ...pending.filter((item) => item.heldAfterStop)].map((item) => item.id))
 }
 
-/** The queue goes on (a turn of the thread starts): no item is held by a Stop any more. */
+/** The queue goes on (a turn of the thread starts): no item is held by a Stop any more, and what was held runs last. */
 export function releaseStopHold(items: QueuedMessage[]): QueuedMessage[] {
-  if (!items.some((item) => item.heldAfterStop)) return items
-  return items.map((item) => {
-    if (!item.heldAfterStop) return item
-    const { heldAfterStop: _held, ...rest } = item
-    return rest
-  })
+  return items.some((item) => item.heldAfterStop) ? liftStopHold(orderAfterStop(items), new Set(items.map((item) => item.id))) : items
 }
 
-/**
- * A Stop holds the items `ids` no longer, the rest it still does. Each is marked as waiting for the thread to be free
- * (`waitsForLease`), so a restart into the queue the Stop holds still runs it.
- */
+/** A Stop holds the items `ids` no longer; the rest it still does. */
 export function liftStopHold(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
   return items.map((item) => {
     if (!item.heldAfterStop || !ids.has(item.id)) return item
     const { heldAfterStop: _held, ...rest } = item
-    return { ...rest, waitsForLease: true as const }
+    return rest
   })
 }
 
@@ -896,11 +880,6 @@ export function takeHeldNotices(items: QueuedMessage[]): { items: QueuedMessage[
   const taken = items.filter((item) => item.heldNotice && item.state === 'pending')
   if (taken.length === 0) return { items, taken }
   return { items: items.filter((item) => !taken.includes(item)), taken }
-}
-
-/** Whether a Stop holds the queue: some waiting item is still marked `heldAfterStop`. */
-export function isQueueHeldByStop(items: QueuedMessage[]): boolean {
-  return listPendingQueue(items).some((item) => item.heldAfterStop === true)
 }
 
 /**

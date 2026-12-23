@@ -393,8 +393,8 @@ export class MessageQueue {
       if (!row) return false
       const item = this.toItem(row, false)
       if (!item) return false
-      // It was about to run, so a restart into a queue a Stop holds runs it too.
-      return this.transition(row, 'queued', null, { ...waiting(item), ...(item.intent === 'steer' ? {} : { waitsForLease: true as const }) }, ['dispatched', 'provider_owned'])
+      // A Stop that reached it while it was claimed holds it.
+      return this.transition(row, item.heldAfterStop ? 'held' : 'queued', null, waiting(item), ['dispatched', 'provider_owned'])
     })
   }
 
@@ -532,7 +532,7 @@ export class MessageQueue {
       effects?.(item, action)
       if (action === 'dismiss') return { items: items.filter((entry) => entry.id !== messageId), result: { outcome: 'dismissed' as const, itemId: messageId } }
       // The run of the earlier attempt is not this one's: a fresh run is made when it drains.
-      const { steerRunId: _run, inboxEffectId: _effect, runId: _attemptRun, ...rest } = item
+      const { steerRunId: _run, inboxEffectId: _effect, runId: _attemptRun, heldAfterStop: _held, ...rest } = item
       const resent: QueuedMessage = { ...rest, intent: 'normal', state: 'pending' }
       return { items: items.map((entry) => (entry.id === messageId ? resent : entry)), result: { outcome: 'resent' as const, itemId: messageId } }
     })

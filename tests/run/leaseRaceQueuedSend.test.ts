@@ -133,6 +133,20 @@ describe('a send that lost the race for the thread lease', () => {
     expect(adapter.turns).toHaveLength(0)
   })
 
+  it('runs the next message when the first one that waited for the lease was removed', async () => {
+    const thread = store.createThread('Lease wait first removed')
+    const lease = hold(thread.id)
+    const first = orch.enqueueForThread(thread.id, 'LEASE-R1 removed')
+    await orch.send('LEASE-R2 behind it', false, { threadId: thread.id, forceQueue: true })
+    orch.drainAfterAnswer(thread.id)
+    await waitFor(() => leaseWaits().has(thread.id) && queue().list(thread.id).every((item) => item.state === 'pending'), 'the wait for the lease', 2_000)
+    expect(orch.removeQueuedItem(thread.id, first.id)).not.toBeNull()
+
+    releaseExecutionLeaseHandle(lease)
+    await waitFor(() => ran('LEASE-R2') === 1, 'the message behind the removed one to run', 2_000)
+    expect(adapter.turns).toHaveLength(1)
+  })
+
   it('runs nothing a Stop held after a restart that finds the lease free and nothing that waited for it', async () => {
     const thread = store.createThread('Only held at restart')
     orch.enqueueForThread(thread.id, 'HELD-ONLY queued before the Stop')
@@ -150,11 +164,11 @@ describe('a send that lost the race for the thread lease', () => {
     expect(pending.map((item) => [item.content, item.heldAfterStop])).toEqual([['HELD-ONLY queued before the Stop', true]])
   })
 
-  it('runs nothing after a restart into a queue a Stop held when a message was only added after the Stop', async () => {
+  it('runs a message only added after a Stop once it restarts, then what the Stop held', async () => {
     const thread = store.createThread('Added after the Stop')
     orch.enqueueForThread(thread.id, 'HELD-OLD before the Stop')
     queue().mutate(thread.id, holdQueueAfterStop)
-    // Queued from another window or computer after the Stop: nothing drains it while the app runs.
+    // Queued by another program after the Stop, which never held it: nothing asks for it to run while the app runs.
     orch.enqueueForThread(thread.id, 'ADDED after the Stop')
     await settle(400)
     expect(adapter.turns).toHaveLength(0)
@@ -163,15 +177,11 @@ describe('a send that lost the race for the thread lease', () => {
     orch = createOrchestrator(home, store, [adapter])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
-    await settle(600)
-
-    expect(adapter.turns).toHaveLength(0)
-    expect(leaseWaits().has(thread.id)).toBe(false)
-    const pending = listPendingQueue(queue().list(thread.id))
-    expect(pending.map((item) => [item.content, item.heldAfterStop])).toEqual([['HELD-OLD before the Stop', true], ['ADDED after the Stop', undefined]])
+    await waitFor(() => adapter.turns.length >= 2 && listPendingQueue(queue().list(thread.id)).length === 0, 'the queue to drain', 5_000)
+    expect(prompts().map((prompt) => prompt.slice(0, 5))).toEqual(['ADDED', 'HELD-'])
   })
 
-  it('runs a lease-race message first after a restart, before one added after the Stop and what the Stop held', async () => {
+  it('runs a message added after a Stop and one that lost the lease in the order they came after a restart, then what the Stop held', async () => {
     const thread = store.createThread('Added before the lease race')
     orch.enqueueForThread(thread.id, 'HELD-A before the Stop')
     queue().mutate(thread.id, holdQueueAfterStop)
@@ -186,7 +196,7 @@ describe('a send that lost the race for the thread lease', () => {
     orch.scheduleStartupQueueRecovery()
     releaseExecutionLeaseHandle(lease)
     await waitFor(() => adapter.turns.length >= 3 && listPendingQueue(queue().list(thread.id)).length === 0, 'the queue to drain', 5_000)
-    expect(prompts().map((prompt) => prompt.slice(0, 7))).toEqual(['LEASE-C', 'ADDED-B', 'HELD-A '])
+    expect(prompts().map((prompt) => prompt.slice(0, 7))).toEqual(['ADDED-B', 'LEASE-C', 'HELD-A '])
   })
 
   it('starts the threads whose lease wait began at startup up to the turn limit, one turn per thread, and runs them all', async () => {
@@ -301,7 +311,7 @@ describe('a send that lost the race for the thread lease', () => {
     await waitFor(() => ran('LEASE-N') === 1, 'the message to run once the lease is released', 3_000)
   })
 
-  it('marks a send and a handed-back claim that lost the lease, and runs each once after the release', async () => {
+  it('shows a send and a handed-back claim that lost the lease as waiting for it, and runs each once after the release', async () => {
     const thread = store.createThread('Lease lost to a local git operation')
     const lease = tryAcquireExecutionLease(store.getThreadDir(thread.id), { source: 'git-operation' })!
     expect(lease).not.toBeNull()
@@ -310,12 +320,14 @@ describe('a send that lost the race for the thread lease', () => {
       const claimed = orch.enqueueForThread(thread.id, 'MARK-CLAIM drained during the git operation')!
       const internals = orch as unknown as { scheduleQueueDrain: (session: unknown) => void }
       internals.scheduleQueueDrain(orch.getOrCreateSession(thread.id))
-      const onDisk = (id: string) => queue().list(thread.id).find((item) => item.id === id)
-      await waitFor(() => onDisk(claimed.id)?.state === 'pending' && onDisk(claimed.id)?.waitsForLease === true, 'the handed-back claim to be marked', 2_000)
+      const shown = (id: string) => orch.listQueue(thread.id).find((item) => item.id === id)
+      await waitFor(() => shown(claimed.id)?.waitsFor === 'lease', 'the handed-back claim to wait for the lease', 2_000)
       // A send while the git operation holds the lease.
       const sent = await orch.send('MARK-SEND sent during the git operation', false, { threadId: thread.id })
       expect(sent.queued).toBe(true)
-      expect(onDisk(sent.queueItem!.id)?.waitsForLease).toBe(true)
+      expect(shown(sent.queueItem!.id)?.waitsFor).toBe('lease')
+      // Said from the live wait: nothing of it is saved.
+      expect(JSON.stringify(queue().list(thread.id))).not.toContain('lease"')
       await settle(100)
       expect(adapter.turns).toHaveLength(0)
     } finally {
