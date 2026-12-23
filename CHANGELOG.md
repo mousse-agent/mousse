@@ -76,6 +76,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
+- What you let another computer do on this one now stays when you pair it, add it or sign it in again. If a new pairing gives it less than it had, Devices tells you and can give it back.
 - Bots can now make pictures without you picking an image model first, with an account you already have such as Codex or OpenRouter. The limit of 20 a day is gone, and the chat shows which account made each picture.
 - Bots can now lay out a card their own way, with pictures, tables and charts.
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.

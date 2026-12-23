@@ -25,6 +25,17 @@ export const device = (on: Computer, node: NodeId) => on.mms.netEngine.status().
 export const stored = (on: Computer, node: NodeId) => on.mms.netEngine.peerRows().find((row) => row.localId === node)
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** Adds `to` over SSH from `from`, as its window does. */
+export async function sshAdd(fabric: Fabric, from: Computer, to: Computer, host: string): Promise<{ node: NodeId }> {
+  if (!fabric.network.sshServers.has(host)) await fabric.sshServer(host, to)
+  const { routeId } = await from.dispatch('netEngine.ssh.resolve', { target: `me@${host}` }, true)
+  const { sha256 } = await from.dispatch('netEngine.ssh.probe', { routeId, host }, true)
+  await from.dispatch('netEngine.ssh.trust', { routeId, sha256, host }, true)
+  await from.dispatch('netEngine.ssh.profiles', { routeId, host, user: 'me' }, true)
+  const selector = to.mms.sshRemote()!.selectorOf(to.mms.netEngine.profileDir)
+  return from.dispatch('netEngine.ssh.connect', { routeId, target: `me@${host}`, host, user: 'me', selector }, true)
+}
+
 export function crashOnce(on: Computer, step: string): () => boolean {
   let hit = false
   on.mms.netEngine.pairingCrash = (at) => at === step && !hit && (hit = true)
