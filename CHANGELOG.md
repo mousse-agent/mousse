@@ -532,6 +532,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 - When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
+- Typing, streaming replies and switching chats are smoother.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
