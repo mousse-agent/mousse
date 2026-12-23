@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import { accessPresetOf } from '../../../shared/net/accessPresets'
+import { accessPresetOf, isAccessPresetId } from '../../../shared/net/accessPresets'
+import { ACCESS_LOWER_METHOD } from '../../../shared/net/local'
+import { isRunning, letsFinish, type Running } from '../../../shared/bridge/workRunning'
+import type { AccessLevel } from '../../../shared/netEngine/deviceAccess'
 import { isRestoreReview } from '../../../shared/promptHistory'
 import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
@@ -445,6 +448,36 @@ export class OwnerRoutes {
    */
   private registerTransport(): void {
     const { rpc, track } = this.options
+    // The caller takes away some of its own access here. No family, as `bridge.access.mine`: "Let my other devices work
+    // here" off keeps no computer from it. The call that ended its access is answered (`answersOwnCut`).
+    rpc.register({
+      method: ACCESS_LOWER_METHOD,
+      capability: 'read',
+      mutating: true,
+      finishesOnCancel: true,
+      answersOwnCut: (result) => (result as RoutedReply).ok,
+      validate: (params) => {
+        const { level, running, ...rest } = (params ?? {}) as Record<string, unknown>
+        if (Object.keys(rest).length || (level !== 'none' && !isAccessPresetId(level)) || (running !== undefined && !isRunning(running)) || (level === 'none' && letsFinish(running)))
+          throw new NetError('bad_request')
+        return { level, ...(running === undefined ? {} : { running }) }
+      },
+      authorize: (_params, context) => this.devices.admit(context.caller.node),
+      authorizeResult: (_execution, caller) => this.devices.admit(caller.node),
+      handle: (params, context) => {
+        const { level, running } = params as { level: AccessLevel; running?: Running }
+        return track(
+          this.devices.lower(context.caller.node, level, running).then(
+            () => ({ ok: true, result: null }) satisfies RoutedReply,
+            (error) => {
+              const refusal = refusalOf(error)
+              if (!refusal) throw error
+              return { ok: false, error: refusal } satisfies RoutedReply
+            }
+          )
+        )
+      }
+    })
     const common = { family: 'routed' as const, requires: ['settings'] as NodeCapability[] }
     rpc.register({
       ...common,

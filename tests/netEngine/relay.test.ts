@@ -235,6 +235,7 @@ describe('relays (Phase 3)', () => {
       b.fake!.emit({ ev: 'peer.relay.offered', identity: a.endpoint, destination: OTHER })
       await new Promise((resolve) => setTimeout(resolve, 250))
       b.fake!.emit({ ev: 'peer.relay.offered', identity: a.endpoint, destination: OTHER })
+      await eventually(() => expect(b.fake!.requests.slice(before).filter((request) => request.op === 'peers.list')).toHaveLength(2))
       await new Promise((resolve) => setTimeout(resolve, 1_500))
       const ops = b.fake!.requests.slice(before).map((request) => request.op)
       expect(ops.filter((op) => op === 'peers.list')).toHaveLength(2)

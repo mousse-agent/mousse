@@ -16,7 +16,8 @@
  * A third kind is a question an agent asked without waiting (`question_ask` with `wait: false`, `open`): saved in the Run
  * Engine database once the profile binds `OpenQuestions`. Nothing waits on it: its answer reaches the agent through the
  * thread's inbox. It is shown and answered like any question, but it never makes the thread wait for the user, so the
- * `listPendingForThread` family leaves it out and a new message does not close it.
+ * `listPendingForThread` family leaves it out and a new message does not close it. The one kind of it a thread does wait on
+ * is a step only a person can do in its browser (`UserQuestion.browser`, `browserAsk`), which no agent may answer.
  */
 
 import { EventEmitter } from 'events'
@@ -250,11 +251,21 @@ export class UserQuestionService extends EventEmitter {
     return true
   }
 
-  /** Closes every open question of the thread (a Stop, an archive, a delete). Returns the questions closed. */
-  closeOpenForThread(threadId: string, reason: OpenQuestionCloseReason): OpenQuestionRecord[] {
-    const closed = this.openStore?.closeForThread(threadId, reason) ?? []
-    for (const record of closed) this.emit('cleared', { requestId: record.requestId, threadId })
+  /** Closes open questions nothing would act on any more: all of a thread's, or those named. Returns the ones closed. */
+  closeOpen(which: string | readonly OpenQuestionRecord[], reason: OpenQuestionCloseReason): OpenQuestionRecord[] {
+    const closed = this.openStore?.close(typeof which === 'string' ? this.openStore.listOpen(which) : which, reason) ?? []
+    for (const { requestId, threadId } of closed) this.emit('cleared', { requestId, threadId })
     return closed
+  }
+
+  /** The requests for a step in a browser that wait for a person, oldest first; of one thread when it is named. */
+  browserAsks(threadId?: string): OpenQuestionRecord[] {
+    return this.openRecords(threadId).filter((record) => record.questions[0]?.browser)
+  }
+
+  /** Whether the thread can't go on until a person answers: a request it waits on, or a step in its browser. */
+  waitsForPerson(threadId: string): boolean {
+    return this.listPendingForThread(threadId).length > 0 || this.browserAsks(threadId).length > 0
   }
 
   /** The thread's open questions (asked without waiting), oldest first. */
@@ -279,6 +290,8 @@ export class UserQuestionService extends EventEmitter {
 
   /** An open question's answer (or dismissal) goes to its thread's inbox; the agent was never waiting for it. */
   private settleOpen(record: OpenQuestionRecord, answers: UserQuestionAnswers | null, answeredBy: Answerer | undefined): SettleResult {
+    // Only the person who did a step in the browser can say so.
+    if (answeredBy?.kind === 'agent' && record.questions[0]?.browser) return { ok: false, reason: 'person_only' }
     const by = storedAnswerer(answeredBy)
     const outcome = answers
       ? this.openStore!.answer(record.requestId, answers, by, describeQuestionAnswers(record.questions, answers))

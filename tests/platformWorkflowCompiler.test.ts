@@ -154,11 +154,12 @@ describe('workflow compiler', () => {
         if (message.op === 'openTab') {
           const tab: BrowserHostLiveTab = {
             id: 'tab-1', threadId: message.params.threadId, url: message.params.url ?? '', title: 'Example',
-            loading: false, canGoBack: false, canGoForward: false, documentVersion: 1
+            loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: message.params.openedBy, pageCount: 1
           }
           tabs.push(tab)
           return void ok({ tab })
         }
+        if (message.op === 'readPage') return void ok({ page: { tabId: 'tab-1', threadId: 't1', documentVersion: 1, url: tabs[0]!.url, title: 'Example', loading: false, text: '' } })
         if (message.op === 'captureFrame') {
           return void ok({ frame: { tabId: 'tab-1', threadId: 't1', documentVersion: 1, mimeType: 'image/png', data: PNG, width: 100, height: 80 } })
         }
@@ -170,7 +171,7 @@ describe('workflow compiler', () => {
     })
     await transport.whenReconciled()
     const browser = new AgentBrowser({ host: transport })
-    const adapter = new MmsWorkflowBrowser(() => browser).adapter
+    const adapter = new MmsWorkflowBrowser(() => browser, () => ({ enabled: true, enabledTools: ['browser_open', 'browser_observe', 'browser_act'] })).adapter
     const base = { context: { profileId: 'p1', threadId: 't1', runId: 'wf-1' } as never, policy: {} as never, signal: new AbortController().signal, idempotencyKey: 'k1' }
 
     const opened = await adapter.invoke({ ...base, nodeType: 'browser-session', config: { url: 'https://example.com' }, input: {} })

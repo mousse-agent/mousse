@@ -21,7 +21,15 @@ const TAILNET = 'tcp://100.101.7.2:47100'
 const MOUSSE = `mousse-relay:${'ab'.repeat(32)}`
 const OWN = 'relay://r1.example:443'
 
-const device = (fields: Partial<NetEngineDevice> = {}): NetEngineDevice => ({ node: 'n1', name: 'Studio', shortId: 'a1b2c3d4', state: 'connected', online: true, ...fields })
+const device = (fields: Partial<NetEngineDevice> = {}): NetEngineDevice => ({
+  node: 'n1',
+  name: 'Studio',
+  shortId: 'a1b2c3d4',
+  state: 'connected',
+  online: true,
+  access: { there: { kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'], ask: { state: 'none' } }, here: { level: 'work', change: 'now' } },
+  ...fields
+})
 const status = (fields: Partial<NetEngineStatus> = {}): NetEngineStatus =>
   ({
     enabled: true,

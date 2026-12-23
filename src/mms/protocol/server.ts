@@ -72,6 +72,7 @@ import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNE
 import { APPEND_TRACKED_MESSAGES, appendBetween, appendKey, keyInThread, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type StreamedText } from './messageAppend'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'
 import type { ThreadEvent } from '../run/types'
+import { isUsed, type PtyUse } from '../terminals/PtyManager'
 import { COMPUTER_USE_DRIVER_EVENT } from '../../shared/computerUse'
 
 /** `threads.touched`: at most one per thread in this long, and touches due together wait this long to share an event. */
@@ -918,6 +919,13 @@ export class MmsProtocolServer {
       'exit',
       (payload: { ptyId: string; agentId: string; threadId: string }) => {
         emitToSubscribers(this.ring.push('pty.exit', payload, payload.threadId))
+      }
+    )
+    onEmitter(
+      pty,
+      'used',
+      ({ used, moved: _moved, ...payload }: PtyUse) => {
+        emitToSubscribers(this.ring.push('pty.used', { ...payload, here: isUsed(used) }, payload.threadId))
       }
     )
     onEmitter(

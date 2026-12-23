@@ -153,6 +153,8 @@ interface End {
   reader: MessageReader
   method?: string
   closed: boolean
+  /** The grant this side serves it under: one the other side opened on a connection this side dialled. */
+  servedUnder?: number | string
 }
 
 interface Conn {
@@ -423,6 +425,7 @@ export class FakeNetwork {
     if (grant === undefined && had !== undefined && !link) return { grant: had, already: true }
     const given = grant ?? this.nextGrant++
     held.set(caller, given)
+    if (had !== undefined && had !== given) this.resetUnserved(host, caller)
     if (role && role !== 'owner') this.roles.set(String(given), { role, revision: 1 })
     if (ways) this.grantWays.set(String(given), [...ways])
     // As `PAIRED`: the caller records the role it was given, and keeps it until its app says another.
@@ -587,9 +590,25 @@ export class FakeNetwork {
         this.grantWays.delete(String(given))
         for (const conn of [...this.conns])
           if (conn.a.identity === caller && conn.b.identity === host) this.down(conn, 'grant_revoked')
+        this.resetUnserved(host, caller)
         return caller
       }
     return undefined
+  }
+
+  /**
+   * `caller`'s grant at `host` went or gave way to another: the connections `host` dialled stay, and what `caller`
+   * opened on them under the old one is reset, as at the helper (`reset_unserved`).
+   */
+  private resetUnserved(host: string, caller: string): void {
+    const now = this.grants.get(host)?.get(caller)
+    for (const conn of this.conns)
+      if (conn.a.identity === host && conn.b.identity === caller)
+        for (const end of [...conn.ends])
+          if (end.servedUnder !== undefined && end.servedUnder !== now && !end.closed) {
+            if (end.other) end.other.helper.endGone(end.other, 'grant_revoked')
+            end.helper.endGone(end, 'grant_revoked')
+          }
   }
 
   /** `from` forgets `to` as a peer; answers whether it knew it. */
@@ -706,6 +725,11 @@ export class FakeNetwork {
       if (conn.a.identity === from && conn.b.identity === to) this.down(conn, 'path_lost')
   }
 
+  /** Cuts only the connection `on` holds under this number; any other between the two stays. */
+  cutOne(on: string, id: number): void {
+    for (const conn of [...this.conns]) if (conn.id[on] === id) this.down(conn, 'path_lost')
+  }
+
   private down(conn: Conn, reason: string): void {
     if (!conn.up) return
     conn.up = false
@@ -758,6 +782,7 @@ export class FakeNetwork {
         setImmediate(() => this.reset(theirs, 'refused'))
         return mine
       }
+      theirs.servedUnder = grant
       to.incoming(theirs, conn.id[to.identity]!, label, cls, { grant, role: this.roleOf(grant).role })
       return mine
     }

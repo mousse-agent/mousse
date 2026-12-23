@@ -1,29 +1,13 @@
 import type { ReactNode } from 'react'
-import { useShallow } from 'zustand/react/shallow'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
-import { useBotsStore } from '../../../stores/botsStore'
-import { accessThereWords } from './accessWords'
 import type { DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
 import { DetailsBox, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
 import { usePage } from './pageApi'
-import { Faces, IconButton, Line, Popup, Side, SideName, TextButton } from './parts'
+import { IconButton, Popup, Side, SideName, TextButton } from './parts'
 import { RemoveBox } from './RemoveCard'
-import { offThere, useAccessThere } from './useAccessThere'
-
-/** Why this computer has no access to a device it could use, or what asking for some does. */
-export function noAccessLine(view: DeviceView): string {
-  const { name, outside, fromAccount } = view
-  const other = view.engine?.other
-  if (outside === 'asking') return fromAccount ? `Connecting. Someone may have to say yes on ${name}.` : `Someone has to say yes on ${name}.`
-  if (other?.offer !== 'ask') return `${name} can’t be asked right now.`
-  if (other.blocked) return `${name} isn’t connected right now.`
-  if (other.asked === 'away') return `Couldn’t reach ${name}. Open Mousse on it and try again.`
-  if (other.asked === 'expired') return `No one said yes on ${name}.`
-  if (outside === 'refused') return fromAccount ? `${name} doesn’t let this computer in right now.` : `${name} said no.`
-  return fromAccount ? `Someone may have to say yes on ${name}.` : `${name} is asked first.`
-}
+import { Uses } from './Uses'
 
 /** What can be open at the device's own card. */
 export type ThereBox = 'details' | 'remove'
@@ -86,7 +70,8 @@ export function ThereCard({
   const page = usePage()
   const { name, phone, outside } = view
   // Just let in and not connected yet: whether it is a phone or a computer is for it to say, or for the Mousse ID.
-  const unmet = !phone && !view.fromAccount && outside === 'never' && !view.platform && !view.version
+  const unmet =
+    !phone && !view.fromAccount && view.engine?.access.there?.kind === 'offline' && outside === 'never' && !view.platform && !view.version
   const words = [view.platform, view.version && (phone ? view.version : `Mousse ${view.version}`)].filter((word): word is string => !!word)
   const sub: ReactNode = view.behind ? (
     <>
@@ -133,61 +118,6 @@ export function ThereCard({
       <SideName name={name} mark={view.fromAccount && <FromAccount />} sub={sub} />
       {!phone && !unmet && <Uses view={view} />}
     </Side>
-  )
-}
-
-/** What this computer may do on another one, which that one decides: asked for here, and given there. */
-function Uses({ view }: { view: DeviceView }) {
-  const page = usePage()
-  const { name, node, outside } = view
-  const there = useAccessThere(outside === 'on' && view.online ? node : undefined, view.online, `${view.engine?.accessSaid} ${view.engine?.listsError}`)
-  const words = accessThereWords(there)
-  const bots = useBotsStore(useShallow((state) => state.bots.filter((bot) => bot.lives?.node === node)))
-  const other = view.engine?.other
-  if (outside === 'on' && offThere(there))
-    return (
-      <div className="dp-uses">
-        <Line big label="No access" />
-        <p className="dp-muted">{name} turned it off. It can be turned on there.</p>
-      </div>
-    )
-  if (outside === 'on')
-    return (
-      <div className="dp-uses">
-        {words && (
-          <>
-            <Line label="Access" title={`${name} decides this`}>
-              <b>{words}</b>
-            </Line>
-            <Line label="Bots" title={`${name} decides which of its bots you can use`}>
-              {bots.length ? <Faces bots={bots} /> : <b>None</b>}
-            </Line>
-          </>
-        )}
-        {view.legacy && <p className="dp-muted">{view.removable ? 'Remove it to stop using it.' : 'Remove it on the computer that paired it to stop using it.'}</p>}
-      </div>
-    )
-  return (
-    <div className="dp-uses">
-      <Line big label={outside === 'asking' ? 'Asking…' : 'No access'}>
-        {outside === 'asking' ? (
-          <TextButton title="Takes the request back" disabled={page.busy} onClick={() => void page.act('netEngine.access.cancel', { node })}>
-            Cancel
-          </TextButton>
-        ) : (
-          <button
-            type="button"
-            className="settings-btn"
-            aria-label={`Ask ${name} for access`}
-            disabled={page.busy || other?.offer !== 'ask' || !!other.blocked}
-            onClick={() => void page.act('netEngine.access.ask', { node })}
-          >
-            Ask
-          </button>
-        )}
-      </Line>
-      <p className="dp-muted">{noAccessLine(view)}</p>
-    </div>
   )
 }
 

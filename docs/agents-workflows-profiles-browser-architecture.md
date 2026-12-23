@@ -885,7 +885,7 @@ The acceptance steps and the evidence so far are in [native-browser.md](plans/na
 Each tab has an owner: one profile and one thread (`BrowserOwner`). Only that thread reaches it (`inScope`): listing, capture and input check it in main and again in MMS. Apart from that, each tab has a session that says where its site data lives. An independent thread has a persistent partition of its own; a bot and its own threads share the bot's (`browserSessionOf`; the partition is `persist:browser-<hash>` of the profile, the kind and the thread or bot). Sharing a session grants no access to another thread's tabs.
 
 - Archiving a thread closes its tabs and keeps its data. Deleting a thread closes its tabs; its partition is wiped once the delete is final (purged), never while it can still be undone. Deleting a bot closes its tabs; purging it, or retiring or replacing it, also wipes the bot's partition. A wipe waits on disk while no desktop app is connected, and a partition's folder is removed at the next start. A wipe still waiting is never dropped: when a tab opens in that partition (the bot came back, imported again), the service sends the wipe first and opens the tab only once the app answers that it wiped it; a failed wipe fails the open. A partition's folder removal queued at wipe time is dropped when a tab opens in it, since its storage was already cleared.
-- Agent tabs are capped at 8 per thread and 12 per bot (`AGENT_TABS_PER_THREAD`, `AGENT_TABS_PER_BOT`). Past the cap, the agent tab used least recently closes, never one a person holds or one on screen. Tabs pages open (sign-in windows, links to a new tab) have the same caps of their own: past them the page's new tab is refused. One profile holds at most 256 tabs of every kind (`TABS_PER_PROFILE`, the most `listTabs` answers with).
+- The service decides which tabs of agents close (`AgentBrowser.tidy`; [bots.md](bots.md), "Tabs of its own"); main closes none to make room. Agents, and the pages they use, keep at most 12 tabs in one browser, a thread's or a bot's (`AGENT_TABS_MAX`): past it a page's new tab is refused. A person browsing on screen may open 40 (`PERSON_LINK_TABS`). One profile holds at most 256 tabs of every kind (`TABS_PER_PROFILE`, the most `listTabs` answers with).
 - Each tab has a document version (`documentVersion`) that rises with every main-frame navigation, in-page ones included. A picture, a control epoch and an input all name it, so nothing aimed at one document lands on the next.
 - A window that switches profile puts its tabs back on the hidden window, still live; the new profile's window sees only its own profile's tabs.
 
@@ -950,7 +950,7 @@ Screenshot capture is on demand for visual models or when the structured observa
 
 ### 10.5 Action API and execution transaction
 
-Expose a small core tool set to generic tool-calling models. The native browser ships four of them today: `browser_open`, `browser_tabs` (list and select), `browser_observe` (one picture) and `browser_act` (click, scroll, type or key, in the picture's pixels).
+Expose a small core tool set to generic tool-calling models. The native browser ships four of them today: `browser_open`, `browser_tabs` (list, select and close), `browser_observe` (one picture) and `browser_act` (click, scroll, type or key, in the picture's pixels).
 
 | Tool | Inputs | Output |
 |---|---|---|
@@ -1021,12 +1021,13 @@ Arbitrary page JavaScript execution is disabled by default. Built-in observation
 
 ### 10.8 Browser viewer and human takeover
 
-**Who may use it.** A thread's agent has the browser tools unless Settings turned them off; a bot's turn has them through its grant ("use the browser", [bots.md](bots.md)). A turn that only reads (a read-only mode, a read-only subagent) may list and observe, but never takes a tab or acts. Every call acts as the run and thread its credential names; no tool argument names a thread, profile or run. The tools are `browser_open` (a new tab, at an address when given), `browser_tabs` (list, with who holds each tab, and select), `browser_observe` (one fresh picture) and `browser_act` (one click, scroll, text or key, in the pixels of the run's last picture).
+**Who may use it.** A thread's agent has the browser tools unless Settings turned them off; a bot's turn has them through its grant ("use the browser", [bots.md](bots.md)). A turn that only reads (a read-only mode, a read-only subagent) may list and observe, but never takes a tab or acts. Every call acts as the run and thread its credential names; no tool argument names a thread, profile or run. The tools are `browser_open` (load an address and see the page), `browser_tabs` (list, with who holds each tab, select and close), `browser_observe` (one fresh picture) and `browser_act` (one click, scroll, text or key, in the pixels of the run's last picture).
 
 **Control per tab** ([TabControl.ts](../src/mms/browser/TabControl.ts)). MMS keeps one control for each live tab: idle, a run's, a person's (with the connection that took it), paused, or closed. Every change, and every new document, starts a new epoch and cancels work pending under the old one.
 
 - A run claims an idle tab when it opens or observes it, and lets go of every tab it claimed when it ends (`AgentBrowser.runEnded`). Another run sees a claimed tab but cannot act on it.
 - A person's takeover cancels the run's pending input and remembers the run it interrupted. A newer takeover wins over an older one. Hand back gives the tab to the interrupted run while that run is still live, and otherwise leaves it idle. When the person's connection ends without handing back (a window reload, a phone that drops), the tab stays paused for the interrupted run until someone hands it back.
+- A person's first click or key in a free tab at this computer is a takeover too. Their message to the thread's agent hands back what they used on their own, never a tab they took from a run.
 - A run acts only on a picture it observed under the current epoch and document version. After any change it is told to observe again, and an action is never retried by itself.
 
 **On this computer.** The Browser panel ([NativeBrowserPanel.tsx](../src/renderer/components/NativeBrowserPanel.tsx)) and, while the panel is collapsed, the picture-in-picture ([NativeBrowserPip.tsx](../src/renderer/components/NativeBrowserPip.tsx)) mount the live view; nothing is captured for them. Each window keeps its own selection: an agent that opens tab B leaves a person on tab A, and the picture-in-picture follows the agent's tab. A free tab takes the person's input at once. While an agent or another device holds it, main lays a transparent shield over the view and keeps the keyboard off the page (`setLocked`). **Take over** moves control to this window page, and **Hand back** returns it. Main sends the takeover to MMS on its own host connection (`browser.host.control`), with the document version and epoch the window shows. Reloading the window ends its takeover and leaves an interrupted run paused. A bot's side panel shows the tabs of the bot's home thread the same way ([BotSidePanel.tsx](../src/renderer/components/bots/BotSidePanel.tsx)).
@@ -1039,7 +1040,7 @@ The trace panel shows observed URL/title, action and target, verified outcome, t
 
 ### 10.9 Recovery and limits
 
-**Navigation.** `browser_open` with an address starts the load and answers at once with the tab. A page that fails or is slow shows on the page and in the tab's state (address, title, still loading), never as the call's error; the agent observes it to see how it went. Each main-frame navigation raises the document version, which ends what was based on older pictures.
+**Navigation.** `browser_open` with an address waits up to 8 seconds for the page and answers with what it shows. A page that fails or is slower shows on the page and in the tab's state (address, title, still loading), never as the call's error; the agent observes it to see how it went. Each main-frame navigation raises the document version, which ends what was based on older pictures.
 
 | Failure | Behavior |
 |---|---|

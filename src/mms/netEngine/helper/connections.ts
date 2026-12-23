@@ -69,6 +69,8 @@ class HelperStream implements EngineStream {
   ) {}
   /** A person's answer (`isUserActionMethod`), set when this computer opens it: it may take the answers' places. */
   userAction = false
+  /** The other side reset it, with its reason; heard after its reader (`HelperConnection.onRevoked`). */
+  onReset?: (code: string) => void
 
   /** Marks that `stream.open` has been sent to the helper and holds a slot until it settles. */
   markOpening(): void {
@@ -84,6 +86,7 @@ class HelperStream implements EngineStream {
     reset: (code) => {
       this.writable = false
       this.deliver({ kind: 'end', reason: code })
+      this.onReset?.(code)
     }
   }
 
@@ -359,6 +362,8 @@ export class HelperConnection implements EngineConnection {
   readonly id: string
   /** Shared with the reverse direction on a both-ways connection (`conn.up {both}`). */
   readonly slots: ConnectionSlots
+  /** A stream opened here ended because the grant it was served under is gone (`EngineHelper.grantGone`). */
+  onRevoked?: () => void
   constructor(
     private readonly channel: AppChannel,
     /** The helper's number for the connection: per spawn, never reused. */
@@ -388,6 +393,9 @@ export class HelperConnection implements EngineConnection {
       this.released(stream)
     })
     stream.userAction = isUserActionMethod(method)
+    stream.onReset = (code) => {
+      if (code === 'grant_revoked') this.onRevoked?.()
+    }
     this.streams.add(stream)
     const start = (): void => {
       if (!this.open_) return stream.failed('peer_offline')
@@ -491,13 +499,10 @@ export class HelperConnection implements EngineConnection {
 /** The pairing a helper identity belongs to, and the grant it holds on this computer. */
 export interface HelperPeers {
   hasAlternates?(identity: string): boolean
-  /**
-   * `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true.
-   * `idle`: the account links the two by itself, and this computer's owner turned using that one off.
-   */
+  /** `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true. */
   byIdentity(
     identity: string, grant?: string, requested?: NodeId
-  ): { node: NodeId; grant: string; endpoint: string; uses?: boolean; idle?: boolean } | undefined
+  ): { node: NodeId; grant: string; endpoint: string; uses?: boolean } | undefined
 }
 
 /**
@@ -754,6 +759,10 @@ export class EngineHelper {
       this.connections.get(conn)?.slots
     )
     this.reverse.set(conn, connection)
+    if (direction === 'outbound')
+      connection.onRevoked = () => {
+        if (this.reverse.get(conn) === connection) this.grantGone(String(event.identity))
+      }
     void this.options.attach(connection).then(
       () => {
         if (direction === 'outbound') {
@@ -778,6 +787,20 @@ export class EngineHelper {
       }
     )
     return connection
+  }
+
+  /**
+   * The grant `identity` served this computer's calls under is gone: it paired again, or lets this computer in no more.
+   * Its helper then closes the connections this computer dialled. Those it dialled itself stay up for its own calls,
+   * so this computer's use of each ends here: the hello said on it was for the pairing that went, and the next use says
+   * its own. A computer that lets this one in no more refuses that hello.
+   */
+  private grantGone(identity: string): void {
+    for (const [conn, connection] of [...this.reverse]) {
+      const event = this.ups.get(conn)
+      if (connection.direction !== 'outbound' || !connection.isOpen() || event?.identity !== identity) continue
+      this.attachReverse(conn, event, 'outbound')
+    }
   }
 
   /** Whether the helper has answered `hello`: until then `info` says nothing, and its routes are not known. */
@@ -999,9 +1022,6 @@ export class EngineHelper {
         this.moveOwners(old, connection)
       }
     }
-    // The helper keeps a connection to each computer the account links by itself. This one's owner does not use that
-    // computer: it may call here over it, and nothing is called there until `reattach`.
-    if (direction === 'outbound' && peer.idle) return connection.close('cancelled')
     void this.options.attach(connection).then(
       () => this.clearAttachRetry(conn),
       () => {
@@ -1064,6 +1084,7 @@ export class EngineHelper {
       this.requested.delete(event.conn)
       this.trying.delete(event.conn)
       const reason = typeof event.reason === 'string' ? event.reason : 'closed'
+      if (reason === 'grant_revoked' && event.dir === 'out') this.grantGone(String(event.identity))
       for (const client of this.sharedClients.get(event.conn)?.values() ?? []) client.down(reason)
       this.sharedClients.delete(event.conn)
       const other = this.reverse.get(event.conn)

@@ -2,7 +2,8 @@
 /**
  * Cards on a bot's message (#1123), in the chat the owner uses: facts drawn as the same key-value card a reply's list of
  * bold keys is, a checklist, progress and a gallery of pictures (once, in the card, with the chat's preview), each from
- * the app's own components with the bot's words as text; a layout of the bot's own HTML in its own frame (what is let
+ * the app's own components with the bot's words as text; the reminders it set or listed, as rows with Pause, Cancel and
+ * Undo; a layout of the bot's own HTML in its own frame (what is let
  * into it: bot-html-card-electron.test.ts); a message from a service with no cards shows its text; and Mousse's line about
  * settings the bot changed: one, several, many, its Undo, one that fails, and where there is none.
  */
@@ -10,7 +11,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
-import type { BotChatCard, BotChatMessage } from '../../src/shared/bots/personal/chat'
+import type { BotChatCard, BotChatMessage, BotDetail } from '../../src/shared/bots/personal/chat'
 import { plainCards } from '../../src/shared/bots/personal/cards'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -24,8 +25,8 @@ const { ChatWorkspace } = await import('../../src/renderer/components/chats/Chat
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { resetBotFileImages } = await import('../../src/renderer/components/bots/BotImages')
-const { useAppStore } = await import('../../src/renderer/stores/appStore')
-const { useInboxStore } = await import('../../src/renderer/components/automations/inbox/inboxStore')
+const { resetCancels, UNDO_MS } = await import('../../src/renderer/components/bots/reminderRows')
+const { beginProfileSwitch } = await import('../../src/renderer/lib/providerSnapshots')
 
 const shop = summary('shop', { name: 'Shopper' })
 
@@ -175,5 +176,200 @@ describe('cards in the bot chat', () => {
       await settle()
       expect(line('c4').textContent).toBe('Render math: on → off')
     })
+  })
+})
+
+describe('reminder rows under a reply', () => {
+  const T0 = new Date('2026-12-18T00:30:00').getTime()
+  const DERMA = 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil tonight.'
+  /** As the bot names one from its words: the first 59 characters and an ellipsis. */
+  const CUT = `${DERMA.slice(0, 59).trimEnd()}…`
+  const AUTOMATION: BotChatCard = { type: 'automation', jobId: 'job-1', name: CUT, label: `Says “${DERMA}” · every Thursday · 21:00`, say: DERMA, time: 'every Thursday · 21:00' }
+  const run = (over: Partial<BotDetail['runs'][number]> = {}) => ({ id: 's1', label: AUTOMATION.type === 'automation' ? AUTOMATION.label : '', kind: 'schedule' as const, jobId: 'job-1', name: CUT, say: DERMA, when: { kind: 'cron' as const, expr: '0 21 * * 4' }, nextAt: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...over })
+  const rows = () => [...bubbleOf('c1').querySelectorAll<HTMLElement>('[data-testid="bot-reminder-row"]')]
+  const row = (index = 0) => rows()[index]!
+  const button = (name: string, within: Element = row()) => [...within.querySelectorAll('button')].find((entry) => entry.getAttribute('aria-label')?.startsWith(name) || entry.textContent === name)
+  const restOf = (item: Element) => item.querySelector('.bot-reminder-time-rest')!.textContent
+  /** Fake time from T0; the chat settles by running what is due now. */
+  const fakeTime = () => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); vi.setSystemTime(T0) }
+  const pass = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+  const openFaked = async (messages: BotChatMessage[]) => {
+    fake.bots = [shop]
+    fake.chats.shop = messages
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(shop.id))
+    for (let turn = 0; turn < 5; turn += 1) await pass(0)
+  }
+  afterEach(() => { act(() => resetCancels()); vi.useRealTimers() })
+
+  it('shows the name once, in full, with no "Says" line or "Automation" label; Pause pauses it, and the row reads paused and offers Resume', async () => {
+    const pause = vi.fn(async (jobId: string) => { fake.details.shop = { summary: shop, permissions: [], runs: [run({ paused: true, nextAt: undefined })] }; return jobId })
+    const resume = vi.fn(async () => undefined)
+    installPreload(fake, { fs: { readAsset }, scheduled: { pause, resume } })
+    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
+    await open([carded(1, 'Set up.', [AUTOMATION])])
+    expect(row().querySelector('.bot-reminder-text')!.textContent).toBe(DERMA)
+    expect(bubbleOf('c1').textContent).not.toContain('Says')
+    expect(bubbleOf('c1').textContent).not.toContain('Automation')
+    expect(restOf(row())).toMatch(/^Thu /)
+    await act(async () => { button('Pause')!.click() })
+    await settle()
+    expect(pause).toHaveBeenCalledWith('job-1')
+    expect(row().dataset.state).toBe('paused')
+    expect(restOf(row())).toBe('paused')
+    await act(async () => { button('Resume')!.click() })
+    await settle()
+    expect(resume).toHaveBeenCalledWith('job-1')
+  })
+
+  /** Automations as the service pauses and resumes them: the run in About follows. */
+  const scheduled = () => {
+    const set = (paused: boolean) => vi.fn(async (_jobId: string) => { fake.details.shop = { ...fake.details.shop!, runs: [run(paused ? { paused: true, nextAt: undefined } : {})] } })
+    const api = { pause: set(true), resume: set(false) }
+    installPreload(fake, { fs: { readAsset }, scheduled: api })
+    return api
+  }
+  const called = (name: string) => fake.calls.filter(([each]) => each === name).map(([, ...args]) => args)
+
+  it('Cancel pauses an automation at once and says "Cancelled … Undo"; Undo resumes it, and without Undo it is removed after a moment', async () => {
+    fakeTime()
+    const { pause, resume } = scheduled()
+    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
+    await openFaked([carded(1, 'Set up.', [AUTOMATION])])
+    await act(async () => { button('Cancel')!.click() })
+    const line = row().querySelector('[role="status"]')!
+    expect(line.textContent).toContain(`Cancelled ${DERMA}`)
+    expect(pause).toHaveBeenCalledExactlyOnceWith('job-1')
+    await act(async () => { button('Undo', line)!.click() })
+    await pass(0)
+    expect(resume).toHaveBeenCalledExactlyOnceWith('job-1')
+    expect(row().querySelector('[role="status"]')).toBeNull()
+    await pass(UNDO_MS + 100)
+    expect(called('removeSchedule')).toEqual([])
+    expect(row().dataset.state).toBe('on')
+
+    await act(async () => { button('Cancel')!.click() })
+    await pass(UNDO_MS - 100)
+    expect(called('removeSchedule')).toEqual([])
+    await pass(200)
+    expect(called('removeSchedule')).toEqual([['shop', 's1']])
+    expect(row().dataset.state).toBe('gone')
+    expect(row().querySelector('[role="status"]')).toBeNull()
+    expect(button('Pause')).toBeUndefined()
+  })
+
+  it('Undo on an automation that was paused already leaves it paused', async () => {
+    fakeTime()
+    const { pause, resume } = scheduled()
+    fake.details.shop = { summary: shop, permissions: [], runs: [run({ paused: true, nextAt: undefined })] }
+    await openFaked([carded(1, 'Set up.', [AUTOMATION])])
+    await act(async () => { button('Cancel')!.click() })
+    await act(async () => { button('Undo')!.click() })
+    await pass(0)
+    expect([pause.mock.calls, resume.mock.calls]).toEqual([[], []])
+    expect(row().dataset.state).toBe('paused')
+  })
+
+  it('Cancel cancels a reminder at once, so it is not said meanwhile; Undo brings it back', async () => {
+    fakeTime()
+    const dueAt = new Date(T0 + 30 * 60_000).toISOString()
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch', dueAt }])])
+    await act(async () => { button('Cancel')!.click() })
+    expect(called('cancelReminder')).toEqual([['shop', 'rem_1']])
+    await act(async () => { button('Undo')!.click() })
+    await pass(0)
+    expect(called('restoreReminder')).toEqual([['shop', 'rem_1']])
+    expect(row().dataset.state).toBe('on')
+    await act(async () => { button('Cancel')!.click() })
+    await pass(UNDO_MS + 100)
+    expect(row().dataset.state).toBe('gone')
+    expect(called('restoreReminder')).toHaveLength(1)
+  })
+
+  it('a profile switch while "Cancelled … Undo" shows sends nothing to the other profile', async () => {
+    fakeTime()
+    const { resume } = scheduled()
+    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
+    await openFaked([carded(1, 'Set up.', [AUTOMATION])])
+    await act(async () => { button('Cancel')!.click() })
+    await act(async () => { beginProfileSwitch()(true) })
+    await pass(UNDO_MS + 100)
+    expect(called('removeSchedule')).toEqual([])
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it('waits for the bot\'s runs before an automation can be cancelled, and gives the owner\'s own no buttons', async () => {
+    const loaded = Promise.withResolvers<BotDetail>()
+    vi.mocked(fake.client.get).mockReturnValue(loaded.promise)
+    await open([carded(1, 'Set up.', [AUTOMATION, { type: 'reminder', reminderId: 'rem_1', text: 'Tea', dueAt: new Date(Date.now() + 7_200_000).toISOString() }])])
+    expect(button('Cancel')!.disabled).toBe(true)
+    // A reminder's card names it, so it needs no waiting.
+    expect(button('Cancel', row(1))!.disabled).toBe(false)
+    const detail: BotDetail = { summary: shop, permissions: [], runs: [run({ createdBy: 'owner' })], reminders: [{ id: 'rem_1', dueAt: new Date(Date.now() + 7_200_000).toISOString(), text: 'Tea', snoozed: true }] }
+    await act(async () => { loaded.resolve(detail) })
+    await settle()
+    // Made in Automations, or snoozed by the owner: shown, with nothing to press.
+    expect(rows().map((item) => [item.dataset.state, item.querySelectorAll('button').length])).toEqual([['on', 0], ['on', 0]])
+  })
+
+  it('counts down within the hour, "in 1:35" then "in 42s", and shows the time it goes off on hover', async () => {
+    fakeTime()
+    const dueAt = new Date(T0 + 95_000).toISOString()
+    const later = new Date(T0 + 2 * 3_600_000).toISOString()
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch 🧘' }, { id: 'rem_2', dueAt: later, text: 'Water the plants' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch 🧘', dueAt }, { type: 'reminder', reminderId: 'rem_2', text: 'Water the plants', dueAt: later }])])
+    expect(restOf(row(0))).toBe('in 1:35')
+    expect(row(0).dataset.soon).toBeDefined()
+    expect(row(0).querySelector('.bot-reminder-time-hover')!.textContent).toMatch(/^Today /)
+    // Two hours away: its time, no countdown.
+    expect(restOf(row(1))).toMatch(/^Today /)
+    expect(row(1).dataset.soon).toBeUndefined()
+    await pass(53_000)
+    expect(restOf(row(0))).toBe('in 42s')
+    // Within the hour, the other one counts down too.
+    await pass(3_600_000 - 53_000 + 1_000)
+    expect(restOf(row(1))).toMatch(/^in \d+:\d\d$/)
+  })
+
+  it('a one-off reminder has Cancel and no Pause; once said, it fades with nothing to press', async () => {
+    fakeTime()
+    const dueAt = new Date(T0 + 30 * 60_000).toISOString()
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch', dueAt }])])
+    expect(button('Pause')).toBeUndefined()
+    expect(button('Cancel')).toBeDefined()
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [] }
+    vi.setSystemTime(T0 + 31 * 60_000)
+    await act(async () => { await useBotsStore.getState().loadDetail('shop') })
+    expect(row().dataset.state).toBe('done')
+    expect(button('Cancel')).toBeUndefined()
+  })
+
+  it('a reply that lists them shows every one as a row of one list, live', async () => {
+    fake.details.shop = { summary: shop, permissions: [], runs: [run(), run({ id: 's2', jobId: 'job-2', name: 'Minoxidil time 💧', say: 'Minoxidil time 💧', when: { kind: 'cron', expr: '0 9 * * *' }, paused: true, nextAt: undefined })], reminders: [] }
+    await open([carded(1, 'You have three.', [
+      AUTOMATION,
+      { type: 'automation', jobId: 'job-2', name: 'Minoxidil time 💧', label: 'Says “Minoxidil time 💧” · every day · 09:00' },
+      { type: 'reminder', reminderId: 'rem_gone', text: 'Call mum', dueAt: new Date(Date.now() + 3_600_000).toISOString() }
+    ])])
+    const lists = bubbleOf('c1').querySelectorAll('ul[aria-label="Reminders"]')
+    expect(lists).toHaveLength(1)
+    expect(rows().map((item) => [item.querySelector('.bot-reminder-title')!.textContent, item.dataset.state])).toEqual([[DERMA, 'on'], ['Minoxidil time 💧', 'paused'], ['Call mum', 'gone']])
+    expect(restOf(row(1))).toBe('paused')
+    expect(row(1).querySelector('.bot-reminder-time-hover')!.textContent).toMatch(/^Daily /)
+    expect(restOf(row(2))).toBe('cancelled')
+    // The words stop where the plain copy starts: no row is said twice.
+    expect(bubbleOf('c1').textContent).not.toContain('Automation:')
+  })
+
+  it('one removed since shows removed, with nothing to press', async () => {
+    fake.details.shop = { summary: shop, permissions: [], runs: [] }
+    await open([carded(1, 'Set up.', [AUTOMATION])])
+    expect(row().dataset.state).toBe('gone')
+    expect(restOf(row())).toBe('removed')
+    expect(button('Pause')).toBeUndefined()
+    expect(button('Cancel')).toBeUndefined()
   })
 })

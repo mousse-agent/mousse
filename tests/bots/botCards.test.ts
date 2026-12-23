@@ -9,6 +9,7 @@
  * - where a card goes: a chat reply, work's report, a message of cards alone, a question's bubble; at most 3 per message
  * - where it is offered: chat and work turns; never a consult (subagents: botWorkSubagents.test.ts)
  * - plain text: the message's text from `plainFrom`, the journal, a notification, the Recent line, another device
+ * - rows Mousse makes: an automation or reminder the bot set or listed, once each, only its own; Cancel and Undo; their cap
  * - Forget: the card and its gallery's files go with the message, found by the message; another message's card stays
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -19,7 +20,7 @@ import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
-import { resetReplyCards } from '../../src/mms/bots/chat/replyCards'
+import { keepMousseCard, keepReplyCard, MAX_ROW_CARDS, resetReplyCards, takeReplyCards } from '../../src/mms/bots/chat/replyCards'
 import { CARD_SHOWN_TEXT } from '../../src/shared/bots/personal/cards'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { fittedBotPage, remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
@@ -73,6 +74,157 @@ async function shown(cards: Array<Record<string, unknown>>, reply = 'Here it is.
   await finish(f, turn.payload, 'completed', { text: reply })
   return chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
 }
+
+const SPECS = { type: 'facts', title: 'Roborock Q7', rows: [{ label: 'Suction', value: '**8,000 Pa**' }, { label: 'Price', value: '₹24,999' }] }
+
+describe('an automation the bot creates', () => {
+  it("is on at once, and the turn's reply shows it as a card, beside the bot's own three, read as text elsewhere", async () => {
+    const turn = await chatTurn('Check my inbox every hour.', 'm1')
+    for (let n = 0; n < 3; n += 1) expect((await tool('show_card', turn.prepared, turn.payload.threadId, { card: SPECS })).isError).toBeFalsy()
+    const added = await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Go through my inbox and tell me what matters.' })
+    expect(added.isError, added.text).toBeFalsy()
+    await finish(f, turn.payload, 'completed', { text: 'Done: every hour.' })
+    const [entry] = f.book.list(botId)
+    expect(entry).toMatchObject({ paused: false, createdBy: 'bot' })
+    const reply = chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
+    expect(reply.cards).toHaveLength(4)
+    expect(reply.cards!.at(-1)).toEqual({ type: 'automation', jobId: entry!.jobId, name: entry!.name, label: 'every hour', time: 'every hour' })
+    expect(reply.text.slice(reply.plainFrom)).toContain(`Automation: ${entry!.name} · every hour`)
+    // Its runs in About name the job, so the card finds whether it is paused.
+    expect(f.bots.service.get(botId).runs).toEqual([expect.objectContaining({ id: entry!.scheduleId, jobId: entry!.jobId })])
+  })
+})
+
+describe('a fixed-line automation card', () => {
+  it.each([undefined, '2030-11-21'])('shows the said line and end %s in the card and About', async (until) => {
+    const turn = await chatTurn('Tell me to take my pills every hour.', 'm1')
+    const added = await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills', ...(until ? { until } : {}) })
+    expect(added.isError, added.text).toBeFalsy()
+    await finish(f, turn.payload, 'completed', { text: 'Every hour.' })
+    const expected = `Says “Take your pills” · every hour${until ? ' · until Thu 21 Nov' : ''}`
+    const reply = chatOf(f, botId).filter((row) => row.activationId === turn.activation.id && row.author === 'bot').at(-1)!
+    expect(reply.cards).toEqual([expect.objectContaining({ type: 'automation', label: expected })])
+    expect(f.bots.service.get(botId).runs[0]!.label).toBe(expected)
+  })
+})
+
+describe('reminders as rows on the reply', () => {
+  const replyOf = (activationId: string) => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').at(-1)!
+
+  it('a reminder the bot sets shows as a row on its reply, in place of a chip, and reads as text elsewhere', async () => {
+    const turn = await chatTurn('Remind me to stretch in 30 minutes.', 'm1')
+    const set = await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch your hamstrings 🧘', inMinutes: 30 })
+    expect(set.isError, set.text).toBeFalsy()
+    const { reminderId, dueAt } = JSON.parse(set.text) as { reminderId: string; dueAt: string }
+    await finish(f, turn.payload, 'completed', { text: 'I will remind you.' })
+    const reply = replyOf(turn.activation.id)
+    expect(reply.cards).toEqual([{ type: 'reminder', reminderId, text: 'Stretch your hamstrings 🧘', dueAt }])
+    expect(reply.chips.map((chip) => chip.text)).not.toContain('reminder')
+    expect(reply.text.slice(reply.plainFrom)).toContain('Reminder: Stretch your hamstrings 🧘')
+  })
+
+  it('listing its schedules and reminders in the chat shows each once as a row, a wake not among them', async () => {
+    const first = await chatTurn('Remind me to stretch in 30 minutes, and to take my pills every hour.', 'm1')
+    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string; dueAt: string }
+    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).isError).toBeFalsy()
+    expect((await tool('wake', first.prepared, first.payload.threadId, { brief: 'Check the build.', inMinutes: 90 })).isError).toBeFalsy()
+    await finish(f, first.payload, 'completed', { text: 'Set.' })
+    const [entry] = f.book.list(botId)
+
+    const second = await chatTurn('What reminders do I have?', 'm2')
+    for (let twice = 0; twice < 2; twice += 1) {
+      expect((await tool('bot_schedule_list', second.prepared, second.payload.threadId, {})).isError).toBeFalsy()
+      const listed = await tool('reminder_list', second.prepared, second.payload.threadId, {})
+      expect(listed.isError, listed.text).toBeFalsy()
+      // The bot still reads its wake in the list; only the reply leaves it out.
+      expect(listed.text).toContain('Check the build.')
+    }
+    await finish(f, second.payload, 'completed', { text: 'You have two.' })
+    expect(replyOf(second.activation.id).cards).toEqual([
+      { type: 'automation', jobId: entry!.jobId, name: entry!.name, label: entry!.label, say: 'Take your pills', time: 'every hour' },
+      { type: 'reminder', reminderId: set.reminderId, text: 'Stretch', dueAt: set.dueAt }
+    ])
+  })
+})
+
+describe('reminder rows: whose they are, Cancel and Undo, their own budget', () => {
+  const replyOf = (activationId: string) => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').at(-1)!
+
+  it('a list shows only the bot\'s own: not an automation the owner made in Automations, nor a reminder the owner snoozed', async () => {
+    await f.bots.service.addSchedule(botId, { kind: 'interval', minutes: 60 }, 'Check the plants')
+    f.store.insertReminder({ id: 'rem_snoozed', botId, dueAt: new Date(f.clock.now + 3_600_000).toISOString(), text: 'Tea', work: null, replyTo: null, createdAt: f.store.now(), snoozedFrom: 'rem_first', ownerSet: true })
+    const first = await chatTurn('Remind me to stretch in 30 minutes, and to take my pills every hour.', 'm1')
+    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string }
+    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).isError).toBeFalsy()
+    await finish(f, first.payload, 'completed', { text: 'Set.' })
+    const own = f.book.list(botId).find((entry) => entry.createdBy === 'bot')!
+
+    const second = await chatTurn('What reminders do I have?', 'm2')
+    await tool('bot_schedule_list', second.prepared, second.payload.threadId, {})
+    await tool('reminder_list', second.prepared, second.payload.threadId, {})
+    await finish(f, second.payload, 'completed', { text: 'Here they are.' })
+    const cards = replyOf(second.activation.id).cards!
+    expect(cards.map((card) => (card.type === 'automation' ? card.jobId : card.type === 'reminder' ? card.reminderId : card.type))).toEqual([own.jobId, set.reminderId])
+  })
+
+  it('Cancel from a row cancels a reminder at once, so it is never said meanwhile; Undo brings it back, said at its time; later, no Undo', async () => {
+    const turn = await chatTurn('Remind me to stretch in 5 minutes, and to drink water in 10.', 'm1')
+    const stretch = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch', inMinutes: 5 })).text) as { reminderId: string; dueAt: string }
+    const water = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Drink water', inMinutes: 10 })).text) as { reminderId: string }
+    await finish(f, turn.payload, 'completed', { text: 'Set.' })
+    await f.bots.reconcileOnStartup()
+    const saidOf = (id: string) => chatOf(f, botId).some((row) => row.id === `bm_${id}`)
+
+    f.clock.now = Date.parse(stretch.dueAt) - 30_000
+    f.bots.service.reminderCancel(botId, stretch.reminderId)
+    f.clock.now += 45_000
+    await f.bots.deliverDueReminders()
+    expect(saidOf(stretch.reminderId)).toBe(false)
+    // Undo a moment later (its time passed meanwhile): it waits again, and is said now.
+    expect(f.bots.service.reminderRestore(botId, stretch.reminderId).reminders?.map((item) => item.id)).toContain(stretch.reminderId)
+    await f.bots.deliverDueReminders()
+    expect(saidOf(stretch.reminderId)).toBe(true)
+    // Undo only once, and not for a reminder that was said.
+    expect(() => f.bots.service.reminderRestore(botId, stretch.reminderId)).toThrow('can no longer be brought back')
+
+    f.bots.service.reminderCancel(botId, water.reminderId)
+    f.clock.now += 10 * 60_000
+    expect(() => f.bots.service.reminderRestore(botId, water.reminderId)).toThrow('can no longer be brought back')
+    await f.bots.deliverDueReminders()
+    expect(saidOf(water.reminderId)).toBe(false)
+  })
+
+  it('a reminder the bot cancelled itself is no Undo of the owner\'s', async () => {
+    const turn = await chatTurn('Remind me to stretch in 5 minutes.', 'm1')
+    const set = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch', inMinutes: 5 })).text) as { reminderId: string }
+    expect((await tool('reminder_cancel', turn.prepared, turn.payload.threadId, { reminderId: set.reminderId })).isError).toBeFalsy()
+    await finish(f, turn.payload, 'completed', { text: 'Cancelled.' })
+    expect(() => f.bots.service.reminderRestore(botId, set.reminderId)).toThrow('can no longer be brought back')
+  })
+
+  it('a new automation\'s card keeps its said line whole and its time apart, however long the line', async () => {
+    const turn = await chatTurn('Remind me every hour.', 'm1')
+    const say = `Derma stamp time 🪡 ${'Clean scalp, stamp, then no minoxidil tonight. '.repeat(4).trim()}`
+    expect((await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say })).isError).toBeFalsy()
+    await finish(f, turn.payload, 'completed', { text: 'Set.' })
+    const card = replyOf(turn.activation.id).cards!.at(-1)!
+    expect(card).toMatchObject({ type: 'automation', say, time: 'every hour' })
+    // Its line, cut at 120 characters, no longer holds the time: the row reads it from `time`.
+    expect(card.type === 'automation' && card.label.endsWith('every hour')).toBe(false)
+  })
+
+  it('rows have their own budget on a message: many of them leave room for the bot\'s own cards, and they stop at a cap across calls', () => {
+    const row = (n: number) => ({ type: 'automation' as const, jobId: `job-${n}`, name: `Reminder ${n}`, label: `Says “${'a long said line '.repeat(6)}” · every day · 09:00` })
+    for (let n = 0; n < 30; n += 1) expect(keepMousseCard('act', row(n))).toBe(true)
+    expect(keepReplyCard('act', { type: 'facts', rows: [{ label: 'Next', value: 'Thursday' }] })).toEqual({ kept: true })
+    // A second list in the same reply: the same rows once, new ones up to the cap.
+    for (let n = 0; n < 30; n += 1) keepMousseCard('act', row(n))
+    for (let n = 30; n < 60; n += 1) keepMousseCard('act', row(n))
+    const kept = takeReplyCards('act')
+    expect(kept.filter((card) => card.type === 'automation')).toHaveLength(MAX_ROW_CARDS)
+    expect(kept.filter((card) => card.type === 'facts')).toHaveLength(1)
+  })
+})
 
 describe('a gallery', () => {
   const picture = (name: string, bytes: Buffer = PNG) => {

@@ -531,8 +531,8 @@ const markdownComponents: Components = {
       {children}
     </ol>
   ),
-  li: ({ children, className, ...props }) => (
-    <li {...props} className={cn("an-md-li", className)}>
+  li: ({ children, className, node, ...props }) => (
+    <li {...props} className={cn("an-md-li", className)} data-checked={isTickedTask(node) ? "" : undefined}>
       {withoutBreaksBetweenBlocks(children)}
     </li>
   ),
@@ -599,6 +599,14 @@ const LONG_CELL_CHARS = 40;
 function cellWidthClass(length: number): string {
   if (length > LONG_CELL_CHARS) return " an-md-td-long";
   return length <= SHORT_CELL_CHARS ? " an-md-td-short" : "";
+}
+
+/** Whether a list item is a ticked task: its checkbox is its own child, or its first paragraph's in a loose list. */
+function isTickedTask(item: Element | undefined): boolean {
+  const ticked = (child: ElementContent) =>
+    child.type === "element" && child.tagName === "input" && Boolean(child.properties.checked);
+  const first = item?.children.find((child) => child.type === "element");
+  return Boolean(item?.children.some(ticked) || (first?.tagName === "p" && first.children.some(ticked)));
 }
 
 function textLength(node: ReactNode): number {

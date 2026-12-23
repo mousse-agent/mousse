@@ -88,7 +88,7 @@ const addToMachine = (node: string, online = true, initialNode?: string) => asyn
     project: from,
     projects: useAppStore.getState().projects,
     // Opened for one computer, another comes before it in the list.
-    devices: [...(initialNode ? [{ node: 'nod_first', name: 'First', caps: ['read', 'chat', 'write'], kind: 'computer', self: false, revoked: false, state: 'open' }] : []), { node: MAC, name: 'Mac mini', caps: ['read', 'chat', 'write'], kind: 'computer', self: false, revoked: false, state: online ? 'open' : 'offline' }] as never,
+    devices: [...(initialNode ? [{ node: 'nod_first', name: 'First', caps: ['read', 'chat', 'write'], kind: 'computer', self: false, revoked: false, state: 'open' }] : []), { node: MAC, name: 'Mac mini', caps: ['read', 'chat', 'write'], kind: 'computer', self: false, revoked: false, state: online ? 'open' : 'closed' }] as never,
     places: { source: from, here: Boolean(node), computers: new Map(node ? [] : [[MAC, 'yes' as const]]), unlisted: 'no' as const },
     lists: { service: 'answered', byNode: { [MAC]: !online ? { kind: 'failed', revision: 1, failure: 'error' } : { kind: 'ready', revision: 1, live: true, projects: useAppStore.getState().projects.filter((entry) => entry.node === MAC) } } } as never,
     ...(node ? {} : { here: 'This Mac' }),

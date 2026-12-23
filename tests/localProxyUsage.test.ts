@@ -298,6 +298,24 @@ describe('fewer requests: the limits the proxy already lists', () => {
     expect(usage?.windows.some((window) => window.remainingPercent === 0)).toBe(false)
   })
 
+  it('a usage read refused with 403 for a sign-in that hit its limit keeps its last limits or says "Limit reached"; a 401 still says expired', async () => {
+    const rateLimited = '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."},"request_id":"req_011CXyz"}'
+    const files = ['i1', 'i2', 'i3'].map((index) => ({ id: `${index}.json`, provider: 'claude', email: `${index}@example.com`, auth_index: index, status: 'error', status_message: rateLimited }))
+    // A token without `user:profile` serves requests but may not read usage.
+    const refused = apiCall(403, { type: 'error', error: { type: 'permission_error', message: 'OAuth token does not meet scope requirement user:profile' } })
+    let firstRead = true
+    const proxyFake = fakeProxy(files, (index) => (index === 'i1' ? (firstRead ? apiCall(200, MODEL_USAGE) : refused) : index === 'i2' ? refused : apiCall(401, { error: 'expired' })))
+    await read(proxyFake.fetch, NOW)
+    firstRead = false
+    const usage = await read(proxyFake.fetch, NOW + 6 * 60_000)
+    expect(proxyFake.asked).toEqual(['i1', 'i2', 'i3', 'i1', 'i2', 'i3'])
+    expect(usage?.accounts).toEqual([
+      { id: 'i1.json', label: 'i1@example.com', windows: DIRECT },
+      { id: 'i2.json', label: 'i2@example.com', windows: [], problem: 'Limit reached' },
+      { id: 'i3.json', label: 'i3@example.com', windows: [], problem: 'Sign-in expired' }
+    ])
+  })
+
   it('another management key does not reuse what the last one read', async () => {
     const proxyFake = fakeProxy([{ id: 'one.json', provider: 'claude', auth_index: 'i1' }])
     await read(proxyFake.fetch, NOW)

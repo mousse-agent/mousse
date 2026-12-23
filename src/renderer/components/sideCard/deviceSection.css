@@ -113,6 +113,11 @@
   cursor: default;
 }
 
+/* It can't run there until something is done on that computer's card, which the row opens. */
+.side-card-device-item.fix {
+  color: var(--text-secondary);
+}
+
 .side-card-device-item-label {
   min-width: 0;
   overflow: hidden;

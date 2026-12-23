@@ -5,6 +5,7 @@
 import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { expect } from 'vitest'
+import type { DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
 import type { BridgeNodePolicy } from '../../src/shared/net/local'
 import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computers'
@@ -12,11 +13,18 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+/** Both computers may work on threads on the other; nothing runs on a phone, so nothing is said of that way. */
+export const accessOf = (fields: Pick<Partial<NetEngineDevice>, 'deviceKind'> = {}): DeviceAccess => ({
+  ...(fields.deviceKind ? {} : { there: { kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'], ask: { state: 'none' } } }),
+  here: { level: 'work', change: 'now' }
+})
+
 export const device = (fields: Partial<NetEngineDevice> & { node: string }): NetEngineDevice => ({
   name: 'Studio',
   shortId: 'a1b2c3d4',
   state: 'connected',
   online: true,
+  access: accessOf(fields),
   ...fields
 })
 

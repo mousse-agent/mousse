@@ -30,12 +30,12 @@ describe('another computer’s lists over a real link', () => {
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
   }, 90_000)
 
-  it('does not list a device this computer blocks', async () => {
+  it('lists a device whose access here is off: that says nothing of what this computer may do there', async () => {
     const ownerLists = t.owner.bridge.router
     expect(ownerLists.pairedComputers()?.map((row) => row.node)).toContain(t.callerNode)
     await t.policy({ blocked: true })
     try {
-      expect(ownerLists.pairedComputers()?.map((row) => row.node) ?? []).not.toContain(t.callerNode)
+      expect(ownerLists.pairedComputers()?.map((row) => row.node)).toContain(t.callerNode)
     } finally {
       await t.policy({ blocked: false })
     }

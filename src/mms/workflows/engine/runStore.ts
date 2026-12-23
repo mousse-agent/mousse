@@ -116,7 +116,7 @@ export class WorkflowRunStore {
   readonly profileId: string
   private readonly runsRoot: string
 
-  constructor(options: { profileId: string; profileRoot: string }) {
+  constructor(private readonly options: { profileId: string; profileRoot: string; onWritten?: (manifest: WorkflowRunManifest) => void }) {
     if (!options.profileId) throw new Error('WorkflowRunStore requires profileId')
     this.profileId = options.profileId
     this.runsRoot = join(options.profileRoot, 'workflow-runs')
@@ -214,6 +214,7 @@ export class WorkflowRunStore {
   writeManifest(manifest: WorkflowRunManifest, token: string): void {
     this.assertLease(manifest.runId, token)
     atomicWriteFileSync(join(this.runDir(manifest.runId), 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    this.options.onWritten?.(manifest)
   }
 
   readCheckpoint(runId: string): RunCheckpoint {
