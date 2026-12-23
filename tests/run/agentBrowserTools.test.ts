@@ -98,9 +98,12 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
         }
         case 'readPage': {
           readCount += 1
-          if (readGate) await readGate
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
-          if (!tab) return fail('invalid_request', 'No such tab')
+          const reading = tab?.documentVersion
+          if (readGate) await readGate
+          if (!tab || !tabs.includes(tab)) return fail('invalid_request', 'No such tab')
+          // As Electron main does: a read of a page that was left meanwhile is thrown away.
+          if (tab.documentVersion !== reading) return fail('stale_document', 'The page changed')
           const refused = downloads.get(tab.id)
           const read = pageText.get(tab.id)
           ok({ page: {
@@ -337,6 +340,23 @@ describe('agent browser tools', () => {
       expect(ids(host)).toEqual(['tab-1'])
       // The picture it came with is enough to act on.
       await ok('parent', 'browser_act', { action: 'click', x: 1, y: 1 })
+    })
+
+    it.each([true, false])('looks again when the page moves on just while it is looked at (pictures: %s)', async (toolImages) => {
+      const { ok, start, host } = await setup({ toolImages })
+      await start('parent')
+      await ok('parent', 'browser_open', { url: 'https://one.example/' })
+      const looks = () => host.captureCount() + host.readCount()
+      const before = looks()
+      host.holdCapture()
+      host.holdRead()
+      const next = ok('parent', 'browser_open', { url: 'https://two.example/' })
+      await vi.waitFor(() => expect(looks()).toBeGreaterThan(before))
+      host.navigate('tab-1')
+      host.pageText.set('tab-1', { text: 'Two' })
+      host.releaseCapture()
+      host.releaseRead()
+      expect(await next).toMatchObject({ actionable: toolImages, text: 'Two', tab: { url: 'https://two.example/' } })
     })
 
     it('never answers with the page it replaces, and says when the new one is still on its way', async () => {

@@ -341,8 +341,12 @@ export class AgentBrowser {
       // A device watching the tab may be taking its picture at this moment (`busy`).
       const seen = await this.look(caller, run, tabId, { mayAct: true, ...options })
         .catch((error: unknown) => { if (!(error instanceof AgentBrowserError && error.code === 'busy')) throw error })
-      if (seen && !seen.tab.pendingUrl && !(again && seen.tab.loading) && seen.imageStatus !== 'changed') return seen
-      if (Date.now() >= until) {
+      const late = Date.now() >= until
+      // The page may have come up while it was looked at: then what was seen is of neither page, and nothing to act on.
+      const moved = seen && (options.maySeeImages === false ? seen.text === undefined
+        : seen.imageStatus === 'changed' || (seen.imageStatus === 'ok' && !seen.actionable && seen.tab.holder === 'you'))
+      if (seen && !seen.tab.pendingUrl && !(again && seen.tab.loading) && (late || !moved)) return seen
+      if (late) {
         run.seen.delete(tabId)
         const tab = this.describe(caller, await this.resolve(caller, tabId, options.signal))
         return { tab, imageStatus: 'unavailable', actionable: false, note: `The page has not come up yet. ${loadingNote(tab.pendingUrl, true)} Observe the tab in a moment.` }
