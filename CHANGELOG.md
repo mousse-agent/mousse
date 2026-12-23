@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
 - A computer you pair again by address and code connects right away. Before, it could show offline for a minute or more.
 - Tagging a bot in a Group works also when Mousse was slow to start. Before, the tag could go out as plain words that no bot saw.
+- A bot that an earlier version had silenced in a Group answers again when you tag it. Before, it stayed silent until you removed it and added it again.
 - Phones and computers on other networks connect directly again, instead of always through the relay.
 - Computers paired by invitation over your own relay now connect directly by themselves.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".

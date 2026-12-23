@@ -954,6 +954,14 @@ describe('hosted Groups through the chat Group client (D3)', () => {
             memberIds: [memberId], botIds: [], canManage: false, adminsOnly: false, muted: false
           }
         }
+      if (req.op === 'groups.info')
+        return {
+          result: {
+            groupId: GROUP, name: 'Atlas', revision: '1', myMemberId: memberId, role: 'owner', membersCanAddChannels: false,
+            membersCanInvite: false, retentionDays: 0, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }],
+            members: [{ memberId, name: 'Mina', role: 'owner' }], bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false }]
+          }
+        }
       return { error: 'unsupported' }
     })
 
