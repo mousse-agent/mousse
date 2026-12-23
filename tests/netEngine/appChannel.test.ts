@@ -294,6 +294,21 @@ describe('the helper, as the app sees it', () => {
     expect(attached).toEqual([account, account])
   })
 
+  it('never calls back on a relay’s bulk companion, whose dialler refuses every stream there', () => {
+    const p = pipe()
+    const attached: string[] = []
+    const node = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint) => ({ node, endpoint, grant: '2' }) },
+      attach: async (connection) => void attached.push(`${connection.id} ${connection.direction}`),
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true, route: { kind: 'relay', class: 'relay_bulk' } }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 7, label: 'mousse.rpc', class: 'bulk' }))
+    expect(helper.callBack('ab', node)).toBeUndefined()
+    expect(attached).toEqual(['2 inbound'])
+  })
+
   it.each([false, true])('attaches the requested pairing by connection number, event first %s', async (early) => {
     const p = pipe()
     const attached: NodeId[] = []
