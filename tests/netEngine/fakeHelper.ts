@@ -1333,7 +1333,6 @@ export class FakeHelper {
     served?: { grant: number | string; role: string }
   ): void {
     this.event({ ev: 'stream.incoming', conn, handle: end.handle, label, class: cls, ...served })
-    this.send(creditFrame(end.handle, STREAM_CREDIT))
   }
   /** @internal Bytes for this side's app, under the credit it granted; FIN after them. */
   toApp(end: End, bytes: Uint8Array, fin: boolean): void {
@@ -2520,7 +2519,10 @@ export class FakeHelper {
           return
         }
         case 'stream.accept':
-          return reply()
+          reply()
+          // As the helper: the app gets its credit once it took the stream, never while it still waits for its pairing.
+          if (this.ends.has(Number(message.handle))) this.send(creditFrame(Number(message.handle), STREAM_CREDIT))
+          return
         case 'stream.reset': {
           const end = this.ends.get(Number(message.handle))
           if (end) {
