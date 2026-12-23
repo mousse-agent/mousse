@@ -9,6 +9,7 @@ import { programEnvironment } from './programEnvironment'
 import { WorkerHandle } from './WorkerHandle'
 import { countLineBreaks } from './terminalText'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
+import { readBusyShells } from '../running/snapshot'
 import {
   ProcessLifecycleController,
   createDefaultProcessTreeSignaler,
@@ -55,6 +56,10 @@ export interface PtySession {
   ringChars: number
   /** The terminal modes (alternate screen, bracketed paste, mouse) set in output that is no longer kept: `h` on, `l` off. */
   modes: Map<string, string>
+  /** The title its programs gave it, empty with none. */
+  title: string
+  /** The end of its output, for a title that came in two pieces. */
+  recent: string
   handle: WorkerHandle
   /** The quick action that opened it (`PtyCreateOptions.label`); agents see it as the terminal's title. */
   label?: string
@@ -94,6 +99,19 @@ export interface TerminalInfo {
   startedAt: number
   exitedAt?: number
   lastOutputAt?: number
+}
+
+/** What a list of terminals says of one. */
+export interface TerminalShown {
+  program: string
+  /** It runs more than its shell, where the platform says. */
+  busy?: boolean
+  /** The quick action that opened it. */
+  label?: string
+  /** The title its programs gave it. */
+  title?: string
+  /** The folder it started in. */
+  cwd: string
 }
 
 interface ExitedTerminal {
@@ -136,12 +154,10 @@ const MAX_TITLE = 200
 const programName = (program: string): string =>
   (/^(\/|[A-Za-z]:\\)/.test(program) ? program.split(/[\\/]/).pop()! : program).replace(/^-|\.exe$/gi, '') || program
 
-/** The last title a program gave the terminal (`ESC ] 0 ; title BEL`) in its output. */
-function titleIn(output: string): string | undefined {
-  const start = Math.max(output.lastIndexOf('\u001b]0;'), output.lastIndexOf('\u001b]2;'))
-  if (start < 0) return undefined
-  return /^([^\u0007\u001b\u009c]*)[\u0007\u001b\u009c]/.exec(output.slice(start + 4, start + 4 + 4 * MAX_TITLE))?.[1].trim().slice(0, MAX_TITLE) || undefined
-}
+/** A title a program gave the terminal: `ESC ] 0 ; title BEL`. */
+const TITLE = /\u001b\][02];([^\u0007\u001b\u009c]*)[\u0007\u001b\u009c]/g
+/** The end of the output kept to read a title that came in two pieces. */
+const TITLE_PIECE = 4 * MAX_TITLE
 
 /**
  * A shell still open this long after it was hung up, and running nothing, is hung up once more: Bash can miss a hangup
@@ -208,6 +224,8 @@ export class PtyManager extends EventEmitter {
       sequence: 0,
       ringChars: 0,
       modes: new Map(),
+      title: '',
+      recent: '',
       handle,
       ...(options.label ? { label: options.label } : {}),
       shell,
@@ -264,6 +282,9 @@ export class PtyManager extends EventEmitter {
       }
       this.scrollbacks.set(ptyId, output)
       session.lastOutputAt = Date.now()
+      const recent = session.recent + data
+      for (const [, title] of recent.matchAll(TITLE)) session.title = title.trim().slice(0, MAX_TITLE)
+      session.recent = recent.slice(-TITLE_PIECE)
       session.sequence += 1
       const chunk: PtyOutputChunk = { sequence: session.sequence, data }
       const ring = this.outputRings.get(ptyId) ?? []
@@ -502,24 +523,23 @@ export class PtyManager extends EventEmitter {
       }))
   }
 
-  /**
-   * What tells a terminal from the others in a list: the program it runs, whether that is more than its shell (where
-   * the platform says), the quick action that opened it, the title its programs gave it and the folder it started in.
-   */
-  shownAs(ptyId: string): { program: string; busy?: boolean; label?: string; title?: string; cwd: string } | undefined {
-    const session = this.sessions.get(ptyId)
-    if (!session) return undefined
-    const shell = programName(session.shell)
-    const foreground = this.foregroundOf(session)
-    const program = foreground === undefined ? shell : programName(foreground)
-    const title = titleIn(this.scrollbacks.get(ptyId) ?? '')
-    return {
-      program,
-      ...(foreground === undefined ? {} : { busy: program !== shell }),
-      ...(session.label ? { label: session.label } : {}),
-      ...(title ? { title } : {}),
-      cwd: session.cwd
-    }
+  /** What tells terminals from each other in a list (a thread's, or all), by terminal. */
+  async shownIn(threadId?: string): Promise<Map<string, TerminalShown>> {
+    const sessions = [...this.sessions.values()].filter((session) => !threadId || session.threadId === threadId)
+    // By name alone, a shell in the shell and `cat log | less` once `cat` is done look like the shell.
+    const busy = await readBusyShells(sessions.map((session) => session.pty.pid).filter(isRecordablePid))
+    return new Map(sessions.map((session) => {
+      const shell = programName(session.shell)
+      const foreground = this.foregroundOf(session)
+      const program = foreground === undefined ? shell : programName(foreground)
+      return [session.id, {
+        program,
+        ...(foreground === undefined ? {} : { busy: program !== shell || busy.has(session.pty.pid) }),
+        ...(session.label ? { label: session.label } : {}),
+        ...(session.title ? { title: session.title } : {}),
+        cwd: session.cwd
+      }]
+    }))
   }
 
   /** The live terminals with their shell's pid, folder and quick action, for the running list (`RunningRegistry`). */

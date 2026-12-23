@@ -37,40 +37,45 @@ describe('a terminal\'s shell', () => {
 })
 
 describe('what tells a terminal from the others', () => {
-  it.runIf(process.platform !== 'win32')('is the program it runs, by name, and whether that is more than its shell', () => {
+  it.runIf(process.platform !== 'win32')('is the program it runs, by name, and whether that is more than its shell', async () => {
     vi.stubEnv('SHELL', '/bin/zsh')
     const { manager, runs } = terminals()
     const id = manager.create('shell', '/', { label: 'Dev server' })
-    expect(manager.shownAs(id)).toEqual({ program: 'zsh', busy: false, label: 'Dev server', cwd: '/' })
+    expect((await manager.shownIn()).get(id)).toEqual({ program: 'zsh', busy: false, label: 'Dev server', cwd: '/' })
     for (const [foreground, program, busy] of [['-zsh', 'zsh', false], ['/usr/bin/vim', 'vim', true], ['npm run dev', 'npm run dev', true]] as const) {
       runs(foreground)
-      expect(manager.shownAs(id)).toMatchObject({ program, busy })
+      expect((await manager.shownIn()).get(id)).toMatchObject({ program, busy })
     }
   })
 
-  it('is its shell on Windows, which knows only the type of the terminal, and never says what runs in it', () => {
+  it('is its shell on Windows, which knows only the type of the terminal, and never says what runs in it', async () => {
     vi.stubEnv('SHELL', '/bin/zsh')
     vi.stubEnv('COMSPEC', 'C:\\Windows\\System32\\cmd.exe')
     const { manager, started, runs } = terminals()
     const id = manager.create('shell', '/', { threadId: 'thread' })
     runs('xterm-256color')
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
-    const shown = manager.shownAs(id)!
+    const shown = (await manager.shownIn('thread')).get(id)!
     expect(shown).not.toHaveProperty('busy')
     expect(started[0]!.file.replace(/\.exe$/i, '').endsWith(shown.program)).toBe(true)
     expect(manager.terminalsOf('thread')[0]).not.toHaveProperty('foreground')
   })
 
-  it('is the last title its programs gave it, once it came whole', () => {
+  it('is the last title its programs gave it, also in two pieces or long ago', async () => {
     const { manager, print } = terminals()
     const id = manager.create('shell', '/')
-    expect(manager.shownAs(id)).not.toHaveProperty('title')
+    const title = async () => (await manager.shownIn()).get(id)!.title
+    expect(await title()).toBeUndefined()
     print('\u001b]0;sam@studio: ~/work\u0007$ vim keys.ts\r\n\u001b]2;keys.ts - VIM\u001b\\\u001b[?1049h')
-    expect(manager.shownAs(id)).toMatchObject({ title: 'keys.ts - VIM' })
+    expect(await title()).toBe('keys.ts - VIM')
     print('\u001b]0;half a ti')
-    expect(manager.shownAs(id)).not.toHaveProperty('title')
+    expect(await title()).toBe('keys.ts - VIM')
     print('tle\u0007')
-    expect(manager.shownAs(id)).toMatchObject({ title: 'half a title' })
+    expect(await title()).toBe('half a title')
+    for (let sent = 0; sent <= MAX_PTY_SCROLLBACK_CHARS; sent += 1_000) print(`${'x'.repeat(999)}\n`)
+    expect(await title()).toBe('half a title')
+    print('\u001b]0;\u0007')
+    expect(await title()).toBeUndefined()
   })
 })
 

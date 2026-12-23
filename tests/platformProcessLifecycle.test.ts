@@ -124,6 +124,28 @@ describe('WorkerHandle exit/close publication', () => {
   })
 })
 
+describe.runIf(process.platform !== 'win32')('whether a terminal runs more than its shell', () => {
+  it.each([
+    ['a pipeline whose first program is done', 'true | sleep 20'],
+    ['a shell in the shell', 'sh -c "sleep 20; true"'],
+    ['nothing', undefined]
+  ])('is told right for %s', async (_name, command) => {
+    vi.stubEnv('SHELL', '/bin/sh')
+    try {
+      const manager = trackRunner(new PtyManager({ spawnPty: (shell, _args, options) => nodePty.spawn(shell, ['-i'], options as nodePty.IPtyForkOptions) }))
+      const id = manager.create('shell', tempRoots[0]!)
+      await vi.waitFor(() => expect(manager.getScrollback(id)).not.toBe(''), { timeout: 5_000 })
+      const busy = async () => (await manager.shownIn()).get(id)!.busy
+      await vi.waitFor(async () => expect(await busy()).toBe(false), { timeout: 5_000 })
+      if (!command) return
+      manager.write(id, `${command}\r`)
+      await vi.waitFor(async () => expect(await busy()).toBe(true), { timeout: 5_000 })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe('owned tree signaling', () => {
   it('builds taskkill arguments from the exact recorded pid and never from a process name', () => {
     const term = windowsTaskkillArgs(77, 'term')
