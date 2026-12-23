@@ -252,7 +252,7 @@ function deviceLine(device: NetEngineDevice): string[] {
   const state = device.notAccepted
     ? `${device.name} removed this computer's access`
     : device.unreachable === 'in'
-      ? "Can't reach this computer"
+      ? "Isn't using this computer now"
       : device.unreachable === 'out'
         ? "This computer can't reach it"
         : (STATE_TEXT[device.state] ?? device.state)

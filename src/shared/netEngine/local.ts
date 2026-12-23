@@ -492,8 +492,8 @@ export interface NetEngineOtherWay {
   offer: 'ask' | 'let'
   /** Why it can't be done just now; the menu item is disabled with this. */
   blocked?: string
-  /** This computer asked: waiting for its owner, declined (Not now), or no answer in time. */
-  asked?: 'waiting' | 'declined' | 'expired'
+  /** This computer asked: waiting for its owner, declined (Not now), no answer in time, or it could not be reached. */
+  asked?: 'waiting' | 'declined' | 'expired' | 'away'
 }
 
 /** Another computer asks to use this one (`netEngine.access.answer {node, request, yes, access?}`). */
@@ -1015,9 +1015,18 @@ export type LanAccessState =
   | { state: 'ok' }
   | { state: 'blocked'; reason: 'local_network_denied'; interfaces: string[]; errno: string }
 
-export const LOCAL_NETWORK_DENIED_SUMMARY = 'Local Network access may be blocked'
+/**
+ * What `lanAccess` blocked stands for: macOS refused what Mousse sent to look for devices on this network. It says
+ * neither that connections fail (the helper makes those, and macOS judges it apart) nor that the setting is off (macOS
+ * can also refuse while it is on).
+ */
+export const LOCAL_NETWORK_DENIED_SUMMARY = 'macOS stops Mousse from looking for devices on this network'
 export const LOCAL_NETWORK_DENIED_DETAIL =
-  'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart the service.'
+  'Devices here may not find each other by themselves, but may still connect. Check that Mousse is on under Local Network in System Settings. If it is, the block has another cause.'
+
+/** Whether a device is connected over this network now, whichever side dialled. */
+export const lanInUse = (status: Pick<NetEngineStatus, 'devices'>): boolean =>
+  status.devices.some((device) => device.route === 'lan' || device.inbound?.route === 'lan')
 
 export interface NetEngineStatus {
   /** The switch, as saved for this profile. */
