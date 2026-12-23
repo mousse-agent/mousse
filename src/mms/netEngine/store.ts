@@ -497,11 +497,13 @@ export class DeviceRegistry {
     for (const row of this.all().reverse()) {
       this.db.charge(16)
       if (row.state === 'ended') continue
+      // Removed by the device itself, which was still being finished here: it says so, as it would have.
+      const theirs = row.state === 'removing' ? row.ended : undefined
       // One device had more than one row only while one took the place of another.
-      const paired = (isPairedState(row.state) || row.state === 'key_replaced') && !seen.has(row.endpoint)
+      const paired = (isPairedState(row.state) || row.state === 'key_replaced' || !!theirs) && !seen.has(row.endpoint)
       if (paired) seen.add(row.endpoint)
       database.prepare("UPDATE net_engine_peers SET state='removing',source=NULL,computer_binding=NULL,ended=? WHERE local_id=?")
-        .run(paired ? JSON.stringify({ at: Date.now(), why: 'updated', ...(row.source === 'account' || row.computerBinding ? { dismissed: true } : {}) } satisfies EngineEnded) : null, row.localId)
+        .run(paired ? JSON.stringify(theirs ?? ({ at: Date.now(), why: 'updated', ...(row.source === 'account' || row.computerBinding ? { dismissed: true } : {}) } satisfies EngineEnded)) : null, row.localId)
       if (paired) this.endRow(row.localId)
       else this.prune(row.localId)
       const held = row.grant || row.revoking

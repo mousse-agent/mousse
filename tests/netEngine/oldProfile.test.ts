@@ -35,6 +35,11 @@ describe('a profile from before the helper’s device records', () => {
     await gone.dispatch('netEngine.remove', { node: deskOnGone }, true)
     await eventually(() => expect(stored(desk, goneOnDesk)?.state).toBe('ended'))
 
+    // Another is removed there while this computer is still finishing that.
+    const late = await computer(fabric, 'was-late')
+    const { callerOnOwner: lateOnDesk } = await fabric.pair(desk, late)
+    desk.mms.net.runtime().policy.set(lateOnDesk, { terminal: true, maxPermissionMode: 'full' })
+
     // The table as the app before kept it, one device linked by the Mousse ID, one pairing never finished.
     const db = database(desk)
     for (const column of OLD_COLUMNS) db.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
@@ -43,6 +48,7 @@ describe('a profile from before the helper’s device records', () => {
     db.prepare("UPDATE net_engine_peers SET source='account',computer_binding=? WHERE local_id=?").run('c'.repeat(64), linked)
     db.exec(`INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,paired_at,own_enrollment)
       VALUES('nod_0000000000000000000000000a','${'9'.repeat(64)}','f','','Half','consented',1,'x')`)
+    db.prepare("UPDATE net_engine_peers SET state='removing',ended=? WHERE local_id=?").run(JSON.stringify({ at: 7, why: 'removed_there' }), lateOnDesk)
     await desk.mms.netEngine.stop()
     // The new helper starts with no devices.
     fabric.network.startWithNone(desk.endpoint)
@@ -56,6 +62,8 @@ describe('a profile from before the helper’s device records', () => {
     expect(updated().map(({ name }) => name).sort()).toEqual(['was-laptop computer', 'was-studio computer'])
     // The one the Mousse ID linked comes back with it: nothing is said of it.
     expect((status().ended ?? []).map((item) => item.node)).not.toContain(linked)
+    expect((status().ended ?? []).find((item) => item.node === lateOnDesk)).toMatchObject({ why: 'removed_there', at: 7 })
+    expect(desk.mms.net.runtime().policy.get(lateOnDesk)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
     const columns = database(desk).prepare('PRAGMA table_info(net_engine_peers)').all().map(({ name }) => String(name))
     expect(columns.filter((name) => OLD_COLUMNS.includes(name))).toEqual([])
     expect(stored(desk, 'nod_0000000000000000000000000a' as NodeId)).toBeUndefined()
