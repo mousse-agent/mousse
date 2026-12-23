@@ -225,3 +225,46 @@
   outline: none;
   background-image: var(--ui-focus-layer);
 }
+
+/* What other agents sent, waiting above the person's own messages (QueuedAgentMessages): the small row it will be, its
+   buttons at the end of the same line. */
+.queued-agent-messages {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.875rem;
+  color: color-mix(in oklab, var(--color-an-foreground-muted) 70%, transparent);
+}
+
+.queued-agent-messages:has(+ .queued-messages-fold .queued-message) {
+  margin-bottom: 8px;
+}
+
+.queued-agent-messages > [role="list"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.queued-agent-messages > .queued-message-state {
+  flex: none;
+  line-height: 26px;
+}
+
+.queued-agent-message {
+  position: relative;
+}
+
+.queued-agent-message > .queued-message-actions {
+  position: absolute;
+  top: 1px;
+  right: 0;
+}
+
+.queued-agent-message:is(:hover, :focus-within) > .queued-message-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.queued-agent-message:is(:hover, :focus-within) .subagent-notice-row {
+  max-width: calc(100% - 124px);
+}

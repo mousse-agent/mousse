@@ -35,24 +35,26 @@ Browser automation in the GUI controls the selected existing Electron guest thro
 
 | Surface | Constructs `MousseMainService`? | Role |
 |---------|----------------------------------|------|
-| `mousse-cli service run` | **Yes** (only production path) | Exclusive owner lease + protocol server |
+| `mousse-cli service run` | **Yes** (only production path) | Holds the home's lock + protocol server |
 | Electron `src/main/**` | **Never** | Client + window/presentation |
 | Normal CLI commands | **Never** | Client; may autostart daemon |
 | Tests | May create service with `ownerKind: 'test'` | Isolated fixtures |
+
+One service runs per home folder, and the operating system enforces it: the service holds a lock on `mms.lock` for as long as it lives, and the system drops it when the process ends, however it ends. A home where somebody still answers on the service's address is taken too, whoever holds the lock. `mms.owner.json` only says where to find that service (address, token, process id, version). Only the service writes or removes it; whoever looks for the service reads it and connects, and starts one when nothing answers. A second service exits with a message as soon as somebody answers there. While the home is held and nobody answers (a service that shuts down, or one that still starts), it waits up to 10 seconds.
 
 Production `src/main/**` never constructs or owns MMS. GUI quit disconnects the client only; the daemon keeps the scheduler running.
 
 ## Process lifecycle
 
-1. **Daemon start:** `mousse-cli service run` (or GUI/CLI autostart) acquires owner lease, starts MMS, binds local endpoint, publishes runtime readiness.
+1. **Daemon start:** `mousse-cli service run` (or GUI/CLI autostart) takes the home's lock, starts MMS, binds the local endpoint, and writes it to `mms.owner.json`: from then on it is ready.
 2. **Clients connect:** Hello with owner token → allowlisted methods → `events.subscribe` for sequenced events.
 3. **GUI quit / CLI exit:** Client disconnect; no stop of daemon.
-4. **Daemon stop:** `service stop` prefers `daemon.shutdown` (authenticated), falls back to owner-token stop file. Order: stop protocol intake → close server → stop scheduler/MCP → remove runtime record → release owner lease.
+4. **Daemon stop:** `service stop` prefers `daemon.shutdown` (authenticated), falls back to owner-token stop file. Order: stop protocol intake → close server → stop scheduler/MCP → remove `mms.owner.json` → let go of the home's lock.
 
 ## Protocol
 
 - **Transport:** framed duplex on local socket/pipe (`src/mms/protocol/`).
-- **Auth:** owner token from lease file; never exposed to renderer or protocol events/health payloads.
+- **Auth:** owner token from `mms.owner.json`; never exposed to renderer or protocol events/health payloads.
 - **Methods:** allowlisted in `PROTOCOL_METHODS`; every nested mutable payload is runtime-validated (schedules, settings partials, PTY env/dims, MCP/skills scope). Unknown keys, prototype pollution, and oversized values are rejected.
 - **Events:** per-profile sequenced rings (plus a legacy global ring); clients resubscribe after gaps; `requiresResnapshot` forces authoritative thread snapshots.
 

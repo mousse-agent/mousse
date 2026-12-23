@@ -1,107 +1,34 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { canonicalizeHome, clearStopRequest, getMmsRuntimePath, pollUntilRuntimeStopped, publishOwnRuntimeRecord, readRuntimeRecord, readStopRequest, removeOwnRuntimeRecord, resolveRuntimeStatus, RuntimeOwnershipError, writeStopRequest } from '../src/cli/mmsRuntime'
-import {
-  acquireMmsOwnerLease,
-  resolveOwnerStatus,
-  type MmsOwnerHandle
-} from '../src/mms/ownership/MmsOwnerLease'
-import { PROCESS_INSTANCE_ID } from '../src/mms/queue/processLiveness'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { clearStopRequest, pollUntilServiceStopped, readStopRequest, writeStopRequest } from '../src/cli/mmsRuntime'
+import { acquireMmsOwnerLease } from '../src/mms/ownership/MmsOwnerLease'
 
-describe('mmsRuntime readiness (secondary to owner lease)', () => {
-  let home: string
-  let lease: MmsOwnerHandle
+let home: string
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'mousse-runtime-')) })
+afterEach(() => { rmSync(home, { recursive: true, force: true }) })
 
-  beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-runtime-'))
-    lease = acquireMmsOwnerLease(home, { kind: 'daemon', version: '0.1.0-test' })
-  })
+it("a stop request is kept per daemon: one daemon's stop never replaces or removes another's", () => {
+  // Daemon A is stopping while daemon B, started after it, is asked to stop too.
+  writeStopRequest(home, 'token-a')
+  writeStopRequest(home, 'token-b')
+  expect(readStopRequest(home, 'token-a')?.token).toBe('token-a')
+  expect(readStopRequest(home, 'token-b')?.token).toBe('token-b')
+  // A's stopper (or A's own teardown) clears its request once A is gone.
+  clearStopRequest(home, 'token-a')
+  expect(readStopRequest(home, 'token-a')).toBeNull()
+  expect(readStopRequest(home, 'token-b')?.token).toBe('token-b')
+  expect(readStopRequest(home, 'token-c')).toBeNull()
+})
 
-  afterEach(() => {
-    lease.release()
-    rmSync(home, { recursive: true, force: true })
-  })
-
-  it('publishes readiness bound to owner fencing token', () => {
-    const record = publishOwnRuntimeRecord(home, {
-      ownerToken: lease.owner.token,
-      version: '0.1.0-test'
-    })
-    expect(record.pid).toBe(process.pid)
-    expect(record.processInstanceId).toBe(PROCESS_INSTANCE_ID)
-    expect(record.token).toBe(lease.owner.token)
-    expect(record.home).toBe(canonicalizeHome(home))
-    expect(readRuntimeRecord(home)?.pid).toBe(process.pid)
-  })
-
-  it('refuses publish without live owner or with wrong token', () => {
-    expect(() =>
-      publishOwnRuntimeRecord(home, { ownerToken: 'not-the-owner-token' })
-    ).toThrow(RuntimeOwnershipError)
-
-    lease.release()
-    expect(() =>
-      publishOwnRuntimeRecord(home, { ownerToken: 'any' })
-    ).toThrow(RuntimeOwnershipError)
-    // re-acquire for afterEach
-    lease = acquireMmsOwnerLease(home, { kind: 'daemon' })
-  })
-
-  it("a stop request is kept per daemon: one daemon's stop never replaces or removes another's", () => {
-    // Daemon A is stopping while daemon B, started after it, is asked to stop too.
-    writeStopRequest(home, 'token-a')
-    writeStopRequest(home, 'token-b')
-    expect(readStopRequest(home, 'token-a')?.token).toBe('token-a')
-    expect(readStopRequest(home, 'token-b')?.token).toBe('token-b')
-    // A's stopper (or A's own teardown) clears its request once A is gone.
-    clearStopRequest(home, 'token-a')
-    expect(readStopRequest(home, 'token-a')).toBeNull()
-    expect(readStopRequest(home, 'token-b')?.token).toBe('token-b')
-    expect(readStopRequest(home, 'token-c')).toBeNull()
-  })
-
-  it('pollUntilRuntimeStopped reports a replacement owner with a different token', async () => {
-    const originalToken = lease.owner.token
-    publishOwnRuntimeRecord(home, { ownerToken: originalToken })
-    let clock = 0
-    let n = 0
-    const result = await pollUntilRuntimeStopped(home, originalToken, {
-      timeoutMs: 500,
-      intervalMs: 10,
-      now: () => clock,
-      sleep: async () => {
-        clock += 10
-        n += 1
-        if (n === 1) {
-          removeOwnRuntimeRecord(home, originalToken)
-          lease.release()
-          lease = acquireMmsOwnerLease(home, { kind: 'daemon' })
-          publishOwnRuntimeRecord(home, { ownerToken: lease.owner.token })
-        }
-      }
-    })
-    expect(result.kind).toBe('replaced')
-    if (result.kind === 'replaced') {
-      expect(result.record.token).toBe(lease.owner.token)
-      expect(result.record.token).not.toBe(originalToken)
-    }
-  })
-
-  it('resolveRuntimeStatus strips a runtime with a foreign token and keeps the owner', () => {
-    const runtime = publishOwnRuntimeRecord(home, { ownerToken: lease.owner.token })
-    expect(resolveRuntimeStatus(home).running).toBe(true)
-    expect(resolveRuntimeStatus(home).record?.token).toBe(lease.owner.token)
-
-    writeFileSync(
-      getMmsRuntimePath(home),
-      JSON.stringify({ ...runtime, token: 'other-token' }),
-      'utf-8'
-    )
-    expect(resolveRuntimeStatus(home).record).toBeNull()
-    const owner = resolveOwnerStatus(home)
-    expect(owner.owned).toBe(true)
-    expect(owner.record?.token).toBe(lease.owner.token)
-  })
+it('waiting for a service to stop ends when it leaves the home, and says when another one has it', async () => {
+  const first = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+  expect(await pollUntilServiceStopped(home, first.owner.token, { timeoutMs: 30, intervalMs: 10 })).toEqual({ kind: 'timeout' })
+  const waiting = pollUntilServiceStopped(home, first.owner.token, { timeoutMs: 5_000, intervalMs: 10 })
+  first.release()
+  expect(await waiting).toEqual({ kind: 'stopped' })
+  const second = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+  expect(await pollUntilServiceStopped(home, first.owner.token)).toMatchObject({ kind: 'replaced', record: { token: second.owner.token } })
+  second.release()
 })

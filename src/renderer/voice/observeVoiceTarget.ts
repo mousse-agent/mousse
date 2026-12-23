@@ -1,12 +1,31 @@
 import type { SpeechAttachments } from '../readAloud/speechText'
-import type { VoiceReply, VoiceTarget } from './voiceTarget'
+import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 
-interface ReplySnapshot {
+/** What was said, from the moment it is sent until the agent reads it. */
+export interface SentWords {
+  id: string
+  text: string
+}
+
+/** Where the agent read the words: the rows before `at` were written without them. */
+export interface WordsRead {
+  at: number
+  /** The turn that read them; absent when the transcript does not say. */
+  turnId?: string
+}
+
+export interface ReplySnapshot {
   activeTurnId: string | null
   settledTurnId?: string | null
   failures?: readonly { rowId: string; turnId: string; error: string }[]
   attachments?: ReadonlyMap<string, SpeechAttachments>
   rows: readonly VoiceReply[]
+  card?: boolean
+  stalled?: VoiceStall
+  /**
+   * Null while the agent has not read `words`. `late`: nothing runs or waits any more, so the likeliest place will do.
+   */
+  readWords: (words: SentWords, late: boolean) => WordsRead | null
 }
 
 interface ReplySource {
@@ -15,39 +34,140 @@ interface ReplySource {
   conversation: VoiceTarget['conversation']
 }
 
-/** Follows one conversation while voice chat is open, ignoring the transcript already on screen. */
-export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe, conversation }: ReplySource): VoiceTarget {
+/** How long words may wait in the queue before that is worth saying: most are read well before. */
+const QUEUED_STALL_MS = 4_000
+/** How long an answer is awaited while nothing runs, waits or asks: its turn may be about to start. */
+const NOTHING_RUNS_MS = 10_000
+
+/** Any turn that ends next: the transcript did not say which one read the words. */
+const ANY_TURN = Symbol('any turn')
+
+/**
+ * Follows one conversation while voice chat is open, ignoring the transcript already on screen.
+ *
+ * One turn, one answer: from the moment words are sent, nothing is handed on until the agent has read them. What was
+ * written before that is never handed on, even when it still grows. What the same turn writes after it is an answer of
+ * its own (`VoiceReply.turnId`); words a turn never read are answered by the turn that does.
+ */
+export function observeVoiceTarget(send: (text: string, options: Parameters<VoiceTarget['send']>[1] & { requestId: string }) => Promise<void>,
+  { read, subscribe, conversation }: ReplySource): VoiceTarget {
   const replyListeners = new Set<(reply: VoiceReply) => void>()
   const endListeners = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
-  let unsubscribe: (() => void) | undefined
+  const statusListeners = new Set<() => void>()
+  /** What was said and not read yet, in order. The answer is the one written after the last of them. */
+  let unread: SentWords[] = []
+  let sending = 0
+  /** The turn that read the last words and has not ended yet. */
+  let answering: string | typeof ANY_TURN | null = null
+  let status: VoiceTargetStatus = { card: false, awaiting: false }
+  let toldStatus = status
+  let stopFollowing: (() => void) | undefined
+  let refresh: ((late?: boolean) => void) | undefined
+  let queuedTimer: ReturnType<typeof setTimeout> | undefined
+  let queuedLong = false
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
 
-  const start = (): void => {
-    if (unsubscribe) return
+  const setStatus = (next: ReplySnapshot): void => {
+    const stalled = next.stalled === 'queued' && !queuedLong ? undefined : next.stalled
+    const awaiting = unread.length > 0 || answering !== null || next.activeTurnId !== null
+    status = { card: Boolean(next.card), awaiting, ...(stalled && awaiting && !next.card ? { stalled } : {}) }
+  }
+
+  const tellStatus = (): void => {
+    if (status.card === toldStatus.card && status.awaiting === toldStatus.awaiting && status.stalled === toldStatus.stalled) return
+    toldStatus = status
+    for (const listener of statusListeners) listener()
+  }
+
+  /** Starts and stops the two waits above, from what the conversation shows now. */
+  const syncTimers = (next: ReplySnapshot): void => {
+    const owed = unread.length > 0 || answering !== null
+    if (next.stalled === 'queued' && owed && !next.card) {
+      if (!queuedLong) queuedTimer ??= setTimeout(() => {
+        queuedLong = true
+        refresh?.()
+      }, QUEUED_STALL_MS)
+    } else {
+      clearTimeout(queuedTimer)
+      queuedTimer = undefined
+      queuedLong = false
+    }
+    if (owed && !sending && !next.activeTurnId && !next.card && !next.stalled) {
+      idleTimer ??= setTimeout(() => {
+        idleTimer = undefined
+        refresh?.(true)
+      }, NOTHING_RUNS_MS)
+    } else {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
+  }
+
+  const follow = (): void => {
     const initial = read()
     const history = new Set(initial.rows.map(({ rowId }) => rowId))
     const reportedFailures = new Set(initial.failures?.map(({ rowId }) => rowId))
     const completed = new Set<string>()
     if (initial.settledTurnId) completed.add(initial.settledTurnId)
     const visible = new Map<string, string>()
-    /** Turns that handed at least one row to a listener. */
-    const emittedTurns = new Set<string>()
+    /** The answer a turn's rows belong to now, once words were read in the middle of it. */
+    const answers = new Map<string, string>()
+    let answerCount = 0
+    const answerOf = (turnId: string): string => answers.get(turnId) ?? turnId
+    /** Answers that handed at least one row to a listener. */
+    const emitted = new Set<string>()
     /**
      * The last turn that ended here with no row: a short reply can reach the transcript after its turn settled. Its
      * rows arriving before another turn starts are still spoken, once. A turn settled before voice chat opened, or
      * one that already spoke (and may have been interrupted), never counts.
      */
     let silentlyEnded: string | null = null
+    /** What was on screen while words were unread, even if it has gone since. */
+    const shownUnread = new Set<string>()
     let active = initial.activeTurnId
-    unsubscribe = subscribe(() => {
+    setStatus(initial)
+    toldStatus = status
+
+    refresh = (late = false) => {
       const next = read()
+      const words = unread.at(-1)
+      if (words) for (const { rowId } of next.rows) shownUnread.add(rowId)
+      let found = words ? next.readWords(words, late) : null
+      if (late && !found) {
+        // Nothing answers, and nothing will: what was written meanwhile was for earlier words.
+        unread = []
+        answering = null
+        for (const { rowId } of next.rows) history.add(rowId)
+      }
+      if (found) {
+        unread = []
+        const before = next.rows.slice(0, found.at)
+        for (const { rowId } of next.rows.slice(found.at)) shownUnread.delete(rowId)
+        for (const rowId of shownUnread) history.add(rowId)
+        shownUnread.clear()
+        for (const { rowId } of before) history.add(rowId)
+        const turnId = found.turnId ?? next.rows[found.at]?.turnId ?? next.activeTurnId ?? next.settledTurnId ?? null
+        answering = turnId ?? ANY_TURN
+        if (turnId !== null) {
+          // It may have been seen to end while its last rows were still on their way.
+          completed.delete(turnId)
+          if (emitted.has(answerOf(turnId)) || before.some((row) => row.turnId === turnId)) {
+            const over = answerOf(turnId)
+            answers.set(turnId, `${turnId}~${++answerCount}`)
+            setStatus(next)
+            if (emitted.has(over)) for (const listener of endListeners) listener(over)
+          }
+        }
+      }
+      const gated = unread.length > 0
       const ended = new Map<string, string | undefined>()
       if (active && active !== next.activeTurnId && !completed.has(active)) ended.set(active, undefined)
       if (next.settledTurnId && !completed.has(next.settledTurnId)) ended.set(next.settledTurnId, undefined)
       // Drain the previous turn's final rows before speaking the next turn. Late rows of a turn that ended silently
       // are delivered once, and end that turn again so the session finishes them.
-      if (silentlyEnded && next.activeTurnId) silentlyEnded = null
-      const late = silentlyEnded
-      const fresh = next.rows.filter((row) => !history.has(row.rowId) && (!completed.has(row.turnId) || row.turnId === late))
+      if (silentlyEnded && (next.activeTurnId || gated || found)) silentlyEnded = null
+      const lateTurn = silentlyEnded
+      const fresh = gated ? [] : next.rows.filter((row) => !history.has(row.rowId) && (!completed.has(row.turnId) || row.turnId === lateTurn))
       for (const row of fresh) {
         if (row.turnId !== next.activeTurnId) ended.set(row.turnId, undefined)
       }
@@ -59,10 +179,12 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
       const emit = (row: VoiceReply): void => {
         if (visible.get(row.rowId) === row.text) return
         visible.set(row.rowId, row.text)
-        emittedTurns.add(row.turnId)
-        for (const listener of replyListeners) listener(row)
+        const answerId = answerOf(row.turnId)
+        emitted.add(answerId)
+        for (const listener of replyListeners) listener(answerId === row.turnId ? row : { ...row, turnId: answerId, sourceTurnId: row.turnId })
       }
       active = next.activeTurnId
+      setStatus(next)
       for (const [turnId, error] of ended) {
         for (const row of fresh) {
           if (row.turnId !== turnId) continue
@@ -71,37 +193,65 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
         }
         // Delivering a late reply clears only its own allowance; a turn that settles silently arms one, unless a newer
         // turn is already active.
-        if (turnId === late) {
+        if (turnId === lateTurn) {
           if (silentlyEnded === turnId) silentlyEnded = null
         } else if (!completed.has(turnId)) {
-          silentlyEnded = emittedTurns.has(turnId) || next.activeTurnId ? null : turnId
+          silentlyEnded = emitted.has(answerOf(turnId)) || next.activeTurnId || gated ? null : turnId
         }
         completed.add(turnId)
-        const turnAttachments = next.attachments?.get(turnId)
+        if (answering === turnId || (answering === ANY_TURN && !found)) answering = null
+        setStatus(next)
+        // A turn that ended before it read the last words says nothing more: their answer is still to come.
+        const turnAttachments = gated || (answering !== null && answering !== turnId) ? undefined : next.attachments?.get(turnId)
         for (const listener of endListeners) {
-          if (turnAttachments) listener(turnId, error, turnAttachments)
-          else listener(turnId, error)
+          if (turnAttachments) listener(answerOf(turnId), error, turnAttachments)
+          else listener(answerOf(turnId), error)
         }
       }
       for (const row of fresh) if (row.turnId === active && !ended.has(row.turnId)) emit(row)
-    })
+      setStatus(next)
+      syncTimers(next)
+      tellStatus()
+    }
+    stopFollowing = subscribe(() => refresh?.())
+    syncTimers(initial)
   }
 
   const listen = <T>(listeners: Set<T>, listener: T): (() => void) => {
     listeners.add(listener)
-    start()
+    if (!stopFollowing) follow()
     return () => {
       listeners.delete(listener)
-      if (replyListeners.size || endListeners.size) return
-      unsubscribe?.()
-      unsubscribe = undefined
+      if (replyListeners.size || endListeners.size || statusListeners.size) return
+      stopFollowing?.()
+      stopFollowing = undefined
+      refresh = undefined
+      clearTimeout(queuedTimer)
+      clearTimeout(idleTimer)
+      queuedTimer = idleTimer = undefined
     }
   }
 
   return {
-    send,
+    send: async (text, options) => {
+      const words: SentWords = { id: options?.requestId ?? crypto.randomUUID(), text }
+      unread.push(words)
+      sending++
+      refresh?.()
+      try {
+        await send(text, { ...options, requestId: words.id })
+      } catch (error) {
+        unread = unread.filter((entry) => entry !== words)
+        throw error
+      } finally {
+        sending--
+        refresh?.()
+      }
+    },
     onReply: (listener) => listen(replyListeners, listener),
     onTurnEnd: (listener) => listen(endListeners, listener),
+    status: () => status,
+    onStatus: (listener) => listen(statusListeners, listener),
     conversation
   }
 }

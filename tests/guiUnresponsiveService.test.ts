@@ -21,7 +21,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController, type GuiMmsControllerOptions } from '../src/main/mms/GuiMmsController'
 import { LocalMmsClient } from '../src/mms/protocol/client'
-import { publishOwnRuntimeRecord, readStopRequest, removeOwnRuntimeRecord } from '../src/cli/mmsRuntime'
+import { readStopRequest } from '../src/cli/mmsRuntime'
 import { readOwnerRecord } from '../src/mms/ownership/MmsOwnerLease'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -121,7 +121,6 @@ describe('a service that stops answering', () => {
     const front = new Front(endpoint, frontPath)
     await front.listen()
     mms.getOwnerLease()!.setEndpoint(frontPath)
-    publishOwnRuntimeRecord(home, { ownerToken: token })
     const service: Service = {
       token,
       front,
@@ -133,7 +132,6 @@ describe('a service that stops answering', () => {
         if (service.stopped) return
         service.stopped = true
         await front.close()
-        removeOwnRuntimeRecord(home, token)
         await server.stop()
         await mms.stop()
       }

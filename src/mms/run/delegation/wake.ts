@@ -194,6 +194,29 @@ export function restoreUndeliveredRows(store: RunStore, outbox: EffectOutbox, no
   return restored
 }
 
+/** The wake `runId` ended before its agent ran, as the thread's folder could not be set up: its rows say so, for {@link redeliverAfterSetup}. */
+export function markSetupFailed(store: RunStore, outbox: EffectOutbox, runId: string): void {
+  const inbox = new Inbox(store)
+  for (const row of inbox.listDeliveredWithEffect())
+    if (outbox.get(row.deliveredBy!)?.runId === runId) inbox.patchPayload(row.inboxId, { setupFailed: row.deliveredBy })
+}
+
+/** Whether the row's last delivery failed because the thread's folder could not be set up; an earlier one does not count. */
+export function setupFailedLast(row: InboxRecord): boolean {
+  return row.deliveredBy !== null && (row.payload as { setupFailed?: unknown } | null)?.setupFailed === row.deliveredBy
+}
+
+/** The thread's folder can be set up again: the rows that did not arrive because it could not, given up on or not, are delivered again. */
+export function redeliverAfterSetup(store: RunStore, threadId: string): void {
+  const inbox = new Inbox(store)
+  const rows = inbox.listDeliveredWithEffect().filter((row) => row.threadId === threadId && setupFailedLast(row))
+  if (rows.length === 0) return
+  store.db.transaction(() => {
+    for (const row of rows) inbox.patchPayload(row.inboxId, { deliveryFailed: null, setupFailed: null })
+    inbox.markPendingAgain(rows.map((row) => row.inboxId))
+  })
+}
+
 /** Why and when the delivery an effect carried did not happen, or null when it did (or may still). */
 function deliveryFailure(store: RunStore, effect: EffectRecord, row: InboxRecord): { at: string; error: string } | null {
   const run = store.getRun(effect.runId ?? '')

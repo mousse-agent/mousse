@@ -107,6 +107,12 @@ export async function readStartTimes(pids, list, platform = process.platform) {
   })))
 }
 
+/** The kills under way, each as the step that ends at once what it has frozen so far: run when Mousse exits before they are through. */
+const underWay = new Set()
+const endAll = () => { for (const end of underWay) end() }
+const begun = (end) => { if (underWay.add(end).size === 1) process.on('exit', endAll) }
+const through = (end) => { if (underWay.delete(end) && !underWay.size) process.off('exit', endAll) }
+
 /**
  * POSIX: a child may start helpers in their own process group (Pi's shell runs `detached`), so
  * killing the child's group alone would leave them running, and once the child is gone their
@@ -133,7 +139,9 @@ export async function readStartTimes(pids, list, platform = process.platform) {
  *   (`options.starts`, default {@link readStartTimes}).
  * Whatever this kill froze is killed in the end unless it provably went meanwhile (its start time
  * changed, or its handle shows it exited with nothing left in its group); a group nothing can tell
- * about any more is resumed. Nothing is left stopped.
+ * about any more is resumed. Nothing is left stopped, also when Mousse exits before the kill is through: what it froze
+ * so far is ended (or, by the same rule, resumed) as the process exits. (A Mousse that is itself killed runs nothing
+ * any more.)
  * The last step goes by the latest table that could be read, and no table is read after the kills.
  *
  * A group with the child's pid as its id is never Mousse's own: a pid is not handed out while it is
@@ -173,10 +181,25 @@ export async function killProcessTree(pid, options = {}) {
   const reaped = exited() === true
   /** What step 1 froze: the child's group, the child alone, or nothing (the child was reaped already). */
   let frozen = 'nothing'
+  /** The groups of descendants that step 2 froze. */
+  const groups = new Set()
+  /** Descendants frozen alone, by the group they are in. */
+  const single = new Map()
+  /**
+   * Ends what is frozen so far, in one step, with nothing read again: what was frozen a moment ago cannot have ended by
+   * itself. A child someone else ended meanwhile, whose group the list does not show as its own, has its group let go.
+   */
+  const end = () => {
+    for (const group of groups) signal(kill, -group, 'SIGKILL')
+    if (frozen === 'group') signal(kill, -pid, exited() !== true || orphanedGroup() ? 'SIGKILL' : 'SIGCONT')
+    else if (exited() !== true) signal(kill, pid, 'SIGKILL')
+    for (const descendant of single.keys()) signal(kill, descendant, 'SIGKILL')
+  }
   if (!reaped) {
     if (signal(kill, -pid, 'SIGSTOP')) frozen = 'group'
     else if (signal(kill, pid, 'SIGSTOP')) frozen = 'alone'
     else return
+    begun(end)
   } else if (!signal(kill, -pid, 0)) return
 
   /** The latest table that could be read: every check after step 1 goes by it. */
@@ -204,13 +227,11 @@ export async function killProcessTree(pid, options = {}) {
     if (pid === ownGroup || !orphanedGroup()) return
     if (signal(kill, -pid, 'SIGSTOP')) frozen = 'group'
     else return
+    begun(end)
   }
   const inGroup = frozen === 'group'
 
   // 2. Freeze the rest of the tree batch by batch, each batch by the table just read.
-  const groups = new Set()
-  /** Descendants frozen alone, by the group they are in. */
-  const single = new Map()
   const seen = new Set([pid])
   for (let round = 0; round < 6; round += 1) {
     const current = round === 0 ? latest : await table()
@@ -262,4 +283,5 @@ export async function killProcessTree(pid, options = {}) {
   for (const [descendant, group] of single) {
     if (!killedGroups.has(group) && same(descendant)) signal(kill, descendant, 'SIGKILL')
   }
+  through(end)
 }

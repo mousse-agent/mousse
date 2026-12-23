@@ -10,6 +10,7 @@ import {
   ClaudeSubscriptionProviderService,
   type AuthProbe
 } from '../vendors/claude/ClaudeSubscriptionProviderService'
+import { savedSessionFile } from '../vendors/claude/savedSessions'
 import { threadWorkspaceFolder } from '../threadWorkspace'
 import type { ClaudeIntegrationSource } from '../vendors/claude/integrations'
 import {
@@ -238,8 +239,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     // telemetry, and error reports.
     telemetryOff: () => ({ env: { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' } }),
     telemetryDocs: 'https://code.claude.com/docs/en/data-usage',
-    // The profile's own Claude service (the built-in entry), and an entry's own service.
-    standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [claudeSubscriptionDir(profileHome), stateDir].map((base) => threadWorkspaceFolder(base, threadId)),
+    // The profile's own Claude service (the built-in entry), and an entry's own service: each also keeps the thread's session file.
+    standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [claudeSubscriptionDir(profileHome), stateDir].flatMap((base) => [threadWorkspaceFolder(base, threadId), savedSessionFile(base, threadId)]),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
     // An API-key entry has a home of its own: the user's own Claude Code runs exactly as they set it up.
     privateHomeFor: (config) => (claudeRunsOnApiKey(config) ? 'required' : 'allowed'),

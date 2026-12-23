@@ -1,3 +1,4 @@
+import type { CloneProgress } from '../../shared/cloneProgress'
 import { redactGitText } from '../../shared/gitText'
 import type { GitOperationEvent, GitOperationKind } from '../../shared/types'
 import type { GitLine } from './gitProcess'
@@ -5,6 +6,8 @@ import type { HookTraceEvent } from './gitTrace'
 
 /** Output is sent at most this often, in one event; a chatty hook cannot flood the connection. */
 const DEFAULT_INTERVAL_MS = 100
+/** Where a clone is goes out at most this often; Git says it many times a second. */
+const PROGRESS_INTERVAL_MS = 250
 /** Lines one operation may send in all; past it a single notice says the rest is not shown. */
 const DEFAULT_MAX_LINES = 5_000
 /** Lines held between two sends; when more arrive, the oldest are dropped. */
@@ -47,6 +50,9 @@ export class OperationStream {
   private lastSend = 0
   private timer: NodeJS.Timeout | undefined
   private ended = false
+  private nextProgress: CloneProgress | undefined
+  private progressTimer: NodeJS.Timeout | undefined
+  private lastProgress = 0
 
   constructor(private readonly options: OperationStreamOptions) {}
 
@@ -101,6 +107,24 @@ export class OperationStream {
     }
   }
 
+  /** Where a clone is: the newest state, at most every `PROGRESS_INTERVAL_MS`. */
+  progress(progress: CloneProgress): void {
+    if (!this.options.onEvent || this.ended) return
+    this.nextProgress = progress
+    this.progressTimer ??= setTimeout(() => this.flushProgress(), Math.max(0, this.lastProgress + PROGRESS_INTERVAL_MS - Date.now()))
+    this.progressTimer.unref?.()
+  }
+
+  private flushProgress(): void {
+    if (this.progressTimer) clearTimeout(this.progressTimer)
+    this.progressTimer = undefined
+    if (!this.nextProgress) return
+    const progress = this.nextProgress
+    this.nextProgress = undefined
+    this.lastProgress = Date.now()
+    this.emit({ phase: 'progress', progress })
+  }
+
   hook(event: HookTraceEvent): void {
     if (!this.options.onEvent || this.ended) return
     this.flush()
@@ -111,6 +135,7 @@ export class OperationStream {
   end(phase: 'done' | 'failed' | 'cancelled', failure?: { message: string; code?: string }): void {
     if (this.ended) return
     this.flush()
+    this.flushProgress()
     this.ended = true
     this.emit({
       phase,

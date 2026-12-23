@@ -93,6 +93,8 @@ export interface InstallProgress {
   fraction?: number
   receivedBytes?: number
   totalBytes?: number
+  /** It waits for something (running chats) before changing anything: cancelling it now is safe. */
+  waiting?: true
 }
 
 export interface InstallResult {
@@ -551,9 +553,10 @@ export interface HarnessDriver {
   readonly label: string
   /**
    * Every folder a runtime of this driver may have kept for `threadId` as a thread with no project
-   * (`ProviderAdapter.standaloneWorkspace`), from the profile home and the instance's state folder alone, whatever its
-   * config: the gateway removes them when the thread is deleted for good without building the runtime, so an entry whose
-   * config no longer decodes, or whose runtime this build lacks, still loses them (`Harness.releaseStandaloneWorkspaces`).
+   * (`ProviderAdapter.standaloneWorkspace`), and any file it keeps for that thread alone, from the profile home and the
+   * instance's state folder alone, whatever its config: the gateway removes them when the thread is deleted for good
+   * without building the runtime, so an entry whose config no longer decodes, or whose runtime this build lacks, still
+   * loses them (`Harness.releaseStandaloneWorkspaces`).
    */
   standaloneWorkspaces?(paths: { profileHome: string; stateDir: string }, threadId: string): string[]
   /** Executable names searched on PATH; empty for runtimes Mousse hosts itself. */

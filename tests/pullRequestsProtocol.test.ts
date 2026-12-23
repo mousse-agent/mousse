@@ -193,6 +193,24 @@ describe('pull request methods through the daemon protocol', () => {
         expect(view).not.toHaveBeenCalled()
       }
     })
+
+    it.each([
+      ['the one it is linked to', { host: 'GitHub.com', nameWithOwner: 'Acme/Private', number: 7 }, true],
+      ['another number of that repository', { host: 'github.com', nameWithOwner: 'acme/private', number: 8 }, false],
+      ['the same number of another repository', { host: 'github.com', nameWithOwner: 'acme/other', number: 7 }, false],
+      ['the same one on another host', { host: 'git.example.net', nameWithOwner: 'acme/private', number: 7 }, false]
+    ] as const)('with a thread no message of which links any, %s is read: %s', async (_name, identity, reads) => {
+      const view = vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({ number: 7 }))
+      const thread = mms.threads.createThread('Task A')
+      mms.threads.updateThreadMeta(thread.id, { pullRequest: {
+        number: 7, url: 'https://github.com/acme/private/pull/7', host: 'github.com', nameWithOwner: 'acme/private', headRefName: 'a', baseRefName: 'main',
+        headRepository: 'acme/private', isCrossRepository: false, linkedAt: '2026-12-05T00:00:00.000Z'
+      } })
+      const ask = client.request('pullRequests.view', { threadId: thread.id, ...identity })
+      if (reads) await expect(ask).resolves.toMatchObject({ detail: { number: 7 } })
+      else await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+      expect(view).toHaveBeenCalledTimes(reads ? 1 : 0)
+    })
   })
 
   describe('starting a thread from a pull request, and pushing to its branch', () => {

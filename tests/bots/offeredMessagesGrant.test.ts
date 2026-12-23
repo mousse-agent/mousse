@@ -125,9 +125,11 @@ beforeEach(async () => {
       rows: () => [],
       onChange: (listener: () => void) => { changes.add(listener); return () => changes.delete(listener) },
       chats: {
-        open: async (_node: NodeId, _botId: string, listener: RemoteBotChatListener = {}) => {
+        live: () => true,
+        writing: () => [],
+        open: (_node: NodeId, _botId: string, listener: RemoteBotChatListener = {}) => {
           streamListeners.add(listener)
-          return { close: () => streamListeners.delete(listener) }
+          return { close: () => void streamListeners.delete(listener) }
         },
         messages: () => pcRows(),
         observe: (listener: (node: NodeId, botId: string, messages: readonly RemoteBotMessage[]) => void) => { observers.add(listener); return () => observers.delete(listener) }
@@ -279,10 +281,9 @@ describe('Allow for this chat', () => {
     ['blocked', 'blocking the Mac', () => { blocked.add(mac.node); for (const change of [...changes]) change() }],
     ['removed', 'the Mac no longer listing Loki here', () => { listed = false; for (const change of [...changes]) change() }],
     ['offline', 'losing the Mac', () => { macOnline = false; for (const change of [...changes]) change() }],
-    ['offline', 'the stream coming back anew (a restart)', () => { for (const listener of [...streamListeners]) listener.snapshot?.() }],
-    ['offline', 'the stream replaying from its copy (a dropped connection came back)', () => { for (const listener of [...streamListeners]) listener.restarted?.() }],
-    ['offline', 'the stream ending', () => { for (const listener of [...streamListeners]) listener.ended?.('peer_offline') }],
-    ['removed', 'the Mac no longer offering Loki here (its stream ends so)', () => { for (const listener of [...streamListeners]) listener.ended?.('stream_unknown') }]
+    ['offline', 'the chat no longer live (a dropped connection, a restart)', () => { for (const listener of [...streamListeners]) listener.state?.('catching_up') }],
+    ['offline', 'the chat of a computer that went offline', () => { for (const listener of [...streamListeners]) listener.state?.('offline') }],
+    ['removed', 'the Mac no longer offering Loki here (its chat is refused)', () => { for (const listener of [...streamListeners]) listener.state?.('refused') }]
   ])('ends on %s (%s), once; what it left unsent is expired and the Mac hears so; nothing reopens it', async (reason, _what, endIt) => {
     await allow(w1, [alpha])
     const turn = await ownerFrom(w1, 'Tell Beta.')

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
+import { groupAnswerText, type GroupAnswer } from '../../shared/groupQuestions'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
 import { GROUP_CACHED, GROUP_SEND_MENTIONS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
@@ -12,7 +13,6 @@ import type {
   GroupCapabilities,
   GroupCreationAdapter,
   GroupMethod,
-  GroupSend,
   GroupsAdapter,
   GroupSummary,
   GroupWatchEvent,
@@ -29,13 +29,14 @@ import type {
   TransferStatusInput
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
+import { showToast } from '../components/ui/Toast'
+import { createGroupOutbox, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
 type Calls = GroupCalls & HostedGroupCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
-type Attempt = { input: GroupSend; busy: boolean }
 /** The messages shown for one channel, with the people and bots that wrote them. */
 export type ShownHistory = GroupHistory & Pick<GroupInfo, 'members' | 'bots'>
 /** Where a scrolled-up reader is: the first message in sight and its distance from the top. */
@@ -54,12 +55,12 @@ const offline = () => Object.assign(new Error(), { code: 'offline' })
 function conversation(
   call: <M extends GroupMethod | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
   includeMeta: () => boolean = () => false,
-  onReconnect?: () => void,
-  readsOlder: () => boolean = () => false
+  online: () => boolean = () => true,
+  readsOlder: () => boolean = () => false,
+  parked?: ParkedMessages
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
-    pending: new Map<string, Attempt>(),
     // The messages of the channels shown lately, least recently first.
     history: new Map<string, ShownHistory>(),
     // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
@@ -70,18 +71,8 @@ function conversation(
     // `full`: the client already watches as many Groups as it can.
     live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
-  function update(id: string, attempt?: Attempt) {
-    const pending = new Map(store.getState().pending)
-    if (attempt) pending.set(id, attempt)
-    else pending.delete(id)
-    // The pending operation becomes the sole owner of submitted text, even
-    // when the response is lost and the user later dismisses the retry.
-    if (attempt && store.getState().drafts.has(id)) {
-      const drafts = new Map(store.getState().drafts)
-      drafts.delete(id)
-      store.setState({ pending, drafts })
-    } else store.setState({ pending })
-  }
+  /** Answers on their way or whose delivery is unknown: the same answer again reuses its message ID, so it posts once. */
+  const answering = new Map<string, string>()
   function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>) {
     const next = new Map(store.getState().history)
     next.delete(id)
@@ -93,8 +84,6 @@ function conversation(
   let caughtUp: GroupView | undefined
   // The reader's place in the channel last shown, kept while its view is read again.
   let place: { target: object; at: ReadingPlace } | undefined
-  // The message this window sent last.
-  let sent: string | undefined
   function invalidate() {
     store.setState((s) => ({ revision: s.revision + 1 }))
   }
@@ -148,6 +137,7 @@ function conversation(
     )
       return
     show(id, page, page)
+    outbox.read(id, page.head)
   }
   function markRead(page: GroupPage) {
     const { groupId, channelId } = page
@@ -199,29 +189,44 @@ function conversation(
       ...(includeMeta() ? { includeMeta: true } : {})
     }, since)
     if (page.groupId !== groupId || page.channelId !== channelId) throw offline()
+    outbox.read(key(view), page.head)
     markRead(page)
     return page
   }
+  const outbox = createGroupOutbox({
+    online,
+    send: (input) => call('groups.send', input),
+    sent: (id) => {
+      const { view } = state()
+      if (view && key(view) === id) invalidate()
+    },
+    denied: (id) => {
+      const { view } = state()
+      if (view && current(view) && key(view) === id) void state().refresh()
+    },
+    failed: (id, maybe) => {
+      const { view } = state()
+      // In the open channel the message says so itself.
+      if (view && key(view) === id) return
+      showToast({ key: 'groups.failed', tone: 'attention', message: `A Group message ${maybe ? 'may not have been' : 'was not'} sent. Open its channel to try again.` })
+    }
+  }, parked)
   return {
     store,
+    outbox,
     key,
     channelKey,
     invalidate,
-    sent: () => sent,
     place: () => (place && place.target === state().target ? place.at : undefined),
     keepPlace(at: ReadingPlace | undefined) {
       const target = state().target
       place = at && target ? { target, at } : undefined
     },
     restore,
-    reconnect() {
-      onReconnect?.()
-    },
     edit(view: GroupView, text: string) {
       const id = key(view)
       if (
         !current(view) ||
-        store.getState().pending.has(id) ||
         (view.channel.adminsOnly && view.group.role === 'member')
       )
         return
@@ -305,22 +310,17 @@ function conversation(
       store.setState((s) => ({ history: new Map([...s.history].filter(([id]) => JSON.parse(id)[0] !== groupId)) }))
     },
     reconcile(groups: GroupSummary[]) {
-      const { drafts, pending, history, liveMentions } = store.getState()
-      if (!drafts.size && !pending.size && !history.size && !liveMentions.size) return
       const allowed = new Set(
         groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
       )
+      outbox.listed(allowed)
+      const { drafts, history, liveMentions } = store.getState()
+      if (!drafts.size && !history.size && !liveMentions.size) return
       store.setState({
         drafts: new Map([...drafts].filter(([id]) => allowed.has(id))),
-        pending: new Map([...pending].filter(([id]) => allowed.has(id))),
         history: new Map([...history].filter(([id]) => allowed.has(id))),
         liveMentions: new Map([...liveMentions].filter(([id]) => allowed.has(id)))
       })
-    },
-    interrupt() {
-      for (const [id, attempt] of store.getState().pending) {
-        if (attempt.busy) update(id, { ...attempt, busy: false })
-      }
     },
     /**
      * Reads what is new since the messages shown, and joins it to them. `latest` starts over at the latest messages.
@@ -380,44 +380,45 @@ function conversation(
       }
       caughtUp = view
     },
-    async send(view: GroupView, text?: string, mentions: readonly string[] = []) {
+    /** Shows the message in the channel at once and empties the draft; the outbox delivers it in the background. */
+    send(view: GroupView, text: string, mentions: readonly string[] = []) {
       const { group, channel } = view
-      if (!current(view) || (channel.adminsOnly && group.role === 'member')) return
+      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return
       const id = key(view)
-      const previous = store.getState().pending.get(id)
-      if (previous?.busy || (previous ? text !== undefined : !isGroupMessageText(text))) return
-      const normalized = [...new Set(mentions)].sort().slice(0, 32)
-      const input: GroupSend = previous?.input ?? {
+      const drafts = new Map(store.getState().drafts)
+      drafts.delete(id)
+      store.setState({ drafts })
+      outbox.add(id, {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: crypto.randomUUID().replaceAll('-', ''),
-        text: text!,
-        mentions: normalized
-      }
-      const attempt = { input, busy: true }
-      update(id, attempt)
-      try {
-        const receipt = await call('groups.send', input)
-        if (store.getState().pending.get(id) !== attempt) return
-        if (
-          receipt.clientMessageId !== input.clientMessageId ||
-          receipt.groupId !== input.groupId ||
-          receipt.channelId !== input.channelId
-        )
-          throw offline()
-        sent = receipt.messageId
-        update(id)
-        invalidate()
-      } catch (error) {
-        if (store.getState().pending.get(id) !== attempt) return
-        update(id, { ...attempt, busy: false })
-        if (current(view) && (error as { code?: string })?.code === 'access_denied')
-          void state().refresh()
-      }
+        text,
+        mentions: [...new Set(mentions)].sort().slice(0, 32)
+      })
     },
-    discard(view: GroupView) {
-      const id = key(view)
-      if (current(view) && !store.getState().pending.get(id)?.busy) update(id)
+    /** Answer a bot's question in this channel, apart from what is being written there. Its message ID once it is known to be sent. */
+    async answer(view: GroupView, botId: string, answer: GroupAnswer): Promise<string | undefined> {
+      const { group, channel } = view
+      const text = groupAnswerText(answer)
+      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return undefined
+      const attempt = JSON.stringify([key(view), botId, text])
+      const clientMessageId = answering.get(attempt) ?? crypto.randomUUID().replaceAll('-', '')
+      answering.delete(attempt)
+      answering.set(attempt, clientMessageId)
+      // Only the latest may still be tried again.
+      if (answering.size > 16) answering.delete(answering.keys().next().value!)
+      try {
+        const input = { groupId: group.groupId, channelId: channel.channelId, clientMessageId, text, mentions: [botId] }
+        const receipt = await call('groups.send', input)
+        answering.delete(attempt)
+        outbox.delivered(key(view), input, receipt)
+        return receipt.messageId
+      } catch {
+        return undefined
+      } finally {
+        // Also after no clear word: the channel says whether it arrived.
+        invalidate()
+      }
     }
   }
 }
@@ -480,6 +481,16 @@ export type ChatPort = Pick<
     botLook?: boolean
   }
 
+/** What each profile left behind still held when this window left it, for when it comes back. */
+const parked = new Map<string, ParkedMessages>()
+function park(profile: string, messages: ParkedMessages) {
+  parked.delete(profile)
+  if (!messages.size) return
+  parked.set(profile, messages)
+  if (unsent(messages))
+    showToast({ key: 'groups.unsent', tone: 'attention', message: 'A Group message is not sent yet. Go back to that profile to send it.' })
+}
+
 // One attachment per window binding. Discovery is lazy, and a failed probe
 // leaves local Chats (and older services without these calls) alone.
 export function profileGroups(profile: string) {
@@ -516,8 +527,18 @@ export function profileGroups(profile: string) {
   let botLook = false
   let messageMeta = false
   let olderPages = false
-  let retryWatch: (() => void) | undefined
-  const chat = conversation(call, () => messageMeta, () => retryWatch?.(), () => olderPages)
+  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile))
+  parked.delete(profile)
+  // Closing would lose a message on its way: say so once, then let the person close anyway.
+  let warnedAt = 0
+  const onUnload = (event: BeforeUnloadEvent) => {
+    if (!chat.outbox.sending() && ![...parked.values()].some(unsent)) return
+    if (Date.now() - warnedAt < 10_000) return
+    warnedAt = Date.now()
+    event.preventDefault()
+    event.returnValue = ''
+    showToast({ key: 'groups.unsent', tone: 'attention', message: 'A Group message is not sent yet. Close again to close anyway.' })
+  }
   const WATCH_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
   const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
@@ -596,12 +617,6 @@ export function profileGroups(profile: string) {
         scheduleWatchRetry(target)
       }
     )
-  }
-  retryWatch = () => {
-    if (!watchable || !current() || !ready || state().chat !== chat || !watching) return
-    clearWatchRetry()
-    watchRetryAttempt = 0
-    openWatch(watching)
   }
   function unwatch() {
     const groupId = watching
@@ -845,6 +860,8 @@ export function profileGroups(profile: string) {
           })
         } else {
           chat.forgetAllHistory()
+          // Nothing written under the last account goes out before the Groups of this one are listed.
+          chat.outbox.interrupt()
           // MMS clears an account that left. Here the helper may only be restarting.
           await state().connect(profile, port)
         }
@@ -864,18 +881,24 @@ export function profileGroups(profile: string) {
     chat.forgetAllHistory()
     // The service or its client restarted: watch again once the Group shows.
     if (watching) unwatch()
-    chat.interrupt()
+    chat.outbox.interrupt()
     if (notify) notify()
     else if (up && requested) void discover()
     if (up && notify) void rehost()
   }
   const { app, chats, netEngine } = window.mousse
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
-  if (typeof window !== 'undefined') window.addEventListener('focus', onFocusSync)
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onFocusSync)
+    window.addEventListener('beforeunload', onUnload)
+  }
   const off = [
     () => {
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
-      if (typeof window !== 'undefined') window.removeEventListener('focus', onFocusSync)
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onFocusSync)
+        window.removeEventListener('beforeunload', onUnload)
+      }
     },
     netEngine?.onChanged?.((change) => {
       if (!change.profileId || change.profileId === profile) void rehost()
@@ -899,7 +922,7 @@ export function profileGroups(profile: string) {
           first = undefined
           probing = false
           if (watching) unwatch()
-          chat.interrupt()
+          chat.outbox.interrupt()
           notify()
         } else {
           connection(false)
@@ -913,6 +936,7 @@ export function profileGroups(profile: string) {
     dispose() {
       off.forEach((stop) => stop?.())
       unwatch()
+      park(profile, chat.outbox.park())
       live = false
       if (state().chat === chat) void state().connect(profile, null)
     }

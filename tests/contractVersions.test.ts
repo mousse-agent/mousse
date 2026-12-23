@@ -8,7 +8,7 @@ describe('contract versions', () => {
   it('lists every contract at its current version', () => {
     expect(CONTRACT_VERSIONS).toEqual({
       daemonProtocol: 3,
-      daemonOwnerLease: 1,
+      daemonOwnerLease: 2,
       netProtocol: '1.0',
       netEnvelope: 1,
       runDatabase: 40,

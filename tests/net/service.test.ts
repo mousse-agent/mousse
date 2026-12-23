@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { NetService } from '../../src/mms/net/NetService'
 import type { Clock } from '../../src/mms/net/contracts'
 import { NODE_DELEGATION_TTL_MS } from '../../src/shared/net/limits'
-import { NetError, type Roster, type StreamId } from '../../src/shared/net'
+import { type Roster } from '../../src/shared/net'
 import { FakeClock } from './harness/FakeClock'
 import { fakeTailscale } from './harness/fakeTailscale'
 const cleanups: Array<() => Promise<void> | void> = []
@@ -205,20 +205,4 @@ it('enrolls through the real direct gateway and reconnects both profiles after r
   )
   expect(resumedB.runtime().identity.roster()).toEqual(resumedA.runtime().identity.roster())
   expect(resumedA.status().peers.every((peer) => peer.state !== 'open')).toBe(true)
-})
-it('keeps delivering a live delta to later sessions when one session refuses it', async () => {
-  const { net } = service()
-  await net.request('net.init', { name: 'authority' })
-  const delivered: unknown[] = [],
-    stub = (publishDelta: () => void): object => ({ state: () => 'open', publishDelta }),
-    sessions = (net as unknown as { sessions: Set<object> }).sessions
-  sessions.add(
-    stub(() => {
-      throw new NetError('outcome_uncertain')
-    })
-  )
-  sessions.add(stub(() => delivered.push('delta')))
-  net.publishDelta('stream' as StreamId, { threadId: 't' })
-  expect(delivered).toEqual(['delta'])
-  sessions.clear()
 })

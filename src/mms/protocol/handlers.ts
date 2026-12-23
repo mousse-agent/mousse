@@ -29,7 +29,7 @@ import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
 import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import { waitAcquireExecutionLease, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
+import { waitAcquireExecutionLease, LeaseBusyError, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
@@ -49,7 +49,7 @@ import { CommandRejection } from '../run/db/RunStoreError'
 import { EFFECT_PAGE_MAX } from '../run/EffectOutbox'
 import { evaluateRestore, worktreeClaims } from '../run/workspace/restoreSafety'
 import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
-import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
+import { PROVIDER_TTS_MAX_CHARS } from '../../shared/voiceModels'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { StorageWorktreeList } from '../../shared/storage'
@@ -791,7 +791,7 @@ const THREAD_BUSY_TEXT = 'The current turn is still running. Try again once it f
 
 /** Another holder of the thread's execution lease (a turn, a sweep) refused this action after its wait. */
 function isLeaseBusy(error: unknown): boolean {
-  return /execution lease busy/i.test(error instanceof Error ? error.message : String(error))
+  return error instanceof LeaseBusyError
 }
 
 /** Recovery and Abort wait for no turn: a running one is said at once, instead of after the lease wait times out. */
@@ -1487,8 +1487,8 @@ function branchNameSource(ctx: HandlerContext, threadId: string): string | undef
   return first ?? ctx.mms.threads.getThread(threadId)?.name
 }
 
-/** How often the lease is asked for (every 50 ms) while a worktree is made or brought back: two minutes, as a large one can take. */
-const WORKSPACE_WAIT_ATTEMPTS = 2_400
+/** How long the lease is waited for while a worktree is made or brought back: two minutes, as a large one can take. */
+const WORKSPACE_WAIT_MS = 2 * 60_000
 
 /**
  * Makes sure a thread that works in its own worktree has one before a file write, terminal or Git action uses it.
@@ -1517,7 +1517,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       try {
         if (await worksInPlace(directory, manager, project)) return
         if (!await workspaceNeedsWriter(manager, manager.load(), placement)) break
-        lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, maxAttempts: WORKSPACE_WAIT_ATTEMPTS })
+        lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, waitMs: WORKSPACE_WAIT_MS })
       } catch (error) {
         if (settled.signal.aborted) continue
         throw error
@@ -2264,12 +2264,13 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 /**
  * Methods that read or write a project folder synchronously (Git, files, the checkout, project config). They
  * wait for the folder's volume first; every other method (Stop, thread metadata, queues, settings) answers
- * at once whatever a folder is waiting for.
+ * at once whatever a folder is waiting for. A send, a Retry and a fork are not here: the turn and the fork check their
+ * folder themselves, once the message is recorded, and say so when it does not answer (`waitForThreadFolders`).
  */
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
-  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
-  'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
+  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.trustSetupFolder',
+  'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
@@ -2279,9 +2280,6 @@ const FOLDER_METHODS = new Set([
  * folder is never waited for.
  */
 const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view'])
-
-/** Methods that start a turn: like the turn, they wait for a volume that is not answering instead of failing. */
-const WAIT_WHEN_NOT_ANSWERING = new Set(['orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup'])
 
 function readsFolder(method: string): boolean {
   if (FOLDER_FREE_METHODS.has(method)) return false
@@ -2301,7 +2299,7 @@ async function waitForRequestFolders(ctx: HandlerContext, method: string, params
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
   // A volume that stopped answering fails other requests at once, so polls do not pile up behind it.
-  const whenNotAnswering = WAIT_WHEN_NOT_ANSWERING.has(method) ? 'wait' as const : 'fail' as const
+  const whenNotAnswering = 'fail' as const
   let waited: 'ready' | 'stopped' | 'aborted'
   try {
     waited = ctx.mms.orchestrator?.waitForThreadFolders
@@ -2311,7 +2309,7 @@ async function waitForRequestFolders(ctx: HandlerContext, method: string, params
         return 'aborted' as const
       })
   } catch (error) {
-    if (error instanceof FolderNotAnsweringError) throw new DomainRpcError('folder_not_answering', error.message, { volume: error.volume })
+    if (error instanceof FolderNotAnsweringError) throw new DomainRpcError('folder_not_answering', error.message, { volume: error.volume, folder: error.folder })
     throw error
   }
   if (waited === 'stopped') throw new DomainRpcError('thread_stopped', 'The thread was stopped before this request started.', { threadId })
@@ -3974,7 +3972,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Prefer mid-turn steer; fall back to external enqueue when no local turn.
       const limit = deviceLimit(ctx)
-      const result = ctx.mms.orchestrator.steerThreadOrEnqueueExternal(threadId, text, {
+      const result = ctx.mms.orchestrator.steerThreadOrEnqueue(threadId, text, {
         source: admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol-steer'),
         // Text that cannot join the running turn waits as a turn of its own, at no more than the device's limit.
         ...(limit ? { permissionMode: limit } : {}),
@@ -4026,7 +4024,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A run named with a thread is that thread's, or there is none.
       const threadId = asOptionalString(p.threadId, 256)
       if (!run || (threadId !== undefined && run.threadId !== threadId)) throw new DomainRpcError('run_not_found', 'Run not found', { runId })
-      return { run }
+      // What the run runs on, once its turn started: a computer that follows it shows that, never its own default.
+      const bound = ctx.mms.runEngine.bindingForRun(runId)
+      if (!bound) return { run }
+      const model = storedSelection(ctx, { instanceId: bound.instanceId, llmProvider: '', model: bound.model, ...(bound.effort ? { effort: bound.effort } : {}) })
+      const name = ctx.mms.harness?.modelName(model.instanceId, model.model)
+      return { run, model: { ...model, ...(name ? { name } : {}) } }
     }
     case 'runs.events': {
       const p = isObject(params) ? params : {}
@@ -4487,29 +4490,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Subagents whose thread is gone come apart from `subagents`, so a client that does not know them lists only
       // live ones; the transcript still draws their cards from them.
-      const callerNode = ctx.connection?.bridgeCaller?.node
-      const localize = <T extends { computer?: { node: string; name: string; online: boolean; ref?: string; lastError?: string; stopRequested?: true; local?: true } }>(rows: readonly T[]): T[] => {
-        if (!callerNode) return [...rows]
-        return rows.map((row) => {
-          const computer = row.computer
-          if (!computer || computer.local) return row
-          const ref = computer.ref ? parseQualifiedId(computer.ref) : undefined
-          const sameRef = ref?.node === callerNode
-          if (computer.node !== callerNode && !sameRef) return row
-          return {
-            ...row,
-            computer: {
-              ...computer,
-              ...(sameRef ? { ref: ref.id } : {}),
-              local: true as const
-            }
-          }
-        })
-      }
       return {
         threadId,
-        subagents: localize(buildSubagentView(sources, threadId)),
-        removed: localize(buildRemovedSubagentView(sources, threadId))
+        subagents: buildSubagentView(sources, threadId),
+        removed: buildRemovedSubagentView(sources, threadId)
       }
     }
     case 'agents.list': {
@@ -5257,6 +5241,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           themes: THEME_OPTIONS,
           accentColors: ACCENT_COLORS,
           llmProviders,
+          voiceModels: ctx.mms.providerAuth.voiceModels(llmProviders),
           agentTypes,
           botProviders: botProviderOptions(llmProviders, holdable)
         }
@@ -6649,12 +6634,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
       }
       // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
-      // thread's messages link.
+      // thread is linked to or its messages link.
       const threadId = asOptionalString(p.threadId, 256)
       if (threadId !== undefined) {
-        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-        if (!await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
-          throw new DomainRpcError('pull_request_not_linked', 'No message of that thread links this pull request.', { threadId })
+        const thread = ctx.mms.threads.getThread(threadId)
+        if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        if (!sameLinkedPullRequest(thread.pullRequest, { host, nameWithOwner, number }) && !await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
+          throw new DomainRpcError('pull_request_not_linked', 'That thread is not linked to this pull request, and none of its messages link it.', { threadId })
       }
       const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
       notePullRequestStates(ctx, [detail])

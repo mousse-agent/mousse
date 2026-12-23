@@ -1,3 +1,4 @@
+import { readCloneProgress, type CloneProgress } from '../../../shared/cloneProgress'
 import type { GitOperationEvent, GitOperationKind } from '../../../shared/types'
 
 /** Lines of a running or failed action kept for "Show output". */
@@ -26,6 +27,14 @@ export interface GitOperationState {
   hook: { name: string; exitCode?: number } | null
   lines: string[]
   message: string | null
+  /** When it was last heard of, on this computer's clock. */
+  heardAt: number
+  /** Where a clone is, as last heard. */
+  progress: CloneProgress | null
+  /** The computer a clone runs on, '' for this one. Cancel goes there. */
+  computer?: string
+  /** A clone on a computer whose older Mousse reports nothing and cannot be cancelled. */
+  reportsNothing?: true
   /** The thread whose own worktree it runs in; unset for a project's folder. Cancel names it to the daemon. */
   threadId?: string
   /** The project whose folder it runs in, when the scope is a project rather than a thread. Cancel names it instead. */
@@ -37,7 +46,8 @@ const VERB: Record<GitOperationKind, string> = {
   pull: 'Pulling',
   fetch: 'Fetching',
   commit: 'Committing',
-  checkout: 'Switching branch'
+  checkout: 'Switching branch',
+  clone: 'Cloning'
 }
 
 const NOUN: Record<GitOperationKind, string> = {
@@ -45,24 +55,31 @@ const NOUN: Record<GitOperationKind, string> = {
   pull: 'Pull',
   fetch: 'Fetch',
   commit: 'Commit',
-  checkout: 'Switch'
+  checkout: 'Switch',
+  clone: 'Clone'
 }
 
 export function newOperationState(operationId: string, kind: GitOperationKind, now: number): GitOperationState {
-  return { operationId, kind, phase: 'starting', startedAt: now, endedAt: null, cancellable: kind !== 'checkout', integrating: false, cancelling: false, hook: null, lines: [], message: null }
+  return { operationId, kind, phase: 'starting', startedAt: now, endedAt: null, cancellable: kind !== 'checkout', integrating: false, cancelling: false, hook: null, lines: [], message: null, heardAt: now, progress: null }
 }
 
 export const isActive = (state: GitOperationState): boolean => state.phase === 'starting' || state.phase === 'running'
 const active = isActive
 
 /** The state after an event of the daemon. Events of another action, and a phase after the end, change nothing. */
-export function applyOperationEvent(state: GitOperationState, event: GitOperationEvent): GitOperationState {
-  if (event.operationId !== state.operationId) return state
+export function applyOperationEvent(before: GitOperationState, event: GitOperationEvent, now: number = Date.now()): GitOperationState {
+  if (event.operationId !== before.operationId) return before
+  // An ended action keeps its state as it is; one that runs was just heard of.
+  const state = active(before) ? { ...before, heardAt: now } : before
   switch (event.phase) {
     case 'started':
       return active(state) ? { ...state, phase: 'running', cancellable: state.integrating ? false : event.cancellable === true } : state
     case 'integrating':
       return active(state) ? { ...state, phase: 'running', cancellable: false, integrating: true } : state
+    case 'progress': {
+      const progress = readCloneProgress(event.progress)
+      return progress && active(state) ? { ...state, phase: 'running', progress } : state
+    }
     case 'hook':
       return event.hook ? { ...state, hook: event.hook } : state
     case 'output': {

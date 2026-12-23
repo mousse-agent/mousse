@@ -102,21 +102,6 @@ it('allows a trusted assembled display document while retaining wire and grammar
 })
 
 describe('P0 protocol catalogue', () => {
-  it('recognizes bounded display wrappers and rejects malformed chunks before replication', () => {
-    const chunk = vectors.events.find(
-      (event: { type: string }) => event.type === 'thread.snapshot.chunk'
-    )
-    expect(decodeEnvelope(encodeEnvelope(chunk)).envelope).toEqual(chunk)
-    for (const body of [
-      { ...chunk.body, index: -1 },
-      { ...chunk.body, data: 'e30=' },
-      { ...chunk.body, data: 'A'.repeat(44000) },
-      { ...chunk.body, snapshot: 'not-an-id' }
-    ])
-      expect(validateEnvelope({ ...chunk, body })).toBe(false)
-    const event = vectors.events.find((event: { type: string }) => event.type === 'thread.event')
-    expect(validateEnvelope({ ...event, body: { ...event.body, type: 'files.save' } })).toBe(false)
-  })
   it('covers and validates every wire type and event body, including all result variants', () => {
     expect(new Set(vectors.messages.map((m: WireMessage) => m.t))).toEqual(
       new Set(Object.keys(wireMessageSchemas))
@@ -511,7 +496,9 @@ describe('P0 exact bytes and hostile inputs', () => {
     expect(
       validateStreamDescriptor({ ...descriptor, space: 'spc_00000000000000000000000000' })
     ).toBe(false)
-    expect(validateStreamDescriptor({ ...descriptor, kind: 'node.thread' })).toBe(false)
+    expect(
+      validateStreamDescriptor({ ...descriptor, kind: 'space.channel', space: 'spc_00000000000000000000000000' })
+    ).toBe(false)
     expect(
       validateStreamDescriptor({
         ...descriptor,

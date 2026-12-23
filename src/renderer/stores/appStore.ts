@@ -728,7 +728,8 @@ export interface AppState {
   failLoadedTranscript: (threadId: string, reason?: string, kind?: ComputerFailureKind) => void
   setMessages: (messages: ChatMessage[]) => void
   applyThreadMessages: (snapshot: ThreadMessagesSnapshot, profileId: string | null) => void
-  addMessage: (message: ChatMessage) => void
+  /** Adds to the shown transcript, or to the one kept for `threadId` when that thread is not shown (`undefined`: the shown one). */
+  addMessage: (message: ChatMessage, threadId?: string | null) => void
   /**
    * Takes message `id` out of thread `threadId`'s transcript, shown or kept for a later visit (`null`: the chat
    * with no thread). For a copy painted at send whose send did not go ahead.
@@ -1699,12 +1700,19 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       if (messages === s.messages && !s.transcriptPending) return s
       return { messages, transcriptPending: false }
     }),
-  addMessage: (message) =>
+  addMessage: (message, threadId) => {
+    if (threadId && threadId !== get().activeThreadId) {
+      // One message is not a transcript to open from: a thread whose copy is gone shows it once it is read again.
+      const kept = messageCache.get(threadId)
+      if (kept) rememberMessages(threadId, upsertMessage(kept, message))
+      return
+    }
     set((s) => {
       const messages = upsertMessage(s.messages, message)
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
       return { messages }
-    }),
+    })
+  },
   dropMessage: (threadId, id) => {
     const kept = threadId ? messageCache.get(threadId) : undefined
     if (threadId && kept?.some((message) => message.id === id)) {

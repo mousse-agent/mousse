@@ -9,6 +9,7 @@ import { synthesizeWithLocalModel, warmLocalEngine as warmLocalReadAloud } from 
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { useAppStore } from '../stores/appStore'
 import { listenDictation } from './listenDictation'
 import type { PhoneSpeechDeps } from './phoneSpeechJobs'
@@ -31,7 +32,7 @@ const windowDeps: PhoneSpeechDeps = {
   setReadAloudSelection: (selection) => useReadAloudStore.getState().setSelection(selection),
   preferences: currentSpeechPreferences,
   voiceFor,
-  providers: async () => (await window.mousse.settings.getOptions()).llmProviders,
+  onlineModels: (kind) => onlineVoiceModels(kind === 'dictation' ? 'listen' : 'speak'),
   localModels: (kind) => (kind === 'dictation' ? window.mousse.dictation.localModels() : window.mousse.readAloud.localModels()),
   download: (kind, modelId) =>
     kind === 'dictation'

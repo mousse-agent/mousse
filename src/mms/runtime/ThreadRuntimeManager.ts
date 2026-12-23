@@ -423,6 +423,11 @@ export class ThreadRuntimeManager extends EventEmitter {
     return this.getOrHydrate(threadId).activity
   }
 
+  /** What a thread does now, without reading one nobody opened yet: undefined for it. */
+  knownActivity(threadId: string): ThreadActivityState | undefined {
+    return this.runtimes.get(threadId)?.activity
+  }
+
   getActivitySnapshot(): Record<string, ThreadActivityState> {
     const out: Record<string, ThreadActivityState> = {}
     for (const [id, rt] of this.runtimes) {

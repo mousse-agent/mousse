@@ -39,8 +39,6 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     ...(options.serves
       ? {
           // As the owner's Bridge serves it: its checks again before each chunk.
@@ -82,7 +80,7 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
     }
   } as never)
   helloFirst(link.outbound)
-  const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const session = new EngineClient(link.outbound, {})
   const routed = new RoutedClient({
     session: () => session,
     changed: () => new Promise(() => undefined),
@@ -156,7 +154,7 @@ describe('the bulk read of a held reply', () => {
       })
     })
     helloFirst(link.outbound)
-    const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+    const session = new EngineClient(link.outbound, {})
     // Refused at the second chunk, which goes past 100,000, not at the end: no `done` ever comes, and the read would
     // otherwise wait out its two minutes.
     const started = Date.now()
