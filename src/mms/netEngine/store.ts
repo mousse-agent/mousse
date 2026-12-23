@@ -277,6 +277,13 @@ export function directionOf(row: Pick<EnginePeerRow, 'deviceKind' | 'source' | '
 }
 
 /**
+ * Whether no pairing made by hand lets the computer of `row` in here: only the Mousse ID account does, or nothing. One
+ * its owner paired by hand just to use it is such a row too, so a refusal by the account ends its level as well.
+ */
+export const notLetInByHand = (row: EnginePeerRow): boolean =>
+  !row.deviceKind && (row.source === 'account' || !!row.accountOnly || (!row.source && row.ways === 'out'))
+
+/**
  * A Send link joined from this computer (kind 2): its ticket, and what Connect approved and shares back, kept so a
  * join repeated after a restart sends the same lists. `pending` until the ticket's `PAIRED`: on a row added another
  * way (over SSH) it is a pending link beside the row, whose own columns change only on that `PAIRED` (§3.6).
@@ -703,15 +710,15 @@ export class DeviceRegistry {
   /**
    * The Mousse ID account's request of the computer `endpoint` was refused or blocked: what its owner chose for it before
    * is over, whether or not it was let in. The row the account made goes only once the helper has forgotten that computer,
-   * and one that computer's own sign-out ended stays: a pairing made by hand takes up what either has, which from here on
-   * is no more than the default.
+   * one that computer's own sign-out ended stays, and so does a pairing made by hand only to use it: the next one made by
+   * hand takes up what any of them has, which from here on is no more than the default.
    */
   forgetLevel(endpoint: string): void {
     this.db.transaction(() => {
       this.db.charge(1)
       this.forgetKeptLevel(endpoint)
       for (const row of this.all()) {
-        if (row.endpoint !== endpoint || row.source !== 'account' || row.deviceKind || !this.hasAccess(row.localId)) continue
+        if (row.endpoint !== endpoint || !notLetInByHand(row) || !this.hasAccess(row.localId)) continue
         this.capLevel(row.localId)
         this.update(row.localId, { hadAccess: null })
       }

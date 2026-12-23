@@ -674,6 +674,22 @@ describe('a level while its pairing is not one', () => {
     }
   })
 
+  it('is no more than the default once the account refused it, also on a pairing made by hand that does not let it in', () => {
+    for (const [change, left] of [
+      [{ accountGrant: 'a'.repeat(64), accountOnly: true }, WORK],
+      [{ grant: '', ways: 'out' }, WORK],
+      [{}, FULL],
+      [{ ways: 'in' }, FULL]
+    ] as const) {
+      const { peers, policy, row } = setup()
+      const node = peers.add(row()).localId
+      peers.update(node, change)
+      policy.set(node, FULL)
+      peers.forgetLevel(KEY)
+      expect(policy.saved(peers.earlierAccess(KEY)!)).toMatchObject(left)
+    }
+  })
+
   it.each([
     ['Full control', FULL, WORK, WORK],
     ['View and chat', VIEW, VIEW, WORK],

@@ -133,7 +133,7 @@ import {
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
-import { ACCOUNT_PHONE, DeviceRegistry, accountReservation, directionOf, isServingState, type EnginePeerRow } from './store'
+import { ACCOUNT_PHONE, DeviceRegistry, accountReservation, directionOf, isServingState, notLetInByHand, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
@@ -3101,7 +3101,7 @@ export class NetEngineService implements EngineDirectoryPort {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)
         // One paired by hand under a grant of its own is no part of what was refused, and keeps its level.
-        if (!row || row.source === 'account') peers.forgetLevel(identity)
+        if (!row || notLetInByHand(row)) peers.forgetLevel(identity)
         if (row && (row.source === 'account' || row.accountGrant === ACCOUNT_PHONE))
           void pairing.dropAccountRow(row).catch(() => undefined)
       },
