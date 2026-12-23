@@ -1,7 +1,7 @@
 import type { EditorAskView } from '../../../../shared/bridge/editorAsk'
 import { accessPresetOf, type AccessPresetFields } from '../../../../shared/net/accessPresets'
 import type { BridgeNodePolicy } from '../../../../shared/net/local'
-import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
+import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, lanInUse, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
 import { accessChoice, accessName } from './accessWords'
@@ -193,7 +193,7 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
     })
   }
   // Settings → This computer says the same under Same Wi-Fi or network.
-  if (status.lanAccess?.state === 'blocked')
+  if (status.lanAccess?.state === 'blocked' && !lanInUse(status))
     items.push({
       id: 'local-network',
       order: 1,

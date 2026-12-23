@@ -112,6 +112,7 @@ export function HereCard({
       >
         <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
       </Line>
+      {on && view.engine?.inUnused && <p className="dp-muted">{`“You can use it” is off on ${name}, so it doesn’t use ${here} now.`}</p>}
       {on && policy ? (
         <>
           {onWorksOnThreads && (
