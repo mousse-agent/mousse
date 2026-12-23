@@ -170,6 +170,8 @@ export interface EnginePeerRow {
   notAccepted?: boolean
   /** It may use this computer and said it doesn't now. */
   inUnused?: boolean
+  /** A version up to 387 let its owner stop using a computer it lets in (the row is `in`): it is used again at a start. */
+  stoppedUsing?: boolean
   /**
    * This computer stopped using the device (the row is `in` already) and its helper may still keep the peer record:
    * `peer.forget` is repeated until it is gone.
@@ -317,6 +319,7 @@ export type EnginePeerChange = Partial<
   revoking?: string | null
   notAccepted?: true | null
   inUnused?: true | null
+  stoppedUsing?: true | null
   forgetting?: true | null
   accountGrant?: string | null
   accountOnly?: true | null
@@ -331,7 +334,7 @@ export type EnginePeerChange = Partial<
 }
 
 /** What a row says of a use that ended, or was never finished ending, once this computer uses the device again. */
-export const USED_AGAIN = { forgetting: null, notAccepted: null } as const
+export const USED_AGAIN = { stoppedUsing: null, forgetting: null, notAccepted: null } as const
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
   endpoint: 'endpoint',
@@ -358,6 +361,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   revoking: 'revoking',
   notAccepted: 'not_accepted',
   inUnused: 'in_unused',
+  stoppedUsing: 'stopped_using',
   forgetting: 'forgetting',
   accountGrant: 'account_grant',
   accountOnly: 'account_only',
@@ -407,6 +411,7 @@ const ADDED_COLUMNS = [
   'proof_refused',
   'not_accepted',
   'in_unused',
+  'stopped_using',
   'forgetting',
   'account_grant',
   'account_only',
@@ -1615,6 +1620,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(typeof row.revoking === 'string' ? { revoking: row.revoking } : {}),
     ...(row.not_accepted === 'true' ? { notAccepted: true } : {}),
     ...(row.in_unused === 'true' ? { inUnused: true } : {}),
+    ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {}),
     ...(row.forgetting === 'true' ? { forgetting: true } : {}),
     ...(typeof row.account_grant === 'string' ? { accountGrant: row.account_grant } : {}),
     ...(row.account_only === 'true' ? { accountOnly: true } : {}),

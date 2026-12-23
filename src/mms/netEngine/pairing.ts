@@ -2435,22 +2435,28 @@ export class EnginePairing {
       )
     }
     await Promise.all(removals)
-    for (const member of members ?? [])
-      if (member.kind === 'computer') await this.useAccountComputer(String(member.identity)).catch(() => undefined)
+    // One whose owner let it in by hand, before the computers of a Mousse ID were linked by themselves, is used too.
+    for (const member of members ?? []) {
+      const row = member.kind === 'computer' ? this.port.peers.byEndpoint(String(member.identity)) : undefined
+      if (row && letInByAccount(row) && row.grant !== '') await this.use(row)
+    }
     this.callAccountAgain()
   }
 
   /**
-   * A computer of the Mousse ID whose owner let it in by hand, before computers were linked by themselves: this computer
-   * uses it too. The helper calls it only through a record of its own.
+   * This computer uses one it only let in until now, with nobody asked: what it may do there is the other one's to say.
+   * It doesn't wait to hear that it is let in (`startUsing`, access.ts): with both sides like this, neither ever calls.
    */
-  private async useAccountComputer(identity: string): Promise<void> {
-    const { peers } = this.port
-    const row = peers.byEndpoint(identity)
-    if (!row || !letInByAccount(row) || row.ways !== 'in' || row.state !== 'connected' || row.grant === '') return
-    await this.helper().request('peer.add', { identity, name: row.name, routes: [] })
-    this.alive()
-    if (peers.advance(row.localId, ['connected'], { ways: null, ...USED_AGAIN })) this.port.changed()
+  private async use(row: EnginePeerRow): Promise<void> {
+    if (row.ways !== 'in' || row.state !== 'connected') return
+    try {
+      // The helper calls it only through a record of its own.
+      await this.helper().request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
+      this.alive()
+      if (this.port.peers.advance(row.localId, ['connected'], { ways: null, ...USED_AGAIN })) this.port.changed()
+    } catch {
+      // Tried again at the next account list or start.
+    }
   }
 
   /** The helper stops calling a computer that refused this one: one the Mousse ID links is called again. */
@@ -2721,6 +2727,7 @@ export class EnginePairing {
       () => false
     )
     for (const row of peers.inState('connected')) this.clearOld(row.localId)
+    for (const row of peers.inState('connected')) if (row.stoppedUsing) await this.use(row)
     this.tellOwed()
     // Invitations end with the helper run that made them: once every owed row is written, no reserved id is waiting
     // for one. While a row may still be owed, its reserved id and level stay for the next try.

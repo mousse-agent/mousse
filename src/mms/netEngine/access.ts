@@ -17,7 +17,7 @@ import {
   type EngineConnection
 } from './session/transport'
 import { grantRole } from './roles'
-import { directionOf, isPairedState, type EnginePeerRow, type EnginePeerStore } from './store'
+import { USED_AGAIN, directionOf, isPairedState, type EnginePeerRow, type EnginePeerStore } from './store'
 
 /** What a pairing's two directions, and asking for more of either, need from the profile's engine. */
 export interface EngineAccessPort {
@@ -488,7 +488,7 @@ export class EngineAccess {
         }
         this.checking.delete(node)
         if (this.mayStart(node)) {
-          this.port.peers.advance(node, ['connected'], { ways: null, notAccepted: null })
+          this.port.peers.advance(node, ['connected'], { ways: null, ...USED_AGAIN })
           this.port.changed()
           void this.port.dial(node).catch(() => undefined)
           return

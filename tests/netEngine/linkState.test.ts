@@ -7,7 +7,7 @@ import type { NodeId } from '../../src/shared/net'
 import { linkState } from '../../src/shared/netEngine/deviceState'
 import type { Channel } from '../../src/mms/netEngine/session/transport'
 import { type Fabric, eventually, type Computer } from './checks/harness'
-import { computer, device, fabricOf, leavesUnused, sleep, stopsLettingIn, stored } from './linkStateKit'
+import { computer, device, fabricOf, leavesUnused, peersOf, sleep, stopsLettingIn, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -143,6 +143,32 @@ describe('both sides know how a pairing ended', () => {
       expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now' })
     })
     expect(caller.mms.netEngine.status().accessAsks).toBeUndefined()
+  }, 60_000)
+
+  it('uses the other one again where each owner had stopped that in an earlier version, though neither called', async () => {
+    const one = await computer(fabric, 'both-stopped-one'),
+      two = await computer(fabric, 'both-stopped-two')
+    const { callerOnOwner: twoOnOne, ownerOnCaller: oneOnTwo } = await fabric.pair(one, two)
+    for (const [on, node, other] of [[one, twoOnOne, two], [two, oneOnTwo, one]] as const) {
+      leavesUnused(on, node)
+      peersOf(on).update(node, { stoppedUsing: true })
+      fabric.network.forget(on.endpoint, other.endpoint)
+    }
+    await fabric.away(two)
+    await fabric.restartEngine(one)
+    await eventually(() => expect(stored(one, twoOnOne)).not.toHaveProperty('ways'))
+    expect(stored(one, twoOnOne)).not.toHaveProperty('stoppedUsing')
+    expect(fabric.network.peersOf(one.endpoint)).toContain(two.endpoint)
+    await fabric.back(two)
+    await fabric.connect(two, oneOnTwo)
+    await fabric.connect(one, twoOnOne)
+    await eventually(() => {
+      for (const [on, node] of [[one, twoOnOne], [two, oneOnTwo]] as const) {
+        expect(device(on, node)?.direction).toBeUndefined()
+        expect(device(on, node)?.access).toMatchObject({ there: { level: 'work' }, here: { level: 'work' } })
+      }
+    })
+    expect([one, two].flatMap((on) => on.mms.netEngine.status().accessAsks ?? [])).toEqual([])
   }, 60_000)
 
   it('tells a computer that is only let in that the pairing ended', async () => {

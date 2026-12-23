@@ -56,11 +56,11 @@ A request lives as long as Mousse runs on the computer that asked. After a resta
 
 A pairing that is only the other computer's way in here becomes a whole one, with nobody asked:
 
-- One Mousse ID: at each account list, and when a saved pairing with the account's proof is read (`useAccountComputer`, `pairing.ts`).
-- Paired by hand: when the other computer says over `mousse.hello` that it lets this one in (`startUsing`, `access.ts`).
+- When the other computer says over `mousse.hello` that it lets this one in (`startUsing`, `access.ts`).
+- Without waiting for that, because with both sides like this neither ever calls (`use`, `pairing.ts`): a computer of the Mousse ID at each account list, and at a start one that an earlier version let its owner stop using.
 - Added over SSH: never. The computer that was added holds no way to call back.
 
-So a pairing an earlier version left one-sided, or in which someone had stopped using the other, comes right when Mousse starts. It raises no level: each call is still held to what the other computer allows.
+So a pairing an earlier version left one-sided comes right when Mousse starts. It raises no level: each call is still held to what the other computer allows.
 
 ## 5. Lowering one's own access
 

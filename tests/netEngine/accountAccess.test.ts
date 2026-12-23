@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { accessPreset, type AccessPresetId } from '../../src/shared/net/accessPresets'
 import type { AccessLevel } from '../../src/shared/netEngine/deviceAccess'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
-import { Account, computer, device, fabricOf, peersOf, sleep, stored } from './linkStateKit'
+import { Account, computer, device, fabricOf, leavesUnused, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -207,7 +207,7 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
     await has(mac, pc, 'none')
     await pc.dispatch('bridge.policy', { node: nodeOf(pc, mac), blocked: false }, true)
     await has(mac, pc, 'work')
-    peersOf(mac).update(nodeOf(mac, pc), { ways: 'in' })
+    leavesUnused(mac, nodeOf(mac, pc))
     peersOf(pc).update(nodeOf(pc, mac), { inUnused: true })
     fabric.network.forget(mac.endpoint, pc.endpoint)
     return { mac, pc, account }
@@ -231,4 +231,30 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
       await eventually(() => expect(stored(pc, nodeOf(pc, mac))?.inUnused).toBeUndefined())
     }
   )
+
+  it('where each was only let in by the other, so that neither called, use each other once the update restarts them', async () => {
+    const { desk: mac, attic: pc, account } = await signedIn('update-neither')
+    const pair = [[mac, pc], [pc, mac]] as const
+    for (const [on] of pair) account.allow(on)
+    await eventually(() => {
+      for (const [on, other] of pair) expect(stored(on, nodeOf(on, other))).not.toHaveProperty('computerBinding')
+    })
+    await eventually(() => {
+      for (const [on, other] of pair) expect(stored(on, nodeOf(on, other))?.ways).toBeUndefined()
+    })
+    for (const [on, other] of pair) await on.dispatch('bridge.policy', { node: nodeOf(on, other), blocked: false }, true)
+    for (const [on, other] of pair) {
+      leavesUnused(on, nodeOf(on, other))
+      fabric.network.forget(on.endpoint, other.endpoint)
+      // What a helper finds by itself on one network.
+      fabric.network.knownFor(on.endpoint, other.endpoint).hints.push(...fabric.network.routes.get(other.endpoint)!)
+    }
+    for (const [on] of pair) await fabric.restartEngine(on)
+    // Each helper has the account's list again.
+    account.signIn(mac, pc)
+    for (const [on, other] of pair) {
+      await has(on, other, 'work')
+      expect(await opens(on, other)).toBeTruthy()
+    }
+  })
 })
