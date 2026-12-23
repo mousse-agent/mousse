@@ -198,18 +198,23 @@ export function restoreUndeliveredRows(store: RunStore, outbox: EffectOutbox, no
 export function markSetupFailed(store: RunStore, outbox: EffectOutbox, runId: string): void {
   const inbox = new Inbox(store)
   for (const row of inbox.listDeliveredWithEffect())
-    if (outbox.get(row.deliveredBy!)?.runId === runId) inbox.patchPayload(row.inboxId, { setupFailed: true })
+    if (outbox.get(row.deliveredBy!)?.runId === runId) inbox.patchPayload(row.inboxId, { setupFailed: row.deliveredBy })
 }
 
-/** The thread's folder can be set up again: the rows given up on because it could not are delivered once more. */
+/** Whether the row's last delivery failed because the thread's folder could not be set up; an earlier one does not count. */
+export function setupFailedLast(row: InboxRecord): boolean {
+  return row.deliveredBy !== null && (row.payload as { setupFailed?: unknown } | null)?.setupFailed === row.deliveredBy
+}
+
+/** The thread's folder can be set up again: the rows that did not arrive because it could not, given up on or not, are delivered again. */
 export function redeliverAfterSetup(store: RunStore, threadId: string): void {
   const inbox = new Inbox(store)
-  for (const row of inbox.listDeliveredWithEffect()) {
-    const payload = row.payload as { deliveryFailed?: unknown; setupFailed?: unknown } | null
-    if (row.threadId !== threadId || payload?.deliveryFailed !== true || payload.setupFailed !== true) continue
-    inbox.patchPayload(row.inboxId, { deliveryFailed: null, setupFailed: null, attempts: null, lastError: null })
-    inbox.markPendingAgain([row.inboxId])
-  }
+  const rows = inbox.listDeliveredWithEffect().filter((row) => row.threadId === threadId && setupFailedLast(row))
+  if (rows.length === 0) return
+  store.db.transaction(() => {
+    for (const row of rows) inbox.patchPayload(row.inboxId, { deliveryFailed: null, setupFailed: null })
+    inbox.markPendingAgain(rows.map((row) => row.inboxId))
+  })
 }
 
 /** Why and when the delivery an effect carried did not happen, or null when it did (or may still). */

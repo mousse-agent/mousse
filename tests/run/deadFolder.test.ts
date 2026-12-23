@@ -253,8 +253,13 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(w.prompts().join('\n').split('the subagent is done')).toHaveLength(2)
   })
 
-  it('a note given up on while the folder was away arrives with the next message', async () => {
+  it.each([
+    ['arrives once with the next message', true, false],
+    ['arrives once with the next message, also when that one came before Mousse gave up', false, false],
+    ["stays out of a subagent's next task", true, true]
+  ])('a note that failed while the folder was away %s', async (_, givenUp, subagent) => {
     const w = world(worktree)
+    if (subagent) vi.spyOn(w.d.orch as unknown as { isSubagentThread: (id: string) => boolean }, 'isSubagentThread').mockReturnValue(true)
     w.die()
     const { engine } = w.d
     engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'the tests passed' } })
@@ -268,11 +273,20 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
       await waitFor(() => w.runs().length === attempt && w.runs().at(-1) === 'failed', `attempt ${attempt}`)
     }
     minutes += 1
-    reconciler.runOnce()
-    expect(rows()).toMatchObject([{ status: 'delivered', payload: { deliveryFailed: true } }])
-    expect(w.d.orch.getMessages(w.thread.id).map((message) => message.content)).toContain("A note to this thread could not be delivered after 4 attempts. It is delivered once this thread's folder can be used again and a message runs here.")
+    if (givenUp) {
+      reconciler.runOnce()
+      expect(rows()).toMatchObject([{ status: 'delivered', payload: { deliveryFailed: true } }])
+      const said = 'A note to this thread could not be delivered after 4 attempts.'
+      expect(w.d.orch.getMessages(w.thread.id).map((message) => message.content)).toContain(subagent ? said : `${said} It is delivered once this thread's folder can be used again and a message runs here.`)
+    }
     w.back()
     await w.send('first')
+    if (subagent) {
+      await waitFor(() => w.runs().at(-1) === 'completed', 'the message')
+      reconciler.runOnce()
+      expect(rows()).toMatchObject([{ status: 'delivered', payload: { deliveryFailed: true } }])
+      return
+    }
     await waitFor(() => { reconciler.runOnce(); return rows().every((row) => row.status === 'acknowledged') }, 'the note')
     expect(w.prompts().join('\n').split('the tests passed')).toHaveLength(2)
   })

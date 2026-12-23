@@ -182,7 +182,7 @@ import { harnessAppError, isProviderTurnCap, isRetriesExhausted, PROVIDER_TURN_C
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
 import { planWakeNotice, type NoticeContext } from '../run/delegation/notice'
 import { acknowledgeRows } from '../run/terminal'
-import { cancelQueuedWakes, deliverAtToolBoundary, markSetupFailed, pendingWakeEffects, redeliverAfterSetup, releaseToolBoundary, wakeThreads } from '../run/delegation/wake'
+import { cancelQueuedWakes, deliverAtToolBoundary, markSetupFailed, pendingWakeEffects, redeliverAfterSetup, releaseToolBoundary, setupFailedLast, wakeThreads } from '../run/delegation/wake'
 import { isBotParentRow, withoutBotParentRows } from '../run/delegation/botPort'
 import { taskCheckpoint } from '../run/delegation/checkpoint'
 import { forkedReviewPreamble, remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
@@ -4792,13 +4792,14 @@ export class OrchestratorService extends EventEmitter {
   private noteUndeliveredResult(event: ThreadEvent): void {
     try {
       const { inboxId, delegationId, attempts } = event.payload as { inboxId?: string; delegationId?: string | null; attempts?: number }
-      const setupFailed = (inboxId ? this.runEngine.inbox.get(inboxId)?.payload as { setupFailed?: unknown } | null : null)?.setupFailed === true
+      const row = inboxId ? this.runEngine.inbox.get(inboxId) : null
+      const comesLater = row !== null && setupFailedLast(row) && !this.isSubagentThread(event.threadId)
       const delegation = delegationId ? this.runEngine.delegations.get(delegationId) : null
       const title = delegation ? this.titleOf(delegation.childThreadId) : undefined
       const session = this.getOrCreateSession(event.threadId)
       this.sessionAls.run(session, () => this.addSystemMessage(
         `${delegationId ? `The result of ${title ? `subagent "${title}"` : 'a subagent'}` : 'A note to this thread'} could not be delivered after ${attempts ?? 'several'} attempts.` +
-          (setupFailed ? " It is delivered once this thread's folder can be used again and a message runs here." : '') +
+          (comesLater ? " It is delivered once this thread's folder can be used again and a message runs here." : '') +
           (delegationId ? ` Read it with thread_wait (delegationId ${delegationId}).` : '')
       ))
     } catch (error) {
@@ -17820,7 +17821,8 @@ export class OrchestratorService extends EventEmitter {
 
     turnBoundaryMark(session.threadId, 'workspace')
     this.noteSetupOutcome(session.threadId, opts?.runId, true)
-    redeliverAfterSetup(this.runEngine.store, session.threadId)
+    // Not in a subagent's thread: its task has told the parent already, and the turn would answer the parent's next task.
+    if (!this.isSubagentThread(session.threadId)) redeliverAfterSetup(this.runEngine.store, session.threadId)
     // Messages queued while the turn was set up.
     this.refreshSessionQueueFromDisk(session)
 
