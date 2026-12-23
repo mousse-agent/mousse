@@ -65,6 +65,8 @@ export class ProjectManager {
   private readonly actions: Record<string, ProjectQuickActionsSnapshot>
   /** This profile's quick actions for every project, the built-in ones among them. */
   readonly quickActions: ProfileQuickActions
+  /** Told after a project was removed. */
+  onRemoved?: (project: Project) => void
 
   constructor(private readonly homeDir = getMousseHomeDir()) {
     this.projectsPath = join(homeDir, 'projects.json')
@@ -236,11 +238,13 @@ export class ProjectManager {
   }
 
   removeProject(id: string): void {
+    const removed = this.getProject(id)
     this.projects = this.projects.filter((p) => p.id !== id)
     this.persist()
     // The snapshots of a project that is not a Git repository live in Mousse's data. They stay while a thread still
     // uses them, and then go to Mousse's trash, never straight to deletion.
     try { retireProjectSnapshots(id, this.homeDir) } catch (error) { console.warn('the project snapshot store could not be retired', { projectId: id, error: error instanceof Error ? error.message : String(error) }) }
+    if (removed) this.onRemoved?.(removed)
   }
 
   renameProject(id: string, name: string): Project {
